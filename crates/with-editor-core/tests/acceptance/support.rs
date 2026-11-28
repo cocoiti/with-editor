@@ -3,6 +3,7 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -26,6 +27,12 @@ use tokio_util::sync::CancellationToken;
 use with_editor_core::{
     document::Registry,
     mcp::{DEFAULT_IDLE_TIMEOUT, McpServer},
+    sync::{DocumentWindows, Sender},
+};
+use yrs::{
+    Doc, GetString, OffsetKind, Options, ReadTxn, StateVector, Text, TextRef, Transact, Update,
+    sync::SyncMessage,
+    updates::{decoder::Decode, encoder::Encode},
 };
 
 /// テストのサーバが受け付けるトークン。
@@ -370,4 +377,116 @@ pub fn error_text(result: &CallToolResult) -> String {
 /// パスを結果の JSON の文字列と比べる形にする。
 pub fn path_str(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// 文書のウィンドウの代わり。画面の Yjs の複製に当たる yrs の `Doc` と、本体から届いたメッセージ。
+pub struct FakeWindow {
+    pub label: String,
+    pub doc: Doc,
+    pub text: TextRef,
+    pub inbox: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl FakeWindow {
+    /// `path` の文書のウィンドウを開いて正本につなぎ、SyncStep1 から同期を済ませる。
+    pub fn open(
+        windows: &DocumentWindows,
+        server: &TestServer,
+        path: &Path,
+    ) -> anyhow::Result<Self> {
+        Self::open_in(windows, &server.registry, path)
+    }
+
+    /// [`Self::open`] と同じ。文書は `registry` に開く。
+    pub fn open_in(
+        windows: &DocumentWindows,
+        registry: &Registry,
+        path: &Path,
+    ) -> anyhow::Result<Self> {
+        let opened = windows.open(registry, path)?;
+        // 画面の Yjs と同じく、位置は UTF-16 で数える。
+        let doc = Doc::with_options(Options {
+            client_id: yrs::block::ClientID::new(100),
+            offset_kind: OffsetKind::Utf16,
+            ..Options::default()
+        });
+        let text = doc.get_or_insert_text("content");
+        let inbox = Arc::new(Mutex::new(Vec::new()));
+        let send: Sender = Arc::new({
+            let inbox = inbox.clone();
+            move |bytes: Vec<u8>| inbox.lock().unwrap().push(bytes)
+        });
+        windows.connect(&opened.label, send)?;
+        let window = Self {
+            label: opened.label,
+            doc,
+            text,
+            inbox,
+        };
+        let step1 = SyncMessage::SyncStep1(window.doc.transact().state_vector());
+        windows.receive(&window.label, &step1.encode_v1())?;
+        window.process(windows)?;
+        Ok(window)
+    }
+
+    /// 本体から届いたメッセージを入れる。SyncStep1 には SyncStep2 を返す。
+    pub fn process(&self, windows: &DocumentWindows) -> anyhow::Result<()> {
+        self.process_observing(windows, |_| {})
+    }
+
+    /// [`Self::process`] と同じ。更新を 1 つ入れるたびに、その時点の内容を `observe` に渡す。
+    pub fn process_observing(
+        &self,
+        windows: &DocumentWindows,
+        mut observe: impl FnMut(String),
+    ) -> anyhow::Result<()> {
+        loop {
+            let messages = std::mem::take(&mut *self.inbox.lock().unwrap());
+            if messages.is_empty() {
+                return Ok(());
+            }
+            for bytes in messages {
+                match SyncMessage::decode_v1(&bytes)? {
+                    SyncMessage::SyncStep1(sv) => {
+                        let diff = self.doc.transact().encode_diff_v1(&sv);
+                        windows.receive(&self.label, &SyncMessage::SyncStep2(diff).encode_v1())?;
+                    }
+                    SyncMessage::SyncStep2(update) | SyncMessage::Update(update) => {
+                        self.doc
+                            .transact_mut()
+                            .apply_update(Update::decode_v1(&update)?)?;
+                        observe(self.content());
+                    }
+                }
+            }
+        }
+    }
+
+    /// 人間が文書の末尾に `s` を打ったことにし、その更新を正本に送る。
+    pub fn type_at_end(&self, windows: &DocumentWindows, s: &str) -> anyhow::Result<()> {
+        let len = self.text.len(&self.doc.transact());
+        let update = self.type_locally(len, s);
+        self.send(windows, &update)
+    }
+
+    /// 人間が UTF-16 で `index` の位置に `s` を打ったことにする。正本にはまだ送らず、送るメッセージを返す。
+    pub fn type_locally(&self, index: u32, s: &str) -> Vec<u8> {
+        let before: StateVector = self.doc.transact().state_vector();
+        {
+            let mut txn = self.doc.transact_mut();
+            self.text.insert(&mut txn, index, s);
+        }
+        let update = self.doc.transact().encode_diff_v1(&before);
+        SyncMessage::Update(update).encode_v1()
+    }
+
+    /// [`Self::type_locally`] のメッセージを正本に送る。
+    pub fn send(&self, windows: &DocumentWindows, message: &[u8]) -> anyhow::Result<()> {
+        windows.receive(&self.label, message)?;
+        Ok(())
+    }
+
+    pub fn content(&self) -> String {
+        self.text.get_string(&self.doc.transact())
+    }
 }
