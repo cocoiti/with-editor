@@ -1,0 +1,156 @@
+//! アプリのメニュー（`docs/spec/app.md` の「メニュー」）。
+//!
+//! 最上位は「with-editor」「ファイル」「編集」「表示」「ウィンドウ」の順。後の Issue は、それぞれの
+//! 組み立ての関数（`file_menu` など）に項目を足し、[`handle_menu_event`] に選ばれたときの処理を足す。
+//!
+//! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウに [`MENU_UNDO`]・
+//! [`MENU_REDO`] を送る。OS の取り消しは画面の `Y.UndoManager`（人間の編集だけを戻す）を通らないため。
+//! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
+
+use tauri::{
+    AppHandle, Emitter, Manager, Runtime,
+    menu::{Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder},
+};
+
+use crate::windows::{AppWindow, is_document_label};
+
+/// 項目の ID。
+pub mod id {
+    pub const SETTINGS: &str = "settings";
+    pub const CONNECTION: &str = "connection";
+    pub const QUIT: &str = "quit";
+    pub const UNDO: &str = "undo";
+    pub const REDO: &str = "redo";
+}
+
+/// 前にある文書のウィンドウに送る、「取り消す」が選ばれたことのイベント。
+pub const MENU_UNDO: &str = "menu-undo";
+/// 前にある文書のウィンドウに送る、「やり直す」が選ばれたことのイベント。
+pub const MENU_REDO: &str = "menu-redo";
+
+/// 最上位のメニューの名前（並びの順）。
+pub const TOP_LEVEL: [&str; 5] = ["with-editor", "ファイル", "編集", "表示", "ウィンドウ"];
+
+/// アプリのメニューを組み立てる。
+pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let [app_name, file, edit, view, window] = TOP_LEVEL;
+    Menu::with_items(
+        app,
+        &[
+            &app_menu(app, app_name)?,
+            &file_menu(app, file)?,
+            &edit_menu(app, edit)?,
+            &view_menu(app, view)?,
+            &window_menu(app, window)?,
+        ],
+    )
+}
+
+fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
+    SubmenuBuilder::new(app, name)
+        .item(
+            &MenuItemBuilder::with_id(id::SETTINGS, "設定…")
+                .accelerator("CmdOrCtrl+,")
+                .build(app)?,
+        )
+        .item(&MenuItemBuilder::with_id(id::CONNECTION, "MCP の接続情報").build(app)?)
+        .separator()
+        // 終了の前に自動保存を書く処理（docs/spec/files.md）を挟めるよう、OS の既定の項目にしない。
+        .item(
+            &MenuItemBuilder::with_id(id::QUIT, "with-editor を終了")
+                .accelerator("CmdOrCtrl+Q")
+                .build(app)?,
+        )
+        .build()
+}
+
+/// 文書を開く・作る・保存する・閉じる項目を置く（docs/spec/files.md）。
+fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
+    SubmenuBuilder::new(app, name).build()
+}
+
+fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
+    SubmenuBuilder::new(app, name)
+        .item(
+            &MenuItemBuilder::with_id(id::UNDO, "取り消す")
+                .accelerator("CmdOrCtrl+Z")
+                .build(app)?,
+        )
+        .item(
+            &MenuItemBuilder::with_id(id::REDO, "やり直す")
+                .accelerator("CmdOrCtrl+Shift+Z")
+                .build(app)?,
+        )
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("カット"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("コピー"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("ペースト"))?)
+        .item(&PredefinedMenuItem::select_all(app, Some("すべてを選択"))?)
+        .build()
+}
+
+/// 文書の表示の項目を置く（docs/spec/agent-edits.md の「エージェントの編集」など）。
+fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
+    SubmenuBuilder::new(app, name).build()
+}
+
+fn window_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
+    SubmenuBuilder::new(app, name)
+        .item(&PredefinedMenuItem::minimize(app, Some("しまう"))?)
+        .item(&PredefinedMenuItem::maximize(app, Some("拡大／縮小"))?)
+        .separator()
+        .item(&PredefinedMenuItem::bring_all_to_front(
+            app,
+            Some("すべてを手前に移動"),
+        )?)
+        .build()
+}
+
+/// 選ばれた項目の処理。
+pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
+    match event.id().as_ref() {
+        id::SETTINGS => show(app, AppWindow::Settings),
+        id::CONNECTION => show(app, AppWindow::Connection),
+        id::QUIT => app.exit(0),
+        id::UNDO => send_to_front_document(app, MENU_UNDO),
+        id::REDO => send_to_front_document(app, MENU_REDO),
+        _ => {}
+    }
+}
+
+fn show<R: Runtime>(app: &AppHandle<R>, window: AppWindow) {
+    if let Err(e) = window.show(app) {
+        eprintln!("{} のウィンドウを開けない: {e}", window.label());
+    }
+}
+
+/// 前にある（フォーカスのある）文書のウィンドウにだけ `event` を送る。なければ何もしない。
+fn send_to_front_document<R: Runtime>(app: &AppHandle<R>, event: &str) {
+    let front = app
+        .webview_windows()
+        .into_iter()
+        .find(|(label, window)| is_document_label(label) && window.is_focused().unwrap_or(false));
+    if let Some((label, _)) = front {
+        let _ = app.emit_to(label.as_str(), event, ());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 最上位のメニューは_spec_の順に並ぶ() {
+        assert_eq!(
+            TOP_LEVEL,
+            ["with-editor", "ファイル", "編集", "表示", "ウィンドウ"]
+        );
+    }
+
+    #[test]
+    fn 項目の_id_は互いに違う() {
+        let ids = [id::SETTINGS, id::CONNECTION, id::QUIT, id::UNDO, id::REDO];
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+    }
+}
