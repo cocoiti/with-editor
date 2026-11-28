@@ -463,7 +463,9 @@ impl DocumentWindows {
         if path != chosen && fs::symlink_metadata(&path).is_ok() {
             return Err(SaveAsError::Create(CreateError::Exists { path }));
         }
-        autosave.save_as(&path).map_err(SaveAsError::Save)
+        // シンボリックリンクを決めたら、リンクを普通のファイルで置き換えず、たどった先に書く。
+        let resolved = crate::document::resolve(&path);
+        autosave.save_as(&resolved).map_err(SaveAsError::Save)
     }
 
     /// ウィンドウ `label` のファイルを読んで確かめ、外部の変更があれば取り込む（ファイルの監視と同じ処理を、待たずに行う）。
@@ -1010,6 +1012,34 @@ mod tests {
         // 閉じたら、新しいパスの文書が登録簿から外れる。
         windows.close(&registry, "doc-1");
         assert!(registry.list().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_a_symlink_writes_to_its_target_and_keeps_the_link() {
+        let (dir, registry, path) = open("本文\n");
+        let real = dir.path().join("real.md");
+        fs::write(&real, "前\n").unwrap();
+        let link = dir.path().join("link.md");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let windows = DocumentWindows::new();
+        windows.open(&registry, &path).unwrap();
+        fs::remove_file(&path).unwrap();
+        windows.check_file("doc-1");
+
+        windows.save_as(&registry, "doc-1", &link).unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), real);
+        assert_eq!(fs::read_to_string(&real).unwrap(), "本文\n");
+        let resolved = fs::canonicalize(&real).unwrap();
+        assert_eq!(windows.document("doc-1").unwrap().path(), resolved);
+        assert!(!windows.save_status("doc-1").unwrap().missing);
     }
 
     #[test]
