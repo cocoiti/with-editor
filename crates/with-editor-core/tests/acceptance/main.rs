@@ -4,5 +4,6 @@
 //! - テストの関数の名前は受け入れ条件の ID で始める（例 `mcp_001_...`）。根拠は SPEC の受け入れ条件だけ
 //! - 本体は `support::TestServer` で 127.0.0.1 の空いているポートに起動する
 
+mod mcp;
 mod scaffold;
 mod support;

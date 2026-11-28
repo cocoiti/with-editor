@@ -3,4 +3,7 @@
 //! 文書の操作や MCP サーバなど、アプリの枠組みに依らないロジックをここに置き、
 //! Tauri なしでビルドとテストができるようにする（`docs/adr/2026-11-28-ci-excludes-tauri-crate.md`）。
 
+pub mod document;
+pub mod lines;
 pub mod mcp;
+pub mod outline;
