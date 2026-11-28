@@ -4840,6 +4840,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "futures",
  "rmcp",
  "schemars 1.2.3",
  "serde",

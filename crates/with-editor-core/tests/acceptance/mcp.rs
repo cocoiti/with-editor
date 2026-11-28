@@ -1,10 +1,328 @@
-//! 受け入れテスト: `docs/spec/mcp.md` の読み取りのツール。
+//! 受け入れテスト: `docs/spec/mcp.md` の接続の規則・セッション・エージェントの名前・読み取りのツール。
 //!
 //! SPEC の `/Users/u` は、テストごとの一時フォルダ（`TestServer::dir`）に読み替える。
+//! SPEC の「10 分」は、テストでは短いリクエストのない時間（`TestServer::start_with_idle_timeout`）に読み替える。
+
+use std::time::Duration;
 
 use serde_json::json;
+use tokio::sync::broadcast;
+use with_editor_core::session::SessionEvent;
 
-use crate::support::{TestServer, call, error_text, path_str, structured};
+use crate::support::{
+    TOKEN, TestServer, borrow, call, error_text, eventually, path_str, structured,
+};
+
+/// 正しい `Host`・トークンに `extra` を足したヘッダ。
+fn with_token(server: &TestServer, extra: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut headers = server.headers(Some(TOKEN));
+    headers.extend(extra.iter().map(|(n, v)| (n.to_string(), v.to_string())));
+    headers
+}
+
+/// `wait` のあいだに届いた、`id` のセッションの終わりの通知の数。
+async fn count_ended(
+    events: &mut broadcast::Receiver<SessionEvent>,
+    id: &str,
+    wait: Duration,
+) -> usize {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut count = 0;
+    while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv()).await {
+        if matches!(&event, SessionEvent::Ended(session) if session.id == id) {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[tokio::test]
+async fn mcp_002_missing_or_wrong_token_is_401() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    let missing = server
+        .initialize(&borrow(&server.headers(None)), "a")
+        .await?;
+    let wrong = server
+        .initialize(&borrow(&server.headers(Some("wrong"))), "a")
+        .await?;
+    let client = server
+        .connect_with("wrong", rmcp::model::ClientConfig::default())
+        .await;
+
+    assert_eq!(missing.status, 401);
+    assert_eq!(wrong.status, 401);
+    assert!(client.is_err());
+    assert!(server.session_names().is_empty());
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_003_foreign_origin_is_403_and_no_origin_succeeds() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    let foreign = server
+        .initialize(
+            &borrow(&with_token(&server, &[("Origin", "https://example.com")])),
+            "a",
+        )
+        .await?;
+    let without = server
+        .initialize(&borrow(&server.headers(Some(TOKEN))), "a")
+        .await?;
+
+    assert_eq!(foreign.status, 403);
+    assert_eq!(without.status, 200);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_016_two_sessions_with_same_name_are_numbered() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    let first = server.connect_as("claude-code").await?;
+    let second = server.connect_as("claude-code").await?;
+
+    assert_eq!(server.session_names(), ["claude-code", "claude-code #2"]);
+    first.cancel().await?;
+    second.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_024_foreign_host_is_403_and_uppercase_localhost_is_accepted() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let port = server.port();
+    let authorization = format!("Bearer {TOKEN}");
+
+    let foreign_host = format!("example.com:{port}");
+    let foreign = server
+        .initialize(
+            &[("Host", &foreign_host), ("Authorization", &authorization)],
+            "a",
+        )
+        .await?;
+    let upper_host = format!("LOCALHOST:{port}");
+    let upper = server
+        .initialize(
+            &[("Host", &upper_host), ("Authorization", &authorization)],
+            "a",
+        )
+        .await?;
+
+    assert_eq!(foreign.status, 403);
+    assert_eq!(foreign.body, "Forbidden: Host");
+    assert_eq!(upper.status, 200);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_025_null_and_https_origins_are_403_and_http_localhost_is_accepted()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let port = server.port();
+
+    let https = format!("https://127.0.0.1:{port}");
+    for origin in ["null", https.as_str()] {
+        let response = server
+            .initialize(&borrow(&with_token(&server, &[("Origin", origin)])), "a")
+            .await?;
+        assert_eq!(response.status, 403, "{origin}");
+        assert_eq!(response.body, "Forbidden: Origin", "{origin}");
+    }
+    let localhost = format!("http://localhost:{port}");
+    let accepted = server
+        .initialize(
+            &borrow(&with_token(&server, &[("Origin", &localhost)])),
+            "a",
+        )
+        .await?;
+
+    assert_eq!(accepted.status, 200);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_026_host_is_checked_before_origin_before_token() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let port = server.port();
+
+    let foreign_host = format!("example.com:{port}");
+    let both_wrong = server
+        .initialize(
+            &[("Host", &foreign_host), ("Origin", "https://example.com")],
+            "a",
+        )
+        .await?;
+    let host = format!("127.0.0.1:{port}");
+    let origin_wrong = server
+        .initialize(&[("Host", &host), ("Origin", "https://example.com")], "a")
+        .await?;
+
+    assert_eq!(both_wrong.status, 403);
+    assert_eq!(both_wrong.body, "Forbidden: Host");
+    assert_eq!(origin_wrong.status, 403);
+    assert_eq!(origin_wrong.body, "Forbidden: Origin");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_027_unauthorized_has_www_authenticate_for_every_method() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    for token in [None, Some("wrong")] {
+        for method in ["POST", "GET", "DELETE"] {
+            let response = server
+                .http(method, "/mcp", &borrow(&server.headers(token)), "")
+                .await?;
+            assert_eq!(response.status, 401, "{method} {token:?}");
+            assert_eq!(response.header("www-authenticate"), Some("Bearer"));
+            assert_eq!(response.body, "Unauthorized");
+        }
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_028_replaced_token_rejects_old_and_ends_sessions() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let old_client = server.connect_as("old").await?;
+    assert_eq!(server.session_names(), ["old"]);
+
+    server.mcp.replace_token("new-token").await;
+
+    assert!(server.session_names().is_empty());
+    let old = server
+        .initialize(&borrow(&server.headers(Some(TOKEN))), "a")
+        .await?;
+    assert_eq!(old.status, 401);
+    assert!(
+        call(&old_client, "list_documents", json!({}))
+            .await
+            .is_err()
+    );
+    let info = rmcp::model::ClientConfig::new(
+        Default::default(),
+        rmcp::model::Implementation::new("new", "0"),
+    );
+    let new_client = server.connect_with("new-token", info).await?;
+    assert_eq!(server.session_names(), ["new"]);
+    new_client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_029_delete_ends_the_session() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    let kept = server.start_session("kept").await?;
+    let deleted = server.start_session("deleted").await?;
+    assert_eq!(server.session_names(), ["kept", "deleted"]);
+    let mut events = server.mcp.sessions().subscribe();
+    let response = server.end_session(&deleted).await?;
+
+    assert!(response.status < 300, "{response:?}");
+    assert!(
+        eventually(Duration::from_secs(10), || server.session_names()
+            == ["kept"])
+        .await,
+        "DELETE したセッションだけが消える: {:?}",
+        server.session_names()
+    );
+    assert!(server.mcp.sessions().get(&deleted).is_none());
+    assert!(server.mcp.sessions().get(&kept).is_some());
+    assert_eq!(
+        count_ended(&mut events, &deleted, Duration::from_millis(500)).await,
+        1,
+        "終わりの通知は 1 回だけ届く"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_029_idle_session_ends() -> anyhow::Result<()> {
+    // SPEC の「10 分」を短いリクエストのない時間に読み替える。初期化の応答のあと一覧に足すより先に
+    // 時間が切れても一覧に残らないことは、`TrackedSessionManager` の単体テストで順番を決めて確かめる。
+    let server = TestServer::start_with_idle_timeout(Duration::from_millis(200)).await?;
+    let mut events = server.mcp.sessions().subscribe();
+
+    let idle = server.start_session("idle").await?;
+
+    assert!(
+        eventually(Duration::from_secs(10), || server
+            .session_names()
+            .is_empty())
+        .await,
+        "リクエストのないセッションが終わる: {:?}",
+        server.session_names()
+    );
+    assert!(server.mcp.sessions().get(&idle).is_none());
+    assert_eq!(
+        count_ended(&mut events, &idle, Duration::from_millis(500)).await,
+        1,
+        "終わりの通知は 1 回だけ届く"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_030_name_is_trimmed_and_blank_is_agent() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    server.start_session("  ").await?;
+    server.start_session(" claude-code ").await?;
+
+    assert_eq!(server.session_names(), ["agent", "claude-code"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_031_numbers_reuse_free_slots_and_never_change() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    let a = server.start_session("claude-code").await?;
+    let b = server.start_session("claude-code").await?;
+    let c = server.start_session("claude-code").await?;
+    assert_eq!(
+        server.session_names(),
+        ["claude-code", "claude-code #2", "claude-code #3"]
+    );
+    let ended = server.end_session(&b).await?;
+    assert!(ended.status < 300, "{ended:?}");
+    let gone = |id: &str| server.mcp.sessions().get(id).is_none();
+    assert!(eventually(Duration::from_secs(10), || gone(&b)).await);
+    let d = server.start_session("claude-code").await?;
+    let ended = server.end_session(&a).await?;
+    assert!(ended.status < 300, "{ended:?}");
+    assert!(eventually(Duration::from_secs(10), || gone(&a)).await);
+    let e = server.start_session("claude-code").await?;
+
+    let name = |id: &str| server.mcp.sessions().get(id).map(|s| s.name);
+    assert_eq!(name(&d).as_deref(), Some("claude-code #2"));
+    assert_eq!(name(&e).as_deref(), Some("claude-code"));
+    assert_eq!(name(&c).as_deref(), Some("claude-code #3"));
+    assert_eq!(
+        server.session_names(),
+        ["claude-code #3", "claude-code #2", "claude-code"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_032_other_paths_are_404_after_checks() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    let found = server
+        .http("GET", "/other", &borrow(&server.headers(Some(TOKEN))), "")
+        .await?;
+    let unauthorized = server
+        .http("GET", "/other", &borrow(&server.headers(None)), "")
+        .await?;
+
+    assert_eq!(found.status, 404);
+    assert_eq!(unauthorized.status, 401);
+    server.stop().await
+}
 
 #[tokio::test]
 async fn mcp_004_list_documents_returns_documents_in_opened_order() -> anyhow::Result<()> {

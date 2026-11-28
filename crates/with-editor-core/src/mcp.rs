@@ -1,21 +1,36 @@
 //! MCP サーバ（Streamable HTTP）と、そのツール（`docs/spec/mcp.md`）。
 //!
-//! いまのツールは読み取りの `list_documents`・`read_document`・`get_outline`。認証・Origin の検査・
-//! 編集のツールは `docs/spec/mcp.md` の Issue で足す。アプリの起動からはまだ呼ばない。
+//! いまのツールは読み取りの `list_documents`・`read_document`・`get_outline`。編集のツールは
+//! `docs/spec/mcp.md` の Issue で足す。アプリの起動からはまだ呼ばない。
+//!
+//! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
 //!
 //! ツールの入力は rmcp の型付きの逆シリアライズに任せず、ここで検査して `INVALID_ARGUMENT` の
 //! ツールの結果で返す（`docs/adr/2026-11-28-mcp-tool-argument-validation.md`）。
 
-use std::{path::Path, sync::Arc};
+mod access;
+mod session_manager;
 
-use axum::Router;
+use std::{
+    path::Path,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    http::{StatusCode, request::Parts},
+    middleware,
+};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{common::schema_for_input, router::tool::ToolRouter},
-    model::{Implementation, JsonObject, ServerCapabilities, ServerConfig},
+    model::{Extensions, Implementation, JsonObject, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
+    transport::common::http_header::HEADER_SESSION_ID,
     transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        SessionId, SessionManager, StreamableHttpServerConfig, StreamableHttpService,
+        session::local::LocalSessionManager,
     },
 };
 use schemars::JsonSchema;
@@ -27,10 +42,16 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     document::{Document, Registry},
     lines, outline,
+    session::{Session, Sessions},
 };
+use access::Access;
+use session_manager::TrackedSessionManager;
 
 /// MCP の `initialize` の応答で名乗るサーバの名前。
 pub const SERVER_NAME: &str = "with-editor";
+
+/// リクエストのないまま、この時間たったセッションを終える（仮定）。
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// ツールのエラーのコード（`docs/spec/mcp.md` の「エラー」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,16 +215,27 @@ fn line_arg(args: &JsonObject, name: &str) -> Result<Option<usize>, ToolError> {
 #[derive(Debug, Clone)]
 pub struct WithEditorServer {
     registry: Registry,
+    sessions: Sessions,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router(router = tool_router)]
 impl WithEditorServer {
-    pub fn new(registry: Registry) -> Self {
+    pub fn new(registry: Registry, sessions: Sessions) -> Self {
         Self {
             registry,
+            sessions,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// ツールを呼び出したセッション（ID とエージェントの名前）。`extensions` はツールの呼び出しの
+    /// `RequestContext::extensions`（rmcp が HTTP のリクエストの `Parts` を入れる）。
+    /// `Mcp-Session-Id` がない・接続中のセッションにないときは `None`。
+    pub fn caller(&self, extensions: &Extensions) -> Option<Session> {
+        let parts = extensions.get::<Parts>()?;
+        let id = parts.headers.get(HEADER_SESSION_ID)?.to_str().ok()?;
+        self.sessions.get(id)
     }
 
     /// `path` の文書を登録簿から探す。開いていなければ `NOT_OPEN`。
@@ -296,27 +328,96 @@ impl ServerHandler for WithEditorServer {
     }
 }
 
-/// `/mcp` で Streamable HTTP を受け付ける axum の Router を作る。ツールは `registry` の文書を扱う。
-pub fn router(registry: Registry, cancellation_token: CancellationToken) -> Router {
-    let service: StreamableHttpService<WithEditorServer, LocalSessionManager> =
-        StreamableHttpService::new(
-            move || Ok(WithEditorServer::new(registry.clone())),
-            Default::default(),
-            StreamableHttpServerConfig::default().with_cancellation_token(cancellation_token),
-        );
-    Router::new().nest_service("/mcp", service)
+/// MCP サーバ。開いている文書の登録簿・今のトークン・接続中のセッションを持つ。複製しても同じものを指す。
+#[derive(Debug, Clone)]
+pub struct McpServer {
+    registry: Registry,
+    token: Arc<RwLock<String>>,
+    sessions: Sessions,
+    session_manager: Arc<TrackedSessionManager>,
 }
 
-/// `listener` で MCP サーバを動かし、`cancellation_token` が取り消されるまで待ち受ける。
-pub async fn serve(
-    listener: TcpListener,
-    registry: Registry,
-    cancellation_token: CancellationToken,
-) -> std::io::Result<()> {
-    let app = router(registry, cancellation_token.child_token());
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move { cancellation_token.cancelled_owned().await })
-        .await
+impl McpServer {
+    /// `token` を受け付ける MCP サーバを作る。ツールは `registry` の文書を扱う。
+    pub fn new(registry: Registry, token: impl Into<String>) -> Self {
+        Self::with_idle_timeout(registry, token, DEFAULT_IDLE_TIMEOUT)
+    }
+
+    /// リクエストのないまま `idle_timeout` たったセッションを終える MCP サーバを作る。
+    pub fn with_idle_timeout(
+        registry: Registry,
+        token: impl Into<String>,
+        idle_timeout: Duration,
+    ) -> Self {
+        let sessions = Sessions::new();
+        let mut local = LocalSessionManager::default();
+        local.session_config.keep_alive = Some(idle_timeout);
+        Self {
+            registry,
+            token: Arc::new(RwLock::new(token.into())),
+            session_manager: Arc::new(TrackedSessionManager::new(local, sessions.clone())),
+            sessions,
+        }
+    }
+
+    /// 接続中のセッション。
+    pub fn sessions(&self) -> &Sessions {
+        &self.sessions
+    }
+
+    /// トークンを `token` に替え、その時点のすべてのセッションを終える（仮定）。
+    /// 替えた直後のリクエストから、新しいトークンだけを受け付ける。
+    pub async fn replace_token(&self, token: impl Into<String>) {
+        *self.token.write().unwrap_or_else(|e| e.into_inner()) = token.into();
+        self.end_all_sessions().await;
+    }
+
+    async fn end_all_sessions(&self) {
+        for session in self.sessions.list() {
+            let id: SessionId = session.id.into();
+            // 閉じるのに失敗しても、一覧からは消す（`close_session` が一覧から消す）。
+            let _ = self.session_manager.close_session(&id).await;
+        }
+    }
+
+    /// `port` で待ち受けるときの axum の Router を作る。`/mcp` で Streamable HTTP を受け付け、
+    /// どのパスも先に接続の検査をする。
+    pub fn router(&self, port: u16, cancellation_token: CancellationToken) -> Router {
+        let registry = self.registry.clone();
+        let sessions = self.sessions.clone();
+        let service: StreamableHttpService<WithEditorServer, TrackedSessionManager> =
+            StreamableHttpService::new(
+                move || Ok(WithEditorServer::new(registry.clone(), sessions.clone())),
+                self.session_manager.clone(),
+                // Host・Origin は access で検査する（rmcp の検査はポートと大文字・小文字の扱いが SPEC と違う）。
+                StreamableHttpServerConfig::default()
+                    .disable_allowed_hosts()
+                    .with_cancellation_token(cancellation_token),
+            );
+        Router::new()
+            .route_service("/mcp", service)
+            .fallback(|| async { StatusCode::NOT_FOUND })
+            .layer(middleware::from_fn_with_state(
+                Access::new(port, self.token.clone()),
+                access::guard,
+            ))
+    }
+
+    /// `listener` で MCP サーバを動かし、`cancellation_token` が取り消されるまで待ち受ける。
+    /// 止まったら、すべてのセッションを終える。
+    pub async fn serve(
+        &self,
+        listener: TcpListener,
+        cancellation_token: CancellationToken,
+    ) -> std::io::Result<()> {
+        let port = listener.local_addr()?.port();
+        let app = self.router(port, cancellation_token.child_token());
+        let result = axum::serve(listener, app)
+            .with_graceful_shutdown(async move { cancellation_token.cancelled_owned().await })
+            .await;
+        self.end_all_sessions().await;
+        result
+    }
 }
 
 #[cfg(test)]
@@ -330,15 +431,48 @@ mod tests {
 
     #[test]
     fn get_info_names_the_server_and_enables_tools() {
-        let info = WithEditorServer::new(Registry::new()).get_info();
+        let info = WithEditorServer::new(Registry::new(), Sessions::new()).get_info();
 
         assert_eq!(info.server_info.name, SERVER_NAME);
         assert!(info.capabilities.tools.is_some());
     }
 
+    fn extensions_with_session_id(id: Option<&str>) -> Extensions {
+        let mut request = axum::http::Request::builder();
+        if let Some(id) = id {
+            request = request.header(HEADER_SESSION_ID, id);
+        }
+        let (parts, ()) = request.body(()).unwrap().into_parts();
+        let mut extensions = Extensions::new();
+        extensions.insert(parts);
+        extensions
+    }
+
+    #[test]
+    fn caller_is_the_session_of_the_request() {
+        let sessions = Sessions::new();
+        sessions.start("a", Some("claude-code"));
+        let b = sessions.start("b", Some("claude-code"));
+        let server = WithEditorServer::new(Registry::new(), sessions);
+
+        assert_eq!(
+            server.caller(&extensions_with_session_id(Some("b"))),
+            Some(b)
+        );
+        assert_eq!(
+            server
+                .caller(&extensions_with_session_id(Some("b")))
+                .map(|s| s.name),
+            Some("claude-code #2".to_owned())
+        );
+        assert_eq!(server.caller(&extensions_with_session_id(Some("x"))), None);
+        assert_eq!(server.caller(&extensions_with_session_id(None)), None);
+        assert_eq!(server.caller(&Extensions::new()), None);
+    }
+
     #[test]
     fn tools_have_descriptions_and_output_schemas() {
-        let tools = WithEditorServer::new(Registry::new())
+        let tools = WithEditorServer::new(Registry::new(), Sessions::new())
             .tool_router
             .list_all();
         let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();

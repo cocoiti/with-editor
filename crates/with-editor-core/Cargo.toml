@@ -9,8 +9,9 @@ publish.workspace = true
 
 [dependencies]
 axum = { workspace = true }
+futures = { workspace = true }
 rmcp = { workspace = true, features = ["server", "macros", "transport-streamable-http-server"] }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "sync"] }
 tokio-util = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -21,4 +22,4 @@ yrs = { workspace = true }
 anyhow = { workspace = true }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
