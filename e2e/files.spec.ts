@@ -112,6 +112,24 @@ test("FILE-035: 本体が書き込みの権限がなくて書けなかったと�
   await expect(page.locator(".cm-content")).toContainText("追記");
 });
 
+test("FILE-011: 本体が書けなかったと知らせると「保存できません」の帯が出て、そのあと書けたと知らせると帯が消え、編集した内容はウィンドウに残る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical(INITIAL);
+  await openDocumentWindow(page, canonical);
+  await page.keyboard.insertText("追記");
+  await expect.poll(() => canonical.content()).toBe(`${INITIAL}追記`);
+
+  await emitEvent(page, "document-save-status", { dirty: true, error: NO_PERMISSION });
+  await expect(page.getByText(NO_PERMISSION, { exact: true })).toBeVisible();
+  await expect(page.locator(".cm-content")).toContainText("追記");
+
+  // 権限を戻して Cmd+S で書けた。
+  await emitEvent(page, "document-save-status", { dirty: false, error: null });
+  await expect(page.getByText(NO_PERMISSION, { exact: true })).toHaveCount(0);
+  await expect(page.locator(".cm-content")).toContainText("追記");
+});
+
 test("FILE-038: 打った直後に閉じるとき、本体に送り切ったと知らせる前に、打った内容が正本に入っている", async ({
   page,
 }) => {

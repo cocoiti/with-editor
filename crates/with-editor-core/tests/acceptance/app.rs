@@ -26,8 +26,8 @@ use with_editor_core::{
 };
 
 use crate::support::{
-    Client, FakeWindow, TestServer, borrow, call, client_info, connect_url, free_port, initialize,
-    structured,
+    Client, FakeWindow, TestServer, borrow, call, client_info, connect_url, eventually, free_port,
+    initialize, structured,
 };
 
 /// 正しい 64 文字の 16 進数のトークン。
@@ -207,8 +207,21 @@ async fn app_006_port_in_use_still_starts_and_shows_the_reason() -> anyhow::Resu
     assert_eq!(info.url, format!("http://127.0.0.1:{port}/mcp"));
     let path = app.dir.join("a.md");
     fs::write(&path, "本文\n")?;
-    let (document, _) = app.registry.open(&path)?;
-    assert_eq!(document.content(), "本文\n");
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = FakeWindow::open_in(&windows, &app.registry, &path)?;
+    assert_eq!(window.content(), "本文\n");
+
+    // 打った内容がファイルに入る（自動保存は最後の変更から 1 秒）。
+    window.type_at_end(&windows, "追記")?;
+    assert!(
+        eventually(std::time::Duration::from_secs(2), || fs::read_to_string(
+            &path
+        )
+        .is_ok_and(|file| file == "本文\n追記"))
+        .await,
+        "{:?}",
+        fs::read_to_string(&path)
+    );
     app.stop().await;
     Ok(())
 }

@@ -8,10 +8,10 @@
 //!
 //! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
 //! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024 の OS の画面・APP-032 と、ダイアログが OS の画面に出ること）は
-//! `docs/manual-tests/files.md` の手順で確かめる。FILE-030 の「保存したとき改行が LF で書かれる」は
-//! 自動保存（docs/spec/files.md の「自動保存」）の受け入れテストで確かめる。
+//! `docs/manual-tests/files.md` の手順で確かめる。
 //!
-//! 「自動保存」「閉じる」（FILE-032〜FILE-039）は、人間の文書のウィンドウの代わりに yrs の `Doc`
+//! 「改行コード」「自動保存」「閉じる」（FILE-004〜FILE-006・FILE-011・FILE-013・FILE-030 の保存・FILE-032〜FILE-039・
+//! APP-008 の本体の側）は、人間の文書のウィンドウの代わりに yrs の `Doc`
 //! （[`FakeWindow`]）を同期の窓口につないで確かめる。「人間が打つ」はその `Doc` に入れた変更を正本に送ること、
 //! 「Cmd+W」「閉じるボタン」は `DocumentWindows::close_saving`、ダイアログの「保存せずに閉じる」は
 //! `DocumentWindows::close`、「キャンセル」は何もしないこと、「Cmd+S」は `DocumentWindows::save` に読み替える。
@@ -663,6 +663,190 @@ async fn file_039_unwritable_file_on_cmd_w_asks_and_cancel_or_close_without_savi
     assert!(!windows.labels().contains(&window.label));
     assert_eq!(bytes, "一\n".as_bytes());
     assert_eq!(names, vec!["a.md".to_owned()]);
+    assert_eq!(list_documents(&client).await?, json!([]));
+    client.cancel().await?;
+    server.stop().await
+}
+
+// ---- 改行コード・自動保存・閉じる（FILE-004〜FILE-013）と APP-008 の本体の側 ----
+
+#[tokio::test]
+async fn file_004_appended_text_is_written_within_2_seconds_with_dirty_mark_meanwhile()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let titles = Titles::default();
+    let windows = titles.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    window.type_at_end(&windows, "追記")?;
+    let typed = Instant::now();
+
+    assert!(eventually(WITHIN, || read(&a).ends_with("追記")).await);
+    assert!(typed.elapsed() <= WITHIN, "{:?}", typed.elapsed());
+    assert_eq!(read(&a), "一\n追記");
+    // その間だけ ● が出て、書き終えたら消える。
+    assert!(
+        eventually(WITHIN, || titles.list().last().map(String::as_str)
+            == Some("a.md"))
+        .await,
+        "{:?}",
+        titles.list()
+    );
+    let list = titles.list();
+    assert!(list.iter().any(|t| t == "a.md ●"), "{list:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_005_adding_a_line_to_a_crlf_file_writes_every_line_ending_as_crlf()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let crlf = server.write("crlf.md", "a\r\nb\r\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &crlf)?;
+
+    window.type_at_end(&windows, "c\n")?;
+
+    assert!(
+        eventually(WITHIN, || fs::read(&crlf).unwrap() == b"a\r\nb\r\nc\r\n").await,
+        "{:?}",
+        fs::read(&crlf)?
+    );
+    let bytes = fs::read(&crlf)?;
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'\n' {
+            assert!(i > 0 && bytes[i - 1] == b'\r', "{bytes:?}");
+        }
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_006_editing_a_bom_file_keeps_the_bom() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let bom = server.dir().join("bom.md");
+    fs::write(&bom, b"\xEF\xBB\xBF\xE4\xB8\x80\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &bom)?;
+
+    window.type_at_end(&windows, "追記")?;
+
+    let mut expected = b"\xEF\xBB\xBF".to_vec();
+    expected.extend_from_slice("一\n追記".as_bytes());
+    assert!(
+        eventually(WITHIN, || fs::read(&bom).unwrap() == expected).await,
+        "{:?}",
+        fs::read(&bom)?
+    );
+    assert_eq!(&fs::read(&bom)?[..3], b"\xEF\xBB\xBF");
+    server.stop().await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_011_unwritable_file_shows_the_banner_and_cmd_s_writes_after_restoring()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    if !remove_write_permission(&a)? {
+        eprintln!("権限を外しても書けるので確かめない（root で動いている）");
+        return server.stop().await;
+    }
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    window.type_at_end(&windows, "追記")?;
+
+    let saw_error = eventually(WITHIN + SAVE_DELAY, || {
+        windows
+            .save_status(&window.label)
+            .is_some_and(|s| s.error.is_some())
+    })
+    .await;
+    let status = windows.save_status(&window.label).unwrap();
+    let bytes = fs::read(&a)?;
+    restore_write_permission(&a)?;
+    assert!(saw_error, "「保存できません」の帯が出る: {status:?}");
+    assert!(
+        status
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("保存できません")),
+        "{status:?}"
+    );
+    assert_eq!(bytes, "一\n".as_bytes());
+    // 編集した内容はウィンドウ（と正本）に残る。
+    assert_eq!(window.content(), "一\n追記");
+    assert_eq!(
+        windows.document(&window.label).unwrap().content(),
+        "一\n追記"
+    );
+
+    // 権限を戻して Cmd+S: 今の内容が書かれ、帯が消える。
+    windows.save(&window.label)?;
+
+    assert_eq!(read(&a), "一\n追記");
+    let status = windows.save_status(&window.label).unwrap();
+    assert_eq!(status.error, None);
+    assert!(!status.dirty);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_013_cmd_w_right_after_typing_writes_and_removes_from_list() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    // 打った直後（自動保存の 1 秒を待たずに）Cmd+W。
+    window.type_at_end(&windows, "追記")?;
+    let closed = windows.close_saving(&server.registry, &window.label)?;
+
+    assert!(closed.is_some());
+    assert_eq!(read(&a), "一\n追記");
+    assert!(windows.is_empty());
+    assert_eq!(list_documents(&client).await?, json!([]));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_030_two_lines_typed_into_a_new_file_are_saved_with_lf() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let new = server.dir().join("new.md");
+    let windows = DocumentWindows::new();
+    let created = windows.create(&server.registry, &new)?;
+    assert_eq!(fs::read(&new)?, b"");
+    // 作ったウィンドウ（同じラベル）につなぐ。
+    let window = FakeWindow::open(&windows, &server, &new)?;
+    assert_eq!(window.label, created.label);
+
+    window.type_at_end(&windows, "一行目\n二行目\n")?;
+    windows.save(&window.label)?;
+
+    assert_eq!(fs::read(&new)?, "一行目\n二行目\n".as_bytes());
+    assert!(!fs::read(&new)?.contains(&b'\r'));
+    server.stop().await
+}
+
+/// APP-008 の本体の側。開始ウィンドウを出すのは `src-tauri/`（docs/manual-tests/files.md で確かめる）。
+#[tokio::test]
+async fn app_008_closing_every_document_window_empties_list_documents() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let b = server.write("b.md", "二\n")?;
+    let windows = DocumentWindows::new();
+    let first = FakeWindow::open(&windows, &server, &a)?;
+    let second = FakeWindow::open(&windows, &server, &b)?;
+    let client = server.connect().await?;
+
+    windows.close_saving(&server.registry, &first.label)?;
+    windows.close_saving(&server.registry, &second.label)?;
+
+    assert!(windows.is_empty());
     assert_eq!(list_documents(&client).await?, json!([]));
     client.cancel().await?;
     server.stop().await

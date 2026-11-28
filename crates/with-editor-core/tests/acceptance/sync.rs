@@ -7,7 +7,7 @@
 //! y-sync のメッセージでつないで確かめる。「人間が打っている間に」は、ウィンドウの `Doc` に入れた変更を
 //! 正本に送る前にエージェントのツールを呼ぶことに読み替える。
 //! 画面の側（SYNC-002・SYNC-007・SYNC-009・SYNC-010・EDIT-004）は `e2e/sync.spec.ts` で確かめる。
-//! SYNC-001 の「ファイルにも両方が入る」は自動保存（docs/spec/files.md）の受け入れテストで確かめる。
+//! SYNC-001 の「ファイルにも両方が入る」は、文書の自動保存（docs/spec/files.md）が書いたファイルで確かめる。
 
 use std::{path::Path, time::Duration};
 
@@ -223,6 +223,14 @@ async fn sync_001_human_typing_and_agent_replace_text_converge_in_canonical_and_
     assert_eq!(lines[1], "新しい");
     assert_eq!(lines[9], "人間の文");
     assert_eq!(lines.len(), 12);
+    // ファイルにも両方が入る（自動保存は最後の変更から 1 秒）。
+    assert!(
+        eventually(Duration::from_secs(2), || std::fs::read_to_string(&a)
+            .is_ok_and(|file| file == canonical))
+        .await,
+        "{:?}",
+        std::fs::read_to_string(&a)
+    );
     client.cancel().await?;
     server.stop().await
 }
