@@ -1,16 +1,35 @@
 import { describe, expect, it } from "vitest";
 import { mountApp } from "./app";
 import { connectionInfo, fakeBackend } from "./app/test-support";
+import { fakeSyncBackend } from "./document/test-support";
 
 describe("mountApp", () => {
   it("ルートの要素を作り直して、準備ができた印を付ける", async () => {
     const root = document.createElement("div");
     root.append(document.createElement("p"));
 
-    await mountApp(root, { label: "doc-1", backend: fakeBackend().backend });
+    await mountApp(root, { label: "other", backend: fakeBackend().backend });
 
     expect(root.childElementCount).toBe(0);
     expect(root.dataset.ready).toBe("true");
+  });
+
+  it("文書のウィンドウは枠とエディタを出し、正本の内容が届いてから準備ができた印を付ける", async () => {
+    const root = document.createElement("div");
+    const sync = fakeSyncBackend("本文\n");
+    const listen = async () => () => {};
+
+    await mountApp(root, {
+      label: "doc-1",
+      backend: fakeBackend().backend,
+      syncTransport: sync.transport,
+      listen,
+    });
+
+    expect(root.dataset.kind).toBe("document");
+    expect(root.dataset.ready).toBe("true");
+    expect(root.querySelector(".document-editor .cm-content")!.textContent).toBe("本文");
+    expect(root.querySelector(".connection-info")).toBeNull();
   });
 
   it("開始ウィンドウは接続情報と、ボタンを置く場所を出す", async () => {

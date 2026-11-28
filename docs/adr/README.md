@@ -65,6 +65,6 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | cross | 4 | [index/cross.md](index/cross.md) |
 | files | 1 | [index/files.md](index/files.md) |
 | mcp | 4 | [index/mcp.md](index/mcp.md) |
-| sync | 1 | [index/sync.md](index/sync.md) |
+| sync | 2 | [index/sync.md](index/sync.md) |
 | （置き換え済み・廃止・取り下げ） | 0 | [index/inactive.md](index/inactive.md) |
 <!-- adr-index:end -->

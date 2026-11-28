@@ -1,0 +1,673 @@
+//! 文書のウィンドウ（画面の Yjs の複製）と正本（yrs）の同期の窓口（`docs/spec/sync.md`）。
+//!
+//! やりとりは y-sync（y-protocols の sync）のメッセージ（SyncStep1・SyncStep2・Update）を 1 つずつ送る
+//! （`docs/adr/2026-11-28-window-sync-over-ipc.md`）。画面が SyncStep1 を送ると、本体は SyncStep2 と
+//! 自分の SyncStep1 を返す。画面から届いた更新は出どころ `human:{ウィンドウのラベル}` で正本に入れ、
+//! 正本のほかの更新（エージェントの編集など）はトランザクションが終わったらすぐにウィンドウに送る。
+//! 画面から届いた更新をその画面には送り返さない。
+//!
+//! Tauri には依存しない。ウィンドウへの送り方（Tauri の Channel など）は [`Sender`] で受け取る。
+
+use std::{
+    collections::HashMap,
+    fmt,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use yrs::{
+    Origin, ReadTxn, StateVector, Transact, Update,
+    encoding::read::Error as ReadError,
+    sync::SyncMessage,
+    updates::{
+        decoder::{Decode, Decoder, DecoderV1},
+        encoder::Encode,
+    },
+};
+
+use crate::document::{Document, OpenError, Opened, Registry};
+
+/// 文書のウィンドウのラベルの頭（`src-tauri/src/windows.rs` と同じ）。
+pub const WINDOW_LABEL_PREFIX: &str = "doc-";
+
+/// ウィンドウに y-sync のメッセージ（1 つ分のバイト列）を送る。
+pub type Sender = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
+
+/// ウィンドウ `label` から届いた更新を正本に入れるときの出どころ。
+pub fn human_origin(label: &str) -> String {
+    format!("human:{label}")
+}
+
+/// 同期できなかった理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncError {
+    /// そのラベルの文書のウィンドウがない。
+    UnknownWindow(String),
+    /// そのウィンドウとはまだつながっていない（[`DocumentWindows::connect`] の前）。
+    NotConnected(String),
+    /// 読めないメッセージ。捨てて、ウィンドウに SyncStep1 を送り直した。
+    Malformed(String),
+}
+
+impl fmt::Display for SyncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownWindow(label) => write!(f, "文書のウィンドウ {label} はありません"),
+            Self::NotConnected(label) => {
+                write!(f, "文書のウィンドウ {label} とはつながっていません")
+            }
+            Self::Malformed(reason) => write!(f, "読めない同期のデータです: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+/// 1 つのウィンドウと正本の同期。捨てると、正本の更新をウィンドウに送るのをやめる。
+pub struct SyncConnection {
+    document: Arc<Document>,
+    origin: String,
+    observer: String,
+    send: Sender,
+}
+
+impl fmt::Debug for SyncConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncConnection")
+            .field("document", &self.document.path())
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SyncConnection {
+    /// ウィンドウ `label` を `document` の正本につなぐ。これ以後の正本の更新（ウィンドウ自身から届いたものを除く）を
+    /// `send` で送る。同期を始めるのは、ウィンドウが SyncStep1 を送ってから。
+    pub fn connect(document: Arc<Document>, label: &str, send: Sender) -> Self {
+        let origin = human_origin(label);
+        let observer = format!("sync:{label}");
+        {
+            let state = document.lock();
+            let own = Origin::from(origin.as_str());
+            let forward = Arc::clone(&send);
+            // 同じウィンドウが前につないだ分は、上書きして 1 つにする。
+            state
+                .doc()
+                .observe_update_v1(observer.as_str(), move |txn, event| {
+                    if txn.origin() != Some(&own) {
+                        forward(encode(&SyncMessage::Update(event.update.clone())));
+                    }
+                })
+                .expect("文書のロックの中では、ほかのトランザクションはない");
+        }
+        Self {
+            document,
+            origin,
+            observer,
+            send,
+        }
+    }
+
+    /// つないでいる文書。
+    pub fn document(&self) -> &Arc<Document> {
+        &self.document
+    }
+
+    /// ウィンドウから届いたメッセージ 1 つを扱う。SyncStep1 には SyncStep2 と本体の SyncStep1 を返し、
+    /// SyncStep2・Update は正本に入れる。読めないメッセージは文書を変えずに捨て、ウィンドウに SyncStep1 を
+    /// 送り直して [`SyncError::Malformed`] を返す。
+    pub fn receive(&self, message: &[u8]) -> Result<(), SyncError> {
+        let decoded = decode(message).and_then(|message| match message {
+            SyncMessage::SyncStep1(sv) => Ok(Incoming::StateVector(sv)),
+            SyncMessage::SyncStep2(update) | SyncMessage::Update(update) => {
+                Update::decode_v1(&update).map(Incoming::Update)
+            }
+        });
+        let incoming = match decoded {
+            Ok(incoming) => incoming,
+            Err(e) => {
+                self.request_sync();
+                return Err(SyncError::Malformed(e.to_string()));
+            }
+        };
+        let state = self.document.lock();
+        match incoming {
+            Incoming::StateVector(sv) => {
+                let (diff, own) = {
+                    let txn = state.doc().transact();
+                    (txn.encode_diff_v1(&sv), txn.state_vector())
+                };
+                (self.send)(encode(&SyncMessage::SyncStep2(diff)));
+                (self.send)(encode(&SyncMessage::SyncStep1(own)));
+                Ok(())
+            }
+            Incoming::Update(update) => {
+                let mut txn = state.doc().transact_mut_with(self.origin.as_str());
+                txn.apply_update(update)
+                    .map_err(|e| SyncError::Malformed(e.to_string()))
+            }
+        }
+    }
+
+    /// ウィンドウに本体の SyncStep1 を送り、ウィンドウが持っていて正本にない更新を送り直させる。
+    pub fn request_sync(&self) {
+        let sv = self.document.lock().doc().transact().state_vector();
+        (self.send)(encode(&SyncMessage::SyncStep1(sv)));
+    }
+}
+
+impl Drop for SyncConnection {
+    fn drop(&mut self) {
+        let state = self.document.lock();
+        let _ = state.doc().unobserve_update_v1(self.observer.as_str());
+    }
+}
+
+enum Incoming {
+    StateVector(StateVector),
+    Update(Update),
+}
+
+/// y-sync のメッセージ 1 つをバイト列にする。
+pub fn encode(message: &SyncMessage) -> Vec<u8> {
+    message.encode_v1()
+}
+
+/// バイト列から y-sync のメッセージ 1 つを読む。後ろに余りがあれば読めないとする。
+pub fn decode(bytes: &[u8]) -> Result<SyncMessage, ReadError> {
+    let mut decoder = DecoderV1::from(bytes);
+    let message = SyncMessage::decode(&mut decoder)?;
+    if !decoder.read_to_end()?.is_empty() {
+        return Err(ReadError::UnexpectedValue);
+    }
+    Ok(message)
+}
+
+/// 開いている文書のウィンドウ（ラベル `doc-{連番}`）と、その同期の窓口。`clone` しても同じものを指す。
+#[derive(Debug, Clone, Default)]
+pub struct DocumentWindows {
+    inner: Arc<Mutex<Windows>>,
+}
+
+#[derive(Debug, Default)]
+struct Windows {
+    next: u64,
+    windows: HashMap<String, Window>,
+}
+
+#[derive(Debug)]
+struct Window {
+    document: Arc<Document>,
+    connection: Option<Arc<SyncConnection>>,
+}
+
+/// [`DocumentWindows::open`] の結果。
+#[derive(Debug, Clone)]
+pub struct OpenedWindow {
+    /// ウィンドウのラベル。
+    pub label: String,
+    pub document: Arc<Document>,
+    /// 新しくラベルを振ったか（偽なら、その文書のウィンドウはすでにある）。
+    pub new: bool,
+}
+
+impl DocumentWindows {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Windows> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `path` を登録簿に開き、その文書のウィンドウのラベルを返す。すでにウィンドウがあればそのラベルを返す。
+    pub fn open(
+        &self,
+        registry: &Registry,
+        path: impl AsRef<Path>,
+    ) -> Result<OpenedWindow, OpenError> {
+        let (document, opened) = registry.open(path)?;
+        let mut windows = self.lock();
+        if opened == Opened::AlreadyOpen
+            && let Some((label, _)) = windows
+                .windows
+                .iter()
+                .find(|(_, w)| Arc::ptr_eq(&w.document, &document))
+        {
+            return Ok(OpenedWindow {
+                label: label.clone(),
+                document,
+                new: false,
+            });
+        }
+        windows.next += 1;
+        let label = format!("{WINDOW_LABEL_PREFIX}{}", windows.next);
+        windows.windows.insert(
+            label.clone(),
+            Window {
+                document: Arc::clone(&document),
+                connection: None,
+            },
+        );
+        Ok(OpenedWindow {
+            label,
+            document,
+            new: true,
+        })
+    }
+
+    /// ウィンドウ `label` の文書。
+    pub fn document(&self, label: &str) -> Option<Arc<Document>> {
+        self.lock()
+            .windows
+            .get(label)
+            .map(|w| Arc::clone(&w.document))
+    }
+
+    /// ウィンドウ `label` を正本につなぐ。前につないでいた窓口は捨てる（つなぎ直し）。
+    pub fn connect(&self, label: &str, send: Sender) -> Result<Arc<Document>, SyncError> {
+        let mut windows = self.lock();
+        let window = windows
+            .windows
+            .get_mut(label)
+            .ok_or_else(|| SyncError::UnknownWindow(label.to_owned()))?;
+        // 前の窓口を捨ててから新しくつなぐ（観測の名前が同じなので、逆にすると新しい方が外れる）。
+        drop(window.connection.take());
+        let connection = SyncConnection::connect(Arc::clone(&window.document), label, send);
+        window.connection = Some(Arc::new(connection));
+        Ok(Arc::clone(&window.document))
+    }
+
+    /// ウィンドウ `label` から届いたメッセージ 1 つを扱う（[`SyncConnection::receive`]）。
+    pub fn receive(&self, label: &str, message: &[u8]) -> Result<(), SyncError> {
+        let connection = {
+            let windows = self.lock();
+            let window = windows
+                .windows
+                .get(label)
+                .ok_or_else(|| SyncError::UnknownWindow(label.to_owned()))?;
+            window
+                .connection
+                .clone()
+                .ok_or_else(|| SyncError::NotConnected(label.to_owned()))?
+        };
+        connection.receive(message)
+    }
+
+    /// ウィンドウ `label` を閉じる。同期の窓口を外し、文書を登録簿から閉じる。閉じた文書を返す。
+    pub fn close(&self, registry: &Registry, label: &str) -> Option<Arc<Document>> {
+        let window = self.lock().windows.remove(label)?;
+        drop(window.connection);
+        registry.close(window.document.path());
+        Some(window.document)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf};
+
+    use yrs::{Doc, GetString, OffsetKind, Options, Text};
+
+    use super::*;
+    use crate::{
+        agent_edits::{EditTool, Editor},
+        document::CONTENT,
+    };
+
+    /// テストの中でウィンドウの代わりをする yrs の `Doc` と、本体から届いたメッセージ。
+    struct FakeWindow {
+        doc: Doc,
+        inbox: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl FakeWindow {
+        fn new() -> Self {
+            Self {
+                doc: Doc::with_options(Options {
+                    offset_kind: OffsetKind::Utf16,
+                    ..Options::default()
+                }),
+                inbox: Arc::default(),
+            }
+        }
+
+        fn sender(&self) -> Sender {
+            let inbox = Arc::clone(&self.inbox);
+            Arc::new(move |bytes| inbox.lock().unwrap().push(bytes))
+        }
+
+        fn take(&self) -> Vec<SyncMessage> {
+            let messages = std::mem::take(&mut *self.inbox.lock().unwrap());
+            messages.iter().map(|m| decode(m).unwrap()).collect()
+        }
+
+        /// 届いたメッセージを入れる。SyncStep1 への返事（SyncStep2）を返す。
+        fn apply(&self, messages: Vec<SyncMessage>) -> Vec<Vec<u8>> {
+            let mut replies = Vec::new();
+            for message in messages {
+                match message {
+                    SyncMessage::SyncStep1(sv) => {
+                        let diff = self.doc.transact().encode_diff_v1(&sv);
+                        replies.push(encode(&SyncMessage::SyncStep2(diff)));
+                    }
+                    SyncMessage::SyncStep2(u) | SyncMessage::Update(u) => {
+                        let mut txn = self.doc.transact_mut_with("remote");
+                        txn.apply_update(Update::decode_v1(&u).unwrap()).unwrap();
+                    }
+                }
+            }
+            replies
+        }
+
+        fn step1(&self) -> Vec<u8> {
+            encode(&SyncMessage::SyncStep1(self.doc.transact().state_vector()))
+        }
+
+        fn content(&self) -> String {
+            let text = self.doc.get_or_insert_text(CONTENT);
+            text.get_string(&self.doc.transact())
+        }
+
+        /// 人間が打ったことにして、その更新のメッセージを返す。
+        fn type_at(&self, index: u32, chunk: &str) -> Vec<u8> {
+            let text = self.doc.get_or_insert_text(CONTENT);
+            let before = self.doc.transact().state_vector();
+            text.insert(&mut self.doc.transact_mut(), index, chunk);
+            let update = self.doc.transact().encode_diff_v1(&before);
+            encode(&SyncMessage::Update(update))
+        }
+    }
+
+    fn open(content: &str) -> (tempfile::TempDir, Registry, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        fs::write(&path, content).unwrap();
+        (dir, Registry::new(), path)
+    }
+
+    /// `content` の文書をウィンドウ `doc-1` で開いてつなぎ、最初の同期を済ませる。
+    fn synced(content: &str) -> (tempfile::TempDir, Registry, DocumentWindows, FakeWindow) {
+        let (dir, registry, path) = open(content);
+        let windows = DocumentWindows::new();
+        let opened = windows.open(&registry, &path).unwrap();
+        assert_eq!(opened.label, "doc-1");
+        let window = FakeWindow::new();
+        windows.connect("doc-1", window.sender()).unwrap();
+        windows.receive("doc-1", &window.step1()).unwrap();
+        for reply in window.apply(window.take()) {
+            windows.receive("doc-1", &reply).unwrap();
+        }
+        (dir, registry, windows, window)
+    }
+
+    fn agent_insert(document: &Document, at: usize, text: &str) {
+        let edit = crate::edit::Edit {
+            start: at,
+            end: at,
+            insert: text.to_owned(),
+            lead: 0,
+        };
+        document.lock().apply_agent_edit(
+            document.path(),
+            "edit-1".into(),
+            Editor {
+                session_id: None,
+                name: "agent".into(),
+            },
+            EditTool::InsertText,
+            &edit,
+        );
+    }
+
+    #[test]
+    fn sync_step1_is_answered_with_step2_and_own_step1() {
+        let (_dir, registry, path) = open("一\n😀二\n");
+        let windows = DocumentWindows::new();
+        windows.open(&registry, &path).unwrap();
+        let window = FakeWindow::new();
+        windows.connect("doc-1", window.sender()).unwrap();
+
+        windows.receive("doc-1", &window.step1()).unwrap();
+
+        let messages = window.take();
+        assert!(matches!(
+            messages.as_slice(),
+            [SyncMessage::SyncStep2(_), SyncMessage::SyncStep1(_)]
+        ));
+        assert!(window.apply(messages).len() == 1);
+        assert_eq!(window.content(), "一\n😀二\n");
+    }
+
+    #[test]
+    fn window_updates_enter_the_document_and_are_not_echoed() {
+        let (_dir, registry, windows, window) = synced("あ😀い\n");
+        let document = registry.list().remove(0);
+
+        // 「😀」の後ろ（UTF-16 で 3）。
+        windows
+            .receive("doc-1", &window.type_at(3, "人間"))
+            .unwrap();
+
+        assert_eq!(document.content(), "あ😀人間い\n");
+        assert!(window.take().is_empty(), "送ってきた更新は送り返さない");
+    }
+
+    #[test]
+    fn agent_edits_are_sent_to_the_window_when_the_transaction_ends() {
+        let (_dir, registry, _windows, window) = synced("一\n二\n");
+        let document = registry.list().remove(0);
+
+        agent_insert(&document, 0, "前\n");
+
+        // ツールの結果を返す前（apply_agent_edit が戻った時点）に、もう届いている。
+        let messages = window.take();
+        assert!(matches!(messages.as_slice(), [SyncMessage::Update(_)]));
+        window.apply(messages);
+        assert_eq!(window.content(), "前\n一\n二\n");
+    }
+
+    #[test]
+    fn concurrent_human_and_agent_edits_converge() {
+        let (_dir, registry, windows, window) = synced("abcdef\n");
+        let document = registry.list().remove(0);
+
+        // 人間が abc と def の間に 123 を打つのと同時に、エージェントが末尾に挿入する。
+        let human = window.type_at(3, "123");
+        agent_insert(&document, 7, "エージェント\n");
+        windows.receive("doc-1", &human).unwrap();
+        window.apply(window.take());
+
+        assert_eq!(document.content(), "abc123def\nエージェント\n");
+        assert_eq!(window.content(), document.content());
+    }
+
+    #[test]
+    fn malformed_message_does_not_change_the_document_and_requests_sync() {
+        let (_dir, registry, windows, window) = synced("本文\n");
+        let document = registry.list().remove(0);
+        let mut truncated = window.type_at(0, "途中");
+        truncated.truncate(truncated.len() - 2);
+
+        for bad in [vec![9, 1, 0], vec![2, 3, 1, 2, 3], truncated, vec![]] {
+            let error = windows.receive("doc-1", &bad).unwrap_err();
+            assert!(matches!(error, SyncError::Malformed(_)), "{error:?}");
+        }
+
+        assert_eq!(document.content(), "本文\n");
+        let messages = window.take();
+        assert_eq!(messages.len(), 4);
+        assert!(
+            messages
+                .iter()
+                .all(|m| matches!(m, SyncMessage::SyncStep1(_)))
+        );
+        // 送り直しを受けた画面の返事で、捨てた分（途中）が正本に入る。
+        for reply in window.apply(messages) {
+            windows.receive("doc-1", &reply).unwrap();
+        }
+        assert_eq!(document.content(), "途中本文\n");
+        assert_eq!(window.content(), document.content());
+    }
+
+    #[test]
+    fn trailing_bytes_are_malformed() {
+        let mut bytes = encode(&SyncMessage::SyncStep1(StateVector::default()));
+        assert!(decode(&bytes).is_ok());
+        bytes.push(0);
+        assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn updates_missed_while_disconnected_arrive_after_reconnecting() {
+        let (_dir, registry, windows, window) = synced("本文\n");
+        let document = registry.list().remove(0);
+
+        // 送れなかった人間の変更と、その間のエージェントの編集。
+        let _lost = window.type_at(0, "あいう");
+        agent_insert(&document, 0, "エ");
+        window.take();
+
+        // つなぎ直す: 窓口を作り直し、SyncStep1 から。
+        windows.connect("doc-1", window.sender()).unwrap();
+        windows.receive("doc-1", &window.step1()).unwrap();
+        for reply in window.apply(window.take()) {
+            windows.receive("doc-1", &reply).unwrap();
+        }
+
+        assert!(document.content().contains("あいう"));
+        assert!(document.content().contains('エ'));
+        assert_eq!(window.content(), document.content());
+        // 作り直したあとも、更新は 1 回ずつだけ届く。
+        agent_insert(&document, 0, "後");
+        assert_eq!(window.take().len(), 1);
+    }
+
+    #[test]
+    fn dropping_the_connection_stops_forwarding() {
+        let (_dir, registry, windows, window) = synced("本文\n");
+        let document = registry.list().remove(0);
+
+        assert!(windows.close(&registry, "doc-1").is_some());
+        agent_insert(&document, 0, "後");
+
+        assert!(window.take().is_empty());
+        assert!(registry.list().is_empty());
+        assert_eq!(
+            windows.receive("doc-1", &window.step1()),
+            Err(SyncError::UnknownWindow("doc-1".into()))
+        );
+    }
+
+    #[test]
+    fn opening_the_same_file_returns_the_same_window() {
+        let (dir, registry, path) = open("a");
+        let other = dir.path().join("b.md");
+        fs::write(&other, "b").unwrap();
+        let windows = DocumentWindows::new();
+
+        let first = windows.open(&registry, &path).unwrap();
+        let again = windows.open(&registry, dir.path().join("./a.md")).unwrap();
+        let second = windows.open(&registry, &other).unwrap();
+
+        assert!(first.new);
+        assert!(!again.new);
+        assert_eq!(again.label, "doc-1");
+        assert_eq!(second.label, "doc-2");
+        assert!(Arc::ptr_eq(
+            &windows.document("doc-1").unwrap(),
+            &first.document
+        ));
+        assert_eq!(
+            windows.receive("doc-2", &[0, 0]),
+            Err(SyncError::NotConnected("doc-2".into()))
+        );
+    }
+
+    /// Yjs と yrs の更新の互換（`docs/design/concept.md` 8 章「Yjs と yrs の違い」）。
+    /// yrs が作った更新を `tests/fixtures/yjs-compat/` に書き、画面の単体テスト（`src/document/compat.test.ts`）が
+    /// Yjs に入れて確かめる。逆向きに、画面の単体テストが書いた Yjs の更新をここで yrs に入れる。
+    /// 書き直すときは `WITH_EDITOR_UPDATE_FIXTURES=1` を付けて両方のテストを流す。
+    mod compat {
+        use super::*;
+
+        const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/yjs-compat");
+        /// 共通の初めの内容（yrs の client 1 が書く）。
+        const BASE: &str = "あ😀い\n";
+        /// yrs が「😀」の後ろ（UTF-16 で 3）に「Rust」を入れたあと。
+        const YRS_EDITED: &str = "あ😀Rustい\n";
+        /// Yjs が「あ」の後ろ（UTF-16 で 1）に「JS」を入れたあと（`compat.test.ts`）。
+        const YJS_EDITED: &str = "あJS😀い\n";
+        /// 両方の編集を入れたあと。
+        const MERGED: &str = "あJS😀Rustい\n";
+
+        fn new_doc(client_id: u64) -> Doc {
+            Doc::with_options(Options {
+                client_id: yrs::block::ClientID::new(client_id),
+                offset_kind: OffsetKind::Utf16,
+                ..Options::default()
+            })
+        }
+
+        fn content(doc: &Doc) -> String {
+            let text = doc.get_or_insert_text(CONTENT);
+            text.get_string(&doc.transact())
+        }
+
+        fn apply(doc: &Doc, update: &[u8]) {
+            let mut txn = doc.transact_mut();
+            txn.apply_update(Update::decode_v1(update).unwrap())
+                .unwrap();
+        }
+
+        /// `name` の中身が `bytes` と同じことを確かめる。書き直すときは書く。
+        fn check_fixture(name: &str, bytes: &[u8]) {
+            let path = Path::new(DIR).join(name);
+            if std::env::var_os("WITH_EDITOR_UPDATE_FIXTURES").is_some() {
+                fs::create_dir_all(DIR).unwrap();
+                fs::write(&path, bytes).unwrap();
+            }
+            let stored =
+                fs::read(&path).unwrap_or_else(|e| panic!("{} を読めない: {e}", path.display()));
+            assert_eq!(stored, bytes, "{name} が yrs の作る更新と違う");
+        }
+
+        fn read_fixture(name: &str) -> Vec<u8> {
+            let path = Path::new(DIR).join(name);
+            fs::read(&path).unwrap_or_else(|e| panic!("{} を読めない: {e}", path.display()))
+        }
+
+        #[test]
+        fn yrs_updates_are_written_for_yjs() {
+            let doc = new_doc(1);
+            let text = doc.get_or_insert_text(CONTENT);
+            text.insert(&mut doc.transact_mut(), 0, BASE);
+            let base = doc.transact().encode_diff_v1(&StateVector::default());
+            let before = doc.transact().state_vector();
+            text.insert(&mut doc.transact_mut(), 3, "Rust");
+            let edit = doc.transact().encode_diff_v1(&before);
+
+            assert_eq!(content(&doc), YRS_EDITED);
+            check_fixture("yrs-base.bin", &base);
+            check_fixture("yrs-edit.bin", &edit);
+        }
+
+        #[test]
+        fn yjs_updates_converge_with_yrs_edits() {
+            let doc = new_doc(3);
+            apply(&doc, &read_fixture("yrs-base.bin"));
+            apply(&doc, &read_fixture("yjs-edit.bin"));
+            assert_eq!(content(&doc), YJS_EDITED);
+
+            apply(&doc, &read_fixture("yrs-edit.bin"));
+            assert_eq!(content(&doc), MERGED);
+
+            // 逆の順で入れても同じになる。
+            let other = new_doc(4);
+            apply(&other, &read_fixture("yrs-base.bin"));
+            apply(&other, &read_fixture("yrs-edit.bin"));
+            apply(&other, &read_fixture("yjs-edit.bin"));
+            assert_eq!(content(&other), MERGED);
+        }
+    }
+}
