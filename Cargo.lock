@@ -4832,6 +4832,7 @@ version = "0.1.0"
 dependencies = [
  "tauri",
  "tauri-build",
+ "with-editor-core",
 ]
 
 [[package]]
@@ -4841,6 +4842,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures",
+ "getrandom 0.4.3",
  "rmcp",
  "schemars 1.2.3",
  "serde",

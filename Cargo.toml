@@ -13,6 +13,7 @@ publish = false
 anyhow = "1"
 axum = "0.8"
 futures = "0.3"
+getrandom = "0.4"
 rmcp = { version = "3.12", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

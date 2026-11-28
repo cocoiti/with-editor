@@ -7,10 +7,13 @@ use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::broadcast;
-use with_editor_core::session::SessionEvent;
+use with_editor_core::{
+    document::Registry, server::McpServerController, session::SessionEvent, settings::FILE_NAME,
+};
 
 use crate::support::{
-    TOKEN, TestServer, borrow, call, error_text, eventually, path_str, structured,
+    TOKEN, TestServer, borrow, call, client_info, connect_url, error_text, eventually, free_port,
+    path_str, structured,
 };
 
 /// 正しい `Host`・トークンに `extra` を足したヘッダ。
@@ -983,4 +986,39 @@ async fn mcp_039_replacing_with_same_text_succeeds_without_change() -> anyhow::R
     );
     client.cancel().await?;
     server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_040_changing_the_port_ends_sessions_on_the_old_port() -> anyhow::Result<()> {
+    let token = "ab".repeat(32);
+    let old = free_port();
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join(FILE_NAME),
+        json!({"port": old, "token": token}).to_string(),
+    )?;
+    let controller =
+        McpServerController::start(Registry::new(), dir.path().join(FILE_NAME)).await?;
+    let url = |port: u16| format!("http://127.0.0.1:{port}/mcp");
+    let old_client = connect_url(&url(old), &token, client_info("old")).await?;
+    let sessions = controller.mcp().sessions().clone();
+    let old_id = sessions.list()[0].id.clone();
+    let new = free_port();
+
+    controller.change_port(&new.to_string()).await?;
+
+    assert!(sessions.list().is_empty());
+    assert!(
+        call(&old_client, "list_documents", json!({}))
+            .await
+            .is_err()
+    );
+    let new_client = connect_url(&url(new), &token, client_info("new")).await?;
+    let listed = sessions.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "new");
+    assert_ne!(listed[0].id, old_id);
+    new_client.cancel().await?;
+    controller.shutdown().await;
+    Ok(())
 }
