@@ -162,6 +162,9 @@ pub struct SaveStatus {
 /// 保存の状態が変わったことを受け取る。
 pub type StatusListener = Arc<dyn Fn(&SaveStatus) + Send + Sync>;
 
+/// 今の時刻を返す。単体テストでは、時刻を手で進める時計に差し替える。
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// 1 つの文書の自動保存。捨てると（[`AutoSave::stop`]）、それ以後は書かない。
 pub struct AutoSave {
     shared: Arc<Shared>,
@@ -172,6 +175,7 @@ pub struct AutoSave {
 struct Shared {
     document: Arc<Document>,
     delay: Duration,
+    clock: Clock,
     state: Mutex<State>,
     wake: Condvar,
     /// 書き込みを 1 つずつにする。
@@ -228,14 +232,27 @@ impl AutoSave {
         delay: Duration,
         listener: Option<StatusListener>,
     ) -> Self {
+        Self::with_clock(document, delay, Arc::new(Instant::now), listener)
+    }
+
+    /// 時刻を `clock` から読む自動保存を始める。単体テストで時刻を手で進めるため。時計を進めたら
+    /// [`Shared::wake`] で自動保存のスレッドを起こす。
+    fn with_clock(
+        document: Arc<Document>,
+        delay: Duration,
+        clock: Clock,
+        listener: Option<StatusListener>,
+    ) -> Self {
+        let now = clock();
         let shared = Arc::new(Shared {
             document,
             delay,
+            clock,
             state: Mutex::new(State {
                 changes: 0,
                 saved: 0,
                 attempted: 0,
-                last_change: Instant::now(),
+                last_change: now,
                 error: None,
                 paused: false,
                 stopped: false,
@@ -306,7 +323,7 @@ impl AutoSave {
     pub fn resume(&self) {
         let mut state = self.shared.state();
         state.paused = false;
-        state.last_change = state.last_change.max(Instant::now());
+        state.last_change = state.last_change.max((self.shared.clock)());
         drop(state);
         self.shared.wake.notify_all();
     }
@@ -340,7 +357,7 @@ impl Shared {
         {
             let mut state = self.state();
             state.changes += 1;
-            state.last_change = Instant::now();
+            state.last_change = (self.clock)();
         }
         self.wake.notify_all();
         self.publish();
@@ -404,7 +421,7 @@ impl Shared {
                 continue;
             }
             let due = state.last_change + self.delay;
-            let now = Instant::now();
+            let now = (self.clock)();
             if now < due {
                 state = self
                     .wake
@@ -458,7 +475,7 @@ mod tests {
     }
 
     fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if condition() {
                 return true;
@@ -596,22 +613,63 @@ mod tests {
         assert!(!temp_path(&path).exists());
     }
 
+    /// 手で進める時計。
+    #[derive(Clone)]
+    struct ManualClock(Arc<Mutex<Instant>>);
+
+    impl ManualClock {
+        fn new() -> Self {
+            Self(Arc::new(Mutex::new(Instant::now())))
+        }
+
+        fn clock(&self) -> Clock {
+            let now = Arc::clone(&self.0);
+            Arc::new(move || *now.lock().unwrap())
+        }
+
+        /// 時計を進め、自動保存のスレッドを起こす。
+        fn advance(&self, autosave: &AutoSave, by: Duration) {
+            // スレッドは状態のロックを持ったまま時刻を読んで待ちに入るので、同じロックの中で進めれば起こし損ねない。
+            let state = autosave.shared.state();
+            *self.0.lock().unwrap() += by;
+            drop(state);
+            autosave.shared.wake.notify_all();
+        }
+    }
+
+    /// 自動保存のスレッドに、起きて時刻を確かめる間を与える（書かないことを確かめる前に置く）。
+    fn let_thread_run() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     #[test]
     fn 最後の変更から待って書き_続けて変わる間は待ち直す() {
+        // 実際の時間ではなく手で進める時計を使い、テストのスレッドが遅れても結果が変わらないようにする。
+        // 待つ時間を長くしておき、時計を進めずに書くことはないようにする。
+        const DELAY: Duration = Duration::from_secs(60);
         let (_dir, path, document) = open(b"a");
         let (listener, rx) = statuses();
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Some(listener));
+        let clock = ManualClock::new();
+        let autosave =
+            AutoSave::with_clock(Arc::clone(&document), DELAY, clock.clock(), Some(listener));
 
         for chunk in ["1", "2", "3"] {
             append(&document, chunk);
-            std::thread::sleep(DELAY / 2);
+            clock.advance(&autosave, DELAY / 2);
+            let_thread_run();
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
                 "a",
                 "打っている間は書かない"
             );
         }
+        // 最初の変更からは DELAY を過ぎたが、最後の変更からは半分しかたっていない。
+        clock.advance(&autosave, DELAY / 2 - Duration::from_millis(1));
+        let_thread_run();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a", "待ち直している");
         assert!(autosave.status().dirty);
+
+        clock.advance(&autosave, Duration::from_millis(1));
         assert!(wait_until(|| fs::read_to_string(&path).unwrap() == "a123"));
         assert!(wait_until(|| !autosave.status().dirty));
         assert_eq!(document.lock().last_written(), "a123");
