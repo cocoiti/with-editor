@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。位置はテキストのアンカーと見出しのパスで指定する（[ADR](../adr/2026-11-28-mcp-text-anchor-positioning.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換えができる。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。位置はテキストのアンカーと見出しのパスで指定する（[ADR](../adr/2026-11-28-mcp-text-anchor-positioning.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りができる。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -51,16 +51,18 @@
 
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
-| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。開いた順。開いている文書がなければ `documents` は空の配列 |
+| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。開いた順。開いている文書がなければ `documents` は空の配列 |
 | `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体 |
 | `get_outline` | `path` | `{"headings": [{"level", "text", "line", "path"}]}`。文書の中の順 |
 | `replace_text` | `path`・`oldText`・`newText` | `{"editId", "startLine", "endLine"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に） |
 | `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ） | 同上（`text` が入った範囲） |
 | `replace_section` | `path`・`heading`・`content` | 同上（`content` が入った範囲） |
+| `read_table` | `path`、任意で `startRow`・`endRow`（両端を含む） | `{"path", "rowCount", "columnCount", "startRow", "endRow", "rows", "truncated", "unclosedQuoteLine"}`。表の文書を表として読んだもの。細部は下の「read_table」 |
 
 - `read_document` の範囲: `startLine`・`endLine` は 1 以上の整数。`startLine` だけなら末尾まで、`endLine` だけなら 1 行目から。`startLine` が `endLine` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startLine` が `lineCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `lineCount` を入れる。`endLine` が `lineCount` より大きいときは `lineCount` までに切り詰めて返す
 - 空の文書の `read_document` の `content` は `1\t`
 - 読み取りのツールは、呼ばれた時点の文書の内容（保存前の人間の編集を含む）を返す
+- 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
 - `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が空でなく改行で終わらず、置き換えた後ろに見出しが続くときは、改行を 1 つ足す
@@ -79,6 +81,16 @@
 - 1 回の呼び出しは、文書ごとに 1 つずつ順に行う。今の本文で位置を探してから変更を入れるまでの間に、ほかの変更は割り込まない（[sync.md](sync.md)）。同じ文書への呼び出しが同時に来たときは受け取った順に行い、後の呼び出しは前の呼び出しの後の本文で位置を探す
 - `editId` は `edit-{番号}`（例 `edit-1`）。番号はアプリを起動してからの成功した編集の通し番号で、文書をまたいで 1 から振る
 - `startLine` は入れたテキストの最初の文字の行、`endLine` は最後の文字の行。入れたテキストが `\n` で終わるときは、その `\n` を除いた最後の文字の行にする（`一\n二\n` に `at: "end"`・`text: "追加\n"` なら `startLine`・`endLine` はどちらも 3）。入れたテキストが空なら、消した位置の行を両方に入れる。上の規則で足した `\n` は、ここでは入れたテキストに含めない
+
+### read_table
+- 表の読み方（行・セル・`rowCount`・`columnCount`・閉じない引用符）は [table.md](table.md) の「表の読み方」の規則に従う
+- `rows` は行ごとのセルの値の配列を並べた配列。各行は `columnCount` まで空の文字列で埋める
+- `startRow`・`endRow` は 1 以上の整数で、結果の行の範囲（両端を含む）。`startRow` だけなら末尾まで、`endRow` だけなら 1 行目から。範囲の指定がなければ全体
+- 1 回に返すのは最大 1000 行。範囲が 1000 行を超えたら `startRow` から 1000 行を返し、`truncated` を `true` にし、結果の `endRow` に実際に返した最後の行の番号を入れる。超えないときは `truncated` は `false`
+- `startRow` が `endRow` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startRow` が `rowCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `rowCount` を入れる。`endRow` が `rowCount` より大きいときは `rowCount` までに切り詰めて返す
+- 0 行の表は、範囲の指定に依らずエラーにせず、`rowCount: 0`・`columnCount: 0`・`rows: []`・`truncated: false`・`startRow: null`・`endRow: null` を返す
+- `unclosedQuoteLine` は、形が正しくない表のとき閉じない引用符の開きの `"` があるテキストの行番号。形が正しい表では `null`
+- 説明（`description`）に「行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない」ことを入れる
 
 ### 見出しの判定
 `get_outline` と、見出しを指定する編集（`replace_section`・`sectionEnd`）は同じ規則で見出しを判定する。CommonMark の ATX 見出しに合わせる。
@@ -100,6 +112,7 @@
 | `HEADING_NOT_FOUND` | 見出しが見つからない | `get_outline` で見出しを確かめること |
 | `HEADING_AMBIGUOUS` | 見出しが 2 つ以上に当たる | 当たった見出しのパスの一覧と、親の見出しを足すこと |
 | `INVALID_ARGUMENT` | 入力が足りない・形が違う（`path` が絶対パスでない、`oldText` が空、位置が 0 個か 2 個以上、行の範囲が逆、など） | どの入力がどう違うか |
+| `UNSUPPORTED_DOCUMENT` | 文書の種類に合わないツール・入力を使った（表の文書に見出しを扱うツール、表の文書でない文書に `read_table`） | 代わりに使うツール |
 
 エラーの文の例:
 
@@ -112,9 +125,10 @@
 - `HEADING_AMBIGUOUS: 見出し「まとめ」が 2 つに当たります（A > まとめ、B > まとめ）。親の見出しを " > " でつないで足してください。`（当たった見出しのパスを文書の中の順に「、」でつなぐ）
 - `INVALID_ARGUMENT: before と at を同時に指定できません。位置はちょうど 1 つにしてください。`
 - `INVALID_ARGUMENT: oldText は空にできません。`
+- `UNSUPPORTED_DOCUMENT: {path} は表の文書ではありません（.csv・.tsv だけ）。read_document を使ってください。`（表の文書でない文書に `read_table` を呼んだとき）
+- `UNSUPPORTED_DOCUMENT: {path} は表の文書のため見出しがありません。read_table を使ってください。`（表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき）
 
 ## 受け入れ条件
-- **MCP-001**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section` の 6 つが出る
 - **MCP-002**: `Authorization` がない、または違うトークンのリクエストは HTTP 401 になる
 - **MCP-003**: 正しいトークンでも `Origin: https://example.com` を付けたリクエストは HTTP 403 になる。`Origin` を付けないリクエストは成功する
 - **MCP-004**: `/Users/u/a.md` と `/Users/u/b.md` をこの順に開いているとき、`list_documents` が `a.md`・`b.md` の順に `path`・`name`・`lineCount` を返す
@@ -154,3 +168,4 @@
 - **MCP-038**: 中身が `## 目的\n本文` の文書に `insert_text` を `sectionEnd: "目的"`・`text: "追加\n"` で呼んだとき、文書が `## 目的\n本文\n追加\n` になる
 - **MCP-039**: `replace_text` で `oldText` と `newText` に同じ `古い文` を渡したとき、成功して `editId` が返り、文書は変わらない
 - **MCP-040**: 初期化したセッションがあるときにポートを別の空いているポートに変えたとき、そのセッションが終わり、接続中のセッションから消える（[app.md](app.md)）。新しいポートでの初期化は新しいセッションとして始まる。アプリを終了して MCP サーバが止まったときも、接続中のセッションが終わり、接続中のセッションから消える
+- **MCP-044**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table` の 7 つが出る
