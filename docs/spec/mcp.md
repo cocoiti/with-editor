@@ -61,12 +61,24 @@
 - `read_document` の範囲: `startLine`・`endLine` は 1 以上の整数。`startLine` だけなら末尾まで、`endLine` だけなら 1 行目から。`startLine` が `endLine` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startLine` が `lineCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `lineCount` を入れる（仮定）。`endLine` が `lineCount` より大きいときは `lineCount` までに切り詰めて返す（仮定）
 - 空の文書の `read_document` の `content` は `1\t`（仮定）
 - 読み取りのツールは、呼ばれた時点の文書の内容（保存前の人間の編集を含む）を返す
-- `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない
+- `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
-- `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が改行で終わらず、後ろに見出しが続くときは、改行を 1 つ足す
+- `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が空でなく改行で終わらず、置き換えた後ろに見出しが続くときは、改行を 1 つ足す
 - `sectionEnd` の見出しの指定は `replace_section` の `heading` と同じ規則
 - 入力のテキストの CRLF は LF にしてから扱う
-- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツールは記録しない
+- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツールとエラーになった呼び出しは記録しない
+
+### 編集のツールの細部
+- 入力のテキスト（`oldText`・`newText`・`text`・`before`・`after`・`content`・`heading`・`sectionEnd`）は、`\r\n` を `\n` にしてから一致を探し、文書に入れる
+- 一致は完全一致で、大文字・小文字と空白も区別する。重なり合う一致も別々に数える（`aaa` の中の `aa` は 2 か所に一致し、`AMBIGUOUS` になる）
+- `oldText`・`before`・`after` が空のときは `INVALID_ARGUMENT`。`insert_text` の `text` が空のときも `INVALID_ARGUMENT`（仮定）。`newText`・`content` は空にでき、空なら消すだけの編集になる
+- `insert_text` の位置は `before`・`after`・`at`・`sectionEnd` のうちちょうど 1 つ。0 個・2 個以上のときは `INVALID_ARGUMENT`。`at` は `"start"`・`"end"` のどちらかで、ほかの値は `INVALID_ARGUMENT`
+- `sectionEnd` で入れる位置は、その節の本文の末尾（次の同じかより上のレベルの見出しの行の先頭。なければ文書の末尾）
+- 入れる位置が文書の末尾で、文書が空でなく改行で終わらないとき、`sectionEnd` と `replace_section` は入れるテキストの前に `\n` を 1 つ足す（`## 目的\n本文` に `sectionEnd: "目的"`・`text: "追加\n"` なら `## 目的\n本文\n追加\n`）。`at: "end"` は足さない（仮定）
+- 見出しの指定（`heading`・`sectionEnd`）は ` > ` で部分に区切り、各部分の前後の空白を除く。指定の部分の並びが、見出しのパスの末尾の部分の並びと部分ごとに完全に一致する見出しに当たる（`リスク`・`企画 > リスク` は `企画 > リスク` に当たり、`スク` は当たらない）。空の部分があるとき（`企画 > ` など）は `INVALID_ARGUMENT`。見出しは「見出しの判定」の規則で判定する
+- 1 回の呼び出しは、文書ごとに 1 つずつ順に行う。今の本文で位置を探してから変更を入れるまでの間に、ほかの変更は割り込まない（[sync.md](sync.md)）。同じ文書への呼び出しが同時に来たときは受け取った順に行い、後の呼び出しは前の呼び出しの後の本文で位置を探す
+- `editId` は `edit-{番号}`（例 `edit-1`）。番号はアプリを起動してからの成功した編集の通し番号で、文書をまたいで 1 から振る
+- `startLine` は入れたテキストの最初の文字の行、`endLine` は最後の文字の行。入れたテキストが `\n` で終わるときは、その `\n` を除いた最後の文字の行にする（`一\n二\n` に `at: "end"`・`text: "追加\n"` なら `startLine`・`endLine` はどちらも 3）。入れたテキストが空なら、消した位置の行を両方に入れる。上の規則で足した `\n` は、ここでは入れたテキストに含めない
 
 ### 見出しの判定
 `get_outline` と、見出しを指定する編集（`replace_section`・`sectionEnd`）は同じ規則で見出しを判定する。CommonMark の ATX 見出しに合わせる。
@@ -78,7 +90,7 @@
 - 見出しのパスの親は、その前にある、よりレベルの小さい見出しのうち最も近いもの。レベルが飛んでもよい（`# A` の次の `### C` のパスは `A > C`）
 
 ### エラー
-エラーは `isError: true` のツールの結果で返し、文書は変えない。結果は text の内容だけで、`structuredContent` は付けない。text の内容は `{コード}: {説明と、次にどうすればよいか}` の形にする。
+エラーは `isError: true` のツールの結果で返し、文書は変えず、エージェントの編集の記録も作らない。結果は text の内容だけで、`structuredContent` は付けない。text の内容は `{コード}: {説明と、次にどうすればよいか}` の形にする。
 
 | コード | いつ | 説明に入れること |
 |---|---|---|
@@ -94,6 +106,12 @@
 - `NOT_OPEN: {path} はアプリで開いていません。list_documents で開いている文書を確かめてください。`
 - `INVALID_ARGUMENT: path は絶対パスで指定してください: {path}`
 - `INVALID_ARGUMENT: startLine（5）が endLine（3）より大きいです。`
+- `NOT_FOUND: oldText に一致する箇所がありません。read_document で今の本文を読み直してください。`（`oldText` の代わりに、探した入力の名前 `before`・`after` が入る）
+- `AMBIGUOUS: oldText が 3 か所に一致します。前後の文を足して 1 か所に一致するようにしてください。`（同上）
+- `HEADING_NOT_FOUND: 見出し「{heading}」が見つかりません。get_outline で見出しを確かめてください。`
+- `HEADING_AMBIGUOUS: 見出し「まとめ」が 2 つに当たります（A > まとめ、B > まとめ）。親の見出しを " > " でつないで足してください。`（当たった見出しのパスを文書の中の順に「、」でつなぐ）
+- `INVALID_ARGUMENT: before と at を同時に指定できません。位置はちょうど 1 つにしてください。`
+- `INVALID_ARGUMENT: oldText は空にできません。`
 
 ## 受け入れ条件
 - **MCP-001**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section` の 6 つが出る
@@ -128,3 +146,10 @@
 - **MCP-030**: `clientInfo.name` が `  `（空白だけ）のセッションの名前は `agent`、` claude-code ` のセッションの名前は `claude-code` になる
 - **MCP-031**: `clientInfo.name` が `claude-code` のセッション A・B・C をこの順に始めると名前が `claude-code`・`claude-code #2`・`claude-code #3` になる。B が終わった後に始めた D は `claude-code #2`、さらに A が終わった後に始めた E は `claude-code` になり、C の名前は `claude-code #3` のまま変わらない（仮定）
 - **MCP-032**: 正しい `Host`・トークンで `/other` に送ったリクエストは HTTP 404 になる
+- **MCP-033**: 中身が `aaa` の文書に `replace_text` を `oldText: "aa"` で呼んだとき、説明に `2` を含む `AMBIGUOUS` のエラーになり、文書は変わらない
+- **MCP-034**: 中身が `一\n二\n` の文書に `insert_text` を `at: "end"`・`text: "追加\n"` で呼んだとき、文書が `一\n二\n追加\n` になり、結果の `startLine`・`endLine` がどちらも 3 になる
+- **MCP-035**: 成功した編集の `editId` は `edit-1`・`edit-2` … の形で、続けて 2 回成功したとき別の値になる。エラーになった呼び出しの後も番号は飛ばない
+- **MCP-036**: `insert_text` に `at: "middle"` を渡したとき、位置を 1 つも渡さないとき、`oldText: ""` の `replace_text` を呼んだときは、どれも `INVALID_ARGUMENT` のエラーになり文書は変わらない
+- **MCP-037**: MCP-006 の文書に `replace_section` を `heading: "スク"` で呼んだとき `HEADING_NOT_FOUND`、`heading: "企画 > "` で呼んだとき `INVALID_ARGUMENT` のエラーになる。`heading: " 企画 >  リスク "` なら `リスク` の節が置き換わる
+- **MCP-038**: 中身が `## 目的\n本文` の文書に `insert_text` を `sectionEnd: "目的"`・`text: "追加\n"` で呼んだとき、文書が `## 目的\n本文\n追加\n` になる（仮定）
+- **MCP-039**: `replace_text` で `oldText` と `newText` に同じ `古い文` を渡したとき、成功して `editId` が返り、文書は変わらない
