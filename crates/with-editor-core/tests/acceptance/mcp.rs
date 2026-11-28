@@ -564,6 +564,19 @@ fn content(server: &TestServer, path: &std::path::Path) -> String {
     server.registry.find(path).expect("開いている").content()
 }
 
+/// 開いている `path` の文書のエージェントの編集の記録の `editId`。受け取った順。
+fn edit_ids(server: &TestServer, path: &std::path::Path) -> Vec<String> {
+    server
+        .registry
+        .find(path)
+        .expect("開いている")
+        .lock()
+        .agent_edits()
+        .iter()
+        .map(|edit| edit.id.clone())
+        .collect()
+}
+
 #[tokio::test]
 async fn mcp_001_tools_list_has_six_tools() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
@@ -807,6 +820,8 @@ async fn mcp_033_overlapping_matches_are_ambiguous() -> anyhow::Result<()> {
     assert!(text.starts_with("AMBIGUOUS: "), "{text}");
     assert!(text.contains('2'), "{text}");
     assert_eq!(content(&server, &a), "aaa");
+    // エラーになった呼び出しは記録しない。
+    assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
     server.stop().await
 }
@@ -853,6 +868,9 @@ async fn mcp_035_edit_ids_are_numbered_and_errors_do_not_skip() -> anyhow::Resul
     assert_eq!(second["editId"], "edit-2");
     assert!(error_text(&failed).starts_with("NOT_FOUND: "));
     assert_eq!(third["editId"], "edit-3");
+    assert_ne!(first["editId"], second["editId"]);
+    // エラーになった呼び出しは記録しない。
+    assert_eq!(edit_ids(&server, &a), ["edit-1", "edit-2", "edit-3"]);
     client.cancel().await?;
     server.stop().await
 }
@@ -887,6 +905,7 @@ async fn mcp_036_bad_positions_and_empty_old_text_are_invalid_argument() -> anyh
         assert!(text.starts_with("INVALID_ARGUMENT: "), "{text}");
     }
     assert_eq!(content(&server, &a), "本文\n");
+    assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
     server.stop().await
 }
@@ -903,6 +922,7 @@ async fn mcp_037_heading_parts_must_match_whole_and_are_trimmed() -> anyhow::Res
     assert!(error_text(&partial).starts_with("HEADING_NOT_FOUND: "));
     assert!(error_text(&empty_part).starts_with("INVALID_ARGUMENT: "));
     assert_eq!(content(&server, &a), PLAN);
+    assert!(edit_ids(&server, &a).is_empty());
     let spaced = call(&client, "replace_section", replace(" 企画 >  リスク ")).await?;
 
     structured(&spaced);
@@ -953,6 +973,11 @@ async fn mcp_039_replacing_with_same_text_succeeds_without_change() -> anyhow::R
             .is_some_and(|id| id.starts_with("edit-"))
     );
     assert_eq!(content(&server, &a), "一\n古い文\n");
+    // 内容が変わらなくてもエージェントの編集として記録する。
+    assert_eq!(
+        edit_ids(&server, &a),
+        [value["editId"].as_str().unwrap().to_owned()]
+    );
     client.cancel().await?;
     server.stop().await
 }
