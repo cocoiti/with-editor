@@ -41,7 +41,7 @@ Yjs と yrs の更新の互換のテストのデータ（`crates/with-editor-cor
 | `npm run check` | 画面: Prettier（`format:check`）・型チェック（`tsc --noEmit`）・単体テスト（Vitest）・ビルド |
 | `cargo fmt --all --check` | 本体: フォーマット |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 本体: lint |
-| `cargo test --workspace` | 本体: 単体テストと MCP の受け入れテスト |
+| `cargo test --workspace` | 本体: 単体テストと MCP の受け入れテスト。SPEC の受け入れ条件の ID が領域の中で重ならず、テスト・手順・ADR が SPEC にある ID だけを指すことも確かめる（`crates/with-editor-core/tests/spec_ids.rs`） |
 | `make e2e`（`npm run test:e2e`） | 画面の受け入れテスト（Playwright・Chromium）。ポートは `E2E_PORT`（既定 3100） |
 | `make fmt` | フォーマットを直す（Prettier と `cargo fmt`） |
 
