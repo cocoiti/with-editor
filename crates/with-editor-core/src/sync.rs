@@ -45,7 +45,8 @@ pub enum SyncError {
     UnknownWindow(String),
     /// そのウィンドウとはまだつながっていない（[`DocumentWindows::connect`] の前）。
     NotConnected(String),
-    /// 読めないメッセージ。捨てて、ウィンドウに SyncStep1 を送り直した。
+    /// 読めないメッセージか、読めても正本に入れられない更新。ウィンドウに SyncStep1 を送り直した。
+    /// 読めないものは文書を変えずに捨てた。入れられない更新は、途中まで入った分が残っていることがある。
     Malformed(String),
 }
 
@@ -114,8 +115,13 @@ impl SyncConnection {
     }
 
     /// ウィンドウから届いたメッセージ 1 つを扱う。SyncStep1 には SyncStep2 と本体の SyncStep1 を返し、
-    /// SyncStep2・Update は正本に入れる。読めないメッセージは文書を変えずに捨て、ウィンドウに SyncStep1 を
-    /// 送り直して [`SyncError::Malformed`] を返す。
+    /// SyncStep2・Update は正本に入れる。読めないメッセージ（y-sync や更新としてデコードできないもの）は
+    /// 文書を変えずに捨て、ウィンドウに SyncStep1 を送り直して [`SyncError::Malformed`] を返す。
+    ///
+    /// デコードはできても正本に入れられない更新（親が文字列などの型でない item を指すものなど）も、
+    /// ウィンドウに SyncStep1 を送り直して [`SyncError::Malformed`] を返す。yrs は更新を入れる途中で
+    /// これに気づくので、同じ更新の前の方のブロックは正本に入ったまま残ることがある（取り消さない）。
+    /// どちらの場合も、送り直しへのウィンドウの返事で、ウィンドウと正本の内容は同じになる。
     pub fn receive(&self, message: &[u8]) -> Result<(), SyncError> {
         let decoded = decode(message).and_then(|message| match message {
             SyncMessage::SyncStep1(sv) => Ok(Incoming::StateVector(sv)),
@@ -142,9 +148,16 @@ impl SyncConnection {
                 Ok(())
             }
             Incoming::Update(update) => {
-                let mut txn = state.doc().transact_mut_with(self.origin.as_str());
-                txn.apply_update(update)
-                    .map_err(|e| SyncError::Malformed(e.to_string()))
+                let applied = {
+                    let mut txn = state.doc().transact_mut_with(self.origin.as_str());
+                    txn.apply_update(update)
+                };
+                // request_sync は文書のロックを取るので、外してから送る。
+                drop(state);
+                applied.map_err(|e| {
+                    self.request_sync();
+                    SyncError::Malformed(e.to_string())
+                })
             }
         }
     }
@@ -307,7 +320,7 @@ impl DocumentWindows {
 mod tests {
     use std::{fs, path::PathBuf};
 
-    use yrs::{Doc, GetString, OffsetKind, Options, Text};
+    use yrs::{Doc, GetString, Map, OffsetKind, Options, Text};
 
     use super::*;
     use crate::{
@@ -507,6 +520,52 @@ mod tests {
             windows.receive("doc-1", &reply).unwrap();
         }
         assert_eq!(document.content(), "途中本文\n");
+        assert_eq!(window.content(), document.content());
+    }
+
+    #[test]
+    fn update_that_cannot_be_integrated_requests_sync() {
+        let (_dir, registry, windows, window) = synced("本文\n");
+        let document = registry.list().remove(0);
+        // ウィンドウの client の clock 0 の item は文字列「x」。
+        windows.receive("doc-1", &window.type_at(0, "x")).unwrap();
+        assert_eq!(document.content(), "x本文\n");
+
+        // 同じ client で、clock 0 を入れ子の型（map の値の Text）にし、その中に clock 1 を入れた文書を作る。
+        // clock 1 だけを取り出すと、親の ID が正本では文字列の item（clock 0）を指す更新になる。
+        let client = window.doc.client_id();
+        let other = Doc::with_options(Options {
+            client_id: client,
+            offset_kind: OffsetKind::Utf16,
+            ..Options::default()
+        });
+        let map = other.get_or_insert_map("m");
+        let nested = map.insert(&mut other.transact_mut(), "k", yrs::TextPrelim::new(""));
+        nested.insert(&mut other.transact_mut(), 0, "y");
+        let mut sv = StateVector::default();
+        sv.set_max(client, 1);
+        let bad = encode(&SyncMessage::Update(other.transact().encode_diff_v1(&sv)));
+        assert!(decode(&bad).is_ok(), "デコードはできる");
+
+        let error = windows.receive("doc-1", &bad).unwrap_err();
+        assert!(matches!(error, SyncError::Malformed(_)), "{error:?}");
+
+        let messages = window.take();
+        assert!(
+            matches!(messages.as_slice(), [SyncMessage::SyncStep1(_)]),
+            "SyncStep1 を送り直す: {messages:?}"
+        );
+        for reply in window.apply(messages) {
+            windows.receive("doc-1", &reply).unwrap();
+        }
+        assert_eq!(document.content(), "x本文\n");
+        assert_eq!(window.content(), document.content());
+
+        // そのあとの人間とエージェントの編集も両方に入る。
+        windows.receive("doc-1", &window.type_at(1, "人")).unwrap();
+        agent_insert(&document, 0, "エ");
+        window.apply(window.take());
+        assert_eq!(document.content(), "エx人本文\n");
         assert_eq!(window.content(), document.content());
     }
 

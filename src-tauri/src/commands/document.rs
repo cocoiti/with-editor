@@ -86,7 +86,7 @@ pub fn document_sync_connect<R: Runtime>(
 }
 
 /// 呼んだ文書のウィンドウから、y-sync のメッセージ 1 つ（本文のバイト列）を受け取る。
-/// 読めないメッセージは記録に残して捨て、ウィンドウに SyncStep1 を送ってやり直させる（失敗にはしない）。
+/// 読めないメッセージや正本に入れられない更新は記録に残し、ウィンドウに SyncStep1 を送ってやり直させる（失敗にはしない）。
 #[tauri::command]
 pub fn document_sync<R: Runtime>(
     window: WebviewWindow<R>,
