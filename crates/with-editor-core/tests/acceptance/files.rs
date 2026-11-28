@@ -6,7 +6,8 @@
 //! （ラベルのウィンドウを出す・前に出すのは `src-tauri/src/commands/document.rs`）。ダイアログの題名と本文は
 //! 本体が作る [`Notice`] の値で確かめる。
 //!
-//! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024・APP-032 と、ダイアログが OS の画面に出ること）は
+//! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
+//! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024 の OS の画面・APP-032 と、ダイアログが OS の画面に出ること）は
 //! `docs/manual-tests/files.md` の手順で確かめる。FILE-030 の「保存したとき改行が LF で書かれる」は
 //! 自動保存（docs/spec/files.md の「自動保存」）の受け入れテストで確かめる。
 
@@ -15,7 +16,7 @@ use std::fs;
 use serde_json::{Value, json};
 use with_editor_core::{
     document::{LineEnding, OpenError},
-    files::{CreateError, Notice},
+    files::{CreateError, DEFAULT_NEW_FILE_NAME, Notice},
     sync::DocumentWindows,
 };
 
@@ -173,6 +174,28 @@ async fn file_023_unreadable_file_is_not_opened() -> anyhow::Result<()> {
     assert!(!reason.is_empty());
     assert!(windows.is_empty());
     assert_eq!(list_documents(&client).await?, json!([]));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_024_default_name_of_the_save_dialog_is_untitled_md() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    assert_eq!(DEFAULT_NEW_FILE_NAME, "untitled.md");
+    // 既定の名前のまま決めたときは、その名前の空のファイルとウィンドウができる。
+    let chosen = server.dir().join(DEFAULT_NEW_FILE_NAME);
+    let created = windows.create(&server.registry, &chosen)?;
+
+    assert!(created.new);
+    assert_eq!(created.document.name(), "untitled.md");
+    assert_eq!(fs::read(&chosen)?, b"");
+    assert_eq!(
+        list_documents(&client).await?,
+        json!([{"path": path_str(&chosen), "name": "untitled.md", "lineCount": 1}])
+    );
     client.cancel().await?;
     server.stop().await
 }
