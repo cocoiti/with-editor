@@ -8,9 +8,15 @@ use std::{
     fmt, fs, io,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
+    time::SystemTime,
 };
 
-use yrs::{Doc, GetString, OffsetKind, Options, Text, Transact};
+use yrs::{Assoc, Doc, GetString, IndexedSequence, OffsetKind, Options, Text, Transact};
+
+use crate::{
+    agent_edits::{AgentEdit, EditIds, EditTool, Editor},
+    edit::Edit,
+};
 
 /// 文書の内容を入れる `Y.Text` の名前。画面の Yjs と同じ名前にする。
 pub const CONTENT: &str = "content";
@@ -73,6 +79,7 @@ pub struct DocumentState {
     line_ending: LineEnding,
     bom: bool,
     last_written: String,
+    agent_edits: Vec<AgentEdit>,
 }
 
 impl fmt::Debug for Document {
@@ -108,6 +115,7 @@ impl Document {
                 line_ending,
                 bom,
                 last_written: content.to_owned(),
+                agent_edits: Vec::new(),
             }),
         }
     }
@@ -157,17 +165,83 @@ impl DocumentState {
     pub fn last_written(&self) -> &str {
         &self.last_written
     }
+
+    /// エージェントの編集の記録。受け取った順。
+    pub fn agent_edits(&self) -> &[AgentEdit] {
+        &self.agent_edits
+    }
+
+    /// `edit`（今の内容から決めたもの）を 1 つのトランザクションで正本に入れ、エージェントの編集として記録する。
+    /// トランザクションの origin は `id`（画面で人間の編集と分けるため）。
+    pub fn apply_agent_edit(
+        &mut self,
+        path: &Path,
+        id: String,
+        editor: Editor,
+        tool: EditTool,
+        edit: &Edit,
+    ) -> &AgentEdit {
+        let content = self.content();
+        let deleted = content[edit.start..edit.end].to_owned();
+        let text = self.doc.get_or_insert_text(CONTENT);
+        let (start, end) = {
+            let start = utf16_len(&content[..edit.start]);
+            let removed = utf16_len(&deleted);
+            let inserted = utf16_len(&edit.insert);
+            let mut txn = self.doc.transact_mut_with(id.as_str());
+            if removed > 0 {
+                text.remove_range(&mut txn, start, removed);
+            }
+            if inserted > 0 {
+                text.insert(&mut txn, start, &edit.insert);
+            }
+            // 始まりは後ろの文字に、終わりは前の文字に付ける（境目のすぐ外に後から入った文字は範囲に入らない）。
+            let start_index = text
+                .sticky_index(&txn, start, Assoc::After)
+                .expect("範囲の始まりは文書の中");
+            let end_index = if inserted == 0 {
+                start_index.clone()
+            } else {
+                text.sticky_index(&txn, start + inserted, Assoc::Before)
+                    .expect("範囲の終わりは文書の中")
+            };
+            (start_index, end_index)
+        };
+        self.agent_edits.push(AgentEdit {
+            id,
+            path: path.to_owned(),
+            editor,
+            at: SystemTime::now(),
+            tool,
+            deleted,
+            inserted: edit.insert.clone(),
+            start,
+            end,
+        });
+        self.agent_edits.last().expect("記録を足した")
+    }
+}
+
+/// `Y.Text` の位置の単位（UTF-16）での長さ。
+fn utf16_len(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).expect("文書の長さは u32 に収まる")
 }
 
 /// 開いている文書を開いた順に持つ登録簿。`clone` しても同じ登録簿を指す。
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
     documents: Arc<Mutex<Vec<Arc<Document>>>>,
+    edit_ids: EditIds,
 }
 
 impl Registry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// エージェントの編集の `editId` の通し番号（アプリを起動してから、文書をまたいで振る）。
+    pub fn edit_ids(&self) -> &EditIds {
+        &self.edit_ids
     }
 
     fn documents(&self) -> MutexGuard<'_, Vec<Arc<Document>>> {
@@ -414,6 +488,104 @@ mod tests {
         let found = registry.find(&link).unwrap();
 
         assert_eq!(found.path(), fs::canonicalize(&a).unwrap());
+    }
+
+    fn editor() -> Editor {
+        Editor {
+            session_id: Some("s".into()),
+            name: "claude-code".into(),
+        }
+    }
+
+    /// `content` の文書を開き、`edit` をエージェントの編集として入れる。
+    fn edited(content: &str, edit: &Edit) -> (tempfile::TempDir, Arc<Document>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", content.as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+        document.lock().apply_agent_edit(
+            document.path(),
+            "edit-1".into(),
+            editor(),
+            EditTool::ReplaceText,
+            edit,
+        );
+        (dir, document)
+    }
+
+    /// `document` の最初の記録の今の範囲のテキスト。
+    fn range_text(document: &Document) -> String {
+        let state = document.lock();
+        // `content` は書き込みのトランザクションを取りうるので、読み取りのトランザクションより先に呼ぶ。
+        let utf16: Vec<u16> = state.content().encode_utf16().collect();
+        let range = state.agent_edits()[0]
+            .range(&state.doc().transact())
+            .unwrap();
+        String::from_utf16(&utf16[range.start as usize..range.end as usize]).unwrap()
+    }
+
+    fn insert_at(document: &Document, index: u32, chunk: &str) {
+        let state = document.lock();
+        let text = state.doc().get_or_insert_text(CONTENT);
+        text.insert(&mut state.doc().transact_mut(), index, chunk);
+    }
+
+    #[test]
+    fn apply_agent_edit_changes_content_and_records_the_edit() {
+        let edit = crate::edit::replace_text("一\n古い文\n", "古い文", "新しい文").unwrap();
+        let (_dir, document) = edited("一\n古い文\n", &edit);
+
+        assert_eq!(document.content(), "一\n新しい文\n");
+        let state = document.lock();
+        let [record] = state.agent_edits() else {
+            panic!("記録が 1 つ");
+        };
+        assert_eq!(record.id, "edit-1");
+        assert_eq!(record.path, document.path());
+        assert_eq!(record.editor, editor());
+        assert_eq!(record.tool, EditTool::ReplaceText);
+        assert_eq!(record.deleted, "古い文");
+        assert_eq!(record.inserted, "新しい文");
+        // 「一\n」は UTF-16 で 2。
+        assert_eq!(record.range(&state.doc().transact()), Some(2..6));
+    }
+
+    #[test]
+    fn range_follows_text_and_excludes_characters_at_its_borders() {
+        let edit = crate::edit::replace_text("ab", "b", "新しい").unwrap();
+        let (_dir, document) = edited("ab", &edit);
+
+        insert_at(&document, 0, "前前");
+        assert_eq!(range_text(&document), "新しい");
+        // 始まりのすぐ前と、終わりのすぐ後ろ。
+        insert_at(&document, 3, "x");
+        let len = document.content().encode_utf16().count() as u32;
+        insert_at(&document, len, "y");
+        assert_eq!(document.content(), "前前ax新しいy");
+        assert_eq!(range_text(&document), "新しい");
+        // 中に入った文字は範囲に入る。
+        insert_at(&document, 5, "と");
+        assert_eq!(range_text(&document), "新としい");
+    }
+
+    #[test]
+    fn deleting_edit_is_a_single_point() {
+        let edit = crate::edit::replace_text("a消す文b", "消す文", "").unwrap();
+        let (_dir, document) = edited("a消す文b", &edit);
+
+        assert_eq!(document.content(), "ab");
+        insert_at(&document, 0, "前");
+        let state = document.lock();
+        let range = state.agent_edits()[0].range(&state.doc().transact());
+        assert_eq!(range, Some(2..2));
+        assert_eq!(state.agent_edits()[0].deleted, "消す文");
+    }
+
+    #[test]
+    fn edit_ids_are_shared_by_registry_clones() {
+        let registry = Registry::new();
+
+        assert_eq!(registry.edit_ids().next(), "edit-1");
+        assert_eq!(registry.clone().edit_ids().next(), "edit-2");
     }
 
     #[test]

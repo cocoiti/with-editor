@@ -1,7 +1,8 @@
 //! MCP サーバ（Streamable HTTP）と、そのツール（`docs/spec/mcp.md`）。
 //!
-//! いまのツールは読み取りの `list_documents`・`read_document`・`get_outline`。編集のツールは
-//! `docs/spec/mcp.md` の Issue で足す。アプリの起動からはまだ呼ばない。
+//! ツールは読み取りの `list_documents`・`read_document`・`get_outline` と、編集の `replace_text`・
+//! `insert_text`・`replace_section`。編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
+//! アプリの起動からはまだ呼ばない。
 //!
 //! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
 //!
@@ -40,7 +41,9 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    agent_edits::{EditTool, Editor},
     document::{Document, Registry},
+    edit::{self, Edit, EditError, HeadingQuery, Position},
     lines, outline,
     session::{Session, Sessions},
 };
@@ -57,6 +60,10 @@ pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     NotOpen,
+    NotFound,
+    Ambiguous,
+    HeadingNotFound,
+    HeadingAmbiguous,
     InvalidArgument,
 }
 
@@ -64,6 +71,10 @@ impl ErrorCode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NotOpen => "NOT_OPEN",
+            Self::NotFound => "NOT_FOUND",
+            Self::Ambiguous => "AMBIGUOUS",
+            Self::HeadingNotFound => "HEADING_NOT_FOUND",
+            Self::HeadingAmbiguous => "HEADING_AMBIGUOUS",
             Self::InvalidArgument => "INVALID_ARGUMENT",
         }
     }
@@ -78,6 +89,38 @@ fn tool_error(code: ErrorCode, message: impl AsRef<str>) -> ToolError {
 
 fn invalid_argument(message: impl AsRef<str>) -> ToolError {
     tool_error(ErrorCode::InvalidArgument, message)
+}
+
+/// 位置が見つからない・1 つに決まらないことを、ツールのエラーにする。`heading` は指定された見出し。
+fn edit_error(error: EditError, heading: &str) -> ToolError {
+    match error {
+        EditError::NotFound { input } => tool_error(
+            ErrorCode::NotFound,
+            format!(
+                "{input} に一致する箇所がありません。read_document で今の本文を読み直してください。"
+            ),
+        ),
+        EditError::Ambiguous { input, count } => tool_error(
+            ErrorCode::Ambiguous,
+            format!(
+                "{input} が {count} か所に一致します。前後の文を足して 1 か所に一致するようにしてください。"
+            ),
+        ),
+        EditError::HeadingNotFound => tool_error(
+            ErrorCode::HeadingNotFound,
+            format!(
+                "見出し「{heading}」が見つかりません。get_outline で見出しを確かめてください。"
+            ),
+        ),
+        EditError::HeadingAmbiguous { paths } => tool_error(
+            ErrorCode::HeadingAmbiguous,
+            format!(
+                "見出し「{heading}」が {} つに当たります（{}）。親の見出しを \" > \" でつないで足してください。",
+                paths.len(),
+                paths.join("、")
+            ),
+        ),
+    }
 }
 
 /// `list_documents` の 1 つの文書。
@@ -150,6 +193,204 @@ pub struct OutlineHeading {
 pub struct GetOutlineOutput {
     /// 見出し。文書の中の順。
     pub headings: Vec<OutlineHeading>,
+}
+
+/// `replace_text` の入力（`inputSchema` を示すためのもの。検査は [`ReplaceTextArgs`] で行う）。
+#[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceTextInput {
+    /// 文書のファイルの絶対パス。
+    pub path: String,
+    /// 置き換える元のテキスト。今の本文のちょうど 1 か所に完全に一致しなければならない。空にできない。
+    pub old_text: String,
+    /// 置き換えた後のテキスト。空なら消すだけ。
+    pub new_text: String,
+}
+
+/// `insert_text` の `at`。
+#[derive(Debug, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AtInput {
+    /// 文書の先頭。
+    Start,
+    /// 文書の末尾。
+    End,
+}
+
+/// `insert_text` の入力。位置は `before`・`after`・`at`・`sectionEnd` のうちちょうど 1 つ。
+#[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InsertTextInput {
+    /// 文書のファイルの絶対パス。
+    pub path: String,
+    /// 入れるテキスト。空にできない。
+    pub text: String,
+    /// このテキスト（ちょうど 1 か所に一致するもの）の直前に入れる。
+    pub before: Option<String>,
+    /// このテキスト（ちょうど 1 か所に一致するもの）の直後に入れる。
+    pub after: Option<String>,
+    /// `start` なら文書の先頭、`end` なら末尾に入れる。
+    pub at: Option<AtInput>,
+    /// この見出しのパス（末尾の部分だけでもよい。例 `企画 > 目的`）の節の本文の末尾に入れる。
+    pub section_end: Option<String>,
+}
+
+/// `replace_section` の入力。
+#[derive(Debug, JsonSchema)]
+pub struct ReplaceSectionInput {
+    /// 文書のファイルの絶対パス。
+    pub path: String,
+    /// 見出しのパス（末尾の部分だけでもよい。例 `企画 > リスク`・`リスク`）。
+    pub heading: String,
+    /// 節の本文の新しい内容。見出しの行は残る。空なら本文を消す。
+    pub content: String,
+}
+
+/// 編集のツールの結果。
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EditOutput {
+    /// 編集の ID（`edit-{番号}`）。
+    pub edit_id: String,
+    /// 入れたテキストの最初の文字の行。
+    pub start_line: usize,
+    /// 入れたテキストの最後の文字の行（末尾の改行は数えない）。消しただけなら消した位置の行。
+    pub end_line: usize,
+}
+
+/// 検査した `replace_text` の入力。
+#[derive(Debug, PartialEq, Eq)]
+struct ReplaceTextArgs {
+    path: String,
+    old_text: String,
+    new_text: String,
+}
+
+impl ReplaceTextArgs {
+    fn parse(args: &JsonObject) -> Result<Self, ToolError> {
+        Ok(Self {
+            path: path_arg(args)?,
+            old_text: non_empty(text_arg(args, "oldText")?, "oldText")?,
+            new_text: text_arg(args, "newText")?,
+        })
+    }
+}
+
+/// 検査した `insert_text` の入力。
+#[derive(Debug, PartialEq, Eq)]
+struct InsertTextArgs {
+    path: String,
+    text: String,
+    position: Position,
+    /// `sectionEnd` の指定のまま（エラーの文に出す）。ほかの位置なら空。
+    heading: String,
+}
+
+/// `insert_text` の位置の入力の名前。エラーの文に出す順。
+const POSITION_NAMES: [&str; 4] = ["before", "after", "at", "sectionEnd"];
+
+impl InsertTextArgs {
+    fn parse(args: &JsonObject) -> Result<Self, ToolError> {
+        let path = path_arg(args)?;
+        let text = non_empty(text_arg(args, "text")?, "text")?;
+        let given: Vec<&str> = POSITION_NAMES
+            .into_iter()
+            .filter(|name| !matches!(args.get(*name), None | Some(Value::Null)))
+            .collect();
+        let name = match given.as_slice() {
+            [name] => *name,
+            [] => {
+                return Err(invalid_argument(
+                    "位置がありません。before・after・at・sectionEnd のうちちょうど 1 つを指定してください。",
+                ));
+            }
+            many => {
+                return Err(invalid_argument(format!(
+                    "{} を同時に指定できません。位置はちょうど 1 つにしてください。",
+                    many.join(" と ")
+                )));
+            }
+        };
+        let value = text_arg(args, name).and_then(|value| non_empty(value, name));
+        let mut heading = String::new();
+        let position = match name {
+            "before" => Position::Before(value?),
+            "after" => Position::After(value?),
+            "at" => match value.as_deref() {
+                Ok("start") => Position::Start,
+                Ok("end") => Position::End,
+                _ => {
+                    return Err(invalid_argument(format!(
+                        "at は \"start\" か \"end\" で指定してください: {}",
+                        args[name]
+                    )));
+                }
+            },
+            _ => {
+                heading = value?;
+                Position::SectionEnd(heading_query(&heading, name)?)
+            }
+        };
+        Ok(Self {
+            path,
+            text,
+            position,
+            heading,
+        })
+    }
+}
+
+/// 検査した `replace_section` の入力。
+#[derive(Debug, PartialEq, Eq)]
+struct ReplaceSectionArgs {
+    path: String,
+    /// 見出しの指定のまま（エラーの文に出す）。
+    heading: String,
+    query: HeadingQuery,
+    content: String,
+}
+
+impl ReplaceSectionArgs {
+    fn parse(args: &JsonObject) -> Result<Self, ToolError> {
+        let path = path_arg(args)?;
+        let heading = text_arg(args, "heading")?;
+        let query = heading_query(&heading, "heading")?;
+        Ok(Self {
+            path,
+            heading,
+            query,
+            content: text_arg(args, "content")?,
+        })
+    }
+}
+
+/// テキストの入力を取り出し、`\r\n` を `\n` にする。ない・文字列でなければエラー。
+fn text_arg(args: &JsonObject, name: &str) -> Result<String, ToolError> {
+    match args.get(name) {
+        None | Some(Value::Null) => Err(invalid_argument(format!("{name} がありません。"))),
+        Some(Value::String(text)) => Ok(text.replace("\r\n", "\n")),
+        Some(other) => Err(invalid_argument(format!(
+            "{name} は文字列で指定してください: {other}"
+        ))),
+    }
+}
+
+/// 空のテキストの入力をエラーにする。
+fn non_empty(text: String, name: &str) -> Result<String, ToolError> {
+    if text.is_empty() {
+        Err(invalid_argument(format!("{name} は空にできません。")))
+    } else {
+        Ok(text)
+    }
+}
+
+/// 見出しの指定を区切る。空の部分があればエラー。
+fn heading_query(query: &str, name: &str) -> Result<HeadingQuery, ToolError> {
+    HeadingQuery::parse(query).ok_or_else(|| {
+        invalid_argument(format!(
+            "{name}（{query}）に空の部分があります。見出しのパスを \" > \" でつないで指定してください。"
+        ))
+    })
 }
 
 /// 検査した `read_document` の入力。
@@ -318,6 +559,95 @@ impl WithEditorServer {
             .collect();
         Ok(Json(GetOutlineOutput { headings }))
     }
+
+    /// `path` の文書のロックを取ったまま、今の内容から `plan` で編集を決めて正本に入れ、記録する。
+    /// `plan` がエラーなら、文書も記録も変えない。
+    fn edit(
+        &self,
+        extensions: &Extensions,
+        path: &str,
+        tool: EditTool,
+        plan: impl FnOnce(&str) -> Result<Edit, ToolError>,
+    ) -> Result<Json<EditOutput>, ToolError> {
+        let document = self.find(path)?;
+        let editor = match self.caller(extensions) {
+            Some(session) => Editor {
+                session_id: Some(session.id),
+                name: session.name,
+            },
+            None => Editor {
+                session_id: None,
+                name: crate::session::DEFAULT_AGENT_NAME.to_owned(),
+            },
+        };
+        let mut state = document.lock();
+        let content = state.content();
+        let edit = plan(&content)?;
+        let (start_line, end_line) = edit.lines(&content);
+        let edit_id = self.registry.edit_ids().next();
+        state.apply_agent_edit(document.path(), edit_id.clone(), editor, tool, &edit);
+        Ok(Json(EditOutput {
+            edit_id,
+            start_line,
+            end_line,
+        }))
+    }
+
+    #[tool(
+        description = "開いている文書の今の本文で oldText にちょうど 1 か所で完全に一致する箇所を newText に置き換えます。一致が 0 か所なら NOT_FOUND、2 か所以上なら AMBIGUOUS になり、文書は変わりません。",
+        input_schema = schema_for_input::<ReplaceTextInput>().expect("replace_text の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
+    )]
+    fn replace_text(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<EditOutput>, ToolError> {
+        let args = ReplaceTextArgs::parse(&args)?;
+        self.edit(&extensions, &args.path, EditTool::ReplaceText, |content| {
+            edit::replace_text(content, &args.old_text, &args.new_text)
+                .map_err(|e| edit_error(e, ""))
+        })
+    }
+
+    #[tool(
+        description = "開いている文書に text を入れます。位置は before・after（ちょうど 1 か所に一致するテキストの直前・直後）、at（\"start\"・\"end\"）、sectionEnd（見出しのパスの節の本文の末尾）のうちちょうど 1 つで指定します。",
+        input_schema = schema_for_input::<InsertTextInput>().expect("insert_text の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    fn insert_text(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<EditOutput>, ToolError> {
+        let args = InsertTextArgs::parse(&args)?;
+        self.edit(&extensions, &args.path, EditTool::InsertText, |content| {
+            edit::insert_text(content, &args.position, &args.text)
+                .map_err(|e| edit_error(e, &args.heading))
+        })
+    }
+
+    #[tool(
+        description = "開いている文書の見出し（見出しのパスの全体か末尾の部分。例 \"企画 > リスク\"・\"リスク\"）の節の本文を content に置き換えます。見出しの行は残ります。",
+        input_schema = schema_for_input::<ReplaceSectionInput>().expect("replace_section の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
+    )]
+    fn replace_section(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<EditOutput>, ToolError> {
+        let args = ReplaceSectionArgs::parse(&args)?;
+        self.edit(
+            &extensions,
+            &args.path,
+            EditTool::ReplaceSection,
+            |content| {
+                edit::replace_section(content, &args.query, &args.content)
+                    .map_err(|e| edit_error(e, &args.heading))
+            },
+        )
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -478,7 +808,17 @@ mod tests {
         let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
         names.sort();
 
-        assert_eq!(names, ["get_outline", "list_documents", "read_document"]);
+        assert_eq!(
+            names,
+            [
+                "get_outline",
+                "insert_text",
+                "list_documents",
+                "read_document",
+                "replace_section",
+                "replace_text"
+            ]
+        );
         for tool in &tools {
             assert!(tool.description.as_ref().is_some_and(|d| !d.is_empty()));
             assert!(
@@ -490,6 +830,203 @@ mod tests {
         let read = tools.iter().find(|t| t.name == "read_document").unwrap();
         assert_eq!(read.input_schema["required"], json!(["path"]));
         assert!(read.input_schema["properties"]["startLine"].is_object());
+        let required = |name: &str| {
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            let mut required: Vec<String> =
+                serde_json::from_value(tool.input_schema["required"].clone()).unwrap();
+            required.sort();
+            required
+        };
+        assert_eq!(required("replace_text"), ["newText", "oldText", "path"]);
+        assert_eq!(required("insert_text"), ["path", "text"]);
+        assert_eq!(required("replace_section"), ["content", "heading", "path"]);
+        let insert = tools.iter().find(|t| t.name == "insert_text").unwrap();
+        for name in POSITION_NAMES {
+            assert!(
+                insert.input_schema["properties"][name].is_object(),
+                "insert_text の {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn replace_text_args_normalize_crlf_and_reject_empty_old_text() {
+        let args = ReplaceTextArgs::parse(&object(
+            json!({"path": "/a.md", "oldText": "x\r\ny", "newText": "a\r\nb"}),
+        ))
+        .unwrap();
+
+        assert_eq!(
+            args,
+            ReplaceTextArgs {
+                path: "/a.md".into(),
+                old_text: "x\ny".into(),
+                new_text: "a\nb".into(),
+            }
+        );
+        let error = |value| ReplaceTextArgs::parse(&object(value)).unwrap_err();
+        assert_eq!(
+            error(json!({"path": "/a.md", "oldText": "", "newText": "x"})),
+            "INVALID_ARGUMENT: oldText は空にできません。"
+        );
+        assert_eq!(
+            error(json!({"path": "/a.md", "oldText": "x"})),
+            "INVALID_ARGUMENT: newText がありません。"
+        );
+        assert!(
+            error(json!({"path": "/a.md", "oldText": 1, "newText": "x"}))
+                .starts_with("INVALID_ARGUMENT: oldText は文字列で")
+        );
+        assert!(
+            ReplaceTextArgs::parse(&object(
+                json!({"path": "/a.md", "oldText": "x", "newText": ""})
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn insert_text_args_take_exactly_one_position() {
+        let parse = |value| InsertTextArgs::parse(&object(value));
+        let position = |value| parse(value).unwrap().position;
+
+        assert_eq!(
+            position(json!({"path": "/a.md", "text": "t", "before": "a\r\n"})),
+            Position::Before("a\n".into())
+        );
+        assert_eq!(
+            position(json!({"path": "/a.md", "text": "t", "after": "a"})),
+            Position::After("a".into())
+        );
+        assert_eq!(
+            position(json!({"path": "/a.md", "text": "t", "at": "start"})),
+            Position::Start
+        );
+        assert_eq!(
+            position(json!({"path": "/a.md", "text": "t", "at": "end", "before": null})),
+            Position::End
+        );
+        let section =
+            parse(json!({"path": "/a.md", "text": "t", "sectionEnd": " 企画 > 目的"})).unwrap();
+        assert_eq!(
+            section.position,
+            Position::SectionEnd(HeadingQuery::parse("企画 > 目的").unwrap())
+        );
+        assert_eq!(section.heading, " 企画 > 目的");
+    }
+
+    #[test]
+    fn insert_text_args_reject_bad_positions() {
+        let error = |value| InsertTextArgs::parse(&object(value)).unwrap_err();
+
+        assert_eq!(
+            error(json!({"path": "/a.md", "text": "t", "before": "a", "at": "end"})),
+            "INVALID_ARGUMENT: before と at を同時に指定できません。位置はちょうど 1 つにしてください。"
+        );
+        assert!(
+            error(json!({"path": "/a.md", "text": "t"}))
+                .starts_with("INVALID_ARGUMENT: 位置がありません。")
+        );
+        assert_eq!(
+            error(json!({"path": "/a.md", "text": "t", "at": "middle"})),
+            "INVALID_ARGUMENT: at は \"start\" か \"end\" で指定してください: \"middle\""
+        );
+        assert_eq!(
+            error(json!({"path": "/a.md", "text": "t", "after": ""})),
+            "INVALID_ARGUMENT: after は空にできません。"
+        );
+        assert_eq!(
+            error(json!({"path": "/a.md", "text": "", "at": "end"})),
+            "INVALID_ARGUMENT: text は空にできません。"
+        );
+        assert!(
+            error(json!({"path": "/a.md", "text": "t", "sectionEnd": "企画 > "}))
+                .starts_with("INVALID_ARGUMENT: sectionEnd（企画 > ）に空の部分があります。")
+        );
+    }
+
+    #[test]
+    fn replace_section_args_reject_empty_heading_parts() {
+        let error = |value| ReplaceSectionArgs::parse(&object(value)).unwrap_err();
+
+        assert!(
+            error(json!({"path": "/a.md", "heading": "企画 > ", "content": ""}))
+                .starts_with("INVALID_ARGUMENT: heading（企画 > ）に空の部分があります。")
+        );
+        assert_eq!(
+            error(json!({"path": "/a.md", "heading": "a"})),
+            "INVALID_ARGUMENT: content がありません。"
+        );
+    }
+
+    #[test]
+    fn edit_errors_follow_the_spec_messages() {
+        assert_eq!(
+            edit_error(EditError::NotFound { input: "oldText" }, ""),
+            "NOT_FOUND: oldText に一致する箇所がありません。read_document で今の本文を読み直してください。"
+        );
+        assert_eq!(
+            edit_error(
+                EditError::Ambiguous {
+                    input: "before",
+                    count: 3
+                },
+                ""
+            ),
+            "AMBIGUOUS: before が 3 か所に一致します。前後の文を足して 1 か所に一致するようにしてください。"
+        );
+        assert_eq!(
+            edit_error(EditError::HeadingNotFound, "スク"),
+            "HEADING_NOT_FOUND: 見出し「スク」が見つかりません。get_outline で見出しを確かめてください。"
+        );
+        assert_eq!(
+            edit_error(
+                EditError::HeadingAmbiguous {
+                    paths: vec!["A > まとめ".into(), "B > まとめ".into()]
+                },
+                "まとめ"
+            ),
+            "HEADING_AMBIGUOUS: 見出し「まとめ」が 2 つに当たります（A > まとめ、B > まとめ）。親の見出しを \" > \" でつないで足してください。"
+        );
+    }
+
+    fn open(content: &str) -> (tempfile::TempDir, Registry, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        std::fs::write(&path, content).unwrap();
+        let registry = Registry::new();
+        let (document, _) = registry.open(&path).unwrap();
+        (dir, registry, document.path().display().to_string())
+    }
+
+    #[test]
+    fn edit_records_only_successful_calls_and_numbers_them() {
+        let (_dir, registry, path) = open("古い文\n");
+        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+        let extensions = Extensions::new();
+        let plan = |old: &'static str| {
+            move |content: &str| {
+                edit::replace_text(content, old, "新しい文").map_err(|e| edit_error(e, ""))
+            }
+        };
+
+        let first = server
+            .edit(&extensions, &path, EditTool::ReplaceText, plan("古い文"))
+            .unwrap();
+        let failed = server.edit(&extensions, &path, EditTool::ReplaceText, plan("古い文"));
+        let second = server
+            .edit(&extensions, &path, EditTool::ReplaceText, plan("新しい文"))
+            .unwrap();
+
+        assert_eq!(first.0.edit_id, "edit-1");
+        assert!(failed.err().unwrap().starts_with("NOT_FOUND: "));
+        assert_eq!(second.0.edit_id, "edit-2");
+        let document = registry.find(&path).unwrap();
+        let state = document.lock();
+        let ids: Vec<_> = state.agent_edits().iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["edit-1", "edit-2"]);
+        assert_eq!(state.agent_edits()[0].editor.name, "agent");
+        assert_eq!(state.agent_edits()[0].editor.session_id, None);
     }
 
     #[test]
