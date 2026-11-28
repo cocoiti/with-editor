@@ -170,7 +170,9 @@ async fn mcp_020_start_beyond_end_fails_and_end_beyond_is_truncated() -> anyhow:
 
     let message = error_text(&beyond);
     assert!(message.starts_with("INVALID_ARGUMENT: "), "{message}");
-    assert!(message.contains('3'), "{message}");
+    // 一時フォルダのパスに数字の 3 が入っていても誤って通らないように、パスを除いて確かめる。
+    let without_path = message.replace(&path_str(&a), "");
+    assert!(without_path.contains('3'), "{message}");
     assert_eq!(structured(&truncated)["content"], "2\t二\n3\t三");
     client.cancel().await?;
     server.stop().await
