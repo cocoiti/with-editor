@@ -194,22 +194,43 @@ async fn mcp_028_replaced_token_rejects_old_and_ends_sessions() -> anyhow::Resul
 }
 
 #[tokio::test]
-async fn mcp_029_delete_or_idle_ends_the_session() -> anyhow::Result<()> {
-    let server = TestServer::start_with_idle_timeout(Duration::from_millis(300)).await?;
+async fn mcp_029_delete_ends_the_session() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
 
+    let kept = server.start_session("kept").await?;
     let deleted = server.start_session("deleted").await?;
-    assert_eq!(server.session_names(), ["deleted"]);
+    assert_eq!(server.session_names(), ["kept", "deleted"]);
     let response = server.end_session(&deleted).await?;
-    assert!(response.status < 300, "{response:?}");
-    assert!(server.session_names().is_empty());
 
-    server.start_session("idle").await?;
-    assert_eq!(server.session_names(), ["idle"]);
+    assert!(response.status < 300, "{response:?}");
     assert!(
-        eventually(Duration::from_secs(5), || server.session_names().is_empty()).await,
+        eventually(Duration::from_secs(10), || server.session_names()
+            == ["kept"])
+        .await,
+        "DELETE したセッションだけが消える: {:?}",
+        server.session_names()
+    );
+    assert!(server.mcp.sessions().get(&deleted).is_none());
+    assert!(server.mcp.sessions().get(&kept).is_some());
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_029_idle_session_ends() -> anyhow::Result<()> {
+    // SPEC の「10 分」を短いリクエストのない時間に読み替える。
+    let server = TestServer::start_with_idle_timeout(Duration::from_millis(200)).await?;
+
+    let idle = server.start_session("idle").await?;
+
+    assert!(
+        eventually(Duration::from_secs(10), || server
+            .session_names()
+            .is_empty())
+        .await,
         "リクエストのないセッションが終わる: {:?}",
         server.session_names()
     );
+    assert!(server.mcp.sessions().get(&idle).is_none());
     server.stop().await
 }
 
@@ -235,15 +256,24 @@ async fn mcp_031_numbers_reuse_free_slots_and_never_change() -> anyhow::Result<(
         server.session_names(),
         ["claude-code", "claude-code #2", "claude-code #3"]
     );
-    server.end_session(&b).await?;
+    let ended = server.end_session(&b).await?;
+    assert!(ended.status < 300, "{ended:?}");
+    let gone = |id: &str| server.mcp.sessions().get(id).is_none();
+    assert!(eventually(Duration::from_secs(10), || gone(&b)).await);
     let d = server.start_session("claude-code").await?;
-    server.end_session(&a).await?;
+    let ended = server.end_session(&a).await?;
+    assert!(ended.status < 300, "{ended:?}");
+    assert!(eventually(Duration::from_secs(10), || gone(&a)).await);
     let e = server.start_session("claude-code").await?;
 
     let name = |id: &str| server.mcp.sessions().get(id).map(|s| s.name);
     assert_eq!(name(&d).as_deref(), Some("claude-code #2"));
     assert_eq!(name(&e).as_deref(), Some("claude-code"));
     assert_eq!(name(&c).as_deref(), Some("claude-code #3"));
+    assert_eq!(
+        server.session_names(),
+        ["claude-code #3", "claude-code #2", "claude-code"]
+    );
     server.stop().await
 }
 
