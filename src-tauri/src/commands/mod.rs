@@ -2,3 +2,4 @@
 //! `lib.rs` の [`crate::run`] で登録する。
 
 pub mod app;
+pub mod document;

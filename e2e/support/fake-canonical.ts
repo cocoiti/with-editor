@@ -1,0 +1,150 @@
+import type { Page } from "@playwright/test";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+import { mockIpc } from "./mock-ipc";
+
+/** 画面から届いた更新を正本に入れるときの出どころ（送り返さない）。 */
+const FROM_WINDOW = "fake-canonical:window";
+
+/**
+ * 本体の正本と同期の窓口を Node の側で模したもの（docs/spec/sync.md・docs/adr/2026-11-28-window-sync-over-ipc.md）。
+ * 正本は Yjs の `Doc`（共有の文字列の名前は `content`）。文書のウィンドウ（ページ）とは y-sync のメッセージを
+ * 1 つずつやりとりする。画面→本体はコマンド `document_sync`（本文にバイト列）、本体→画面は
+ * `document_sync_connect` で受け取った Channel に送る。
+ *
+ * - SyncStep1 には SyncStep2 と正本の SyncStep1 を返す。SyncStep2・Update は正本に入れる
+ * - 正本のほかの更新（{@link agentInsert} のエージェントの編集）は、ウィンドウに Update で送る
+ * - {@link failNext}・{@link failing} で、画面→本体の送信を失敗させる（送れなかったことにし、正本には入れない）
+ *
+ * MCP の `read_document` に当たる正本の内容は {@link content} で読む。
+ */
+export class FakeCanonical {
+  readonly doc = new Y.Doc();
+  private readonly text: Y.Text;
+  private page: Page | null = null;
+  /** ページへ送るメッセージの順を保つ。 */
+  private outgoing: Promise<void> = Promise.resolve();
+  /** これから失敗させる送信の数。 */
+  private failuresLeft = 0;
+  /** 真のあいだ、送信をすべて失敗させる。 */
+  failing = false;
+  /** 失敗させた送信の数。 */
+  failures = 0;
+  /** つないだ（`document_sync_connect`）回数。 */
+  connects = 0;
+
+  constructor(content: string) {
+    // 乱数に依らないよう、正本の client ID を決めておく。
+    this.doc.clientID = 1;
+    this.text = this.doc.getText("content");
+    this.text.insert(0, content);
+    this.doc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin === FROM_WINDOW) return;
+      const encoder = encoding.createEncoder();
+      syncProtocol.writeUpdate(encoder, update);
+      this.send(encoding.toUint8Array(encoder));
+    });
+  }
+
+  /** 正本の内容（MCP の `read_document` が読むもの）。 */
+  content(): string {
+    return this.text.toString();
+  }
+
+  /** 次の `count` 回の送信を失敗させる。 */
+  failNext(count: number): void {
+    this.failuresLeft = count;
+  }
+
+  /** エージェントが正本の `index`（UTF-16 で数える。省略すると末尾）に `text` を入れたことにする。 */
+  agentInsert(text: string, index: number = this.text.length): void {
+    this.doc.transact(() => this.text.insert(index, text), "agent");
+  }
+
+  /** `page` を、ラベル `label` の文書のウィンドウとしてこの正本につなぐ（`page.goto` の前に呼ぶ）。 */
+  async attach(page: Page, label: string): Promise<void> {
+    this.page = page;
+    await page.exposeFunction("__fakeCanonical", (cmd: string, args: number[] | null) =>
+      this.handle(cmd, args),
+    );
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__callCanonical = async (cmd: string, args: unknown) => {
+        const result = (await (
+          w.__fakeCanonical as (
+            c: string,
+            a: unknown,
+          ) => Promise<{ value?: unknown; error?: string }>
+        )(cmd, args)) as { value?: unknown; error?: string };
+        // Tauri と同じく、失敗は文字列で投げる。
+        if (result.error !== undefined) throw result.error;
+        return result.value;
+      };
+      w.__deliverToWindow = (bytes: number[]) => {
+        const channel = w.__syncChannel as { onmessage: (m: number[]) => void } | undefined;
+        channel?.onmessage(bytes);
+      };
+    });
+    await mockIpc(
+      page,
+      {
+        document_sync_connect: (args) => {
+          const w = window as unknown as Record<string, unknown>;
+          w.__syncChannel = (args as { channel: unknown }).channel;
+          return (w.__callCanonical as (c: string, a: unknown) => Promise<unknown>)(
+            "connect",
+            null,
+          );
+        },
+        document_sync: (args) => {
+          const w = window as unknown as Record<string, unknown>;
+          const bytes = Array.from(args as Uint8Array);
+          return (w.__callCanonical as (c: string, a: unknown) => Promise<unknown>)("sync", bytes);
+        },
+      },
+      { label },
+    );
+  }
+
+  private async handle(
+    cmd: string,
+    args: number[] | null,
+  ): Promise<{ value?: unknown; error?: string }> {
+    if (cmd === "connect") {
+      this.connects += 1;
+      return { value: { name: "a.md", path: "/Users/u/a.md" } };
+    }
+    if (cmd !== "sync" || args === null) return { error: `模していないコマンド: ${cmd}` };
+    if (this.failing || this.failuresLeft > 0) {
+      this.failuresLeft = Math.max(0, this.failuresLeft - 1);
+      this.failures += 1;
+      return { error: "本体に送れません" };
+    }
+    const message = Uint8Array.from(args);
+    const decoder = decoding.createDecoder(message);
+    const reply = encoding.createEncoder();
+    const type = syncProtocol.readSyncMessage(decoder, reply, this.doc, FROM_WINDOW);
+    if (encoding.length(reply) > 0) this.send(encoding.toUint8Array(reply));
+    if (type === syncProtocol.messageYjsSyncStep1) {
+      const step1 = encoding.createEncoder();
+      syncProtocol.writeSyncStep1(step1, this.doc);
+      this.send(encoding.toUint8Array(step1));
+    }
+    await this.outgoing;
+    return { value: null };
+  }
+
+  private send(message: Uint8Array): void {
+    const page = this.page;
+    if (!page) return;
+    const bytes = Array.from(message);
+    this.outgoing = this.outgoing.then(() =>
+      page.evaluate((b) => {
+        const w = window as unknown as { __deliverToWindow: (m: number[]) => void };
+        w.__deliverToWindow(b);
+      }, bytes),
+    );
+  }
+}

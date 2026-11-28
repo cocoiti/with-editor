@@ -1,7 +1,8 @@
 //! アプリのウィンドウ（`docs/spec/app.md` の「ウィンドウ」）。
 //!
 //! 開始・設定・MCP の接続情報のウィンドウは 1 つだけ開く。開いているときにもう一度開こうとしたら、
-//! 新しく開かずに今のウィンドウを前に出す。画面（`src/main.ts`）はウィンドウのラベルで出すものを決める。
+//! 新しく開かずに今のウィンドウを前に出す。文書のウィンドウは文書ごとに 1 つ（`commands::document`）。
+//! 画面（`src/main.ts`）はウィンドウのラベルで出すものを決める。
 
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -61,8 +62,25 @@ impl AppWindow {
     }
 }
 
-/// 文書のウィンドウのラベルの頭。
-pub const DOCUMENT_LABEL_PREFIX: &str = "doc-";
+/// 文書のウィンドウのラベルの頭（ラベルは `doc-{連番}`。番号は `with_editor_core::sync::DocumentWindows` が振る）。
+pub const DOCUMENT_LABEL_PREFIX: &str = with_editor_core::sync::WINDOW_LABEL_PREFIX;
+
+/// 文書のウィンドウの大きさ（幅, 高さ）の初め。
+pub const DOCUMENT_WINDOW_SIZE: (f64, f64) = (900.0, 700.0);
+
+/// ラベル `label`、題名 `title`（ファイル名）の文書のウィンドウを作る。
+pub fn build_document_window<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    title: &str,
+) -> tauri::Result<WebviewWindow<R>> {
+    debug_assert!(is_document_label(label));
+    let (width, height) = DOCUMENT_WINDOW_SIZE;
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(width, height)
+        .build()
+}
 
 /// 文書のウィンドウのラベルか。
 pub fn is_document_label(label: &str) -> bool {

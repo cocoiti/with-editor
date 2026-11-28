@@ -1,0 +1,183 @@
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+
+/** 本体（正本）へ送れなかったときに、つなぎ直すまでの間（ms）。docs/spec/sync.md の「ウィンドウと正本の同期が途切れたとき」。 */
+export const RECONNECT_DELAY_MS = 1000;
+
+/** 続けて送れなかった回数がこれに達したら、同期できないことを知らせる（仮定。docs/spec/sync.md）。 */
+export const FAILURES_BEFORE_NOTICE = 3;
+
+/**
+ * 本体から届いた更新を画面の `Y.Doc` に入れるときの出どころ。エディタの入力とは違う出どころなので、
+ * 人間の取り消しの履歴（`Y.UndoManager`）はこれを追わない（EDIT-004）。
+ */
+export const BACKEND_ORIGIN = "with-editor:backend";
+
+/** 開いている文書（本体の `DocumentWindowInfo`）。 */
+export interface DocumentWindowInfo {
+  /** 文書のファイル名。 */
+  name: string;
+  /** 文書の絶対パス。 */
+  path: string;
+}
+
+/**
+ * 本体の同期の窓口とのやりとり。メッセージは y-sync（y-protocols の sync）の 1 つ分のバイト列
+ * （docs/adr/2026-11-28-window-sync-over-ipc.md）。
+ */
+export interface SyncTransport {
+  /** 本体の窓口につなぐ（つなぎ直すときも呼ぶ）。本体からのメッセージは `onMessage` に届く。 */
+  connect(onMessage: (message: Uint8Array) => void): Promise<DocumentWindowInfo>;
+  /** 本体へメッセージを 1 つ送る。送れなかったら失敗する。 */
+  send(message: Uint8Array): Promise<void>;
+}
+
+export interface DocumentSyncOptions {
+  /** 同期できないことを知らせる（`true`）・知らせを消す（`false`）。 */
+  onTrouble?: (troubled: boolean) => void;
+  /** 本体から SyncStep2 が届き、正本の内容がそろったとき（最初の 1 回とつなぎ直したあと）。 */
+  onSynced?: () => void;
+  /** 本体の窓口につないだとき。初めてつないだときも、つなぎ直したときも呼ぶ。 */
+  onConnected?: (info: DocumentWindowInfo) => void;
+  /** 単体テストで時計を差し替える。 */
+  setTimer?: (callback: () => void, ms: number) => unknown;
+}
+
+export interface DocumentSync {
+  /** 本体につないで同期を始める。初めてつなげた（失敗してつなぎ直したときはつながった）ら、文書の情報で解決する。 */
+  start(): Promise<DocumentWindowInfo>;
+  /** 同期をやめる。 */
+  destroy(): void;
+}
+
+function message(write: (encoder: encoding.Encoder) => void): Uint8Array {
+  const encoder = encoding.createEncoder();
+  write(encoder);
+  return encoding.toUint8Array(encoder);
+}
+
+/**
+ * 画面の `Y.Doc`（正本の複製）を本体の正本と同期する（docs/spec/sync.md）。
+ * つないだら SyncStep1 を送り、本体の SyncStep2 で正本の内容を受け取る。画面での変更は Update ですぐに送る。
+ * 送れなかったら 1 秒後につなぎ直し、SyncStep1 からやり直す（送れなかった変更は `Y.Doc` が持っているので、
+ * 本体の SyncStep1 への返事の SyncStep2 で正本に入る）。続けて 3 回送れなかったら `onTrouble(true)`、
+ * そのあと送れたら `onTrouble(false)` を呼ぶ。
+ */
+export function createDocumentSync(
+  doc: Y.Doc,
+  transport: SyncTransport,
+  { onTrouble, onSynced, onConnected, setTimer = setTimeout }: DocumentSyncOptions = {},
+): DocumentSync {
+  let destroyed = false;
+  let failures = 0;
+  let troubled = false;
+  let reconnectPending = false;
+  let resolveStart: ((info: DocumentWindowInfo) => void) | null = null;
+
+  const setTroubled = (next: boolean) => {
+    if (troubled === next) return;
+    troubled = next;
+    onTrouble?.(next);
+  };
+
+  const failed = (error: unknown) => {
+    if (destroyed) return;
+    console.error("本体と同期できません", error);
+    failures += 1;
+    if (failures >= FAILURES_BEFORE_NOTICE) setTroubled(true);
+    scheduleReconnect();
+  };
+
+  const succeeded = () => {
+    failures = 0;
+    setTroubled(false);
+  };
+
+  const send = async (bytes: Uint8Array): Promise<boolean> => {
+    if (destroyed) return false;
+    try {
+      await transport.send(bytes);
+      succeeded();
+      return true;
+    } catch (error) {
+      failed(error);
+      return false;
+    }
+  };
+
+  const receive = (bytes: Uint8Array) => {
+    if (destroyed) return;
+    const reply = encoding.createEncoder();
+    let type: number;
+    let unreadable: unknown = null;
+    try {
+      type = syncProtocol.readSyncMessage(
+        decoding.createDecoder(bytes),
+        reply,
+        doc,
+        BACKEND_ORIGIN,
+        (error) => {
+          unreadable = error;
+        },
+      );
+    } catch (error) {
+      unreadable = error;
+      type = -1;
+    }
+    if (unreadable != null) {
+      // 本体から読めないものが届いたら捨て、つなぎ直して内容をそろえる。
+      console.error("本体から読めない同期のデータが届きました", unreadable);
+      scheduleReconnect();
+      return;
+    }
+    if (encoding.length(reply) > 0) void send(encoding.toUint8Array(reply));
+    if (type === syncProtocol.messageYjsSyncStep2) onSynced?.();
+  };
+
+  const connect = async () => {
+    let info: DocumentWindowInfo;
+    try {
+      info = await transport.connect(receive);
+    } catch (error) {
+      failed(error);
+      return;
+    }
+    if (destroyed) return;
+    onConnected?.(info);
+    resolveStart?.(info);
+    resolveStart = null;
+    await send(message((encoder) => syncProtocol.writeSyncStep1(encoder, doc)));
+  };
+
+  function scheduleReconnect() {
+    if (reconnectPending || destroyed) return;
+    reconnectPending = true;
+    setTimer(() => {
+      reconnectPending = false;
+      if (!destroyed) void connect();
+    }, RECONNECT_DELAY_MS);
+  }
+
+  const onUpdate = (update: Uint8Array, origin: unknown) => {
+    // 本体から届いた更新は送り返さない。
+    if (origin === BACKEND_ORIGIN) return;
+    void send(message((encoder) => syncProtocol.writeUpdate(encoder, update)));
+  };
+  doc.on("update", onUpdate);
+
+  return {
+    start() {
+      const started = new Promise<DocumentWindowInfo>((resolve) => {
+        resolveStart = resolve;
+      });
+      void connect();
+      return started;
+    },
+    destroy() {
+      destroyed = true;
+      doc.off("update", onUpdate);
+    },
+  };
+}

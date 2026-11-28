@@ -5,10 +5,16 @@ mod commands;
 mod menu;
 mod windows;
 
-use tauri::{Manager, RunEvent};
-use with_editor_core::{document::Registry, server::McpServerController, settings::FILE_NAME};
+use tauri::{Manager, RunEvent, WindowEvent};
+use with_editor_core::{
+    document::Registry, server::McpServerController, settings::FILE_NAME, sync::DocumentWindows,
+};
 
-use crate::windows::AppWindow;
+use crate::windows::{AppWindow, is_document_label};
+
+/// デバッグのビルドだけ、起動のときにこのパスの文書のウィンドウを開く（ファイルを開く画面ができるまでの手の確かめ用）。
+#[cfg(debug_assertions)]
+const OPEN_ON_START_ENV: &str = "WITH_EDITOR_OPEN";
 
 /// アプリを起動する。設定ファイルを読み、MCP サーバの待ち受けを始め、開始ウィンドウを出す。
 pub fn run() {
@@ -19,7 +25,20 @@ pub fn run() {
             commands::app::connection_info,
             commands::app::change_port,
             commands::app::regenerate_token,
+            commands::document::open_document_window,
+            commands::document::document_sync_connect,
+            commands::document::document_sync,
         ])
+        .on_window_event(|window, event| {
+            // 文書のウィンドウを閉じたら、同期の窓口を外し、文書を登録簿から閉じる。
+            if let WindowEvent::Destroyed = event
+                && is_document_label(window.label())
+            {
+                let app = window.app_handle();
+                app.state::<DocumentWindows>()
+                    .close(&app.state::<Registry>(), window.label());
+            }
+        })
         .setup(|app| {
             // macOS では ~/Library/Application Support/local.with-editor.app（`identifier`）。
             let settings_path = app.path().app_data_dir()?.join(FILE_NAME);
@@ -31,7 +50,15 @@ pub fn run() {
             commands::app::forward_connection_info(app.handle().clone(), &controller);
             app.manage(registry);
             app.manage(controller);
+            app.manage(DocumentWindows::new());
             AppWindow::Start.show(app.handle())?;
+            #[cfg(debug_assertions)]
+            if let Some(path) = std::env::var_os(OPEN_ON_START_ENV)
+                && let Err(e) =
+                    commands::document::open_document_window_at(app.handle(), path.as_ref())
+            {
+                eprintln!("{OPEN_ON_START_ENV} の文書を開けない: {e}");
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
