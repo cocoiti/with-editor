@@ -318,3 +318,30 @@ async fn file_030_new_file_has_no_bom_and_uses_lf() -> anyhow::Result<()> {
     assert_eq!(line_ending, LineEnding::Lf);
     server.stop().await
 }
+
+#[tokio::test]
+async fn file_031_adding_md_does_not_empty_an_existing_file() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let memo = server.write("memo.md", "中身\n")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let error = windows
+        .create(&server.registry, server.dir().join("memo"))
+        .unwrap_err();
+
+    assert!(matches!(error, CreateError::Exists { .. }));
+    assert_eq!(
+        error.notice(),
+        Notice {
+            title: "作れません",
+            body: "memo.md は既にあります".into(),
+        }
+    );
+    assert_eq!(fs::read_to_string(&memo)?, "中身\n");
+    assert!(!server.dir().join("memo").exists());
+    assert!(windows.is_empty());
+    assert_eq!(list_documents(&client).await?, json!([]));
+    client.cancel().await?;
+    server.stop().await
+}

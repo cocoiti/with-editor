@@ -275,14 +275,21 @@ impl DocumentWindows {
     /// 保存先を決める画面で決めた `chosen` に空のファイルを作り、その文書のウィンドウのラベルを返す
     /// （`docs/spec/files.md` の「新しく作る」）。拡張子がなければ `.md` を足す（[`files::new_file_path`]）。
     /// そのパスの文書をすでに開いていれば、ファイルを空にせず、その文書のウィンドウのラベルを返す。
+    /// 既にあるファイルを空にするのは、`chosen` がそのまま作るパスのとき（OS の置き換えの確かめを経たとき）だけ。
+    /// `.md` を足した名前のファイルが既にあれば、空にせず [`CreateError::Exists`]。
     pub fn create(
         &self,
         registry: &Registry,
         chosen: impl AsRef<Path>,
     ) -> Result<OpenedWindow, CreateError> {
-        let path = files::new_file_path(chosen.as_ref())?;
+        let chosen = chosen.as_ref();
+        let path = files::new_file_path(chosen)?;
         if registry.find(&path).is_none() {
-            files::create_empty(&path)?;
+            if path == chosen {
+                files::create_empty(&path)?;
+            } else {
+                files::create_new_empty(&path)?;
+            }
         }
         self.open(registry, &path).map_err(CreateError::Open)
     }
@@ -721,6 +728,26 @@ mod tests {
         assert_eq!(again.label, opened.label);
         assert_eq!(fs::read_to_string(&path).unwrap(), "中身\n");
         assert_eq!(registry.list().len(), 1);
+    }
+
+    #[test]
+    fn create_does_not_empty_an_existing_file_reached_by_adding_md() {
+        let (dir, registry, _) = open("中身\n");
+        fs::write(dir.path().join("memo.md"), "残す\n").unwrap();
+        let windows = DocumentWindows::new();
+
+        let error = windows
+            .create(&registry, dir.path().join("memo"))
+            .unwrap_err();
+
+        assert!(matches!(error, CreateError::Exists { .. }));
+        assert_eq!(error.notice().body, "memo.md は既にあります");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("memo.md")).unwrap(),
+            "残す\n"
+        );
+        assert!(!dir.path().join("memo").exists());
+        assert!(windows.is_empty());
     }
 
     #[test]

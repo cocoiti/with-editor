@@ -57,7 +57,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 1: ウィンドウは開かず、題名 `開けません`・本文 `UTF-8 のテキストではないため開けません`・ボタン「OK」の警告のダイアログが出る。「OK」で閉じる。`list_documents` に `sjis.txt` は出ない
 - 手順 2: ウィンドウは開かず、題名 `開けません`・本文 `開けません: ` に理由が続く警告のダイアログが出る
 
-## FILE-012・FILE-024・FILE-025・FILE-026・FILE-030: 新しく作る
+## FILE-012・FILE-024・FILE-025・FILE-026・FILE-030・FILE-031: 新しく作る
 
 操作
 1. Cmd+N を押す
@@ -65,6 +65,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 3. 開始ウィンドウを出した状態（文書のウィンドウをすべて閉じる）で「新規作成」を押し、「キャンセル」を押す
 4. Cmd+N で名前を `memo` にして「保存」を押す
 5. Cmd+N で名前を `a2.json` にして「保存」を押す（OS が拡張子を聞いたら `.json` を使う）
+6. `memo.md` のウィンドウを閉じ、`printf '中身\n' > /tmp/we-files/memo.md` を実行する。Cmd+N で名前を `memo` にして「保存」を押す。`cat /tmp/we-files/memo.md` を実行する
 
 期待する結果
 - 手順 1: 保存先を決める画面が出て、名前の欄が `untitled.md`
@@ -72,6 +73,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 3: ファイルもウィンドウも作られない
 - 手順 4: `/tmp/we-files/memo.md` が 0 バイトで作られ、題名が `memo.md` のウィンドウが開く
 - 手順 5: ファイルもウィンドウも作られず、題名 `作れません`・本文 `拡張子は .md・.markdown・.txt のどれかにしてください` の警告のダイアログが出る
+- 手順 6: ウィンドウは開かず、題名 `作れません`・本文 `memo.md は既にあります` の警告のダイアログが出る。`cat` の出力が `中身`
 - FILE-030 の「2 行打って保存したとき改行が LF で書かれる」は、自動保存ができてから確かめる
 
 ## FILE-027・FILE-028・FILE-029: 置き換え・作れないとき

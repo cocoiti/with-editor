@@ -56,6 +56,9 @@ impl OpenError {
 pub enum CreateError {
     /// 拡張子が対象のファイルのものでない。
     Extension { path: PathBuf },
+    /// 拡張子を足した名前のファイルが既にある。OS の置き換えの確かめは足す前の名前にしか出ていないので、
+    /// 空にせずに止める。
+    Exists { path: PathBuf },
     /// ファイルを作れない（フォルダに書き込みの権限がない、など）。
     Io { path: PathBuf, source: io::Error },
     /// 作ったファイルを開けない。
@@ -70,6 +73,7 @@ impl fmt::Display for CreateError {
                 "{} の拡張子は .md・.markdown・.txt のどれでもありません",
                 path.display()
             ),
+            Self::Exists { path } => write!(f, "{} は既にあります", path.display()),
             Self::Io { path, source } => write!(f, "{} を作れません: {source}", path.display()),
             Self::Open(e) => e.fmt(f),
         }
@@ -79,7 +83,7 @@ impl fmt::Display for CreateError {
 impl std::error::Error for CreateError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Extension { .. } => None,
+            Self::Extension { .. } | Self::Exists { .. } => None,
             Self::Io { source, .. } => Some(source),
             Self::Open(e) => Some(e),
         }
@@ -91,6 +95,12 @@ impl CreateError {
     pub fn notice(&self) -> Notice {
         let body = match self {
             Self::Extension { .. } => "拡張子は .md・.markdown・.txt のどれかにしてください".into(),
+            Self::Exists { path } => format!(
+                "{} は既にあります",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            ),
             Self::Io { source, .. } => format!("作れません: {source}"),
             Self::Open(OpenError::Io { source, .. }) => format!("作れません: {source}"),
             Self::Open(e @ OpenError::NotUtf8 { .. }) => format!("作れません: {e}"),
@@ -128,12 +138,34 @@ pub fn new_file_path(chosen: &Path) -> Result<PathBuf, CreateError> {
 }
 
 /// `path` に空のファイル（0 バイト、BOM なし）を作る。すでにあれば中身を空にする。
+/// OS の置き換えの確かめを経たパスにだけ使う。
 pub fn create_empty(path: &Path) -> Result<(), CreateError> {
     fs::File::create(path)
         .map(drop)
         .map_err(|source| CreateError::Io {
             path: path.to_owned(),
             source,
+        })
+}
+
+/// `path` に空のファイル（0 バイト、BOM なし）を新しく作る。すでにあれば中身に触れず [`CreateError::Exists`]。
+pub fn create_new_empty(path: &Path) -> Result<(), CreateError> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(drop)
+        .map_err(|source| {
+            if source.kind() == io::ErrorKind::AlreadyExists {
+                CreateError::Exists {
+                    path: path.to_owned(),
+                }
+            } else {
+                CreateError::Io {
+                    path: path.to_owned(),
+                    source,
+                }
+            }
         })
 }
 
