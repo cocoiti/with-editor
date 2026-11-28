@@ -34,7 +34,9 @@ use with_editor_core::{
         CANCEL, CANNOT_CLOSE_TITLE, CLOSE_WITHOUT_SAVING, SAVE_DELAY, SaveStatus, window_title,
     },
     document::{LineEnding, OpenError},
-    files::{CreateError, DEFAULT_NEW_FILE_NAME, FILTER_NAME, Notice, is_target_extension},
+    files::{
+        CreateError, DEFAULT_NEW_FILE_NAME, EXTENSIONS, FILTER_NAME, Notice, is_target_extension,
+    },
     sync::DocumentWindows,
 };
 
@@ -230,6 +232,23 @@ async fn file_025_name_without_extension_gets_md() -> anyhow::Result<()> {
     assert_eq!(fs::read(server.dir().join("memo.md"))?, b"");
     assert!(!server.dir().join("memo").exists());
     server.stop().await
+}
+
+#[tokio::test]
+async fn file_014_json_is_not_selectable_in_the_open_dialog() -> anyhow::Result<()> {
+    // 選ぶ画面に渡す絞り込みの拡張子は .md・.markdown・.txt・.csv・.tsv で、`a.json` の拡張子は当たらない。
+    let mut extensions: Vec<&str> = EXTENSIONS.to_vec();
+    extensions.sort_unstable();
+    assert_eq!(extensions, ["csv", "markdown", "md", "tsv", "txt"]);
+    for extension in ["md", "markdown", "txt", "csv", "tsv"] {
+        assert!(
+            is_target_extension(std::ffi::OsStr::new(extension)),
+            "{extension}"
+        );
+    }
+    let json = std::path::Path::new("a.json");
+    assert!(!is_target_extension(json.extension().unwrap()));
+    Ok(())
 }
 
 #[tokio::test]
