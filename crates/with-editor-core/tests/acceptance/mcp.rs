@@ -1022,3 +1022,30 @@ async fn mcp_040_changing_the_port_ends_sessions_on_the_old_port() -> anyhow::Re
     controller.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn mcp_040_shutting_down_the_server_ends_sessions() -> anyhow::Result<()> {
+    let token = "cd".repeat(32);
+    let port = free_port();
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join(FILE_NAME),
+        json!({"port": port, "token": token}).to_string(),
+    )?;
+    let controller =
+        McpServerController::start(Registry::new(), dir.path().join(FILE_NAME)).await?;
+    let client = connect_url(
+        &format!("http://127.0.0.1:{port}/mcp"),
+        &token,
+        client_info("agent-a"),
+    )
+    .await?;
+    let sessions = controller.mcp().sessions().clone();
+    assert_eq!(sessions.list().len(), 1);
+
+    controller.shutdown().await;
+
+    assert!(sessions.list().is_empty());
+    assert!(call(&client, "list_documents", json!({})).await.is_err());
+    Ok(())
+}
