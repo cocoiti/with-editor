@@ -49,11 +49,13 @@ pub fn run() {
             }
             // Dock のアイコンを押したとき、出ているウィンドウがなければ開始ウィンドウを出す。
             #[cfg(target_os = "macos")]
-            RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } => {
-                if let Err(e) = AppWindow::Start.show(app) {
+            // has_visible_windows は設定や接続情報のウィンドウが出ていても true になるため見ない。
+            // 開始ウィンドウも文書のウィンドウもないときだけ開始ウィンドウを出し直す。
+            RunEvent::Reopen { .. } => {
+                let open = app.webview_windows();
+                if windows::should_reopen_start(open.keys().map(String::as_str))
+                    && let Err(e) = AppWindow::Start.show(app)
+                {
                     eprintln!("開始ウィンドウを開けない: {e}");
                 }
             }

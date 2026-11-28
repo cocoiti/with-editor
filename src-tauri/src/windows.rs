@@ -69,6 +69,13 @@ pub fn is_document_label(label: &str) -> bool {
     label.starts_with(DOCUMENT_LABEL_PREFIX)
 }
 
+/// Dock のアイコンを押したときに開始ウィンドウを出し直すか。開いているウィンドウのラベルを受け取り、
+/// 開始ウィンドウも文書のウィンドウもないときだけ真を返す（設定・接続情報のウィンドウは数えない）。
+pub fn should_reopen_start<'a>(mut labels: impl Iterator<Item = &'a str>) -> bool {
+    let start = AppWindow::Start.label();
+    labels.all(|label| label != start && !is_document_label(label))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +104,16 @@ mod tests {
         assert!(is_document_label("doc-1"));
         assert!(!is_document_label("main"));
         assert!(!is_document_label("document"));
+    }
+
+    #[test]
+    fn dock_を押したら開始も文書もないときだけ開始ウィンドウを出し直す() {
+        assert!(should_reopen_start([].into_iter()));
+        assert!(should_reopen_start(["settings"].into_iter()));
+        assert!(should_reopen_start(["connection", "settings"].into_iter()));
+        assert!(!should_reopen_start(["main"].into_iter()));
+        assert!(!should_reopen_start(["settings", "main"].into_iter()));
+        assert!(!should_reopen_start(["doc-1"].into_iter()));
+        assert!(!should_reopen_start(["connection", "doc-2"].into_iter()));
     }
 }
