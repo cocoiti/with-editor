@@ -53,7 +53,7 @@ use session_manager::TrackedSessionManager;
 /// MCP の `initialize` の応答で名乗るサーバの名前。
 pub const SERVER_NAME: &str = "with-editor";
 
-/// リクエストのないまま、この時間たったセッションを終える（仮定）。
+/// リクエストのないまま、この時間たったセッションを終える。
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// ツールのエラーのコード（`docs/spec/mcp.md` の「エラー」）。
@@ -695,7 +695,7 @@ impl McpServer {
         &self.sessions
     }
 
-    /// トークンを `token` に替え、その時点のすべてのセッションを終える（仮定）。
+    /// トークンを `token` に替え、その時点のすべてのセッションを終える。
     /// 替えた直後のリクエストから、新しいトークンだけを受け付ける。
     pub async fn replace_token(&self, token: impl Into<String>) {
         *self.token.write().unwrap_or_else(|e| e.into_inner()) = token.into();

@@ -11,11 +11,11 @@ export function isMarkdownFileName(fileName: string): boolean {
   return MARKDOWN_FILE_NAME.test(fileName);
 }
 
-/** リンクの色（仮定）。 */
+/** リンクの色。 */
 export const LINK_COLOR = "#2563eb";
 /** リストの印の色。本文と違う色にする。 */
 export const LIST_MARK_COLOR = "#d97706";
-/** コードの薄い背景（仮定）。 */
+/** コードの薄い背景。 */
 export const CODE_BACKGROUND = "rgba(127,127,127,0.12)";
 const MONOSPACE = "ui-monospace, Menlo, monospace";
 

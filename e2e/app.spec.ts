@@ -322,7 +322,7 @@ test("APP-020: 開始ウィンドウの題名が with-editor で、接続情報�
   expect(status!.y).toBeGreaterThanOrEqual(rowsBottom - 1);
 });
 
-test("APP-021: URL の「コピー」でクリップボードに URL が入り、「コピーしました」になって 2 秒後に「コピー」に戻る。トークンの「コピー」ではトークンが入る（仮定）", async ({
+test("APP-021: URL の「コピー」でクリップボードに URL が入り、「コピーしました」になって 2 秒後に「コピー」に戻る。トークンの「コピー」ではトークンが入る", async ({
   context,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -348,7 +348,7 @@ test("APP-021: URL の「コピー」でクリップボードに URL が入り�
   await expect(tokenButton).toHaveText("コピー");
 });
 
-test("APP-022: クリップボードに書けないときに「コピー」を押すと、2 秒だけ「コピーできません」になり「コピー」に戻る（仮定）", async ({
+test("APP-022: クリップボードに書けないときに「コピー」を押すと、2 秒だけ「コピーできません」になり「コピー」に戻る", async ({
   context,
 }) => {
   await context.addInitScript(() => {
@@ -566,7 +566,7 @@ test.describe("文書のウィンドウの枠", () => {
     await expect(page.locator(".cm-content")).toContainText("一");
   }
 
-  test("APP-031: 帯のない文書のウィンドウ（本番の入口）では、エディタが上端から下端の欄（24px）の上までを横いっぱいに使う（仮定）", async ({
+  test("APP-031: 帯のない文書のウィンドウ（本番の入口）では、エディタが上端から下端の欄（24px）の上までを横いっぱいに使う", async ({
     page,
   }) => {
     const canonical = new FakeCanonical("一\n二\n");
@@ -589,7 +589,7 @@ test.describe("文書のウィンドウの枠", () => {
     expect(scroll).toEqual({ height: HEIGHT, width: WIDTH });
   });
 
-  test("APP-031: 帯のない文書のウィンドウでは、エディタが上端から始まり、右の欄は出ず、最下段に高さ 24px の下端の欄がある（仮定）", async ({
+  test("APP-031: 帯のない文書のウィンドウでは、エディタが上端から始まり、右の欄は出ず、最下段に高さ 24px の下端の欄がある", async ({
     page,
   }) => {
     await openFixture(page);
@@ -612,7 +612,7 @@ test.describe("文書のウィンドウの枠", () => {
     });
   });
 
-  test("APP-031: 帯を 2 つ出すと、2 つの帯がエディタの上に縦に並び、エディタはその下から始まる（仮定）", async ({
+  test("APP-031: 帯を 2 つ出すと、2 つの帯がエディタの上に縦に並び、エディタはその下から始まる", async ({
     page,
   }) => {
     await openFixture(page);

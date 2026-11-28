@@ -55,7 +55,7 @@ pub fn new_file<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// 文書のウィンドウ `label` の文書を、保存先を決める画面で決めたパスに書き、文書をそのパスの文書にする（帯の
-/// 「別の場所に保存」）。名前の欄の既定は元のファイル名（仮定）で、元のフォルダがあればそこから選ぶ。取り消したら何もしない。
+/// 「別の場所に保存」）。名前の欄の既定は元のファイル名で、元のフォルダがあればそこから選ぶ。取り消したら何もしない。
 /// 使えない名前・ほかのウィンドウで開いている文書を決めたときはダイアログで知らせる。書けなかったことは帯で知らせる。
 pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
     let Some(document) = app.state::<DocumentWindows>().document(&label) else {

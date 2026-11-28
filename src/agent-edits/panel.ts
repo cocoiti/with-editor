@@ -2,7 +2,7 @@ import { createEditActions, type EditActionHandlers } from "./actions";
 import { formatTime, rowText } from "./format";
 import type { AgentEdit } from "./store";
 
-/** 編集が 1 件もないときの文言（docs/spec/agent-edits.md の「編集の一覧」。仮定）。 */
+/** 編集が 1 件もないときの文言（docs/spec/agent-edits.md の「編集の一覧」）。 */
 export const NO_EDITS_MESSAGE = "エージェントの編集はまだありません";
 export const CONFIRM_ALL_LABEL = "すべて確認済みにする";
 
@@ -70,7 +70,7 @@ export function createAgentEditsPanel({
     );
     button.addEventListener("click", () => onSelect(edit));
     item.append(button);
-    // 行のボタンは行の外に置き、押しても行のスクロール・選択はしない（仮定）。
+    // 行のボタンは行の外に置き、押しても行のスクロール・選択はしない。
     const actions = createEditActions(edit, { onConfirm, onRevert });
     if (actions) item.append(actions);
     return item;

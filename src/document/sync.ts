@@ -6,7 +6,7 @@ import * as Y from "yjs";
 /** 本体（正本）へ送れなかったときに、つなぎ直すまでの間（ms）。docs/spec/sync.md の「ウィンドウと正本の同期が途切れたとき」。 */
 export const RECONNECT_DELAY_MS = 1000;
 
-/** 続けて送れなかった回数がこれに達したら、同期できないことを知らせる（仮定。docs/spec/sync.md）。 */
+/** 続けて送れなかった回数がこれに達したら、同期できないことを知らせる（docs/spec/sync.md）。 */
 export const FAILURES_BEFORE_NOTICE = 3;
 
 /**

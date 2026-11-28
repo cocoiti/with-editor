@@ -39,10 +39,10 @@ use crate::{
 /// 最後の変更から書くまでの間。
 pub const SAVE_DELAY: Duration = Duration::from_millis(1000);
 
-/// 未保存の印。題名のファイル名の後ろに付ける（仮定）。
+/// 未保存の印。題名のファイル名の後ろに付ける。
 pub const DIRTY_MARK: &str = "●";
 
-/// 閉じる・終了のときに書けなかったときのダイアログの題名（仮定）。
+/// 閉じる・終了のときに書けなかったときのダイアログの題名。
 pub const CANNOT_CLOSE_TITLE: &str = "閉じられません";
 
 /// 閉じる・終了のときに書けなかったときのダイアログの、書かずに閉じるボタン。
@@ -82,7 +82,7 @@ pub fn encode(content: &str, line_ending: LineEnding, bom: bool) -> Vec<u8> {
     bytes
 }
 
-/// `path` を置き換えるために書く一時ファイル（同じフォルダの `.{ファイル名}.with-editor.tmp`）（仮定）。
+/// `path` を置き換えるために書く一時ファイル（同じフォルダの `.{ファイル名}.with-editor.tmp`）。
 pub fn temp_path(path: &Path) -> PathBuf {
     let mut name = std::ffi::OsString::from(".");
     name.push(path.file_name().unwrap_or(path.as_os_str()));
@@ -630,7 +630,7 @@ impl Shared {
                     let mut state = self.state();
                     state.missing = false;
                     state.not_utf8 = true;
-                    // 外で書かれた内容を、人間の操作なしに上書きしない。次に文書が変わったときに書く（仮定）。
+                    // 外で書かれた内容を、人間の操作なしに上書きしない。次に文書が変わったときに書く。
                     // 前に読んだのと同じ内容なら新しい外部の変更ではない（監視の重ねた・遅れた知らせ）。そのときは
                     // 数え直さず、その間に人間が打った変更を書けるままにする。
                     if state.foreign.as_deref() != Some(bytes.as_slice()) {

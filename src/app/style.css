@@ -202,7 +202,7 @@ html:has(#app[data-kind="document"]) body,
   margin-left: 8px;
 }
 
-/* 知らせ: エディタの上に重ねて右下（下端の欄の上）に出す（仮定）。エディタの広さは変えない。 */
+/* 知らせ: エディタの上に重ねて右下（下端の欄の上）に出す。エディタの広さは変えない。 */
 .toast {
   position: absolute;
   right: 16px;
@@ -232,7 +232,7 @@ html:has(#app[data-kind="document"]) body,
   font-size: 14px;
 }
 
-/* 下端の欄の接続中のエージェント（docs/spec/agent-edits.md）。入りきらないときは右端で切って … を出す（仮定）。 */
+/* 下端の欄の接続中のエージェント（docs/spec/agent-edits.md）。入りきらないときは右端で切って … を出す。 */
 .agent-presence {
   flex: 1 1 auto;
   min-width: 0;
@@ -249,7 +249,7 @@ html:has(#app[data-kind="document"]) body,
   margin-right: 4px;
 }
 
-/* エージェントのカーソル: 幅 2px のエージェントの色の線と、その上の名前の札（仮定）。 */
+/* エージェントのカーソル: 幅 2px のエージェントの色の線と、その上の名前の札。 */
 .agent-cursor {
   position: relative;
   display: inline-block;
@@ -293,7 +293,7 @@ html:has(#app[data-kind="document"]) body,
   color: var(--muted);
 }
 
-/* 右の欄の編集の一覧（幅は .document-side の 320px。仮定）。 */
+/* 右の欄の編集の一覧（幅は .document-side の 320px）。 */
 .agent-edits-panel {
   padding: 8px;
   font-size: 12px;

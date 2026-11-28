@@ -1,4 +1,4 @@
-/** エージェントの色の並び（docs/spec/agent-edits.md の「エージェントの色」。仮定）。 */
+/** エージェントの色の並び（docs/spec/agent-edits.md の「エージェントの色」）。 */
 export const AGENT_COLORS = [
   "#2563eb",
   "#dc2626",
@@ -10,7 +10,7 @@ export const AGENT_COLORS = [
   "#65a30d",
 ] as const;
 
-/** 強調の背景の不透明度（仮定）。 */
+/** 強調の背景の不透明度。 */
 export const HIGHLIGHT_ALPHA = 0.18;
 
 /**

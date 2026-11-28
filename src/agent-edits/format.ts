@@ -1,10 +1,10 @@
-/** 一覧の行に出すテキストの長さ（docs/spec/agent-edits.md の「編集の一覧」。仮定）。 */
+/** 一覧の行に出すテキストの長さ（docs/spec/agent-edits.md の「編集の一覧」）。 */
 export const SUMMARY_LENGTH = 30;
 
 /** 切り詰めたときに後ろに付ける印。 */
 export const ELLIPSIS = "…";
 
-/** 消しただけの編集の行のテキストの頭（仮定）。 */
+/** 消しただけの編集の行のテキストの頭。 */
 export const DELETED_PREFIX = "（削除）";
 
 /** ローカルの 24 時間制の `HH:MM`（時・分とも 2 桁にゼロで詰める）。 */
