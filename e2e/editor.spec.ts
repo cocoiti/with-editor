@@ -88,7 +88,9 @@ test("EDIT-003: あいう と打って Cmd+Z で消え、Cmd+Shift+Z で戻る",
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(text).toBe("");
 
-  await page.keyboard.press("ControlOrMeta+Shift+z");
+  // Shift を押した文字は KeyZ で送る。"Shift+z" だと key が小文字の z のまま届き、実際のキーボードと違って
+  // Linux（Ctrl）では CodeMirror が Ctrl-z（取り消し）と読む。KeyZ なら key は Z になり、mac でも Linux でもやり直しになる。
+  await page.keyboard.press("ControlOrMeta+Shift+KeyZ");
   await expect.poll(text).toBe("あいう");
 });
 
