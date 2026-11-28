@@ -74,7 +74,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 4: `/tmp/we-files/memo.md` が 0 バイトで作られ、題名が `memo.md` のウィンドウが開く
 - 手順 5: ファイルもウィンドウも作られず、題名 `作れません`・本文 `拡張子は .md・.markdown・.txt のどれかにしてください` の警告のダイアログが出る
 - 手順 6: ウィンドウは開かず、題名 `作れません`・本文 `memo.md は既にあります` の警告のダイアログが出る。`cat` の出力が `中身`
-- FILE-030 の「2 行打って保存したとき改行が LF で書かれる」は、自動保存ができてから確かめる
+- 手順 2 のあと、`new.md` のウィンドウで `一行目` Enter `二行目` Enter と打って Cmd+S を押し、`xxd /tmp/we-files/new.md` を実行すると、改行が `0a` だけで `0d` がない（FILE-030）
 
 ## FILE-027・FILE-028・FILE-029: 置き換え・作れないとき
 
@@ -99,3 +99,57 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 
 期待する結果
 - アプリは終了せず、開始ウィンドウが出る。`list_documents` が空の一覧を返す
+
+## FILE-040・FILE-004・FILE-032・FILE-037: 「ファイル」のメニュー・未保存の印・保存
+
+準備
+- `printf '一\n二\n' > /tmp/we-files/save.md` を実行し、アプリで `save.md` を開く
+
+操作
+1. メニューの「ファイル」を開く
+2. `save.md` のウィンドウで末尾に `追記` と打ち、題名を見ながら 2 秒待つ
+3. `stat -f %m /tmp/we-files/save.md` を実行してから、何も打たずに Cmd+S を押し、もう一度 `stat -f %m` と `cat` を実行する
+
+期待する結果
+- 手順 1: 「新規作成」（⌘N）・「開く…」（⌘O）のあとに区切りがあり、「閉じる」（⌘W）・「保存」（⌘S）がこの順で並ぶ
+- 手順 2: 打っている間と書き終わるまでの間、題名が `save.md ●` になり、打ち終わってから 2 秒以内に `save.md` に戻る。`tail -c 7 /tmp/we-files/save.md` が `追記` になる（FILE-004）
+- 手順 3: 更新日時の数が手順の前より大きくなり、中身は変わらない
+
+## FILE-011: 書けないファイルの帯と、権限を戻して Cmd+S
+
+準備
+- `printf '一\n' > /tmp/we-files/ro2.md && chmod 444 /tmp/we-files/ro2.md` を実行し、アプリで `ro2.md` を開く
+
+操作
+1. `ro2.md` のウィンドウで `追記` と打ち、2 秒待つ
+2. `chmod 644 /tmp/we-files/ro2.md` を実行し、`ro2.md` のウィンドウで Cmd+S を押す。`cat /tmp/we-files/ro2.md` を実行する
+
+期待する結果
+- 手順 1: 帯に `保存できません: 書き込みの権限がありません` が出て、題名は `ro2.md ●` のまま。エディタに `追記` が残る
+- 手順 2: 帯が消え、題名が `ro2.md` に戻る。`cat` の出力が `一` と `追記`
+
+## FILE-035・FILE-039: 書けないファイルの帯と、閉じるときのダイアログ
+
+準備
+- `printf '一\n' > /tmp/we-files/ro.md && chmod 444 /tmp/we-files/ro.md` を実行し、アプリで `ro.md` を開く
+
+操作
+1. `ro.md` のウィンドウで `追記` と打ち、2 秒待つ。`ls -a /tmp/we-files` を実行する
+2. Cmd+W を押し、出たダイアログで「キャンセル」を押す。`list_documents` を呼ぶ
+3. もう一度 Cmd+W を押し、「保存せずに閉じる」を押す。`cat /tmp/we-files/ro.md` と `list_documents` を実行する
+4. 終わったら `chmod 644 /tmp/we-files/ro.md` を実行する
+
+期待する結果
+- 手順 1: 帯に `保存できません: 書き込みの権限がありません` が出て、題名は `ro.md ●` のまま。`.ro.md.with-editor.tmp` はない
+- 手順 2: ウィンドウは閉じず、題名 `閉じられません`・本文 `保存できません: 書き込みの権限がありません`・ボタン「保存せずに閉じる」「キャンセル」の警告のダイアログが出る。「キャンセル」のあともウィンドウと `追記` が残り、`list_documents` に `ro.md` が出る
+- 手順 3: ウィンドウが閉じ、中身は `一` のまま。`list_documents` に `ro.md` が出ない
+
+## FILE-013・FILE-038: 打った直後に閉じる
+
+操作
+1. `a.md` を開き、末尾に `閉じる前` と打って 1 秒以内にウィンドウの閉じるボタン（左上の赤い丸）を押す
+2. `cat /tmp/we-files/a.md` と `list_documents` を実行する
+3. もう一度 `a.md` を開き、`Cmd+W 前` と打って 1 秒以内に Cmd+W を押し、手順 2 と同じことをする
+
+期待する結果
+- 手順 2・3: ファイルの末尾に打った内容が入っている。`list_documents` に `a.md` が出ない

@@ -5,11 +5,15 @@ import type { EditorHandle } from "./editor";
 export const MENU_UNDO = "menu-undo";
 export const MENU_REDO = "menu-redo";
 
-/** このウィンドウに送られたイベントを受け取る。戻り値で受け取るのをやめる。 */
-export type WindowListen = (event: string, handler: () => void) => Promise<() => void>;
+/** このウィンドウに送られたイベントを受け取る。handler にはイベントの中身が届く。戻り値で受け取るのをやめる。 */
+export type WindowListen = (
+  event: string,
+  handler: (payload: unknown) => void,
+) => Promise<() => void>;
 
-const listenOnCurrentWindow: WindowListen = (event, handler) =>
-  getCurrentWebviewWindow().listen(event, handler);
+/** 今のウィンドウに送られたイベントを受け取る。 */
+export const listenOnCurrentWindow: WindowListen = (event, handler) =>
+  getCurrentWebviewWindow().listen(event, (e) => handler(e.payload));
 
 /**
  * メニューの「取り消す」「やり直す」を、エディタの人間の取り消し・やり直し（docs/spec/editor.md）につなぐ。

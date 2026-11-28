@@ -1,16 +1,24 @@
 //! with-editor のデスクトップアプリ。Tauri に依存する部分（ウィンドウ・メニュー・IPC）だけを置き、
 //! 本体のロジックは `with-editor-core` に置く。この関数は組み立てと登録だけを行う。
 
+mod closing;
 mod commands;
 mod files;
 mod menu;
 mod windows;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use with_editor_core::{
-    document::Registry, server::McpServerController, settings::FILE_NAME, sync::DocumentWindows,
+    autosave::{SaveStatus, window_title},
+    document::Registry,
+    server::McpServerController,
+    settings::FILE_NAME,
+    sync::DocumentWindows,
 };
 
 use crate::windows::{AppWindow, is_document_label};
@@ -38,22 +46,41 @@ pub fn run() {
             commands::files::new_file_dialog,
             commands::document::document_sync_connect,
             commands::document::document_sync,
+            commands::document::document_flushed,
         ])
         .on_window_event(|window, event| {
-            // 文書のウィンドウを閉じたら、同期の窓口を外し、文書を登録簿から閉じる。
-            // 文書のウィンドウがすべて閉じたら開始ウィンドウを出す（終了するときを除く）。
-            if let WindowEvent::Destroyed = event
-                && is_document_label(window.label())
-            {
-                let app = window.app_handle();
-                let document_windows = app.state::<DocumentWindows>();
-                document_windows.close(&app.state::<Registry>(), window.label());
-                if document_windows.is_empty()
-                    && !app.state::<Exiting>().0.load(Ordering::SeqCst)
-                    && let Err(e) = AppWindow::Start.show(app)
-                {
-                    eprintln!("開始ウィンドウを開けない: {e}");
+            if !is_document_label(window.label()) {
+                return;
+            }
+            match event {
+                // 閉じるボタンも、メニューの「閉じる」と同じく、書いてから閉じる（docs/spec/files.md の「閉じる」）。
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    closing::request_close(window.app_handle(), window.label().to_owned());
                 }
+                // 文書のウィンドウを閉じたら、同期の窓口を外し、文書を登録簿から閉じる。閉じる・終了の手順を経ずに
+                // 壊れたときも失わないよう、まだ書いていない自動保存があれば書いてみる。
+                // 文書のウィンドウがすべて閉じたら開始ウィンドウを出す（終了するときを除く）。
+                WindowEvent::Destroyed => {
+                    let app = window.app_handle();
+                    let label = window.label();
+                    let document_windows = app.state::<DocumentWindows>();
+                    let registry = app.state::<Registry>();
+                    if let Err(e) = document_windows.close_saving(&registry, label) {
+                        eprintln!("閉じた {label} を保存できない: {e}");
+                        document_windows.close(&registry, label);
+                    }
+                    app.state::<closing::Flushes>().done(label);
+                    app.state::<closing::Closing>().closed(label);
+                    if document_windows.is_empty()
+                        && !app.state::<Exiting>().0.load(Ordering::SeqCst)
+                        && !app.state::<closing::Closing>().quitting()
+                        && let Err(e) = AppWindow::Start.show(app)
+                    {
+                        eprintln!("開始ウィンドウを開けない: {e}");
+                    }
+                }
+                _ => {}
             }
         })
         .setup(|app| {
@@ -67,7 +94,11 @@ pub fn run() {
             commands::app::forward_connection_info(app.handle().clone(), &controller);
             app.manage(registry);
             app.manage(controller);
-            app.manage(DocumentWindows::new());
+            app.manage(DocumentWindows::with_save_status_listener(
+                save_status_listener(app.handle().clone()),
+            ));
+            app.manage(closing::Flushes::default());
+            app.manage(closing::Closing::default());
             app.manage(Exiting::default());
             AppWindow::Start.show(app.handle())?;
             #[cfg(debug_assertions)]
@@ -92,7 +123,10 @@ pub fn run() {
                     exiting.0.store(true, Ordering::SeqCst);
                 }
             }
+            // Cmd+Q は書いてから `app.exit` を呼ぶ（closing::request_quit）。Dock のメニューの「終了」は止められずに
+            // ここに来るので、まだ書いていない自動保存をここで書く。そのあと MCP サーバを止める。
             RunEvent::Exit => {
+                closing::write_all_on_exit(app);
                 if let Some(controller) = app.try_state::<McpServerController>() {
                     tauri::async_runtime::block_on(controller.shutdown());
                 }
@@ -111,4 +145,19 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+/// 保存の状態が変わったら、文書のウィンドウの題名に未保存の印を付け外しし、画面に状態を送る（帯を出し入れする）。
+fn save_status_listener<R: Runtime>(
+    app: AppHandle<R>,
+) -> with_editor_core::sync::SaveStatusListener {
+    Arc::new(move |label: &str, name: &str, status: &SaveStatus| {
+        if let Some(window) = app.get_webview_window(label)
+            && let Err(e) = window.set_title(&window_title(name, status.dirty))
+        {
+            eprintln!("{label} の題名を変えられない: {e}");
+        }
+        // 送れないのはウィンドウがないときだけで、つなぎ直すときに今の状態を取り直す。
+        let _ = app.emit_to(label, closing::DOCUMENT_SAVE_STATUS, status.clone());
+    })
 }

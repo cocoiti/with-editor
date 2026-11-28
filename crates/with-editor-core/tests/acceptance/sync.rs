@@ -7,23 +7,17 @@
 //! y-sync のメッセージでつないで確かめる。「人間が打っている間に」は、ウィンドウの `Doc` に入れた変更を
 //! 正本に送る前にエージェントのツールを呼ぶことに読み替える。
 //! 画面の側（SYNC-002・SYNC-007・SYNC-009・SYNC-010・EDIT-004）は `e2e/sync.spec.ts` で確かめる。
-//! SYNC-001 の「ファイルにも両方が入る」は自動保存（docs/spec/files.md）の受け入れテストで確かめる。
+//! SYNC-001 の「ファイルにも両方が入る」は、文書の自動保存（docs/spec/files.md）が書いたファイルで確かめる。
 
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use serde_json::json;
-use with_editor_core::sync::{DocumentWindows, Sender};
-use yrs::{
-    Doc, GetString, OffsetKind, Options, ReadTxn, StateVector, Text, TextRef, Transact, Update,
-    sync::SyncMessage,
-    updates::{decoder::Decode, encoder::Encode},
-};
+use with_editor_core::sync::DocumentWindows;
+use yrs::{sync::SyncMessage, updates::encoder::Encode};
 
-use crate::support::{Client, TestServer, call, error_text, eventually, path_str, structured};
+use crate::support::{
+    Client, FakeWindow, TestServer, call, error_text, eventually, path_str, structured,
+};
 
 #[tokio::test]
 async fn sync_003_concurrent_replace_section_on_different_sections_both_apply() -> anyhow::Result<()>
@@ -99,105 +93,6 @@ async fn sync_004_concurrent_replace_text_of_same_anchor_only_first_succeeds() -
     first.cancel().await?;
     second.cancel().await?;
     server.stop().await
-}
-
-/// 文書のウィンドウの代わり。画面の Yjs の複製に当たる yrs の `Doc` と、本体から届いたメッセージ。
-struct FakeWindow {
-    label: String,
-    doc: Doc,
-    text: TextRef,
-    inbox: Arc<Mutex<Vec<Vec<u8>>>>,
-}
-
-impl FakeWindow {
-    /// `path` の文書のウィンドウを開いて正本につなぎ、SyncStep1 から同期を済ませる。
-    fn open(windows: &DocumentWindows, server: &TestServer, path: &Path) -> anyhow::Result<Self> {
-        let opened = windows.open(&server.registry, path)?;
-        // 画面の Yjs と同じく、位置は UTF-16 で数える。
-        let doc = Doc::with_options(Options {
-            client_id: yrs::block::ClientID::new(100),
-            offset_kind: OffsetKind::Utf16,
-            ..Options::default()
-        });
-        let text = doc.get_or_insert_text("content");
-        let inbox = Arc::new(Mutex::new(Vec::new()));
-        let send: Sender = Arc::new({
-            let inbox = inbox.clone();
-            move |bytes: Vec<u8>| inbox.lock().unwrap().push(bytes)
-        });
-        windows.connect(&opened.label, send)?;
-        let window = Self {
-            label: opened.label,
-            doc,
-            text,
-            inbox,
-        };
-        let step1 = SyncMessage::SyncStep1(window.doc.transact().state_vector());
-        windows.receive(&window.label, &step1.encode_v1())?;
-        window.process(windows)?;
-        Ok(window)
-    }
-
-    /// 本体から届いたメッセージを入れる。SyncStep1 には SyncStep2 を返す。
-    fn process(&self, windows: &DocumentWindows) -> anyhow::Result<()> {
-        self.process_observing(windows, |_| {})
-    }
-
-    /// [`Self::process`] と同じ。更新を 1 つ入れるたびに、その時点の内容を `observe` に渡す。
-    fn process_observing(
-        &self,
-        windows: &DocumentWindows,
-        mut observe: impl FnMut(String),
-    ) -> anyhow::Result<()> {
-        loop {
-            let messages = std::mem::take(&mut *self.inbox.lock().unwrap());
-            if messages.is_empty() {
-                return Ok(());
-            }
-            for bytes in messages {
-                match SyncMessage::decode_v1(&bytes)? {
-                    SyncMessage::SyncStep1(sv) => {
-                        let diff = self.doc.transact().encode_diff_v1(&sv);
-                        windows.receive(&self.label, &SyncMessage::SyncStep2(diff).encode_v1())?;
-                    }
-                    SyncMessage::SyncStep2(update) | SyncMessage::Update(update) => {
-                        self.doc
-                            .transact_mut()
-                            .apply_update(Update::decode_v1(&update)?)?;
-                        observe(self.content());
-                    }
-                }
-            }
-        }
-    }
-
-    /// 人間が文書の末尾に `s` を打ったことにし、その更新を正本に送る。
-    fn type_at_end(&self, windows: &DocumentWindows, s: &str) -> anyhow::Result<()> {
-        let len = self.text.len(&self.doc.transact());
-        let update = self.type_locally(len, s);
-        self.send(windows, &update)
-    }
-
-    /// 人間が UTF-16 で `index` の位置に `s` を打ったことにする。正本にはまだ送らず、送るメッセージを返す。
-    fn type_locally(&self, index: u32, s: &str) -> Vec<u8> {
-        let before: StateVector = self.doc.transact().state_vector();
-        {
-            let mut txn = self.doc.transact_mut();
-            self.text.insert(&mut txn, index, s);
-        }
-        let update = self.doc.transact().encode_diff_v1(&before);
-        SyncMessage::Update(update).encode_v1()
-    }
-
-    /// [`Self::type_locally`] のメッセージを正本に送る。
-    fn send(&self, windows: &DocumentWindows, message: &[u8]) -> anyhow::Result<()> {
-        windows.receive(&self.label, message)?;
-        Ok(())
-    }
-
-    fn content(&self) -> String {
-        self.text.get_string(&self.doc.transact())
-    }
 }
 
 /// `content` の `line` 行目（1 から）の行頭の、UTF-16 で数えた位置。
@@ -328,6 +223,14 @@ async fn sync_001_human_typing_and_agent_replace_text_converge_in_canonical_and_
     assert_eq!(lines[1], "新しい");
     assert_eq!(lines[9], "人間の文");
     assert_eq!(lines.len(), 12);
+    // ファイルにも両方が入る（自動保存は最後の変更から 1 秒）。
+    assert!(
+        eventually(Duration::from_secs(2), || std::fs::read_to_string(&a)
+            .is_ok_and(|file| file == canonical))
+        .await,
+        "{:?}",
+        std::fs::read_to_string(&a)
+    );
     client.cancel().await?;
     server.stop().await
 }

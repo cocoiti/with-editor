@@ -8,16 +8,18 @@
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
 
 use tauri::{
-    AppHandle, Emitter, Manager, Runtime,
+    AppHandle, Emitter, Runtime,
     menu::{Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder},
 };
 
-use crate::windows::{AppWindow, is_document_label};
+use crate::{closing::front_document_label, windows::AppWindow};
 
 /// 項目の ID。
 pub mod id {
     pub const NEW_FILE: &str = "new-file";
     pub const OPEN_FILE: &str = "open-file";
+    pub const CLOSE: &str = "close";
+    pub const SAVE: &str = "save";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
@@ -72,15 +74,27 @@ pub const FILE_ITEMS: [(&str, &str, &str); 2] = [
     ("開く…", id::OPEN_FILE, "CmdOrCtrl+O"),
 ];
 
-/// 先頭に「新規作成」「開く…」を置く。後の Issue が、保存する・閉じる項目をそのあとに足す（docs/spec/files.md）。
+/// 「ファイル」の、区切りのあとの文書の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md）。
+/// 前にある文書のウィンドウに効く。
+pub const DOCUMENT_ITEMS: [(&str, &str, &str); 2] = [
+    ("閉じる", id::CLOSE, "CmdOrCtrl+W"),
+    ("保存", id::SAVE, "CmdOrCtrl+S"),
+];
+
+/// 「新規作成」「開く…」・区切り・「閉じる」「保存」の順に置く（docs/spec/files.md）。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
+    let item = |(text, item_id, accelerator): (&str, &str, &str)| {
+        MenuItemBuilder::with_id(item_id, text)
+            .accelerator(accelerator)
+            .build(app)
+    };
     let mut menu = SubmenuBuilder::new(app, name);
-    for (text, item_id, accelerator) in FILE_ITEMS {
-        menu = menu.item(
-            &MenuItemBuilder::with_id(item_id, text)
-                .accelerator(accelerator)
-                .build(app)?,
-        );
+    for entry in FILE_ITEMS {
+        menu = menu.item(&item(entry)?);
+    }
+    menu = menu.separator();
+    for entry in DOCUMENT_ITEMS {
+        menu = menu.item(&item(entry)?);
     }
     menu.build()
 }
@@ -127,11 +141,22 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match event.id().as_ref() {
         id::SETTINGS => show(app, AppWindow::Settings),
         id::CONNECTION => show(app, AppWindow::Connection),
-        id::QUIT => app.exit(0),
+        // 終了の前に自動保存を書く（docs/spec/app.md の「起動と終了」）。
+        id::QUIT => crate::closing::request_quit(app),
         id::NEW_FILE => crate::files::new_file(app),
         id::OPEN_FILE => crate::files::open_file(app),
         id::UNDO => send_to_front_document(app, MENU_UNDO),
         id::REDO => send_to_front_document(app, MENU_REDO),
+        id::CLOSE => {
+            if let Some(label) = front_document_label(app) {
+                crate::closing::request_close(app, label);
+            }
+        }
+        id::SAVE => {
+            if let Some(label) = front_document_label(app) {
+                crate::closing::save(app, label);
+            }
+        }
         _ => {}
     }
 }
@@ -144,11 +169,7 @@ fn show<R: Runtime>(app: &AppHandle<R>, window: AppWindow) {
 
 /// 前にある（フォーカスのある）文書のウィンドウにだけ `event` を送る。なければ何もしない。
 fn send_to_front_document<R: Runtime>(app: &AppHandle<R>, event: &str) {
-    let front = app
-        .webview_windows()
-        .into_iter()
-        .find(|(label, window)| is_document_label(label) && window.is_focused().unwrap_or(false));
-    if let Some((label, _)) = front {
+    if let Some(label) = front_document_label(app) {
         let _ = app.emit_to(label.as_str(), event, ());
     }
 }
@@ -175,10 +196,18 @@ mod tests {
     }
 
     #[test]
+    fn 開くのあとに区切りと閉じると保存が並ぶ() {
+        let items: Vec<_> = DOCUMENT_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(items, [("閉じる", "CmdOrCtrl+W"), ("保存", "CmdOrCtrl+S")]);
+    }
+
+    #[test]
     fn 項目の_id_は互いに違う() {
         let ids = [
             id::NEW_FILE,
             id::OPEN_FILE,
+            id::CLOSE,
+            id::SAVE,
             id::SETTINGS,
             id::CONNECTION,
             id::QUIT,

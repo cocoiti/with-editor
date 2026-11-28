@@ -3,6 +3,13 @@
 //! 画面に出ることは、本体が作る接続情報（[`ConnectionInfo`]）の値で確かめる。
 //! テストでは既定のポート 39217 で待ち受けない（手元で動いているアプリや CI とぶつかる）。39217 は設定の値と
 //! URL の文字列で確かめ、待ち受けは空いているポート（[`free_port`]）で確かめる。
+//!
+//! 終了（APP-033・APP-034）は、アプリの終了の手順を本体の部品で行うことに読み替える。人間の文書のウィンドウは
+//! yrs の `Doc`（[`FakeWindow`]）を同期の窓口につないだもの、「Cmd+Q」は `DocumentWindows::write_all_pending` で
+//! まだ書いていない自動保存を書き、書けない文書がなければ `McpServerController::shutdown` で止めること、
+//! ダイアログの「保存せずに閉じる」は `DocumentWindows::close`、「キャンセル」は何もしないことにする。
+//! Cmd+Q・Dock のメニューの「終了」から本体の手順を呼ぶこと（APP-035）と OS のダイアログは
+//! `docs/manual-tests/app.md` の手順で確かめる。
 
 use std::{
     fs,
@@ -12,13 +19,15 @@ use std::{
 
 use serde_json::{Value, json};
 use with_editor_core::{
+    autosave::{CANCEL, CANNOT_CLOSE_TITLE, CLOSE_WITHOUT_SAVING},
     document::Registry,
     server::{ConnectionInfo, McpServerController, PortChangeError, ServerStatus},
     settings::{BROKEN_FILE_NAME, DEFAULT_PORT, FILE_NAME, Settings},
 };
 
 use crate::support::{
-    Client, borrow, call, client_info, connect_url, free_port, initialize, structured,
+    Client, FakeWindow, TestServer, borrow, call, client_info, connect_url, eventually, free_port,
+    initialize, structured,
 };
 
 /// 正しい 64 文字の 16 進数のトークン。
@@ -198,8 +207,21 @@ async fn app_006_port_in_use_still_starts_and_shows_the_reason() -> anyhow::Resu
     assert_eq!(info.url, format!("http://127.0.0.1:{port}/mcp"));
     let path = app.dir.join("a.md");
     fs::write(&path, "本文\n")?;
-    let (document, _) = app.registry.open(&path)?;
-    assert_eq!(document.content(), "本文\n");
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = FakeWindow::open_in(&windows, &app.registry, &path)?;
+    assert_eq!(window.content(), "本文\n");
+
+    // 打った内容がファイルに入る（自動保存は最後の変更から 1 秒）。
+    window.type_at_end(&windows, "追記")?;
+    assert!(
+        eventually(std::time::Duration::from_secs(2), || fs::read_to_string(
+            &path
+        )
+        .is_ok_and(|file| file == "本文\n追記"))
+        .await,
+        "{:?}",
+        fs::read_to_string(&path)
+    );
     app.stop().await;
     Ok(())
 }
@@ -556,4 +578,113 @@ async fn app_025_changed_port_is_sent_to_every_window() -> anyhow::Result<()> {
     }
     app.stop().await;
     Ok(())
+}
+
+// ---- 終了・すべて閉じる（APP-033〜APP-036） ----
+
+/// `dir` に `name` のファイルを `content` で書く。
+fn write_file(dir: &tempfile::TempDir, name: &str, content: &str) -> anyhow::Result<PathBuf> {
+    let path = fs::canonicalize(dir.path())?.join(name);
+    fs::write(&path, content)?;
+    Ok(path)
+}
+
+#[tokio::test]
+async fn app_033_cmd_q_right_after_typing_writes_and_stops_the_server() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let files = tempfile::tempdir()?;
+    let a = write_file(&files, "a.md", "一\n")?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = FakeWindow::open_in(&windows, &app.registry, &a)?;
+    let client = connect(port, TOKEN, "a").await?;
+    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+
+    // 打った直後（自動保存の 1 秒を待たずに）Cmd+Q。
+    window.type_at_end(&windows, "追記")?;
+    let failed = windows.write_all_pending();
+    assert!(failed.is_empty(), "{failed:?}");
+    app.stop().await;
+
+    assert_eq!(fs::read_to_string(&a)?, "一\n追記");
+    assert_eq!(initialize_status(port, TOKEN).await, None);
+    assert!(call(&client, "list_documents", json!({})).await.is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn app_034_cmd_q_with_unwritable_file_asks_and_cancel_keeps_running() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let files = tempfile::tempdir()?;
+    let a = write_file(&files, "a.md", "一\n")?;
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o444))?;
+    if fs::OpenOptions::new().append(true).open(&a).is_ok() {
+        eprintln!("権限を外しても書けるので確かめない（root で動いている）");
+        return Ok(());
+    }
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = FakeWindow::open_in(&windows, &app.registry, &a)?;
+    let client = connect(port, TOKEN, "a").await?;
+    window.type_at_end(&windows, "追記")?;
+
+    // Cmd+Q: a.md が書けないので終わらず、閉じるときと同じダイアログを出す。
+    let failed = windows.write_all_pending();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, window.label);
+    assert_eq!(
+        failed[0].1.message(),
+        "保存できません: 書き込みの権限がありません"
+    );
+    assert_eq!(CANNOT_CLOSE_TITLE, "閉じられません");
+    assert_eq!(
+        [CLOSE_WITHOUT_SAVING, CANCEL],
+        ["保存せずに閉じる", "キャンセル"]
+    );
+
+    // 「キャンセル」: 終わらず、a.md のウィンドウが残り、MCP の接続が続けてできる。
+    assert!(windows.labels().contains(&window.label));
+    let listed = structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+
+    // もう一度 Cmd+Q: また同じダイアログ。「保存せずに閉じる」で閉じて終わる。
+    let again = windows.write_all_pending();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert!(windows.close(&app.registry, &again[0].0).is_some());
+    assert!(windows.write_all_pending().is_empty());
+    app.stop().await;
+    let bytes = fs::read(&a)?;
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o644))?;
+
+    assert_eq!(bytes, "一\n".as_bytes());
+    assert_eq!(initialize_status(port, TOKEN).await, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_036_session_keeps_working_after_closing_every_document_window() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let b = server.write("b.md", "二\n")?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let first = FakeWindow::open(&windows, &server, &a)?;
+    let second = FakeWindow::open(&windows, &server, &b)?;
+    let client = server.connect().await?;
+    let listed = structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(listed["documents"].as_array().unwrap().len(), 2);
+
+    windows.close_saving(&server.registry, &first.label)?;
+    windows.close_saving(&server.registry, &second.label)?;
+
+    assert!(windows.is_empty());
+    let listed = structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(listed["documents"], json!([]));
+    client.cancel().await?;
+    server.stop().await
 }

@@ -18,7 +18,7 @@ use with_editor_core::{
     sync::{DocumentWindows, OpenedWindow, SyncError},
 };
 
-use crate::windows;
+use crate::{closing::Flushes, windows};
 
 /// 画面に返す、ウィンドウの文書。
 #[derive(Debug, Clone, Serialize)]
@@ -28,6 +28,8 @@ pub struct DocumentWindowInfo {
     pub name: String,
     /// 絶対パス。
     pub path: String,
+    /// 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けていれば `None`。
+    pub save_error: Option<String>,
 }
 
 /// `path` の文書を登録簿に開き、文書のウィンドウを出す。すでにウィンドウがあれば前に出す。
@@ -119,6 +121,9 @@ pub fn document_sync_connect<R: Runtime>(
     Ok(DocumentWindowInfo {
         name: document.name().to_owned(),
         path: document.path().to_string_lossy().into_owned(),
+        save_error: document_windows
+            .save_status(window.label())
+            .and_then(|status| status.error),
     })
 }
 
@@ -141,4 +146,11 @@ pub fn document_sync<R: Runtime>(
         }
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、まだ本体に送っていない変更を送り切った
+/// （`crate::closing::DOCUMENT_FLUSH` への返事）。
+#[tauri::command]
+pub fn document_flushed<R: Runtime>(window: WebviewWindow<R>, flushes: State<'_, Flushes>) {
+    flushes.done(window.label());
 }

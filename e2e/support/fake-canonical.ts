@@ -12,7 +12,8 @@ const FROM_WINDOW = "fake-canonical:window";
  * 本体の正本と同期の窓口を Node の側で模したもの（docs/spec/sync.md・docs/adr/2026-11-28-window-sync-over-ipc.md）。
  * 正本は Yjs の `Doc`（共有の文字列の名前は `content`）。文書のウィンドウ（ページ）とは y-sync のメッセージを
  * 1 つずつやりとりする。画面→本体はコマンド `document_sync`（本文にバイト列）、本体→画面は
- * `document_sync_connect` で受け取った Channel に送る。
+ * `document_sync_connect` で受け取った Channel に送る。画面が送り切ったことの知らせ（`document_flushed`）は、
+ * その時点の正本の内容を {@link flushed} に残す。
  *
  * - SyncStep1 には SyncStep2 と正本の SyncStep1 を返す。SyncStep2・Update は正本に入れる
  * - 正本のほかの更新（{@link agentInsert} のエージェントの編集）は、ウィンドウに Update で送る
@@ -34,6 +35,8 @@ export class FakeCanonical {
   failures = 0;
   /** つないだ（`document_sync_connect`）回数。 */
   connects = 0;
+  /** 画面が送り切ったことを知らせた（`document_flushed`）ときの、その時点の正本の内容。知らせた順。 */
+  readonly flushed: string[] = [];
 
   constructor(content: string) {
     // 乱数に依らないよう、正本の client ID を決めておく。
@@ -103,6 +106,13 @@ export class FakeCanonical {
           const bytes = Array.from(args as Uint8Array);
           return (w.__callCanonical as (c: string, a: unknown) => Promise<unknown>)("sync", bytes);
         },
+        document_flushed: () => {
+          const w = window as unknown as Record<string, unknown>;
+          return (w.__callCanonical as (c: string, a: unknown) => Promise<unknown>)(
+            "flushed",
+            null,
+          );
+        },
       },
       { label },
     );
@@ -115,6 +125,10 @@ export class FakeCanonical {
     if (cmd === "connect") {
       this.connects += 1;
       return { value: { name: "a.md", path: "/Users/u/a.md" } };
+    }
+    if (cmd === "flushed") {
+      this.flushed.push(this.content());
+      return { value: null };
     }
     if (cmd !== "sync" || args === null) return { error: `模していないコマンド: ${cmd}` };
     if (this.failing || this.failuresLeft > 0) {

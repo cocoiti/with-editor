@@ -4,12 +4,12 @@ import { MENU_REDO, MENU_UNDO, connectEditMenu } from "./edit-menu";
 import { mountEditor } from "./editor";
 
 function fakeListen() {
-  const handlers = new Map<string, () => void>();
-  const listen = vi.fn(async (event: string, handler: () => void) => {
+  const handlers = new Map<string, (payload: unknown) => void>();
+  const listen = vi.fn(async (event: string, handler: (payload: unknown) => void) => {
     handlers.set(event, handler);
     return () => handlers.delete(event);
   });
-  return { listen, send: (event: string) => handlers.get(event)?.(), handlers };
+  return { listen, send: (event: string) => handlers.get(event)?.(undefined), handlers };
 }
 
 describe("connectEditMenu", () => {
