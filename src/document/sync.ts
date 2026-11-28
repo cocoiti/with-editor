@@ -81,6 +81,10 @@ export function createDocumentSync(
   let failures = 0;
   let troubled = false;
   let reconnectPending = false;
+  /** 予約したつなぎ直しの番号。閉じる前にその場でつなぎ直したら、予約していた分は捨てる。 */
+  let reconnectTicket = 0;
+  /** 送れなかった変更があり、まだ正本にそろえ直したと確かめていない。 */
+  let unsent = false;
   let resolveStart: ((info: DocumentWindowInfo) => void) | null = null;
   const inflight = new Set<Promise<unknown>>();
   const track = <T>(promise: Promise<T>): Promise<T> => {
@@ -99,6 +103,7 @@ export function createDocumentSync(
     if (destroyed) return;
     console.error("本体と同期できません", error);
     failures += 1;
+    unsent = true;
     if (failures >= FAILURES_BEFORE_NOTICE) setTroubled(true);
     scheduleReconnect();
   };
@@ -167,7 +172,9 @@ export function createDocumentSync(
   function scheduleReconnect() {
     if (reconnectPending || destroyed) return;
     reconnectPending = true;
+    const ticket = ++reconnectTicket;
     setTimer(() => {
+      if (ticket !== reconnectTicket) return;
       reconnectPending = false;
       if (!destroyed) void track(connect());
     }, RECONNECT_DELAY_MS);
@@ -190,7 +197,24 @@ export function createDocumentSync(
     },
     async flush() {
       // 待っている間に送り始めたもの（SyncStep1 への返事など）も待つ。
-      while (inflight.size > 0) await Promise.allSettled([...inflight]);
+      const settle = async () => {
+        while (inflight.size > 0) await Promise.allSettled([...inflight]);
+      };
+      await settle();
+      if (unsent && !destroyed) {
+        // 送れなかった変更が残っている。つなぎ直しを待たずにその場でつなぎ直し、画面の内容をまるごと送る
+        // （正本がすでに持っている部分は Yjs が重ねずに捨てる）。docs/spec/files.md の「閉じる」1。
+        if (reconnectPending) {
+          reconnectPending = false;
+          reconnectTicket += 1;
+          await track(connect());
+        }
+        const sent = await track(
+          send(message((encoder) => syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc)))),
+        );
+        if (sent) unsent = false;
+        await settle();
+      }
     },
     destroy() {
       destroyed = true;

@@ -199,12 +199,32 @@ describe("createDocumentSync", () => {
     expect(backend.text()).toBe("ab人間");
   });
 
+  it("flush は送れずにつなぎ直しを待っている変更も、その場でつなぎ直して送り切る（FILE-038）", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { backend, timers, ytext, sync } = setup("ab");
+    await sync.start();
+    await flush();
+    backend.failSends(1);
+
+    ytext.insert(0, "x");
+    await flush();
+    expect(backend.text()).toBe("ab");
+
+    await sync.flush();
+    expect(backend.text()).toBe("xab");
+
+    // 予約していたつなぎ直しは捨てる。
+    await timers.advance(RECONNECT_DELAY_MS);
+    expect(backend.text()).toBe("xab");
+    expect(ytext.toString()).toBe("xab");
+  });
+
   it("flush は送れなかったときも終わる", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { backend, ytext, sync } = setup("ab");
     await sync.start();
     await flush();
-    backend.failSends(1);
+    backend.failSends(Infinity);
 
     ytext.insert(0, "x");
     await sync.flush();
