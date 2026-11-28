@@ -6,6 +6,8 @@
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::sync::broadcast;
+use with_editor_core::session::SessionEvent;
 
 use crate::support::{
     TOKEN, TestServer, borrow, call, error_text, eventually, path_str, structured,
@@ -16,6 +18,22 @@ fn with_token(server: &TestServer, extra: &[(&str, &str)]) -> Vec<(String, Strin
     let mut headers = server.headers(Some(TOKEN));
     headers.extend(extra.iter().map(|(n, v)| (n.to_string(), v.to_string())));
     headers
+}
+
+/// `wait` のあいだに届いた、`id` のセッションの終わりの通知の数。
+async fn count_ended(
+    events: &mut broadcast::Receiver<SessionEvent>,
+    id: &str,
+    wait: Duration,
+) -> usize {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut count = 0;
+    while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv()).await {
+        if matches!(&event, SessionEvent::Ended(session) if session.id == id) {
+            count += 1;
+        }
+    }
+    count
 }
 
 #[tokio::test]
@@ -200,6 +218,7 @@ async fn mcp_029_delete_ends_the_session() -> anyhow::Result<()> {
     let kept = server.start_session("kept").await?;
     let deleted = server.start_session("deleted").await?;
     assert_eq!(server.session_names(), ["kept", "deleted"]);
+    let mut events = server.mcp.sessions().subscribe();
     let response = server.end_session(&deleted).await?;
 
     assert!(response.status < 300, "{response:?}");
@@ -212,6 +231,11 @@ async fn mcp_029_delete_ends_the_session() -> anyhow::Result<()> {
     );
     assert!(server.mcp.sessions().get(&deleted).is_none());
     assert!(server.mcp.sessions().get(&kept).is_some());
+    assert_eq!(
+        count_ended(&mut events, &deleted, Duration::from_millis(500)).await,
+        1,
+        "終わりの通知は 1 回だけ届く"
+    );
     server.stop().await
 }
 
@@ -220,6 +244,7 @@ async fn mcp_029_idle_session_ends() -> anyhow::Result<()> {
     // SPEC の「10 分」を短いリクエストのない時間に読み替える。初期化の応答のあと一覧に足すより先に
     // 時間が切れても一覧に残らないことは、`TrackedSessionManager` の単体テストで順番を決めて確かめる。
     let server = TestServer::start_with_idle_timeout(Duration::from_millis(200)).await?;
+    let mut events = server.mcp.sessions().subscribe();
 
     let idle = server.start_session("idle").await?;
 
@@ -232,6 +257,11 @@ async fn mcp_029_idle_session_ends() -> anyhow::Result<()> {
         server.session_names()
     );
     assert!(server.mcp.sessions().get(&idle).is_none());
+    assert_eq!(
+        count_ended(&mut events, &idle, Duration::from_millis(500)).await,
+        1,
+        "終わりの通知は 1 回だけ届く"
+    );
     server.stop().await
 }
 

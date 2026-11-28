@@ -17,12 +17,17 @@ use std::{
     time::Duration,
 };
 
-use axum::{Router, http::StatusCode, middleware};
+use axum::{
+    Router,
+    http::{StatusCode, request::Parts},
+    middleware,
+};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{common::schema_for_input, router::tool::ToolRouter},
-    model::{Implementation, JsonObject, ServerCapabilities, ServerConfig},
+    model::{Extensions, Implementation, JsonObject, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
+    transport::common::http_header::HEADER_SESSION_ID,
     transport::streamable_http_server::{
         SessionId, SessionManager, StreamableHttpServerConfig, StreamableHttpService,
         session::local::LocalSessionManager,
@@ -37,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     document::{Document, Registry},
     lines, outline,
-    session::Sessions,
+    session::{Session, Sessions},
 };
 use access::Access;
 use session_manager::TrackedSessionManager;
@@ -210,16 +215,27 @@ fn line_arg(args: &JsonObject, name: &str) -> Result<Option<usize>, ToolError> {
 #[derive(Debug, Clone)]
 pub struct WithEditorServer {
     registry: Registry,
+    sessions: Sessions,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router(router = tool_router)]
 impl WithEditorServer {
-    pub fn new(registry: Registry) -> Self {
+    pub fn new(registry: Registry, sessions: Sessions) -> Self {
         Self {
             registry,
+            sessions,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// ツールを呼び出したセッション（ID とエージェントの名前）。`extensions` はツールの呼び出しの
+    /// `RequestContext::extensions`（rmcp が HTTP のリクエストの `Parts` を入れる）。
+    /// `Mcp-Session-Id` がない・接続中のセッションにないときは `None`。
+    pub fn caller(&self, extensions: &Extensions) -> Option<Session> {
+        let parts = extensions.get::<Parts>()?;
+        let id = parts.headers.get(HEADER_SESSION_ID)?.to_str().ok()?;
+        self.sessions.get(id)
     }
 
     /// `path` の文書を登録簿から探す。開いていなければ `NOT_OPEN`。
@@ -368,9 +384,10 @@ impl McpServer {
     /// どのパスも先に接続の検査をする。
     pub fn router(&self, port: u16, cancellation_token: CancellationToken) -> Router {
         let registry = self.registry.clone();
+        let sessions = self.sessions.clone();
         let service: StreamableHttpService<WithEditorServer, TrackedSessionManager> =
             StreamableHttpService::new(
-                move || Ok(WithEditorServer::new(registry.clone())),
+                move || Ok(WithEditorServer::new(registry.clone(), sessions.clone())),
                 self.session_manager.clone(),
                 // Host・Origin は access で検査する（rmcp の検査はポートと大文字・小文字の扱いが SPEC と違う）。
                 StreamableHttpServerConfig::default()
@@ -414,15 +431,48 @@ mod tests {
 
     #[test]
     fn get_info_names_the_server_and_enables_tools() {
-        let info = WithEditorServer::new(Registry::new()).get_info();
+        let info = WithEditorServer::new(Registry::new(), Sessions::new()).get_info();
 
         assert_eq!(info.server_info.name, SERVER_NAME);
         assert!(info.capabilities.tools.is_some());
     }
 
+    fn extensions_with_session_id(id: Option<&str>) -> Extensions {
+        let mut request = axum::http::Request::builder();
+        if let Some(id) = id {
+            request = request.header(HEADER_SESSION_ID, id);
+        }
+        let (parts, ()) = request.body(()).unwrap().into_parts();
+        let mut extensions = Extensions::new();
+        extensions.insert(parts);
+        extensions
+    }
+
+    #[test]
+    fn caller_is_the_session_of_the_request() {
+        let sessions = Sessions::new();
+        sessions.start("a", Some("claude-code"));
+        let b = sessions.start("b", Some("claude-code"));
+        let server = WithEditorServer::new(Registry::new(), sessions);
+
+        assert_eq!(
+            server.caller(&extensions_with_session_id(Some("b"))),
+            Some(b)
+        );
+        assert_eq!(
+            server
+                .caller(&extensions_with_session_id(Some("b")))
+                .map(|s| s.name),
+            Some("claude-code #2".to_owned())
+        );
+        assert_eq!(server.caller(&extensions_with_session_id(Some("x"))), None);
+        assert_eq!(server.caller(&extensions_with_session_id(None)), None);
+        assert_eq!(server.caller(&Extensions::new()), None);
+    }
+
     #[test]
     fn tools_have_descriptions_and_output_schemas() {
-        let tools = WithEditorServer::new(Registry::new())
+        let tools = WithEditorServer::new(Registry::new(), Sessions::new())
             .tool_router
             .list_all();
         let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
