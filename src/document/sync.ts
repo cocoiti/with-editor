@@ -21,6 +21,8 @@ export interface DocumentWindowInfo {
   name: string;
   /** 文書の絶対パス。 */
   path: string;
+  /** 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けていれば `null`（docs/spec/files.md）。 */
+  saveError?: string | null;
 }
 
 /**
@@ -48,6 +50,11 @@ export interface DocumentSyncOptions {
 export interface DocumentSync {
   /** 本体につないで同期を始める。初めてつなげた（失敗してつなぎ直したときはつながった）ら、文書の情報で解決する。 */
   start(): Promise<DocumentWindowInfo>;
+  /**
+   * 送っている途中の変更がすべて本体に届く（または送れなかった）まで待つ。閉じる・保存・終了の前に、画面で
+   * 打ったばかりの変更を正本に入れるために使う（docs/spec/files.md の「閉じる」）。
+   */
+  flush(): Promise<void>;
   /** 同期をやめる。 */
   destroy(): void;
 }
@@ -75,6 +82,12 @@ export function createDocumentSync(
   let troubled = false;
   let reconnectPending = false;
   let resolveStart: ((info: DocumentWindowInfo) => void) | null = null;
+  const inflight = new Set<Promise<unknown>>();
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    inflight.add(promise);
+    void promise.finally(() => inflight.delete(promise));
+    return promise;
+  };
 
   const setTroubled = (next: boolean) => {
     if (troubled === next) return;
@@ -132,7 +145,7 @@ export function createDocumentSync(
       scheduleReconnect();
       return;
     }
-    if (encoding.length(reply) > 0) void send(encoding.toUint8Array(reply));
+    if (encoding.length(reply) > 0) void track(send(encoding.toUint8Array(reply)));
     if (type === syncProtocol.messageYjsSyncStep2) onSynced?.();
   };
 
@@ -156,14 +169,14 @@ export function createDocumentSync(
     reconnectPending = true;
     setTimer(() => {
       reconnectPending = false;
-      if (!destroyed) void connect();
+      if (!destroyed) void track(connect());
     }, RECONNECT_DELAY_MS);
   }
 
   const onUpdate = (update: Uint8Array, origin: unknown) => {
     // 本体から届いた更新は送り返さない。
     if (origin === BACKEND_ORIGIN) return;
-    void send(message((encoder) => syncProtocol.writeUpdate(encoder, update)));
+    void track(send(message((encoder) => syncProtocol.writeUpdate(encoder, update))));
   };
   doc.on("update", onUpdate);
 
@@ -172,8 +185,12 @@ export function createDocumentSync(
       const started = new Promise<DocumentWindowInfo>((resolve) => {
         resolveStart = resolve;
       });
-      void connect();
+      void track(connect());
       return started;
+    },
+    async flush() {
+      // 待っている間に送り始めたもの（SyncStep1 への返事など）も待つ。
+      while (inflight.size > 0) await Promise.allSettled([...inflight]);
     },
     destroy() {
       destroyed = true;

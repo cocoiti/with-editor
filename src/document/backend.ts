@@ -4,6 +4,12 @@ import type { DocumentWindowInfo, SyncTransport } from "./sync";
 /** 本体のコマンドの名前（src-tauri/src/commands/document.rs）。 */
 export const DOCUMENT_SYNC_CONNECT = "document_sync_connect";
 export const DOCUMENT_SYNC = "document_sync";
+export const DOCUMENT_FLUSHED = "document_flushed";
+
+/** 閉じる・保存・終了の前に、まだ送っていない変更を送り切ったことを本体に知らせる（src-tauri/src/closing.rs）。 */
+export async function notifyFlushed(): Promise<void> {
+  await invoke(DOCUMENT_FLUSHED);
+}
 
 /** 本体から Channel で届いたもの（生のバイト列は ArrayBuffer、模したものは配列のこともある）をバイト列にする。 */
 export function toBytes(message: ArrayBuffer | ArrayLike<number>): Uint8Array {

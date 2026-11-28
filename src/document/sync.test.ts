@@ -166,4 +166,49 @@ describe("createDocumentSync", () => {
 
     expect(backend.text()).toBe("本文\n");
   });
+
+  it("flush は送っている途中の変更が本体に届くまで待つ", async () => {
+    const backend = fakeSyncBackend("ab");
+    const held: (() => void)[] = [];
+    let holding = false;
+    const transport = {
+      connect: backend.transport.connect,
+      async send(message: Uint8Array) {
+        if (holding) await new Promise<void>((resolve) => held.push(resolve));
+        await backend.transport.send(message);
+      },
+    };
+    const doc = new Y.Doc();
+    const sync = createDocumentSync(doc, transport);
+    syncs.push(sync);
+    await sync.start();
+    await flush();
+
+    holding = true;
+    doc.getText("content").insert(2, "人間");
+    let flushed = false;
+    const done = sync.flush().then(() => {
+      flushed = true;
+    });
+    await flush();
+    expect(flushed).toBe(false);
+    expect(backend.text()).toBe("ab");
+
+    held.forEach((release) => release());
+    await done;
+    expect(backend.text()).toBe("ab人間");
+  });
+
+  it("flush は送れなかったときも終わる", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { backend, ytext, sync } = setup("ab");
+    await sync.start();
+    await flush();
+    backend.failSends(1);
+
+    ytext.insert(0, "x");
+    await sync.flush();
+
+    expect(backend.text()).toBe("ab");
+  });
 });
