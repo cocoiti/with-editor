@@ -16,7 +16,7 @@ jobs:
   check:
     # private リポジトリなので Mac mini の上の Lima の VM（Ubuntu・arm64）の self-hosted runner で動かす。
     # Linux なので Tauri のクレートは除く（docs/adr/2026-11-28-ci-excludes-tauri-crate.md）。
-    runs-on: [self-hosted, linux, mac-mini]
+    runs-on: [self-hosted, mac-mini]
     timeout-minutes: 30
     env:
       CI: "true"
