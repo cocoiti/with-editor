@@ -453,3 +453,107 @@ async fn app_019_status_messages() -> anyhow::Result<()> {
     failed.stop().await;
     Ok(())
 }
+
+/// 接続情報が変わったことを（開いているウィンドウに出し直すために）受け取り、`done` を満たすまで待つ。
+async fn wait_for_info(
+    receiver: &mut tokio::sync::watch::Receiver<ConnectionInfo>,
+    mut done: impl FnMut(&ConnectionInfo) -> bool,
+) -> ConnectionInfo {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            {
+                let info = receiver.borrow_and_update();
+                if done(&info) {
+                    return info.clone();
+                }
+            }
+            receiver
+                .changed()
+                .await
+                .expect("接続情報の送り手が残っている");
+        }
+    })
+    .await
+    .expect("接続情報の変更が届く")
+}
+
+#[tokio::test]
+async fn app_023_invalid_port_shows_the_reason_and_keeps_the_url() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let url = format!("http://127.0.0.1:{port}/mcp");
+
+    let error = app
+        .controller
+        .change_port("80")
+        .await
+        .expect_err("80 は保存されない");
+    assert_eq!(error.to_string(), "1024〜65535 の整数を入れてください");
+    assert_eq!(app.info().url, url);
+
+    let new = free_port();
+    app.controller.change_port(&new.to_string()).await?;
+    assert_eq!(app.info().port, new);
+    assert_eq!(app.info().url, format!("http://127.0.0.1:{new}/mcp"));
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_024_regenerated_token_is_sent_to_every_window() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    // 開始ウィンドウ・接続情報のウィンドウ・設定のウィンドウのそれぞれが受け取る。
+    let mut windows = [
+        app.controller.subscribe(),
+        app.controller.subscribe(),
+        app.controller.subscribe(),
+    ];
+
+    let new = app.controller.regenerate_token().await?;
+
+    assert_ne!(new, TOKEN);
+    for window in &mut windows {
+        let info = wait_for_info(window, |info| info.token != TOKEN).await;
+        assert_eq!(info.token, new);
+        assert_eq!(
+            info.command,
+            format!(
+                "claude mcp add --transport http with-editor http://127.0.0.1:{port}/mcp --header \"Authorization: Bearer {new}\""
+            )
+        );
+    }
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_025_changed_port_is_sent_to_every_window() -> anyhow::Result<()> {
+    let old = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": old, "token": TOKEN})).await?;
+    // 開始ウィンドウと接続情報のウィンドウ。
+    let mut windows = [app.controller.subscribe(), app.controller.subscribe()];
+    let new = free_port();
+
+    app.controller.change_port(&new.to_string()).await?;
+
+    for window in &mut windows {
+        let info = wait_for_info(window, |info| info.port == new).await;
+        assert_eq!(info.url, format!("http://127.0.0.1:{new}/mcp"));
+        assert_eq!(
+            info.command,
+            format!(
+                "claude mcp add --transport http with-editor http://127.0.0.1:{new}/mcp --header \"Authorization: Bearer {TOKEN}\""
+            )
+        );
+        assert_eq!(
+            info.status_message,
+            format!("待ち受け中（127.0.0.1:{new}）")
+        );
+    }
+    app.stop().await;
+    Ok(())
+}
