@@ -172,14 +172,17 @@ impl Table {
 
     /// 各行のセルの値を `column_count` まで空の値で埋めたもの。
     pub fn values(&self) -> Vec<Vec<String>> {
-        self.rows
-            .iter()
-            .map(|row| {
-                let mut values: Vec<String> = row.cells.iter().map(|c| c.value.clone()).collect();
-                values.resize(self.column_count, String::new());
-                values
-            })
+        (1..=self.rows.len())
+            .filter_map(|row| self.row_values(row))
             .collect()
+    }
+
+    /// `row` 行目（1 から）のセルの値を `column_count` まで空の値で埋めたもの。行がなければ `None`。
+    pub fn row_values(&self, row: usize) -> Option<Vec<String>> {
+        let row = self.rows.get(row.checked_sub(1)?)?;
+        let mut values: Vec<String> = row.cells.iter().map(|c| c.value.clone()).collect();
+        values.resize(self.column_count, String::new());
+        Some(values)
     }
 
     /// `row` 行目（1 から）。
@@ -503,6 +506,18 @@ pub enum TableError {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn row_values_pads_one_row_to_column_count() {
+        let table = parse("a,b,c\nd\n", Delimiter::Comma);
+        assert_eq!(
+            table.row_values(2),
+            Some(vec!["d".to_string(), String::new(), String::new()])
+        );
+        assert_eq!(table.row_values(1), Some(table.values()[0].clone()));
+        assert_eq!(table.row_values(0), None);
+        assert_eq!(table.row_values(3), None);
+    }
 
     fn delimiter(case: &Value) -> Delimiter {
         match case["delimiter"].as_str() {

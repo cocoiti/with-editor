@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{ErrorCode, ToolError, invalid_argument, path_arg, tool_error};
-use crate::table::{Change, Table};
+use crate::table::{Change, Table, TableError};
 
 /// `set_cells`・`insert_rows`・`delete_rows` で 1 回に渡せる最大の数（セル・行）。
 pub const MAX_TABLE_ROWS_PER_CALL: usize = 1000;
@@ -517,7 +517,13 @@ fn check_column(table: &Table, column: usize) -> Result<(), ToolError> {
 
 /// 行の今の値の並び（columnCount まで埋めたもの）と `values` を、同じ長さまで空の文字列で埋めて比べる。
 fn check_row_values(table: &Table, target: &RowRef) -> Result<(), ToolError> {
-    let current = &table.values()[target.row - 1];
+    // 照合する行だけの値を作る（表全体の値を作ると、行の数だけ呼ぶ delete_rows で重くなる）。
+    let current = &table.row_values(target.row).ok_or_else(|| {
+        internal(TableError::RowOutOfRange {
+            row: target.row,
+            row_count: table.row_count(),
+        })
+    })?;
     let len = current.len().max(target.values.len());
     let padded = |values: &[String]| {
         let mut values = values.to_vec();
