@@ -1259,7 +1259,7 @@ test("AGENT-009・AGENT-027（振る舞いの本文）: 取り消し 1 回は Cm
   await expect(page.getByRole("button", { name: /すべて取り消/ })).toHaveCount(0);
 });
 
-test("AGENT-033: 1 回の set_cells で 2 行 2 列と 3 行 2 列を書き換えたとき、編集の一覧に set_cells の 1 件だけが出て、「取り消す」で 2 つのセルが元の値に戻る", async ({
+test("AGENT-028: 1 回の set_cells で 2 行 2 列と 3 行 2 列を書き換えたとき、編集の一覧に set_cells の 1 件だけが出て、「取り消す」で 2 つのセルが元の値に戻る", async ({
   page,
 }) => {
   // 表の文書もテキストの文書と同じ画面（テキストの表示）で、エージェントの編集の見え方は同じ（docs/spec/table.md）。

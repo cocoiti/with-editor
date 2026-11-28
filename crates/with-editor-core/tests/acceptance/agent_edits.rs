@@ -503,7 +503,7 @@ async fn agent_026_after_human_types_at_the_deleted_point_the_point_is_still_bet
 }
 
 #[tokio::test]
-async fn agent_033_one_set_cells_call_is_one_edit_and_reverting_it_restores_both_cells()
+async fn agent_028_one_set_cells_call_is_one_edit_and_reverting_it_restores_both_cells()
 -> anyhow::Result<()> {
     let initial = "名前,数\nりんご,3\nみかん,5\n";
     let server = TestServer::start().await?;
