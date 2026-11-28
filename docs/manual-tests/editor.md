@@ -59,3 +59,16 @@ SPEC: [docs/spec/editor.md](../spec/editor.md)。アプリの WebView（WKWebVie
 期待する結果
 - 手順 2 のあとも、1 行目の変換中の `へんしゅう` は崩れず（文字が増えたり消えたり確定したりしない）、文書の末尾に `エージェントの行` が出る
 - 手順 3 で、1 行目の末尾に確定した文字（`編集`）が入る
+
+## EDIT-005: 外部の変更は Cmd+Z で戻らない
+
+準備
+- `printf '一\n二\n三\n' > /tmp/we-files/undo.md` を実行し、`WITH_EDITOR_OPEN=/tmp/we-files/undo.md npm run tauri dev` で起動して文書のウィンドウを開く
+
+操作
+1. 文書のウィンドウをクリックし、何も打たずに `printf '一\n変更済み\n三\n' > /tmp/we-files/undo.md` を実行する。2 行目が `変更済み` になってから Cmd+Z を押す
+2. 1 行目の末尾に `X` と打ち、2 秒待つ（自動保存でファイルに入る）。`printf '一X\n外の変更\n三\n' > /tmp/we-files/undo.md` を実行し、2 行目が `外の変更` になってから Cmd+Z を押す
+
+期待する結果
+- 手順 1: Cmd+Z を押しても何も変わらず、2 行目は `変更済み` のまま
+- 手順 2: Cmd+Z で 1 行目の `X` だけが消え、2 行目は `外の変更` のまま
