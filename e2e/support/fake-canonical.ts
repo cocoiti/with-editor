@@ -3,7 +3,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
-import { mockIpc } from "./mock-ipc";
+import { type IpcHandlers, mockIpc } from "./mock-ipc";
 
 /** 画面から届いた更新を正本に入れるときの出どころ（送り返さない）。 */
 const FROM_WINDOW = "fake-canonical:window";
@@ -66,8 +66,22 @@ export class FakeCanonical {
     this.doc.transact(() => this.text.insert(index, text), "agent");
   }
 
-  /** `page` を、ラベル `label` の文書のウィンドウとしてこの正本につなぐ（`page.goto` の前に呼ぶ）。 */
-  async attach(page: Page, label: string): Promise<void> {
+  /**
+   * アプリの外での変更を取り込んだことにする: 正本の `index`（UTF-16）から `length` 文字を `text` に置き換える。
+   * 人間の編集ではないので、ウィンドウには Update で届く。
+   */
+  externalReplace(index: number, length: number, text: string): void {
+    this.doc.transact(() => {
+      this.text.delete(index, length);
+      this.text.insert(index, text);
+    }, "external");
+  }
+
+  /**
+   * `page` を、ラベル `label` の文書のウィンドウとしてこの正本につなぐ（`page.goto` の前に呼ぶ）。
+   * `extra` のコマンドも模す（呼ばれたことは window.__IPC_CALLS__ に残る）。
+   */
+  async attach(page: Page, label: string, extra: IpcHandlers = {}): Promise<void> {
     this.page = page;
     await page.exposeFunction("__fakeCanonical", (cmd: string, args: number[] | null) =>
       this.handle(cmd, args),
@@ -106,6 +120,7 @@ export class FakeCanonical {
           const bytes = Array.from(args as Uint8Array);
           return (w.__callCanonical as (c: string, a: unknown) => Promise<unknown>)("sync", bytes);
         },
+        ...extra,
         document_flushed: () => {
           const w = window as unknown as Record<string, unknown>;
           return (w.__callCanonical as (c: string, a: unknown) => Promise<unknown>)(

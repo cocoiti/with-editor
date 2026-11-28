@@ -245,6 +245,8 @@ async fn file_043_shift_jis_content_is_not_imported_nor_overwritten() -> anyhow:
     assert_eq!(observed.imports(), 0);
     tokio::time::sleep(WITHIN).await;
     assert_eq!(fs::read(&a)?, SJIS);
+    assert_eq!(observed.imports(), 0);
+    assert!(observed.status().not_utf8);
     window.process(&windows)?;
     assert_eq!(window.content(), "本文\n");
     server.stop().await
@@ -315,7 +317,8 @@ async fn file_046_agent_reads_and_writes_while_missing_and_title_keeps_dirty_mar
 
     assert_eq!(read["content"], "1\t一");
     structured(&inserted);
-    assert_eq!(observed.title().as_deref(), Some("a.md ●"));
+    assert!(eventually(WITHIN, || observed.title().as_deref() == Some("a.md ●")).await);
+    assert!(observed.status().missing);
     tokio::time::sleep(WITHIN).await;
     assert_eq!(observed.title().as_deref(), Some("a.md ●"));
     assert!(!a.exists());
