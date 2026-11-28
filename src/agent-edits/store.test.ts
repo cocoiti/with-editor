@@ -214,7 +214,7 @@ describe("createAgentEditsStore の状態", () => {
     expect(store.highlighted()).toEqual([]);
   });
 
-  it("消しただけの編集は変更済みにならない（仮定）", () => {
+  it("消しただけの編集は変更済みにならない", () => {
     const { text, store, windowText } = docs("前消す文後");
     store.load({ sessions: [session("s1")], edits: [] });
     store.editAdded(agentEdit(text, 1, 3, "", { tool: "replace_text" }));

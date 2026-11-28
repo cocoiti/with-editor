@@ -1,7 +1,7 @@
 import { Compartment, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
-/** 本文の文字（仮定。docs/spec/editor.md の「表示」）。 */
+/** 本文の文字（docs/spec/editor.md の「表示」）。 */
 export const EDITOR_FONT_FAMILY = "ui-monospace, Menlo, monospace";
 export const EDITOR_FONT_SIZE = "14px";
 export const EDITOR_LINE_HEIGHT = "1.6";

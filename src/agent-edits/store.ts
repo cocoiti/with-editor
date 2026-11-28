@@ -133,7 +133,7 @@ const colorKey = (sessionId: string | null, name: string) => sessionId ?? `name:
 
 /**
  * 編集の今の状態（docs/spec/agent-edits.md の「状態」）。`text` は範囲のある `Y.Text` の今の内容。
- * 取り消した編集は比べない。消しただけの編集（範囲が 1 点）は `変更済み` にしない（仮定）。
+ * 取り消した編集は比べない。消しただけの編集（範囲が 1 点）は `変更済み` にしない。
  */
 function statusOf(edit: AgentEdit, range: EditRange | null, text: string | null): AgentEditStatus {
   if (edit.reverted) return "取り消し済み";

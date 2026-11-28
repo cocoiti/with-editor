@@ -520,7 +520,7 @@ test("AGENT-015: 文書を開いている間にセッション 1〜9 をこの�
   expect(await css(highlight(page, "文9"), "background-color")).toBe(rgb(BLUE, 0.18));
 });
 
-test("AGENT-015: 別の文書のウィンドウでセッション A・B を始め、B が終わった後に B と同じ名前のセッション C を始めたとき、C には #dc2626 ではなく #16a34a が付く（仮定）", async ({
+test("AGENT-015: 別の文書のウィンドウでセッション A・B を始め、B が終わった後に B と同じ名前のセッション C を始めたとき、C には #dc2626 ではなく #16a34a が付く", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n");
@@ -551,7 +551,7 @@ test("AGENT-015: 別の文書のウィンドウでセッション A・B を始�
   await expect(highlight(page, "シーの文")).toHaveCSS("background-color", rgb(GREEN, 0.18));
 });
 
-test("AGENT-016: 文書を開く前にセッション A・B をこの順に始めていたとき、開いたウィンドウの下端に A・B の順に名前が出て、A に #2563eb、B に #dc2626 が付く。そのあと始めた C には #16a34a が付く（仮定）", async ({
+test("AGENT-016: 文書を開く前にセッション A・B をこの順に始めていたとき、開いたウィンドウの下端に A・B の順に名前が出て、A に #2563eb、B に #dc2626 が付く。そのあと始めた C には #16a34a が付く", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n");
@@ -570,7 +570,7 @@ test("AGENT-016: 文書を開く前にセッション A・B をこの順に始�
   await expect.poll(() => presenceNames(page)).toEqual(["agent-a", "agent-b", "agent-c"]);
 });
 
-test("AGENT-017: AGENT-001 の強調の背景がエージェントの色を不透明度 0.18 にした色になり、カーソルは幅 2px のエージェントの色の線、札はエージェントの色の背景に白い文字になる（仮定）", async ({
+test("AGENT-017: AGENT-001 の強調の背景がエージェントの色を不透明度 0.18 にした色になり、カーソルは幅 2px のエージェントの色の線、札はエージェントの色の背景に白い文字になる", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n");
@@ -702,7 +702,7 @@ test("AGENT-019: replace_text で newText を空にして 消す文 を消した
   expect(await aroundCursor(page, "claude-code")).toEqual({ before: "前", after: "後" });
 });
 
-test("AGENT-020: ウィンドウを開いたときは右の欄が出ていない。「エージェントの編集」で幅 320px の右の欄に一覧が出て、もう一度選ぶと隠れる。編集が 0 件のときは「エージェントの編集はまだありません」が出て、「すべて確認済みにする」は押せない（仮定）", async ({
+test("AGENT-020: ウィンドウを開いたときは右の欄が出ていない。「エージェントの編集」で幅 320px の右の欄に一覧が出て、もう一度選ぶと隠れる。編集が 0 件のときは「エージェントの編集はまだありません」が出て、「すべて確認済みにする」は押せない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n");
@@ -745,7 +745,7 @@ test("AGENT-020: ウィンドウを開いたときは右の欄が出ていない
   expect(after!.x + after!.width).toBe(viewport.width);
 });
 
-test("AGENT-021: 1 行目が 31 文字以上のテキストを入れたとき、一覧の行に先頭の 30 文字と … が出る（仮定）", async ({
+test("AGENT-021: 1 行目が 31 文字以上のテキストを入れたとき、一覧の行に先頭の 30 文字と … が出る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n");
@@ -787,7 +787,7 @@ test("AGENT-021: 1 行目が 31 文字以上のテキストを入れたとき、
   await expect(side(page).getByText("二行目")).toHaveCount(0);
 });
 
-test("AGENT-021: 消しただけの編集の行には （削除）消す文 が出て、行を押すと消した位置にカーソルが置かれる（仮定）", async ({
+test("AGENT-021: 消しただけの編集の行には （削除）消す文 が出て、行を押すと消した位置にカーソルが置かれる", async ({
   page,
 }) => {
   const filler = Array.from({ length: 80 }, (_, i) => `埋め${i + 1}`).join("\n");
@@ -1056,7 +1056,7 @@ test("AGENT-010: replace_text で newText を空にして 消す文 を消した
   await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
 });
 
-test("AGENT-023: AGENT-007 で 変更済み になったとき、一覧の行の「取り消す」も押せず、ボタンの下に理由が出る。強調は 未確認 と同じ見た目で出たまま（仮定）", async ({
+test("AGENT-023: AGENT-007 で 変更済み になったとき、一覧の行の「取り消す」も押せず、ボタンの下に理由が出る。強調は 未確認 と同じ見た目で出たまま", async ({
   page,
 }) => {
   const canonical = await openWithReplacedText(page);
@@ -1085,7 +1085,7 @@ test("AGENT-023: AGENT-007 で 変更済み になったとき、一覧の行の
   );
 });
 
-test("AGENT-024: AGENT-005 で取り消した編集の行には「確認済みにする」「取り消す」が出ない。戻った 古い文 の中に打っても 取り消し済み のまま（仮定）", async ({
+test("AGENT-024: AGENT-005 で取り消した編集の行には「確認済みにする」「取り消す」が出ない。戻った 古い文 の中に打っても 取り消し済み のまま", async ({
   page,
 }) => {
   const canonical = await openWithReplacedText(page);
@@ -1147,7 +1147,7 @@ test("AGENT-025: 確認済み にした編集を取り消してから Cmd+Z を�
   await expect(highlight(page, "新しい文")).toHaveCount(0);
 });
 
-test("AGENT-026: newText を空にして 消す文 を消したあと、人間がその位置に文字を打っても 未確認 のままで「取り消す」を押せ、押すと消した位置に 消す文 が戻る（仮定）", async ({
+test("AGENT-026: newText を空にして 消す文 を消したあと、人間がその位置に文字を打っても 未確認 のままで「取り消す」を押せ、押すと消した位置に 消す文 が戻る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n前消す文後\n二\n");
@@ -1191,7 +1191,7 @@ test("AGENT-027: AGENT-005 の取り消しのあとにエージェントが read
   await expect(rows).toHaveCount(before);
 });
 
-test("AGENT-008・AGENT-024（振る舞いの本文）: 一覧の行の「確認済みにする」は 未確認 のときだけ押せ、行のボタンを押しても行のスクロール・選択はしない（仮定）", async ({
+test("AGENT-008・AGENT-024（振る舞いの本文）: 一覧の行の「確認済みにする」は 未確認 のときだけ押せ、行のボタンを押しても行のスクロール・選択はしない", async ({
   page,
 }) => {
   const filler = Array.from({ length: 80 }, (_, i) => `埋め${i + 1}`).join("\n");

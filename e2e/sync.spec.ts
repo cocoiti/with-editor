@@ -42,7 +42,7 @@ test("SYNC-009: 送信が 1 回だけ失敗する状態で あいう と打つ�
   await expect(page.locator(".cm-content")).toContainText("あいう");
 });
 
-test("SYNC-010: 送信が 3 回続けて失敗すると同期できない帯が出て、送れるようになると帯が消え、失敗の間に打った内容が正本に入る（仮定）", async ({
+test("SYNC-010: 送信が 3 回続けて失敗すると同期できない帯が出て、送れるようになると帯が消え、失敗の間に打った内容が正本に入る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(INITIAL);

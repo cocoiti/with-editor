@@ -14,7 +14,7 @@ export interface EditActionHandlers {
 /**
  * 浮かぶ枠と編集の一覧の行に出す、ボタン「確認済みにする」「取り消す」と、取り消せない理由の文言。
  * 「確認済みにする」は `未確認` のときだけ、「取り消す」は `未確認` か `確認済み` のときだけ押せる。
- * `取り消し済み` の編集にはどちらも出さない（`null`。仮定）。
+ * `取り消し済み` の編集にはどちらも出さない（`null`）。
  */
 export function createEditActions(
   edit: AgentEdit,

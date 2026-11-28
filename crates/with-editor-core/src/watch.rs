@@ -16,7 +16,7 @@ use std::{
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 
-/// 変化を知ってから読むまで待つ間（仮定）。
+/// 変化を知ってから読むまで待つ間。
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// 1 つのファイルの監視。捨てると監視をやめる。
