@@ -11,6 +11,7 @@ use std::{
     time::SystemTime,
 };
 
+use tokio::sync::broadcast;
 use yrs::{Assoc, Doc, GetString, IndexedSequence, OffsetKind, Options, Text, Transact};
 
 use crate::{
@@ -22,6 +23,9 @@ use crate::{
 pub const CONTENT: &str = "content";
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// 購読していて受け取っていないエージェントの編集の通知を、文書ごとに貯めておける数。
+const AGENT_EDIT_EVENT_CAPACITY: usize = 256;
 
 /// ファイルの改行コード。文書の中では LF にそろえ、保存のときに戻す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +84,7 @@ pub struct DocumentState {
     bom: bool,
     last_written: String,
     agent_edits: Vec<AgentEdit>,
+    agent_edit_events: broadcast::Sender<AgentEdit>,
 }
 
 impl fmt::Debug for Document {
@@ -116,6 +121,7 @@ impl Document {
                 bom,
                 last_written: content.to_owned(),
                 agent_edits: Vec::new(),
+                agent_edit_events: broadcast::channel(AGENT_EDIT_EVENT_CAPACITY).0,
             }),
         }
     }
@@ -138,6 +144,12 @@ impl Document {
     /// 今の内容（改行は LF）。
     pub fn content(&self) -> String {
         self.lock().content()
+    }
+
+    /// この文書にエージェントの編集の記録が足されたことの通知を購読する。購読した後に足された記録だけが届く。
+    /// 文書を閉じて `Document` が捨てられると、通知の列も終わる。
+    pub fn subscribe_agent_edits(&self) -> broadcast::Receiver<AgentEdit> {
+        self.lock().agent_edit_events.subscribe()
     }
 }
 
@@ -207,7 +219,7 @@ impl DocumentState {
             };
             (start_index, end_index)
         };
-        self.agent_edits.push(AgentEdit {
+        let record = AgentEdit {
             id,
             path: path.to_owned(),
             editor,
@@ -217,7 +229,10 @@ impl DocumentState {
             inserted: edit.insert.clone(),
             start,
             end,
-        });
+        };
+        // 購読している側がいなくてもよい。
+        let _ = self.agent_edit_events.send(record.clone());
+        self.agent_edits.push(record);
         self.agent_edits.last().expect("記録を足した")
     }
 }
@@ -565,6 +580,28 @@ mod tests {
         // 中に入った文字は範囲に入る。
         insert_at(&document, 5, "と");
         assert_eq!(range_text(&document), "新としい");
+    }
+
+    #[test]
+    fn subscribers_are_notified_of_added_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "古い文\n".as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+        let mut events = document.subscribe_agent_edits();
+        let edit = crate::edit::replace_text("古い文\n", "古い文", "新しい文").unwrap();
+
+        document.lock().apply_agent_edit(
+            document.path(),
+            "edit-1".into(),
+            editor(),
+            EditTool::ReplaceText,
+            &edit,
+        );
+
+        let event = events.try_recv().expect("記録の通知が届く");
+        assert_eq!(event.id, "edit-1");
+        assert_eq!(event.inserted, "新しい文");
+        assert!(events.try_recv().is_err(), "通知は 1 つだけ");
     }
 
     #[test]

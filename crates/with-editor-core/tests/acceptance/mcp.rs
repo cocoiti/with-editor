@@ -361,6 +361,8 @@ async fn mcp_005_read_document_returns_numbered_lines_in_range() -> anyhow::Resu
     assert_eq!(value["content"], "2\t二\n3\t三");
     assert_eq!(value["lineCount"], 3);
     assert_eq!(value["path"], path_str(&a));
+    // 読み取りのツールは記録しない。
+    assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
     server.stop().await
 }
@@ -384,6 +386,7 @@ async fn mcp_006_get_outline_returns_headings_outside_code() -> anyhow::Result<(
             {"level": 2, "text": "リスク", "line": 4, "path": "企画 > リスク"},
         ]})
     );
+    assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
     server.stop().await
 }
