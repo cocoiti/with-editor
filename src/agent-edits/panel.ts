@@ -1,3 +1,4 @@
+import { createEditActions, type EditActionHandlers } from "./actions";
 import { formatTime, rowText } from "./format";
 import type { AgentEdit } from "./store";
 
@@ -5,7 +6,7 @@ import type { AgentEdit } from "./store";
 export const NO_EDITS_MESSAGE = "エージェントの編集はまだありません";
 export const CONFIRM_ALL_LABEL = "すべて確認済みにする";
 
-export interface AgentEditsPanelOptions {
+export interface AgentEditsPanelOptions extends EditActionHandlers {
   /** 行を押したとき。 */
   onSelect(edit: AgentEdit): void;
   /** 「すべて確認済みにする」を押したとき。 */
@@ -22,6 +23,8 @@ export interface AgentEditsPanel {
 export function createAgentEditsPanel({
   onSelect,
   onConfirmAll,
+  onConfirm,
+  onRevert,
 }: AgentEditsPanelOptions): AgentEditsPanel {
   const element = document.createElement("section");
   element.className = "agent-edits-panel";
@@ -43,6 +46,7 @@ export function createAgentEditsPanel({
 
   const row = (edit: AgentEdit) => {
     const item = document.createElement("li");
+    item.className = "agent-edits-item";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "agent-edits-row";
@@ -66,6 +70,9 @@ export function createAgentEditsPanel({
     );
     button.addEventListener("click", () => onSelect(edit));
     item.append(button);
+    // 行のボタンは行の外に置き、押しても行のスクロール・選択はしない（仮定）。
+    const actions = createEditActions(edit, { onConfirm, onRevert });
+    if (actions) item.append(actions);
     return item;
   };
 

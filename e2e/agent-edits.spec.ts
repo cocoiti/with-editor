@@ -192,6 +192,9 @@ async function placeHumanCaret(page: Page, index: number): Promise<void> {
   }, index);
 }
 
+/** 強調の上に浮かぶ枠（一覧の行にも同じ名前のボタンがあるので、浮かぶ枠のボタンはこの中で探す）。 */
+const tooltip = (page: Page): Locator => page.locator(".agent-edit-tooltip");
+
 async function toggleList(page: Page): Promise<void> {
   await emitEvent(page, MENU_AGENT_EDITS, null);
 }
@@ -243,10 +246,7 @@ test("AGENT-002: AGENT-001 の強調の上にポインタを置いたとき、cl
   await highlight(page, "追加の文").hover();
   await expect(page.getByText("claude-code · 14:30 · insert_text", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "確認済みにする", exact: true })).toBeVisible();
-  // 「取り消す」は出るが、取り消しは別の Issue で入れるので、この間は押せない。
-  const revert = page.getByRole("button", { name: "取り消す", exact: true });
-  await expect(revert).toBeVisible();
-  await expect(revert).toBeDisabled();
+  await expect(page.getByRole("button", { name: "取り消す", exact: true })).toBeVisible();
 });
 
 test("AGENT-003: 2 つのエージェントが同じ文書を編集したとき、それぞれの強調とカーソルが別の色で出る", async ({
@@ -299,7 +299,7 @@ test("AGENT-008: 「確認済みにする」を押したとき、強調が消え
   await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
 
   await highlight(page, "追加の文").hover();
-  await page.getByRole("button", { name: "確認済みにする", exact: true }).click();
+  await tooltip(page).getByRole("button", { name: "確認済みにする", exact: true }).click();
 
   await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(1);
   await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(0);
@@ -839,12 +839,12 @@ test("AGENT-022: 一覧の編集がすべて確認済みのとき、「すべて
 
   // 浮かぶ枠の「確認済みにする」で 1 件ずつ確認済みにする。1 件残っている間は押せる。
   await highlight(page, "甲の文").hover();
-  await page.getByRole("button", { name: "確認済みにする", exact: true }).click();
+  await tooltip(page).getByRole("button", { name: "確認済みにする", exact: true }).click();
   await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(1);
   await expect(confirmAll).toBeEnabled();
 
   await highlight(page, "乙の文").hover();
-  await page.getByRole("button", { name: "確認済みにする", exact: true }).click();
+  await tooltip(page).getByRole("button", { name: "確認済みにする", exact: true }).click();
   await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(2);
   await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(0);
   await expect(confirmAll).toBeDisabled();

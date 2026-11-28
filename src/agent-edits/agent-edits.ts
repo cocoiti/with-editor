@@ -13,6 +13,7 @@ import {
 import { agentEditsExtension } from "./decorations";
 import { createAgentEditsPanel } from "./panel";
 import { createAgentPresence } from "./presence";
+import { type AgentEditReverter, createAgentEditReverter } from "./revert";
 import {
   type AgentEdit,
   type AgentEditPayload,
@@ -32,8 +33,14 @@ export interface AgentEditsUi {
   readonly store: AgentEditsStore;
   /** エディタに入れる拡張（強調・カーソル・浮かぶ枠）。 */
   readonly extension: Extension;
-  /** 本体からのイベントを受け取り、本体につないで今の状態を受け取る。戻り値で受け取るのをやめる。 */
-  connect(view: EditorView): Promise<() => void>;
+  /**
+   * 本体からのイベントを受け取り、本体につないで今の状態を受け取る。取り消しは `ytext`（エディタがつないでいる
+   * 文書の内容）に入れ、`undoManager`（人間の取り消しの履歴）に積む。戻り値で受け取るのをやめる。
+   */
+  connect(
+    view: EditorView,
+    history: { ytext: Y.Text; undoManager: Y.UndoManager },
+  ): Promise<() => void>;
 }
 
 /**
@@ -47,6 +54,10 @@ export function createAgentEditsUi(
 ): AgentEditsUi {
   const store = createAgentEditsStore(doc);
   let view: EditorView | null = null;
+  let reverter: AgentEditReverter | null = null;
+  const revert = (editId: string) => {
+    reverter?.revert(editId);
+  };
   const select = (edit: AgentEdit) => {
     const range = store.range(edit);
     if (!view || !range) return;
@@ -57,7 +68,12 @@ export function createAgentEditsUi(
     view.focus();
   };
   const presence = createAgentPresence();
-  const panel = createAgentEditsPanel({ onSelect: select, onConfirmAll: () => store.confirmAll() });
+  const panel = createAgentEditsPanel({
+    onSelect: select,
+    onConfirmAll: () => store.confirmAll(),
+    onConfirm: (edit) => store.confirm(edit.editId),
+    onRevert: (edit) => revert(edit.editId),
+  });
   host.statusBar.append(presence.element);
   host.side.append(panel.element);
   store.subscribe(() => {
@@ -67,9 +83,10 @@ export function createAgentEditsUi(
 
   return {
     store,
-    extension: agentEditsExtension(store, doc),
-    async connect(editorView) {
+    extension: agentEditsExtension(store, doc, { revert }),
+    async connect(editorView, { ytext, undoManager }) {
       view = editorView;
+      reverter = createAgentEditReverter(store, ytext, undoManager);
       const unlisten = await Promise.all([
         listen(AGENT_SESSION_STARTED, (p) => store.sessionStarted(p as AgentSessionPayload)),
         listen(AGENT_SESSION_ENDED, (p) => store.sessionEnded(p as AgentSessionPayload)),
@@ -85,6 +102,8 @@ export function createAgentEditsUi(
       }
       return () => {
         unlisten.forEach((stop) => stop());
+        reverter?.destroy();
+        reverter = null;
         view = null;
       };
     },

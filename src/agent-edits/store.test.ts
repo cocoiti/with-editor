@@ -170,3 +170,85 @@ describe("createAgentEditsStore の編集", () => {
     expect(store.cursors()).toEqual([]);
   });
 });
+
+describe("createAgentEditsStore の状態", () => {
+  it("範囲のテキストが入れたテキストと違えば変更済み、同じに戻れば元の状態に戻る（AGENT-007）", () => {
+    const { text, store, windowText } = docs("前古い文後");
+    store.load({ sessions: [session("s1")], edits: [] });
+    store.editAdded(agentEdit(text, 1, 3, "新しい文", { tool: "replace_text" }));
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    // 人間が打った変更（画面の Y.Doc）でも、本体から届いた変更でも比べる。
+    windowText.insert(3, "とても");
+    expect(store.edits()[0].status).toBe("変更済み");
+    expect(store.highlighted()).toHaveLength(1);
+    expect(store.hasUnconfirmed()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    windowText.delete(3, 3);
+    expect(store.edits()[0].status).toBe("未確認");
+    text.insert(2, "X");
+    expect(store.edits()[0].status).toBe("変更済み");
+    // 範囲の外の変更では変わらない（呼び出しも増えない）。
+    text.delete(2, 1);
+    listener.mockClear();
+    text.insert(0, "外");
+    expect(store.edits()[0].status).toBe("未確認");
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("確認済みの編集も変更済みになり、戻ったら確認済みに戻る。変更済みは確認済みにできない", () => {
+    const { text, store, windowText } = docs("");
+    store.load({ sessions: [session("s1")], edits: [] });
+    store.editAdded(agentEdit(text, 0, 0, "新しい文"));
+    const [edit] = store.edits();
+    store.confirm(edit.editId);
+
+    windowText.delete(0, 1);
+    expect(edit.status).toBe("変更済み");
+    store.confirm(edit.editId);
+    store.confirmAll();
+    windowText.insert(0, "新");
+
+    expect(edit.status).toBe("確認済み");
+    expect(store.highlighted()).toEqual([]);
+  });
+
+  it("消しただけの編集は変更済みにならない（仮定）", () => {
+    const { text, store, windowText } = docs("前消す文後");
+    store.load({ sessions: [session("s1")], edits: [] });
+    store.editAdded(agentEdit(text, 1, 3, "", { tool: "replace_text" }));
+
+    windowText.insert(1, "人");
+
+    expect(store.edits()[0].status).toBe("未確認");
+  });
+
+  it("取り消し済みの編集は比べず、戻したら元の状態に戻る（AGENT-024）", () => {
+    const { text, store, windowText } = docs("");
+    store.load({ sessions: [session("s1")], edits: [] });
+    store.editAdded(agentEdit(text, 0, 0, "新しい文"));
+    const [edit] = store.edits();
+
+    store.setReverted(edit.editId, true);
+    windowText.insert(1, "と");
+    expect(edit.status).toBe("取り消し済み");
+    expect(store.highlighted()).toEqual([]);
+    store.confirm(edit.editId);
+    expect(edit.status).toBe("取り消し済み");
+
+    windowText.delete(1, 1);
+    store.setReverted(edit.editId, false);
+    expect(edit.status).toBe("未確認");
+  });
+
+  it("つないだときの記録も、範囲が変わっていれば変更済みにする", () => {
+    const { text, store, windowText } = docs("");
+    const edit = agentEdit(text, 0, 0, "前から");
+    windowText.insert(1, "X");
+
+    store.load({ sessions: [], edits: [edit] });
+
+    expect(store.edits()[0].status).toBe("変更済み");
+  });
+});

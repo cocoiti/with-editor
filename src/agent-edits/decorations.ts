@@ -10,12 +10,10 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import type * as Y from "yjs";
+import { createEditActions, type EditActionHandlers } from "./actions";
 import { HIGHLIGHT_ALPHA, withAlpha } from "./colors";
 import { tooltipTitle } from "./format";
 import type { AgentEdit, AgentEditsStore } from "./store";
-
-export const CONFIRM_LABEL = "確認済みにする";
-export const REVERT_LABEL = "取り消す";
 
 /** 範囲の位置を正本（Yjs）から読み直す。 */
 const refresh = StateEffect.define<null>();
@@ -80,27 +78,29 @@ class AgentCursorWidget extends WidgetType {
   }
 }
 
-/** 強調の上に浮かぶ枠の中身。 */
-export function createTooltipContent(edit: AgentEdit, onConfirm: () => void): HTMLElement {
+/** 強調の上に浮かぶ枠の中身。`render` で、状態が変わっていたらボタンと文言を出し直す。 */
+export function createTooltipContent(
+  edit: AgentEdit,
+  handlers: EditActionHandlers,
+): { dom: HTMLElement; render(): void } {
   const dom = document.createElement("div");
   dom.className = "agent-edit-tooltip";
   const title = document.createElement("div");
   title.className = "agent-edit-tooltip-title";
   title.textContent = tooltipTitle(edit);
-  const confirm = document.createElement("button");
-  confirm.type = "button";
-  confirm.textContent = CONFIRM_LABEL;
-  confirm.addEventListener("click", onConfirm);
-  // 取り消しは docs/spec/agent-edits.md の「取り消し」を入れるまで押せない。
-  const revert = document.createElement("button");
-  revert.type = "button";
-  revert.textContent = REVERT_LABEL;
-  revert.disabled = true;
   const actions = document.createElement("div");
   actions.className = "agent-edit-tooltip-actions";
-  actions.append(confirm, revert);
   dom.append(title, actions);
-  return dom;
+  let shown: AgentEdit["status"] | null = null;
+  const render = () => {
+    // 押している間に作り直さないよう、状態が変わったときだけ作り直す。
+    if (shown === edit.status) return;
+    shown = edit.status;
+    const content = createEditActions(edit, handlers);
+    actions.replaceChildren(...(content ? [content] : []));
+  };
+  render();
+  return { dom, render };
 }
 
 /**
@@ -108,7 +108,11 @@ export function createTooltipContent(edit: AgentEdit, onConfirm: () => void): HT
  * 位置は `doc`（エディタがつないでいる `Y.Doc`）の相対位置から読む。エディタで文字が変わったときは今の飾りの
  * 位置をずらし、Yjs のトランザクションのあとに正本から読み直す（エディタの変更が Yjs に入るのはその後のため）。
  */
-export function agentEditsExtension(store: AgentEditsStore, doc: Y.Doc): Extension {
+export function agentEditsExtension(
+  store: AgentEditsStore,
+  doc: Y.Doc,
+  { revert }: { revert(editId: string): void },
+): Extension {
   const build = (length: number): DecorationSet => {
     const ranges = store.highlighted().flatMap((edit) => {
       const range = store.range(edit);
@@ -199,12 +203,21 @@ export function agentEditsExtension(store: AgentEditsStore, doc: Y.Doc): Extensi
       pos: top.from,
       end: top.to,
       above: true,
-      create: () => ({
-        dom: createTooltipContent(edit, () => {
-          store.confirm(edit.editId);
-          view.dispatch({ effects: closeHoverTooltips });
-        }),
-      }),
+      create: () => {
+        const close = () => view.dispatch({ effects: closeHoverTooltips });
+        const content = createTooltipContent(edit, {
+          onConfirm: () => {
+            store.confirm(edit.editId);
+            close();
+          },
+          onRevert: () => {
+            revert(edit.editId);
+            close();
+          },
+        });
+        // 開いている間に範囲が変わったら（変更済み・元に戻った）、ボタンと文言を出し直す。
+        return { dom: content.dom, update: () => content.render() };
+      },
     };
   });
 

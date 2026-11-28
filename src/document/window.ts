@@ -167,7 +167,10 @@ export async function mountDocumentWindow(
     extensions: [agentEditsUi.extension],
   });
   const disconnectMenu = await connectEditMenu(editor, listen);
-  const disconnectAgentEdits = await agentEditsUi.connect(editor.view);
+  const disconnectAgentEdits = await agentEditsUi.connect(editor.view, {
+    ytext,
+    undoManager: editor.undoManager,
+  });
   const unlisten = await Promise.all([
     listen(DOCUMENT_FLUSH, () => {
       void sync
