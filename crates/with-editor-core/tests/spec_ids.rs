@@ -2,6 +2,7 @@
 //!
 //! - 領域の中で同じ ID の条件が 2 つない。条件の ID の接頭辞は、その領域の接頭辞（README の目次の表）と同じ
 //! - 条件を指すもの（SPEC・受け入れテストの名前・`e2e/`・`docs/manual-tests/`・承認済みの ADR）が、SPEC にある ID だけを指す
+//! - ただし承認済みの ADR は当時の記録なので、欠番（その領域で使われた番号以下で、SPEC から消えた ID）を指してよい
 //!
 //! 並行する PR で番号を振り直したときに、重なった ID や直し忘れた参照を `cargo test` で見つけるためのもの。
 
@@ -130,6 +131,33 @@ fn is_accepted_adr(text: &str) -> bool {
         .is_some_and(|front| front.lines().any(|line| line.trim() == "status: accepted"))
 }
 
+/// 領域の接頭辞ごとに、SPEC で定めた ID のいちばん大きい番号を返す（例 `{"MCP": 44}`）。
+fn max_numbers(defined: &std::collections::BTreeSet<String>) -> BTreeMap<String, u32> {
+    let mut max = BTreeMap::new();
+    for id in defined {
+        let Some((prefix, number)) = id.rsplit_once('-') else {
+            continue;
+        };
+        let Ok(number) = number.parse::<u32>() else {
+            continue;
+        };
+        let entry = max.entry(prefix.to_string()).or_insert(0);
+        *entry = (*entry).max(number);
+    }
+    max
+}
+
+/// SPEC にない `id` が欠番か（その領域で使われた番号以下か）。ADR は欠番を指してよい。
+fn is_retired(id: &str, max: &BTreeMap<String, u32>) -> bool {
+    let Some((prefix, number)) = id.rsplit_once('-') else {
+        return false;
+    };
+    match (number.parse::<u32>(), max.get(prefix)) {
+        (Ok(number), Some(&max)) => number <= max,
+        _ => false,
+    }
+}
+
 fn collect_files(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -211,6 +239,20 @@ fn reads_adr_status_from_frontmatter() {
 }
 
 #[test]
+fn retired_ids_are_numbers_up_to_the_largest_in_the_domain() {
+    let defined: std::collections::BTreeSet<String> = ["MCP-002", "MCP-044", "FILE-010"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let max = max_numbers(&defined);
+    assert!(is_retired("MCP-001", &max));
+    assert!(is_retired("FILE-009", &max));
+    assert!(!is_retired("MCP-045", &max));
+    assert!(!is_retired("FILE-011", &max));
+    assert!(!is_retired("APP-001", &max));
+}
+
+#[test]
 fn spec_ids_are_unique_within_each_domain() {
     let root = repo_root();
     let readme = fs::read_to_string(root.join("docs/spec/README.md")).expect("SPEC の README");
@@ -242,6 +284,8 @@ fn references_point_to_ids_defined_in_spec() {
         let spec = fs::read_to_string(root.join("docs/spec").join(file)).expect("SPEC を読める");
         defined.extend(defined_ids(&spec, &prefixes).into_iter().map(|(id, _)| id));
     }
+
+    let max = max_numbers(&defined);
 
     let mut files = Vec::new();
     collect_files(&root.join("docs/spec"), &["md"], &mut files);
@@ -276,8 +320,10 @@ fn references_point_to_ids_defined_in_spec() {
         ids.extend(find_test_fn_ids(&text, &prefixes));
         ids.sort();
         ids.dedup();
+        // 承認済みの ADR は当時の記録なので、欠番になった ID を指したままでよい。
+        let is_adr = relative.starts_with("docs/adr/");
         for id in ids {
-            if !defined.contains(&id) {
+            if !defined.contains(&id) && !(is_adr && is_retired(&id, &max)) {
                 problems.push(format!("{relative}: {id} が SPEC にない"));
             }
         }

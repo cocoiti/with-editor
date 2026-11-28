@@ -1,0 +1,472 @@
+[
+  {
+    "name": "セルを書き換える",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "setCell",
+      "row": 2,
+      "column": 2,
+      "value": "x"
+    },
+    "expected": "a,b\nc,x\n"
+  },
+  {
+    "name": "区切り文字を含む値は引用符で囲む",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 1,
+      "value": "x,y"
+    },
+    "expected": "\"x,y\",b\nc,d\n"
+  },
+  {
+    "name": "値の中の引用符は 2 つにする",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 2,
+      "value": "say \"hi\""
+    },
+    "expected": "a,\"say \"\"hi\"\"\"\nc,d\n"
+  },
+  {
+    "name": "ほかのセルの引用符は書き直さない",
+    "delimiter": ",",
+    "content": "\"a\",\"b\"\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 2,
+      "value": "c"
+    },
+    "expected": "\"a\",c\n"
+  },
+  {
+    "name": "複数行のセルを書き換える",
+    "delimiter": ",",
+    "content": "\"x\ny\",z\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 1,
+      "value": "w"
+    },
+    "expected": "w,z\n"
+  },
+  {
+    "name": "足りない列に書くときは区切り文字を足す",
+    "delimiter": ",",
+    "content": "a,b,c\nd\n",
+    "op": {
+      "type": "setCell",
+      "row": 2,
+      "column": 3,
+      "value": "x"
+    },
+    "expected": "a,b,c\nd,,x\n"
+  },
+  {
+    "name": "値の中の CRLF は LF にして囲む",
+    "delimiter": ",",
+    "content": "a,b\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 1,
+      "value": "p\r\nq"
+    },
+    "expected": "\"p\nq\",b\n"
+  },
+  {
+    "name": "値の中の CR は囲む",
+    "delimiter": ",",
+    "content": "a,b\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 1,
+      "value": "p\rq"
+    },
+    "expected": "\"p\rq\",b\n"
+  },
+  {
+    "name": "TSV ではカンマを囲まない",
+    "delimiter": "\t",
+    "content": "a\tb\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 1,
+      "value": "x,y"
+    },
+    "expected": "x,y\tb\n"
+  },
+  {
+    "name": "TSV ではタブを囲む",
+    "delimiter": "\t",
+    "content": "a\tb\n",
+    "op": {
+      "type": "setCell",
+      "row": 1,
+      "column": 1,
+      "value": "x\ty"
+    },
+    "expected": "\"x\ty\"\tb\n"
+  },
+  {
+    "name": "範囲の外の行のセルは書けない",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "setCell",
+      "row": 3,
+      "column": 1,
+      "value": "x"
+    },
+    "expected": null
+  },
+  {
+    "name": "先頭に行を入れる",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertRow",
+      "row": 1,
+      "values": ["x"]
+    },
+    "expected": "x,\na,b\nc,d\n"
+  },
+  {
+    "name": "1 行目の下に行を入れる",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertRow",
+      "row": 2,
+      "values": ["x", "y"]
+    },
+    "expected": "a,b\nx,y\nc,d\n"
+  },
+  {
+    "name": "最後の行の下に空の行を入れる",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertRow",
+      "row": 3,
+      "values": []
+    },
+    "expected": "a,b\nc,d\n,\n"
+  },
+  {
+    "name": "改行で終わらない本文の末尾に入れる",
+    "delimiter": ",",
+    "content": "a,b\nc,d",
+    "op": {
+      "type": "insertRow",
+      "row": 3,
+      "values": ["x", "y"]
+    },
+    "expected": "a,b\nc,d\nx,y\n"
+  },
+  {
+    "name": "空の文書に行を入れる",
+    "delimiter": ",",
+    "content": "",
+    "op": {
+      "type": "insertRow",
+      "row": 1,
+      "values": ["x", "y"]
+    },
+    "expected": "x,y\n"
+  },
+  {
+    "name": "空の文書に値のない行を入れる",
+    "delimiter": ",",
+    "content": "",
+    "op": {
+      "type": "insertRow",
+      "row": 1,
+      "values": []
+    },
+    "expected": "\n"
+  },
+  {
+    "name": "入れる行の値も引用符で囲む",
+    "delimiter": ",",
+    "content": "a,b\n",
+    "op": {
+      "type": "insertRow",
+      "row": 2,
+      "values": ["1,2", "3"]
+    },
+    "expected": "a,b\n\"1,2\",3\n"
+  },
+  {
+    "name": "複数行の行の前に入れる",
+    "delimiter": ",",
+    "content": "a\n\"b\nc\"\n",
+    "op": {
+      "type": "insertRow",
+      "row": 2,
+      "values": ["x"]
+    },
+    "expected": "a\nx\n\"b\nc\"\n"
+  },
+  {
+    "name": "列の数より多い値はそのまま入れる",
+    "delimiter": ",",
+    "content": "a\n",
+    "op": {
+      "type": "insertRow",
+      "row": 2,
+      "values": ["x", "y"]
+    },
+    "expected": "a\nx,y\n"
+  },
+  {
+    "name": "範囲の外には行を入れられない",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertRow",
+      "row": 4,
+      "values": []
+    },
+    "expected": null
+  },
+  {
+    "name": "途中の行を消す",
+    "delimiter": ",",
+    "content": "a\nb\nc\n",
+    "op": {
+      "type": "deleteRow",
+      "row": 2
+    },
+    "expected": "a\nc\n"
+  },
+  {
+    "name": "改行で終わる最後の行を消す",
+    "delimiter": ",",
+    "content": "a\nb\nc\n",
+    "op": {
+      "type": "deleteRow",
+      "row": 3
+    },
+    "expected": "a\nb\n"
+  },
+  {
+    "name": "改行で終わらない最後の行は前の改行も消す",
+    "delimiter": ",",
+    "content": "a\nb\nc",
+    "op": {
+      "type": "deleteRow",
+      "row": 3
+    },
+    "expected": "a\nb"
+  },
+  {
+    "name": "改行で終わらない 1 行だけの表の行を消す",
+    "delimiter": ",",
+    "content": "a",
+    "op": {
+      "type": "deleteRow",
+      "row": 1
+    },
+    "expected": ""
+  },
+  {
+    "name": "すべての行を消すと空の文書",
+    "delimiter": ",",
+    "content": "a\n",
+    "op": {
+      "type": "deleteRow",
+      "row": 1
+    },
+    "expected": ""
+  },
+  {
+    "name": "複数行の行を消す",
+    "delimiter": ",",
+    "content": "\"x\ny\"\nz\n",
+    "op": {
+      "type": "deleteRow",
+      "row": 1
+    },
+    "expected": "z\n"
+  },
+  {
+    "name": "改行で終わらない本文の 1 行目を消す",
+    "delimiter": ",",
+    "content": "a\nb",
+    "op": {
+      "type": "deleteRow",
+      "row": 1
+    },
+    "expected": "b"
+  },
+  {
+    "name": "範囲の外の行は消せない",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "deleteRow",
+      "row": 3
+    },
+    "expected": null
+  },
+  {
+    "name": "途中に列を入れる",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 2,
+      "values": []
+    },
+    "expected": "a,,b\nc,,d\n"
+  },
+  {
+    "name": "先頭に値のある列を入れる",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 1,
+      "values": ["x", "y,z"]
+    },
+    "expected": "x,a,b\n\"y,z\",c,d\n"
+  },
+  {
+    "name": "最後に列を入れる",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 3,
+      "values": ["x", "y"]
+    },
+    "expected": "a,b,x\nc,d,y\n"
+  },
+  {
+    "name": "セルが足りない行は空の値なら触らない",
+    "delimiter": ",",
+    "content": "a,b,c\nd\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 3,
+      "values": ["x"]
+    },
+    "expected": "a,b,x,c\nd\n"
+  },
+  {
+    "name": "セルが足りない行に値を書くときは区切り文字を足す",
+    "delimiter": ",",
+    "content": "a,b,c\nd\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 3,
+      "values": ["x", "y"]
+    },
+    "expected": "a,b,x,c\nd,,y\n"
+  },
+  {
+    "name": "セルがちょうど 1 つ少ない行は末尾に足す",
+    "delimiter": ",",
+    "content": "a,b,c\nd,e\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 3,
+      "values": []
+    },
+    "expected": "a,b,,c\nd,e,\n"
+  },
+  {
+    "name": "TSV に列を入れる",
+    "delimiter": "\t",
+    "content": "a\tb\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 2,
+      "values": ["x"]
+    },
+    "expected": "a\tx\tb\n"
+  },
+  {
+    "name": "範囲の外には列を入れられない",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "insertColumn",
+      "column": 4,
+      "values": []
+    },
+    "expected": null
+  },
+  {
+    "name": "1 列目を消す",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "deleteColumn",
+      "column": 1
+    },
+    "expected": "b\nd\n"
+  },
+  {
+    "name": "最後の列を消す",
+    "delimiter": ",",
+    "content": "a,b\nc,d\n",
+    "op": {
+      "type": "deleteColumn",
+      "column": 2
+    },
+    "expected": "a\nc\n"
+  },
+  {
+    "name": "その列のセルがない行は触らない",
+    "delimiter": ",",
+    "content": "a,b,c\nd\n",
+    "op": {
+      "type": "deleteColumn",
+      "column": 3
+    },
+    "expected": "a,b\nd\n"
+  },
+  {
+    "name": "セルが 1 つの行の 1 列目を消す",
+    "delimiter": ",",
+    "content": "a,b,c\nd\n",
+    "op": {
+      "type": "deleteColumn",
+      "column": 1
+    },
+    "expected": "b,c\n\n"
+  },
+  {
+    "name": "引用符付きのセルの列を消す",
+    "delimiter": ",",
+    "content": "\"a,1\",b\n",
+    "op": {
+      "type": "deleteColumn",
+      "column": 1
+    },
+    "expected": "b\n"
+  },
+  {
+    "name": "列が 1 つの表の列は消せない",
+    "delimiter": ",",
+    "content": "a\nb\n",
+    "op": {
+      "type": "deleteColumn",
+      "column": 1
+    },
+    "expected": null
+  }
+]

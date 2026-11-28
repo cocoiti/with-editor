@@ -1,7 +1,7 @@
 //! MCP サーバ（Streamable HTTP）と、そのツール（`docs/spec/mcp.md`）。
 //!
-//! ツールは読み取りの `list_documents`・`read_document`・`get_outline` と、編集の `replace_text`・
-//! `insert_text`・`replace_section`。編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
+//! ツールは読み取りの `list_documents`・`read_document`・`get_outline`・`read_table` と、編集の `replace_text`・
+//! `insert_text`・`replace_section`。表の文書の読み方は [`crate::table`]。編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
 //! 起動・ポートの変更は [`crate::server`] が受け持つ。
 //!
 //! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
@@ -46,6 +46,7 @@ use crate::{
     edit::{self, Edit, EditError, HeadingQuery, Position},
     lines, outline,
     session::{Session, Sessions},
+    table::{self, Delimiter},
 };
 use access::Access;
 use session_manager::TrackedSessionManager;
@@ -65,6 +66,7 @@ pub enum ErrorCode {
     HeadingNotFound,
     HeadingAmbiguous,
     InvalidArgument,
+    UnsupportedDocument,
 }
 
 impl ErrorCode {
@@ -76,6 +78,7 @@ impl ErrorCode {
             Self::HeadingNotFound => "HEADING_NOT_FOUND",
             Self::HeadingAmbiguous => "HEADING_AMBIGUOUS",
             Self::InvalidArgument => "INVALID_ARGUMENT",
+            Self::UnsupportedDocument => "UNSUPPORTED_DOCUMENT",
         }
     }
 }
@@ -89,6 +92,27 @@ fn tool_error(code: ErrorCode, message: impl AsRef<str>) -> ToolError {
 
 fn invalid_argument(message: impl AsRef<str>) -> ToolError {
     tool_error(ErrorCode::InvalidArgument, message)
+}
+
+/// `read_table` で 1 回に返す最大の行の数。
+pub const MAX_TABLE_ROWS: usize = 1000;
+
+/// 表の文書に見出しを扱うツール・入力を使ったときのエラー。
+fn table_has_no_headings(path: &str) -> ToolError {
+    tool_error(
+        ErrorCode::UnsupportedDocument,
+        format!("{path} は表の文書のため見出しがありません。read_table を使ってください。"),
+    )
+}
+
+/// 表の文書でない文書に `read_table` を使ったときのエラー。
+fn not_a_table(path: &str) -> ToolError {
+    tool_error(
+        ErrorCode::UnsupportedDocument,
+        format!(
+            "{path} は表の文書ではありません（.csv・.tsv だけ）。read_document を使ってください。"
+        ),
+    )
 }
 
 /// 位置が見つからない・1 つに決まらないことを、ツールのエラーにする。`heading` は指定された見出し。
@@ -123,6 +147,25 @@ fn edit_error(error: EditError, heading: &str) -> ToolError {
     }
 }
 
+/// 文書の種類。今のパスの拡張子で決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentKind {
+    /// 表の文書（拡張子 `.csv`・`.tsv`）。`read_table` で表として読める。見出しを扱うツールは使えない。
+    Table,
+    /// それ以外の文書。
+    Text,
+}
+
+impl DocumentKind {
+    fn of(path: &Path) -> Self {
+        match Delimiter::for_path(path) {
+            Some(_) => Self::Table,
+            None => Self::Text,
+        }
+    }
+}
+
 /// `list_documents` の 1 つの文書。
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -133,6 +176,8 @@ pub struct DocumentSummary {
     pub name: String,
     /// 行の数。
     pub line_count: usize,
+    /// 文書の種類。表の文書（.csv・.tsv）なら `table`、それ以外は `text`。
+    pub kind: DocumentKind,
 }
 
 /// `list_documents` の結果。
@@ -193,6 +238,42 @@ pub struct OutlineHeading {
 pub struct GetOutlineOutput {
     /// 見出し。文書の中の順。
     pub headings: Vec<OutlineHeading>,
+}
+
+/// `read_table` の入力（`inputSchema` を示すためのもの。検査は [`ReadTableArgs`] で行う）。
+#[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTableInput {
+    /// 表の文書（.csv・.tsv）のファイルの絶対パス。
+    pub path: String,
+    /// 読み始める行（1 から。含む）。省略すると 1 行目から。
+    #[schemars(range(min = 1))]
+    pub start_row: Option<u64>,
+    /// 読み終える行（含む）。省略すると末尾まで。行の数より大きければ末尾までにする。
+    #[schemars(range(min = 1))]
+    pub end_row: Option<u64>,
+}
+
+/// `read_table` の結果。
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTableOutput {
+    /// 開いている文書のパス（解決した先）。
+    pub path: String,
+    /// 表の行の数。
+    pub row_count: usize,
+    /// 表の列の数（いちばんセルの多い行のセルの数）。
+    pub column_count: usize,
+    /// 返した最初の行の番号（1 から）。0 行の表では null。
+    pub start_row: Option<usize>,
+    /// 返した最後の行の番号。0 行の表では null。
+    pub end_row: Option<usize>,
+    /// 行ごとのセルの値。各行は columnCount まで空の文字列で埋める。
+    pub rows: Vec<Vec<String>>,
+    /// 範囲が 1 回に返す最大の行の数（1000）を超えて、途中までを返したか。
+    pub truncated: bool,
+    /// 閉じない引用符の開きの `"` があるテキストの行番号。形が正しい表では null。
+    pub unclosed_quote_line: Option<usize>,
 }
 
 /// `replace_text` の入力（`inputSchema` を示すためのもの。検査は [`ReplaceTextArgs`] で行う）。
@@ -404,21 +485,51 @@ struct ReadDocumentArgs {
 impl ReadDocumentArgs {
     fn parse(args: &JsonObject) -> Result<Self, ToolError> {
         let path = path_arg(args)?;
-        let start_line = line_arg(args, "startLine")?;
-        let end_line = line_arg(args, "endLine")?;
-        if let (Some(start), Some(end)) = (start_line, end_line)
-            && start > end
-        {
-            return Err(invalid_argument(format!(
-                "startLine（{start}）が endLine（{end}）より大きいです。"
-            )));
-        }
+        let (start_line, end_line) = range_args(args, "startLine", "endLine")?;
         Ok(Self {
             path,
             start_line,
             end_line,
         })
     }
+}
+
+/// 検査した `read_table` の入力。
+#[derive(Debug, PartialEq, Eq)]
+struct ReadTableArgs {
+    path: String,
+    start_row: Option<usize>,
+    end_row: Option<usize>,
+}
+
+impl ReadTableArgs {
+    fn parse(args: &JsonObject) -> Result<Self, ToolError> {
+        let path = path_arg(args)?;
+        let (start_row, end_row) = range_args(args, "startRow", "endRow")?;
+        Ok(Self {
+            path,
+            start_row,
+            end_row,
+        })
+    }
+}
+
+/// 範囲（両端を含む）の入力を取り出す。始まりが終わりより大きければエラー。
+fn range_args(
+    args: &JsonObject,
+    start_name: &str,
+    end_name: &str,
+) -> Result<(Option<usize>, Option<usize>), ToolError> {
+    let start = line_arg(args, start_name)?;
+    let end = line_arg(args, end_name)?;
+    if let (Some(start), Some(end)) = (start, end)
+        && start > end
+    {
+        return Err(invalid_argument(format!(
+            "{start_name}（{start}）が {end_name}（{end}）より大きいです。"
+        )));
+    }
+    Ok((start, end))
 }
 
 /// `path` の入力を取り出す。絶対パスでなければエラー。
@@ -492,7 +603,7 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "アプリで開いている文書の一覧を、開いた順に返します。各文書のパス・ファイル名・行の数がわかります。",
+        description = "アプリで開いている文書の一覧を、開いた順に返します。各文書のパス・ファイル名・行の数と、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）がわかります。",
         annotations(read_only_hint = true)
     )]
     fn list_documents(&self) -> Result<Json<ListDocumentsOutput>, ToolError> {
@@ -504,6 +615,7 @@ impl WithEditorServer {
                 path: document.path().display().to_string(),
                 name: document.name(),
                 line_count: lines::count(&document.content()),
+                kind: DocumentKind::of(&document.path()),
             })
             .collect();
         Ok(Json(ListDocumentsOutput { documents }))
@@ -548,6 +660,9 @@ impl WithEditorServer {
     fn get_outline(&self, args: JsonObject) -> Result<Json<GetOutlineOutput>, ToolError> {
         let path = path_arg(&args)?;
         let document = self.find(&path)?;
+        if DocumentKind::of(&document.path()) == DocumentKind::Table {
+            return Err(table_has_no_headings(&path));
+        }
         let headings = outline::headings(&document.content())
             .into_iter()
             .map(|heading| OutlineHeading {
@@ -560,16 +675,64 @@ impl WithEditorServer {
         Ok(Json(GetOutlineOutput { headings }))
     }
 
+    #[tool(
+        description = "開いている表の文書（.csv・.tsv）の今の内容（保存前の編集を含む）を表として読み、行ごとのセルの値を返します。行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない（ほかの行と同じに数える）。1 回に返すのは最大 1000 行で、startRow・endRow で読む行の範囲を絞れます。閉じない引用符があってもエラーにせず、その行番号を unclosedQuoteLine に返します。",
+        input_schema = schema_for_input::<ReadTableInput>().expect("read_table の inputSchema"),
+        annotations(read_only_hint = true)
+    )]
+    fn read_table(&self, args: JsonObject) -> Result<Json<ReadTableOutput>, ToolError> {
+        let args = ReadTableArgs::parse(&args)?;
+        let document = self.find(&args.path)?;
+        let path = document.path();
+        let Some(delimiter) = Delimiter::for_path(&path) else {
+            return Err(not_a_table(&args.path));
+        };
+        let table = table::parse(&document.content(), delimiter);
+        let row_count = table.row_count();
+        let mut output = ReadTableOutput {
+            path: path.display().to_string(),
+            row_count,
+            column_count: table.column_count,
+            start_row: None,
+            end_row: None,
+            rows: Vec::new(),
+            truncated: false,
+            unclosed_quote_line: table.unclosed_quote_line,
+        };
+        if row_count == 0 {
+            return Ok(Json(output));
+        }
+        let start = args.start_row.unwrap_or(1);
+        if start > row_count {
+            return Err(invalid_argument(format!(
+                "startRow（{start}）が表の行の数（{row_count}）より大きいです。{row_count} 以下で指定してください。"
+            )));
+        }
+        let end = args.end_row.unwrap_or(row_count).min(row_count);
+        let last = end.min(start + MAX_TABLE_ROWS - 1);
+        let mut values = table.values();
+        values.truncate(last);
+        output.rows = values.split_off(start - 1);
+        output.start_row = Some(start);
+        output.end_row = Some(last);
+        output.truncated = last < end;
+        Ok(Json(output))
+    }
+
     /// `path` の文書のロックを取ったまま、今の内容から `plan` で編集を決めて正本に入れ、記録する。
-    /// `plan` がエラーなら、文書も記録も変えない。
+    /// `plan` がエラーなら、文書も記録も変えない。`uses_headings` の編集は表の文書には使えない。
     fn edit(
         &self,
         extensions: &Extensions,
         path: &str,
         tool: EditTool,
+        uses_headings: bool,
         plan: impl FnOnce(&str) -> Result<Edit, ToolError>,
     ) -> Result<Json<EditOutput>, ToolError> {
         let document = self.find(path)?;
+        if uses_headings && DocumentKind::of(&document.path()) == DocumentKind::Table {
+            return Err(table_has_no_headings(path));
+        }
         let editor = match self.caller(extensions) {
             Some(session) => Editor {
                 session_id: Some(session.id),
@@ -604,10 +767,16 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<EditOutput>, ToolError> {
         let args = ReplaceTextArgs::parse(&args)?;
-        self.edit(&extensions, &args.path, EditTool::ReplaceText, |content| {
-            edit::replace_text(content, &args.old_text, &args.new_text)
-                .map_err(|e| edit_error(e, ""))
-        })
+        self.edit(
+            &extensions,
+            &args.path,
+            EditTool::ReplaceText,
+            false,
+            |content| {
+                edit::replace_text(content, &args.old_text, &args.new_text)
+                    .map_err(|e| edit_error(e, ""))
+            },
+        )
     }
 
     #[tool(
@@ -621,10 +790,17 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<EditOutput>, ToolError> {
         let args = InsertTextArgs::parse(&args)?;
-        self.edit(&extensions, &args.path, EditTool::InsertText, |content| {
-            edit::insert_text(content, &args.position, &args.text)
-                .map_err(|e| edit_error(e, &args.heading))
-        })
+        let uses_headings = matches!(args.position, Position::SectionEnd(_));
+        self.edit(
+            &extensions,
+            &args.path,
+            EditTool::InsertText,
+            uses_headings,
+            |content| {
+                edit::insert_text(content, &args.position, &args.text)
+                    .map_err(|e| edit_error(e, &args.heading))
+            },
+        )
     }
 
     #[tool(
@@ -642,6 +818,7 @@ impl WithEditorServer {
             &extensions,
             &args.path,
             EditTool::ReplaceSection,
+            true,
             |content| {
                 edit::replace_section(content, &args.query, &args.content)
                     .map_err(|e| edit_error(e, &args.heading))
@@ -815,6 +992,7 @@ mod tests {
                 "insert_text",
                 "list_documents",
                 "read_document",
+                "read_table",
                 "replace_section",
                 "replace_text"
             ]
@@ -840,6 +1018,23 @@ mod tests {
         assert_eq!(required("replace_text"), ["newText", "oldText", "path"]);
         assert_eq!(required("insert_text"), ["path", "text"]);
         assert_eq!(required("replace_section"), ["content", "heading", "path"]);
+        let table = tools.iter().find(|t| t.name == "read_table").unwrap();
+        assert_eq!(table.input_schema["required"], json!(["path"]));
+        assert!(table.input_schema["properties"]["startRow"].is_object());
+        assert!(table.input_schema["properties"]["endRow"].is_object());
+        assert!(
+            table
+                .description
+                .as_ref()
+                .unwrap()
+                .contains("行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない")
+        );
+        let list = tools.iter().find(|t| t.name == "list_documents").unwrap();
+        let summary = &list.output_schema.as_ref().unwrap();
+        assert!(
+            serde_json::to_string(summary).unwrap().contains("\"kind\""),
+            "list_documents の outputSchema に kind"
+        );
         let insert = tools.iter().find(|t| t.name == "insert_text").unwrap();
         for name in POSITION_NAMES {
             assert!(
@@ -991,8 +1186,12 @@ mod tests {
     }
 
     fn open(content: &str) -> (tempfile::TempDir, Registry, String) {
+        open_named("a.md", content)
+    }
+
+    fn open_named(name: &str, content: &str) -> (tempfile::TempDir, Registry, String) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.md");
+        let path = dir.path().join(name);
         std::fs::write(&path, content).unwrap();
         let registry = Registry::new();
         let (document, _) = registry.open(&path).unwrap();
@@ -1011,11 +1210,29 @@ mod tests {
         };
 
         let first = server
-            .edit(&extensions, &path, EditTool::ReplaceText, plan("古い文"))
+            .edit(
+                &extensions,
+                &path,
+                EditTool::ReplaceText,
+                false,
+                plan("古い文"),
+            )
             .unwrap();
-        let failed = server.edit(&extensions, &path, EditTool::ReplaceText, plan("古い文"));
+        let failed = server.edit(
+            &extensions,
+            &path,
+            EditTool::ReplaceText,
+            false,
+            plan("古い文"),
+        );
         let second = server
-            .edit(&extensions, &path, EditTool::ReplaceText, plan("新しい文"))
+            .edit(
+                &extensions,
+                &path,
+                EditTool::ReplaceText,
+                false,
+                plan("新しい文"),
+            )
             .unwrap();
 
         assert_eq!(first.0.edit_id, "edit-1");
@@ -1070,5 +1287,87 @@ mod tests {
         );
         assert!(error(json!({})).starts_with("INVALID_ARGUMENT: path "));
         assert!(error(json!({"path": 1})).starts_with("INVALID_ARGUMENT: path "));
+    }
+
+    #[test]
+    fn read_table_args_accept_range_and_reject_bad_input() {
+        let args = ReadTableArgs::parse(&object(json!({"path": "/u/a.csv", "endRow": 1}))).unwrap();
+        assert_eq!(
+            args,
+            ReadTableArgs {
+                path: "/u/a.csv".into(),
+                start_row: None,
+                end_row: Some(1),
+            }
+        );
+
+        let error = |value| ReadTableArgs::parse(&object(value)).unwrap_err();
+        assert_eq!(
+            error(json!({"path": "/a.csv", "startRow": 2, "endRow": 1})),
+            "INVALID_ARGUMENT: startRow（2）が endRow（1）より大きいです。"
+        );
+        for bad in [json!(0), json!(-1), json!(1.5), json!("2")] {
+            let message = error(json!({"path": "/a.csv", "startRow": bad}));
+            assert!(
+                message.starts_with("INVALID_ARGUMENT: startRow "),
+                "{message}"
+            );
+            let message = error(json!({"path": "/a.csv", "endRow": bad}));
+            assert!(
+                message.starts_with("INVALID_ARGUMENT: endRow "),
+                "{message}"
+            );
+        }
+        assert!(error(json!({"path": "a.csv"})).starts_with("INVALID_ARGUMENT: path "));
+    }
+
+    #[test]
+    fn read_table_follows_the_range_rules() {
+        let (_dir, registry, path) = open_named("a.csv", "a,1\nb,2\nc,3\n");
+        let server = WithEditorServer::new(registry, Sessions::new());
+        let read = |extra: Value| {
+            let mut args = object(json!({"path": path}));
+            args.extend(object(extra));
+            server.read_table(args)
+        };
+
+        let end_only = read(json!({"endRow": 1})).unwrap().0;
+        assert_eq!(end_only.rows, [["a", "1"]]);
+        assert_eq!(end_only.start_row, Some(1));
+        assert_eq!(end_only.end_row, Some(1));
+        assert!(!end_only.truncated);
+
+        let cut = read(json!({"startRow": 2, "endRow": 99})).unwrap().0;
+        assert_eq!(cut.rows, [["b", "2"], ["c", "3"]]);
+        assert_eq!(cut.start_row, Some(2));
+        assert_eq!(cut.end_row, Some(3));
+        assert!(!cut.truncated);
+        assert_eq!(cut.row_count, 3);
+
+        for bad in [json!({"startRow": 2, "endRow": 1}), json!({"startRow": 0})] {
+            let message = read(bad.clone()).err().unwrap();
+            assert!(
+                message.starts_with("INVALID_ARGUMENT: "),
+                "{bad}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn replace_section_on_a_table_is_unsupported_and_keeps_the_document() {
+        let content = "名前,数\nりんご,3\n";
+        let (_dir, registry, path) = open_named("a.csv", content);
+        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+
+        let result = server.replace_section(
+            Extensions::new(),
+            object(json!({"path": path, "heading": "名前", "content": "x\n"})),
+        );
+
+        let message = result.err().unwrap();
+        assert!(message.starts_with("UNSUPPORTED_DOCUMENT: "), "{message}");
+        let document = registry.find(&path).unwrap();
+        assert_eq!(document.content(), content);
+        assert!(document.lock().agent_edits().is_empty());
     }
 }

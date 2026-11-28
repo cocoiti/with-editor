@@ -6,8 +6,9 @@
 //! （ラベルのウィンドウを出す・前に出すのは `src-tauri/src/commands/document.rs`）。ダイアログの題名と本文は
 //! 本体が作る [`Notice`] の値で確かめる。
 //!
-//! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
-//! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024 の OS の画面・APP-032 と、ダイアログが OS の画面に出ること）は
+//! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で、FILE-056 は選ぶ画面に渡す絞り込み
+//! （`files::FILTER_NAME`・`files::is_target_extension`）で確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
+//! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024・FILE-056 の OS の画面・APP-032 と、ダイアログが OS の画面に出ること）は
 //! `docs/manual-tests/files.md` の手順で確かめる。
 //!
 //! 「改行コード」「自動保存」「閉じる」（FILE-004〜FILE-006・FILE-011・FILE-013・FILE-030 の保存・FILE-032〜FILE-039・
@@ -33,7 +34,9 @@ use with_editor_core::{
         CANCEL, CANNOT_CLOSE_TITLE, CLOSE_WITHOUT_SAVING, SAVE_DELAY, SaveStatus, window_title,
     },
     document::{LineEnding, OpenError},
-    files::{CreateError, DEFAULT_NEW_FILE_NAME, Notice},
+    files::{
+        CreateError, DEFAULT_NEW_FILE_NAME, EXTENSIONS, FILTER_NAME, Notice, is_target_extension,
+    },
     sync::DocumentWindows,
 };
 
@@ -117,7 +120,7 @@ async fn file_012_new_md_is_created_empty_and_opened() -> anyhow::Result<()> {
     assert_eq!(fs::read(&new)?, b"");
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&new), "name": "new.md", "lineCount": 1}])
+        json!([{"path": path_str(&new), "name": "new.md", "lineCount": 1, "kind": "text"}])
     );
     client.cancel().await?;
     server.stop().await
@@ -163,7 +166,7 @@ async fn file_021_symlink_to_an_open_file_returns_its_window() -> anyhow::Result
     assert_eq!(again.label, first.label);
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 1}])
+        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 1, "kind": "text"}])
     );
     client.cancel().await?;
     server.stop().await
@@ -211,7 +214,7 @@ async fn file_024_default_name_of_the_save_dialog_is_untitled_md() -> anyhow::Re
     assert_eq!(fs::read(&chosen)?, b"");
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&chosen), "name": "untitled.md", "lineCount": 1}])
+        json!([{"path": path_str(&chosen), "name": "untitled.md", "lineCount": 1, "kind": "text"}])
     );
     client.cancel().await?;
     server.stop().await
@@ -232,7 +235,43 @@ async fn file_025_name_without_extension_gets_md() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn file_026_other_extension_is_not_created() -> anyhow::Result<()> {
+async fn file_014_json_is_not_selectable_in_the_open_dialog() -> anyhow::Result<()> {
+    // 選ぶ画面に渡す絞り込みの拡張子は .md・.markdown・.txt・.csv・.tsv で、`a.json` の拡張子は当たらない。
+    let mut extensions: Vec<&str> = EXTENSIONS.to_vec();
+    extensions.sort_unstable();
+    assert_eq!(extensions, ["csv", "markdown", "md", "tsv", "txt"]);
+    for extension in ["md", "markdown", "txt", "csv", "tsv"] {
+        assert!(
+            is_target_extension(std::ffi::OsStr::new(extension)),
+            "{extension}"
+        );
+    }
+    let json = std::path::Path::new("a.json");
+    assert!(!is_target_extension(json.extension().unwrap()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_056_picker_accepts_csv_and_tsv_but_not_json() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+
+    assert_eq!(FILTER_NAME, "Markdown・テキスト・CSV・TSV");
+    for name in ["a.csv", "b.tsv", "C.CSV"] {
+        let path = server.write(name, "x,y\n")?;
+        assert!(
+            is_target_extension(path.extension().unwrap()),
+            "{name} を選べる"
+        );
+        let opened = windows.open(&server.registry, &path)?;
+        assert_eq!(opened.document.name(), name);
+    }
+    assert!(!is_target_extension(std::ffi::OsStr::new("json")));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_057_other_extension_is_not_created_and_csv_is() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let windows = DocumentWindows::new();
     let client = server.connect().await?;
@@ -246,12 +285,23 @@ async fn file_026_other_extension_is_not_created() -> anyhow::Result<()> {
         error.notice(),
         Notice {
             title: "作れません",
-            body: "拡張子は .md・.markdown・.txt のどれかにしてください".into(),
+            body: "拡張子は .md・.markdown・.txt・.csv・.tsv のどれかにしてください".into(),
         }
     );
     assert!(!server.dir().join("a.json").exists());
     assert!(windows.is_empty());
     assert_eq!(list_documents(&client).await?, json!([]));
+
+    let chosen = server.dir().join("new.csv");
+    let created = windows.create(&server.registry, &chosen)?;
+
+    assert!(created.new);
+    assert_eq!(created.document.name(), "new.csv");
+    assert_eq!(fs::read(&chosen)?, b"");
+    assert_eq!(
+        list_documents(&client).await?,
+        json!([{"path": path_str(&chosen), "name": "new.csv", "lineCount": 1, "kind": "table"}])
+    );
     client.cancel().await?;
     server.stop().await
 }
@@ -605,7 +655,7 @@ async fn file_038_closing_right_after_typing_writes_and_removes_from_list() -> a
     assert!(!windows.labels().contains(&window.label));
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&other), "name": "other.md", "lineCount": 1}])
+        json!([{"path": path_str(&other), "name": "other.md", "lineCount": 1, "kind": "text"}])
     );
     client.cancel().await?;
     server.stop().await
@@ -646,7 +696,7 @@ async fn file_039_unwritable_file_on_cmd_w_asks_and_cancel_or_close_without_savi
     assert_eq!(window.content(), "一\n追記");
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 2}])
+        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 2, "kind": "text"}])
     );
 
     // もう一度 Cmd+W: また同じダイアログ。「保存せずに閉じる」で閉じる。

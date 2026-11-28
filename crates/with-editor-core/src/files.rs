@@ -13,10 +13,10 @@ use std::{
 use crate::{autosave::SaveError, document::OpenError};
 
 /// ファイルを選ぶ画面・保存先を決める画面の絞り込みの名前。
-pub const FILTER_NAME: &str = "Markdown・テキスト";
+pub const FILTER_NAME: &str = "Markdown・テキスト・CSV・TSV";
 
-/// 対象のファイルの拡張子（ドットなし）。
-pub const EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
+/// 対象のファイルの拡張子（ドットなし）。`csv`・`tsv` は表の文書（[`crate::table`]）。
+pub const EXTENSIONS: [&str; 5] = ["md", "markdown", "txt", "csv", "tsv"];
 
 /// 拡張子のない名前に足す拡張子。
 pub const DEFAULT_EXTENSION: &str = "md";
@@ -76,7 +76,7 @@ impl fmt::Display for CreateError {
         match self {
             Self::Extension { path } => write!(
                 f,
-                "{} の拡張子は .md・.markdown・.txt のどれでもありません",
+                "{} の拡張子は .md・.markdown・.txt・.csv・.tsv のどれでもありません",
                 path.display()
             ),
             Self::Exists { path } => write!(f, "{} は既にあります", path.display()),
@@ -100,7 +100,9 @@ impl CreateError {
     /// 作れなかったことを知らせるダイアログ。
     pub fn notice(&self) -> Notice {
         let body = match self {
-            Self::Extension { .. } => "拡張子は .md・.markdown・.txt のどれかにしてください".into(),
+            Self::Extension { .. } => {
+                "拡張子は .md・.markdown・.txt・.csv・.tsv のどれかにしてください".into()
+            }
             Self::Exists { path } => format!(
                 "{} は既にあります",
                 path.file_name()
@@ -241,7 +243,16 @@ mod tests {
 
     #[test]
     fn 対象の拡張子はそのまま使う() {
-        for name in ["a.md", "a.markdown", "a.txt", "A.MD", "x.y.Txt"] {
+        for name in [
+            "a.md",
+            "a.markdown",
+            "a.txt",
+            "A.MD",
+            "x.y.Txt",
+            "a.csv",
+            "b.tsv",
+            "C.CSV",
+        ] {
             let path = Path::new("/d").join(name);
             assert_eq!(new_file_path(&path).unwrap(), path);
         }
@@ -256,7 +267,7 @@ mod tests {
             error.notice(),
             Notice {
                 title: "作れません",
-                body: "拡張子は .md・.markdown・.txt のどれかにしてください".into(),
+                body: "拡張子は .md・.markdown・.txt・.csv・.tsv のどれかにしてください".into(),
             }
         );
     }
@@ -337,10 +348,12 @@ mod tests {
 
     #[test]
     fn 絞り込みは_spec_のとおり() {
-        assert_eq!(FILTER_NAME, "Markdown・テキスト");
-        assert_eq!(EXTENSIONS, ["md", "markdown", "txt"]);
+        assert_eq!(FILTER_NAME, "Markdown・テキスト・CSV・TSV");
+        assert_eq!(EXTENSIONS, ["md", "markdown", "txt", "csv", "tsv"]);
         assert_eq!(DEFAULT_NEW_FILE_NAME, "untitled.md");
         assert!(is_target_extension(OsStr::new("Markdown")));
+        assert!(is_target_extension(OsStr::new("CSV")));
+        assert!(is_target_extension(OsStr::new("tsv")));
         assert!(!is_target_extension(OsStr::new("json")));
     }
 }
