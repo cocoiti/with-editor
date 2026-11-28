@@ -2,9 +2,12 @@
 //!
 //! 「同時に」は、2 つのセッションから `tokio::join!` で同時に呼ぶことに読み替える。
 //!
-//! ウィンドウと正本の同期が途切れたときの正本の側（SYNC-011）は、文書のウィンドウの代わりに yrs の `Doc` を
-//! 同期の窓口（`with_editor_core::sync::DocumentWindows`）に y-sync のメッセージでつないで確かめる。
-//! ウィンドウの側（SYNC-009・SYNC-010）は `e2e/sync.spec.ts` で確かめる。
+//! 人間のウィンドウが関わる条件（SYNC-001・SYNC-005・SYNC-006・SYNC-008・SYNC-011・MCP-007 のウィンドウの側）は、
+//! 文書のウィンドウの代わりに yrs の `Doc` を同期の窓口（`with_editor_core::sync::DocumentWindows`）に
+//! y-sync のメッセージでつないで確かめる。「人間が打っている間に」は、ウィンドウの `Doc` に入れた変更を
+//! 正本に送る前にエージェントのツールを呼ぶことに読み替える。
+//! 画面の側（SYNC-002・SYNC-007・SYNC-009・SYNC-010・EDIT-004）は `e2e/sync.spec.ts` で確かめる。
+//! SYNC-001 の「ファイルにも両方が入る」は自動保存（docs/spec/files.md）の受け入れテストで確かめる。
 
 use std::{
     path::Path,
@@ -15,7 +18,7 @@ use std::{
 use serde_json::json;
 use with_editor_core::sync::{DocumentWindows, Sender};
 use yrs::{
-    Doc, GetString, ReadTxn, StateVector, Text, TextRef, Transact, Update,
+    Doc, GetString, OffsetKind, Options, ReadTxn, StateVector, Text, TextRef, Transact, Update,
     sync::SyncMessage,
     updates::{decoder::Decode, encoder::Encode},
 };
@@ -110,7 +113,12 @@ impl FakeWindow {
     /// `path` の文書のウィンドウを開いて正本につなぎ、SyncStep1 から同期を済ませる。
     fn open(windows: &DocumentWindows, server: &TestServer, path: &Path) -> anyhow::Result<Self> {
         let opened = windows.open(&server.registry, path)?;
-        let doc = Doc::with_client_id(100);
+        // 画面の Yjs と同じく、位置は UTF-16 で数える。
+        let doc = Doc::with_options(Options {
+            client_id: yrs::block::ClientID::new(100),
+            offset_kind: OffsetKind::Utf16,
+            ..Options::default()
+        });
         let text = doc.get_or_insert_text("content");
         let inbox = Arc::new(Mutex::new(Vec::new()));
         let send: Sender = Arc::new({
@@ -132,6 +140,15 @@ impl FakeWindow {
 
     /// 本体から届いたメッセージを入れる。SyncStep1 には SyncStep2 を返す。
     fn process(&self, windows: &DocumentWindows) -> anyhow::Result<()> {
+        self.process_observing(windows, |_| {})
+    }
+
+    /// [`Self::process`] と同じ。更新を 1 つ入れるたびに、その時点の内容を `observe` に渡す。
+    fn process_observing(
+        &self,
+        windows: &DocumentWindows,
+        mut observe: impl FnMut(String),
+    ) -> anyhow::Result<()> {
         loop {
             let messages = std::mem::take(&mut *self.inbox.lock().unwrap());
             if messages.is_empty() {
@@ -147,6 +164,7 @@ impl FakeWindow {
                         self.doc
                             .transact_mut()
                             .apply_update(Update::decode_v1(&update)?)?;
+                        observe(self.content());
                     }
                 }
             }
@@ -155,20 +173,40 @@ impl FakeWindow {
 
     /// 人間が文書の末尾に `s` を打ったことにし、その更新を正本に送る。
     fn type_at_end(&self, windows: &DocumentWindows, s: &str) -> anyhow::Result<()> {
+        let len = self.text.len(&self.doc.transact());
+        let update = self.type_locally(len, s);
+        self.send(windows, &update)
+    }
+
+    /// 人間が UTF-16 で `index` の位置に `s` を打ったことにする。正本にはまだ送らず、送るメッセージを返す。
+    fn type_locally(&self, index: u32, s: &str) -> Vec<u8> {
         let before: StateVector = self.doc.transact().state_vector();
         {
             let mut txn = self.doc.transact_mut();
-            let len = self.text.len(&txn);
-            self.text.insert(&mut txn, len, s);
+            self.text.insert(&mut txn, index, s);
         }
         let update = self.doc.transact().encode_diff_v1(&before);
-        windows.receive(&self.label, &SyncMessage::Update(update).encode_v1())?;
+        SyncMessage::Update(update).encode_v1()
+    }
+
+    /// [`Self::type_locally`] のメッセージを正本に送る。
+    fn send(&self, windows: &DocumentWindows, message: &[u8]) -> anyhow::Result<()> {
+        windows.receive(&self.label, message)?;
         Ok(())
     }
 
     fn content(&self) -> String {
         self.text.get_string(&self.doc.transact())
     }
+}
+
+/// `content` の `line` 行目（1 から）の行頭の、UTF-16 で数えた位置。
+fn line_start_utf16(content: &str, line: usize) -> u32 {
+    content
+        .split_inclusive('\n')
+        .take(line - 1)
+        .map(|l| l.encode_utf16().count() as u32)
+        .sum()
 }
 
 /// MCP の `read_document` で読んだ、行番号の付いた内容。
@@ -248,6 +286,181 @@ async fn sync_011_malformed_sync_data_does_not_change_document_and_later_edits_r
         "1\t一\n2\tエージェントの文\n3\t二\n4\t人間の文"
     );
 
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn sync_001_human_typing_and_agent_replace_text_converge_in_canonical_and_window()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let initial: String = (1..=12)
+        .map(|n| match n {
+            2 => "古い\n".to_owned(),
+            10 => "\n".to_owned(),
+            n => format!("{n}行目\n"),
+        })
+        .collect();
+    let a = server.write("a.md", &initial)?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    // 人間が 10 行目に打っている（まだ正本に届いていない）間に、エージェントが 2 行目を置き換える。
+    let typed = window.type_locally(line_start_utf16(&initial, 10), "人間の文");
+    let replaced = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い", "newText": "新しい"}),
+    )
+    .await?;
+    structured(&replaced);
+    window.send(&windows, &typed)?;
+    window.process(&windows)?;
+
+    let canonical = server.registry.find(&a).unwrap().content();
+    assert_eq!(
+        window.content(),
+        canonical,
+        "ウィンドウと正本が同じ内容に収束する"
+    );
+    let lines: Vec<&str> = canonical.lines().collect();
+    assert_eq!(lines[1], "新しい");
+    assert_eq!(lines[9], "人間の文");
+    assert_eq!(lines.len(), 12);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn sync_005_human_typing_inside_replaced_range_survives() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "abcdef\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    // 人間が abc と def の間に 123 を打つのと同時に、エージェントが abcdef を XYZ に置き換える。
+    let typed = window.type_locally(3, "123");
+    let replaced = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "abcdef", "newText": "XYZ"}),
+    )
+    .await?;
+    structured(&replaced);
+    window.send(&windows, &typed)?;
+    window.process(&windows)?;
+
+    let canonical = server.registry.find(&a).unwrap().content();
+    assert_eq!(
+        window.content(),
+        canonical,
+        "ウィンドウと正本が同じ内容に収束する"
+    );
+    assert!(
+        canonical.contains("123"),
+        "人間の 123 が残る: {canonical:?}"
+    );
+    assert!(
+        canonical.contains("XYZ"),
+        "エージェントの XYZ が入る: {canonical:?}"
+    );
+    assert!(
+        !canonical.contains("abc"),
+        "置き換えた範囲は消える: {canonical:?}"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn sync_006_replace_section_of_20_lines_appears_at_once_in_the_window() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let initial = "# 企画\n## 目的\n古い目的\n## リスク\n古いリスク\n";
+    let a = server.write("a.md", initial)?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    let section: String = (1..=20).map(|n| format!("新しい目的の{n}行目\n")).collect();
+    let replaced = call(
+        &client,
+        "replace_section",
+        json!({"path": path_str(&a), "heading": "目的", "content": section}),
+    )
+    .await?;
+    structured(&replaced);
+
+    // ウィンドウに届いた更新を 1 つずつ入れ、各時点の内容を見る。
+    let expected = format!("# 企画\n## 目的\n{section}## リスク\n古いリスク\n");
+    let mut states = Vec::new();
+    window.process_observing(&windows, |content| states.push(content))?;
+    assert!(!states.is_empty(), "ウィンドウに更新が届く");
+    for state in &states {
+        assert!(
+            state == initial || *state == expected,
+            "途中の状態がウィンドウに出た: {state:?}"
+        );
+    }
+    assert_eq!(window.content(), expected);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn sync_008_insert_text_reaches_the_window_before_the_result_returns() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n二\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    let inserted = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "after": "一\n", "text": "エージェントの文\n"}),
+    )
+    .await?;
+    structured(&inserted);
+
+    // 結果が返った時点で、更新はすでにウィンドウへ送り出されている（待たずに入れられる）。
+    assert!(
+        !window.inbox.lock().unwrap().is_empty(),
+        "結果が返る前に更新がウィンドウへ送られる"
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "一\nエージェントの文\n二\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_007_replace_text_appears_in_the_window() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n古い文\n三\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文"}),
+    )
+    .await?;
+    let value = structured(&result);
+    assert!(value["editId"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(value["startLine"], 2);
+    assert_eq!(value["endLine"], 2);
+
+    window.process(&windows)?;
+    assert_eq!(window.content(), "一\n新しい文\n三\n");
+    assert_eq!(
+        server.registry.find(&a).unwrap().content(),
+        "一\n新しい文\n三\n"
+    );
     client.cancel().await?;
     server.stop().await
 }

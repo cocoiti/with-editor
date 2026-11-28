@@ -58,9 +58,9 @@ export class FakeCanonical {
     this.failuresLeft = count;
   }
 
-  /** エージェントが正本の末尾に `text` を入れたことにする。 */
-  agentInsert(text: string): void {
-    this.doc.transact(() => this.text.insert(this.text.length, text), "agent");
+  /** エージェントが正本の `index`（UTF-16 で数える。省略すると末尾）に `text` を入れたことにする。 */
+  agentInsert(text: string, index: number = this.text.length): void {
+    this.doc.transact(() => this.text.insert(index, text), "agent");
   }
 
   /** `page` を、ラベル `label` の文書のウィンドウとしてこの正本につなぐ（`page.goto` の前に呼ぶ）。 */
