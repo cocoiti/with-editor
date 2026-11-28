@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。位置はテキストのアンカーと見出しのパスで指定する（[ADR](../adr/2026-11-28-mcp-text-anchor-positioning.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りができる。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除ができる。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -58,11 +58,16 @@
 | `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ） | 同上（`text` が入った範囲） |
 | `replace_section` | `path`・`heading`・`content` | 同上（`content` が入った範囲） |
 | `read_table` | `path`、任意で `startRow`・`endRow`（両端を含む） | `{"path", "rowCount", "columnCount", "startRow", "endRow", "rows", "truncated", "unclosedQuoteLine"}`。表の文書を表として読んだもの。細部は下の「read_table」 |
+| `set_cells` | `path`・`cells`（`[{"row", "column", "oldValue", "value"}]`、1〜1000 個） | `{"editId", "startRow", "endRow"}`。書いたセルの行の最小と最大。細部は下の「表のツールの細部」（以下の 4 つも同じ） |
+| `insert_rows` | `path`・`rows`（行ごとのセルの値の配列を並べた配列、1〜1000 行）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"row", "values"}`）のちょうど 1 つ） | `{"editId", "startRow", "endRow"}`。入れたあとの表での、入れた行の範囲 |
+| `delete_rows` | `path`・`rows`（`[{"row", "values"}]`、1〜1000 個） | `{"editId", "deletedCount"}`。`deletedCount` は消した行の数 |
+| `insert_columns` | `path`・`columns`（列ごとの上から下への値の配列を並べた配列、1〜100 列）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"column", "firstRowValue"}`）のちょうど 1 つ） | `{"editId", "startColumn", "endColumn"}`。入れたあとの表での、入れた列の範囲 |
+| `delete_columns` | `path`・`columns`（`[{"column", "firstRowValue"}]`、1〜100 個） | `{"editId", "deletedCount"}`。`deletedCount` は消した列の数 |
 
 - `read_document` の範囲: `startLine`・`endLine` は 1 以上の整数。`startLine` だけなら末尾まで、`endLine` だけなら 1 行目から。`startLine` が `endLine` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startLine` が `lineCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `lineCount` を入れる。`endLine` が `lineCount` より大きいときは `lineCount` までに切り詰めて返す
 - 空の文書の `read_document` の `content` は `1\t`
 - 読み取りのツールは、呼ばれた時点の文書の内容（保存前の人間の編集を含む）を返す
-- 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
+- 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
 - `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が空でなく改行で終わらず、置き換えた後ろに見出しが続くときは、改行を 1 つ足す
@@ -92,6 +97,36 @@
 - `unclosedQuoteLine` は、形が正しくない表のとき閉じない引用符の開きの `"` があるテキストの行番号。形が正しい表では `null`
 - 説明（`description`）に「行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない」ことを入れる
 
+### 表のツールの細部
+`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を表のツールと呼ぶ。表のツールは、行・列の番号で位置を指し、指した場所の今の値を照合してから書く（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。
+
+- 説明（`description`）は日本語で 1〜2 文にし、「行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要る」ことを入れる。`insert_rows` の説明には「列を足すときは insert_columns を使う」ことを、`insert_columns` の説明には「行を足すときは insert_rows を使う」ことを入れる
+- 番号: ツールを受け取った時点の正本を読んだ表（[table.md](table.md) の「表の読み方」）での番号で、1 以上の整数。1 回の呼び出しの中の番号は、すべて呼び出しの前の表での番号にする（`delete_rows` で 2 行と 3 行を指したら、元の 2 行目と 3 行目を消す）
+- 閉じない引用符のある表（`read_table` の `unclosedQuoteLine` が `null` でない表）でも、寛容に読んだ表で照合して書く
+- 値（`oldValue`・`value`・`values`・`firstRowValue`、`insert_rows` の `rows` と `insert_columns` の `columns` の値）は文字列で、`\r\n` を `\n` にしてから比べ、書く
+
+照合:
+- `set_cells`: 各セルの今の値が `oldValue` と完全に一致するときだけ書く。セルが足りない行の足りない列（`columnCount` 以下）の今の値は空の文字列
+- 行（`insert_rows` の `before`・`after` と `delete_rows` の各行）: その行の今の値の並びと `values` を、両方を同じ長さまで空の文字列で埋めて（`columnCount` に足りない行も埋める）比べ、完全に一致するときだけ
+- 列（`insert_columns` の `before`・`after` と `delete_columns` の各列）: その列の 1 行目の今の値が `firstRowValue` と完全に一致するときだけ（1 行目にその列のセルがなければ今の値は空の文字列）
+- 照合は完全一致で、大文字・小文字と空白も区別する
+- 1 つでも一致しなければ、何も書かずに `VALUE_MISMATCH` を返す（全部か何もしないか）。説明には、入力の順で最初に外れたものの番号・今の値・照合に使った値を入れる
+- 照合から書き込みまでは 1 回の変更で、ほかの変更は割り込まない（[sync.md](sync.md)）。同じ文書への呼び出しが同時に来たときは受け取った順に行い、後の呼び出しは前の呼び出しの後の表で照合する
+
+書き方:
+- セルの値・行・列のテキストへの書き方は [table.md](table.md) の「表をテキストに書く規則」に従う。1 回の呼び出しの変更は、正本に 1 回の変更として入れる
+- `set_cells`: 指したセルを `value` に書き換える。同じセル（同じ `row` と `column`）を 2 回指したら `INVALID_ARGUMENT`
+- `insert_rows`: `at: "start"` は 1 行目の前、`at: "end"` は最後の行の後ろ、`before` は指した行の前、`after` は指した行の後ろに、`rows` を上から順に入れる。各行は `columnCount` まで空のセルで埋める。`columnCount` より多いセルの行は `INVALID_ARGUMENT`。0 行の表では `at` だけが使え、入れる行のうち最も長い行のセルの数まで、ほかの行を空のセルで埋める。行は空の配列（空のセル 1 つの行と同じ）でもよい
+- `insert_columns`: `at: "start"` は 1 列目の前、`at: "end"` は最後の列の後ろ、`before` は指した列の前、`after` は指した列の後ろに、`columns` を左から順に入れる。各列の値は 1 行目から順に当て、値の数が `rowCount` より少なければ残りの行は空、多ければ `INVALID_ARGUMENT`。0 行の表では `INVALID_ARGUMENT`（先に `insert_rows` で行を入れる）
+- `delete_rows`・`delete_columns`: 指した行・列をすべて消す。同じ番号を 2 回指したら `INVALID_ARGUMENT`。`delete_columns` で残る列が 0 になるときは `INVALID_ARGUMENT`（[table.md](table.md) の「`columnCount` が 1 の表の列は消せない」と同じ）
+- 結果の `startRow`・`endRow`・`startColumn`・`endColumn` は、呼び出しの後の表での番号
+- 書いた結果、文書の内容が変わらないとき（`oldValue` と `value` が同じなど）も成功にし、エージェントの編集として記録する（`replace_text` と同じ）
+- 1 回の呼び出しは 1 つのエージェントの編集として記録し、`editId` は上の「編集のツールの細部」の通し番号を使う
+
+判定の順:
+- エラーは次の順に調べ、最初に当たったもので返す: 入力の形の `INVALID_ARGUMENT`（番号が 1 未満・整数でない、配列が空・上限を超える、位置が 0 個か 2 個以上、値が文字列でない、同じ番号・セルを 2 回、`at` が `"start"`・`"end"` でない、など）→ `NOT_OPEN` → `UNSUPPORTED_DOCUMENT` → `OUT_OF_RANGE` → 今の表に依る `INVALID_ARGUMENT`（長すぎる行・列、0 行の表への `insert_columns`、列がすべて消える `delete_columns`）→ `VALUE_MISMATCH`
+- `OUT_OF_RANGE`: 行の番号が `rowCount` より大きい、列の番号が `columnCount` より大きい、0 行の表で列を指した（`at` は 0 行の表でも使える）
+
 ### 見出しの判定
 `get_outline` と、見出しを指定する編集（`replace_section`・`sectionEnd`）は同じ規則で見出しを判定する。CommonMark の ATX 見出しに合わせる。
 
@@ -112,7 +147,9 @@
 | `HEADING_NOT_FOUND` | 見出しが見つからない | `get_outline` で見出しを確かめること |
 | `HEADING_AMBIGUOUS` | 見出しが 2 つ以上に当たる | 当たった見出しのパスの一覧と、親の見出しを足すこと |
 | `INVALID_ARGUMENT` | 入力が足りない・形が違う（`path` が絶対パスでない、`oldText` が空、位置が 0 個か 2 個以上、行の範囲が逆、など） | どの入力がどう違うか |
-| `UNSUPPORTED_DOCUMENT` | 文書の種類に合わないツール・入力を使った（表の文書に見出しを扱うツール、表の文書でない文書に `read_table`） | 代わりに使うツール |
+| `UNSUPPORTED_DOCUMENT` | 文書の種類に合わないツール・入力を使った（表の文書に見出しを扱うツール、表の文書でない文書に `read_table`・表のツール） | 代わりに使うツール |
+| `OUT_OF_RANGE` | 表のツールで、行の番号が `rowCount` より大きい・列の番号が `columnCount` より大きい・0 行の表で列を指した | 今の `rowCount`・`columnCount` と、行・列を足すツール（`insert_rows`・`insert_columns`） |
+| `VALUE_MISMATCH` | 表のツールで、指した場所の今の値が照合に使った値と違う | 最初に外れた場所の番号・今の値・照合に使った値と、`read_table` で読み直すこと |
 
 エラーの文の例:
 
@@ -125,7 +162,10 @@
 - `HEADING_AMBIGUOUS: 見出し「まとめ」が 2 つに当たります（A > まとめ、B > まとめ）。親の見出しを " > " でつないで足してください。`（当たった見出しのパスを文書の中の順に「、」でつなぐ）
 - `INVALID_ARGUMENT: before と at を同時に指定できません。位置はちょうど 1 つにしてください。`
 - `INVALID_ARGUMENT: oldText は空にできません。`
-- `UNSUPPORTED_DOCUMENT: {path} は表の文書ではありません（.csv・.tsv だけ）。read_document を使ってください。`（表の文書でない文書に `read_table` を呼んだとき）
+- `UNSUPPORTED_DOCUMENT: {path} は表の文書ではありません（.csv・.tsv だけ）。read_document を使ってください。`（表の文書でない文書に `read_table`・表のツールを呼んだとき）
+- `OUT_OF_RANGE: 行 12 はありません（今の rowCount は 10）。行を足すときは insert_rows を使ってください。`（列は `OUT_OF_RANGE: 列 5 はありません（今の columnCount は 3）。列を足すときは insert_columns を使ってください。`）
+- `VALUE_MISMATCH: 2 行 3 列の今の値は「みかん」で、oldValue「りんご」と違います。read_table で読み直してください。`（行の照合は `VALUE_MISMATCH: 3 行の今の値は「みかん」「5」で、values「りんご」「3」と違います。read_table で読み直してください。`、列の照合は `VALUE_MISMATCH: 2 列の 1 行目の今の値は「数」で、firstRowValue「色」と違います。read_table で読み直してください。`）
+- `INVALID_ARGUMENT: rows の 1 つ目の行のセルの数（3）が今の columnCount（2）より多いです。列を足すときは insert_columns を使ってください。`
 - `UNSUPPORTED_DOCUMENT: {path} は表の文書のため見出しがありません。read_table を使ってください。`（表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき）
 
 ## 受け入れ条件
@@ -168,4 +208,13 @@
 - **MCP-038**: 中身が `## 目的\n本文` の文書に `insert_text` を `sectionEnd: "目的"`・`text: "追加\n"` で呼んだとき、文書が `## 目的\n本文\n追加\n` になる
 - **MCP-039**: `replace_text` で `oldText` と `newText` に同じ `古い文` を渡したとき、成功して `editId` が返り、文書は変わらない
 - **MCP-040**: 初期化したセッションがあるときにポートを別の空いているポートに変えたとき、そのセッションが終わり、接続中のセッションから消える（[app.md](app.md)）。新しいポートでの初期化は新しいセッションとして始まる。アプリを終了して MCP サーバが止まったときも、接続中のセッションが終わり、接続中のセッションから消える
-- **MCP-044**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table` の 7 つが出る
+- **MCP-045**: 中身が `名前,数\nりんご,3\nみかん,5\n` の `a.csv` に `set_cells` を `cells: [{row: 2, column: 2, oldValue: "3", value: "4"}]` で呼んだとき、文書が `名前,数\nりんご,4\nみかん,5\n` になり、`editId` と `startRow: 2`・`endRow: 2` が返り、そのあとの `read_table` の 2 行 2 列が `4` になる
+- **MCP-046**: MCP-045 の `a.csv` に `set_cells` を `row: 2`・`column: 2`・`oldValue: "9"` で呼んだとき、説明に今の値 `3` を含む `VALUE_MISMATCH` のエラーになり、文書は変わらない。2 つのセルを指して 1 つだけの `oldValue` が外れたときも `VALUE_MISMATCH` になり、どちらのセルも変わらない
+- **MCP-047**: MCP-045 の `a.csv` で、人間が 1 行目の下に `ぶどう,7` の行を足した直後に、エージェントが足す前の番号で `set_cells`（`row: 2`・`column: 2`・`oldValue: "3"`）を呼んだとき、`VALUE_MISMATCH` のエラーになり、人間の足した `ぶどう,7` は書き換わらない
+- **MCP-048**: MCP-045 の `a.csv` に `insert_rows` を `at: "end"`・`rows: [["ぶどう"]]` で呼んだとき、文書の末尾に `ぶどう,\n` が入る。`after: {row: 2, values: ["りんご", "3"]}`・`rows: [["ぶどう", "7"]]` で呼んだとき、`りんご,3` の次の行に `ぶどう,7` が入り、`startRow: 3`・`endRow: 3` が返る
+- **MCP-049**: MCP-045 の `a.csv` に `delete_rows` を `rows: [{row: 3, values: ["みかん", "5"]}]` で呼んだとき、`みかん,5` の行が消えて文書が `名前,数\nりんご,3\n` になり、`deletedCount: 1` が返る
+- **MCP-050**: MCP-045 の `a.csv` に `insert_columns` を `after: {column: 1, firstRowValue: "名前"}`・`columns: [["色", "赤"]]` で呼んだとき、文書が `名前,色,数\nりんご,赤,3\nみかん,,5\n` になり、`startColumn: 2`・`endColumn: 2` が返る。続けて `delete_columns` を `columns: [{column: 2, firstRowValue: "色"}]` で呼ぶと、文書が `名前,数\nりんご,3\nみかん,5\n` に戻り、`deletedCount: 1` が返る
+- **MCP-051**: MCP-045 の `a.csv` に `set_cells` で `row: 10` を指したとき説明に今の `rowCount` の `3` を含む `OUT_OF_RANGE`、`a.md` に `set_cells` を呼んだとき `UNSUPPORTED_DOCUMENT`、`a.csv` に `delete_rows` で同じ行を 2 回指したとき `INVALID_ARGUMENT` のエラーになり、どれも文書は変わらない
+- **MCP-052**: MCP-045 の `a.csv` に `set_cells` で 2 行 1 列（`oldValue: "りんご"`）の値を `a,"b"` にしたとき、そのセルのテキストが `"a,""b"""` になり、`read_table` の 2 行 1 列が `a,"b"` になる。ほかのセルのテキストは変わらない
+- **MCP-053**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` の 12 個が出て、どれにも説明と `outputSchema` が付く
+- **MCP-054**: MCP-045 の `a.csv` で、人間が（ウィンドウから）2 行 1 列の `りんご` を `青りんご` に書き換えるのと同時に、エージェントが `set_cells` で 3 行 2 列（`oldValue: "5"`）を `6` に書き換えたとき、収束したあとの文書が `名前,数\n青りんご,3\nみかん,6\n` になる

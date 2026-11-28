@@ -1,7 +1,9 @@
 //! MCP サーバ（Streamable HTTP）と、そのツール（`docs/spec/mcp.md`）。
 //!
 //! ツールは読み取りの `list_documents`・`read_document`・`get_outline`・`read_table` と、編集の `replace_text`・
-//! `insert_text`・`replace_section`。表の文書の読み方は [`crate::table`]。編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
+//! `insert_text`・`replace_section`、表のツール（編集）の `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・
+//! `delete_columns`。表の文書の読み方は [`crate::table`]、表のツールの検査と照合は [`table_tools`]。
+//! 編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
 //! 起動・ポートの変更は [`crate::server`] が受け持つ。
 //!
 //! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
@@ -11,6 +13,7 @@
 
 mod access;
 mod session_manager;
+mod table_tools;
 
 use std::{
     path::Path,
@@ -46,10 +49,18 @@ use crate::{
     edit::{self, Edit, EditError, HeadingQuery, Position},
     lines, outline,
     session::{Session, Sessions},
-    table::{self, Delimiter},
+    table::{self, Delimiter, Table},
 };
 use access::Access;
 use session_manager::TrackedSessionManager;
+pub use table_tools::{
+    CellInput, ColumnRefInput, ColumnsEditOutput, DeleteColumnsInput, DeleteEditOutput,
+    DeleteRowsInput, InsertColumnsInput, InsertRowsInput, MAX_TABLE_COLUMNS_PER_CALL,
+    MAX_TABLE_ROWS_PER_CALL, RowRefInput, RowsEditOutput, SetCellsInput, TableAtInput,
+};
+use table_tools::{
+    DeleteColumnsArgs, DeleteRowsArgs, InsertColumnsArgs, InsertRowsArgs, Plan, SetCellsArgs,
+};
 
 /// MCP の `initialize` の応答で名乗るサーバの名前。
 pub const SERVER_NAME: &str = "with-editor";
@@ -67,6 +78,8 @@ pub enum ErrorCode {
     HeadingAmbiguous,
     InvalidArgument,
     UnsupportedDocument,
+    OutOfRange,
+    ValueMismatch,
 }
 
 impl ErrorCode {
@@ -79,6 +92,8 @@ impl ErrorCode {
             Self::HeadingAmbiguous => "HEADING_AMBIGUOUS",
             Self::InvalidArgument => "INVALID_ARGUMENT",
             Self::UnsupportedDocument => "UNSUPPORTED_DOCUMENT",
+            Self::OutOfRange => "OUT_OF_RANGE",
+            Self::ValueMismatch => "VALUE_MISMATCH",
         }
     }
 }
@@ -105,7 +120,7 @@ fn table_has_no_headings(path: &str) -> ToolError {
     )
 }
 
-/// 表の文書でない文書に `read_table` を使ったときのエラー。
+/// 表の文書でない文書に `read_table`・表のツールを使ったときのエラー。
 fn not_a_table(path: &str) -> ToolError {
     tool_error(
         ErrorCode::UnsupportedDocument,
@@ -733,16 +748,7 @@ impl WithEditorServer {
         if uses_headings && DocumentKind::of(&document.path()) == DocumentKind::Table {
             return Err(table_has_no_headings(path));
         }
-        let editor = match self.caller(extensions) {
-            Some(session) => Editor {
-                session_id: Some(session.id),
-                name: session.name,
-            },
-            None => Editor {
-                session_id: None,
-                name: crate::session::DEFAULT_AGENT_NAME.to_owned(),
-            },
-        };
+        let editor = self.editor(extensions);
         let mut state = document.lock();
         let content = state.content();
         let edit = plan(&content)?;
@@ -754,6 +760,43 @@ impl WithEditorServer {
             start_line,
             end_line,
         }))
+    }
+
+    /// ツールを呼び出したエージェント。セッションの外からの呼び出しなら既定の名前。
+    fn editor(&self, extensions: &Extensions) -> Editor {
+        match self.caller(extensions) {
+            Some(session) => Editor {
+                session_id: Some(session.id),
+                name: session.name,
+            },
+            None => Editor {
+                session_id: None,
+                name: crate::session::DEFAULT_AGENT_NAME.to_owned(),
+            },
+        }
+    }
+
+    /// 表のツール: `path` の表の文書のロックを取ったまま、今の表から `plan` で照合して変更を決め、正本に
+    /// 1 回の変更として入れ、1 つのエージェントの編集として記録する（`docs/spec/mcp.md` の「表のツールの細部」）。
+    /// `plan` がエラーなら、文書も記録も変えない。`editId` と `plan` の結果を返す。
+    fn table_edit<T>(
+        &self,
+        extensions: &Extensions,
+        path: &str,
+        tool: EditTool,
+        plan: impl FnOnce(&Table) -> Result<Plan<T>, ToolError>,
+    ) -> Result<(String, T), ToolError> {
+        let document = self.find(path)?;
+        let Some(delimiter) = Delimiter::for_path(&document.path()) else {
+            return Err(not_a_table(path));
+        };
+        let editor = self.editor(extensions);
+        let mut state = document.lock();
+        let table = table::parse(&state.content(), delimiter);
+        let Plan { changes, result } = plan(&table)?;
+        let edit_id = self.registry.edit_ids().next();
+        state.apply_agent_changes(&document.path(), edit_id.clone(), editor, tool, &changes);
+        Ok((edit_id, result))
     }
 
     #[tool(
@@ -824,6 +867,114 @@ impl WithEditorServer {
                     .map_err(|e| edit_error(e, &args.heading))
             },
         )
+    }
+
+    #[tool(
+        description = "開いている表の文書（.csv・.tsv）のセルを value に書き換えます。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各セルの今の値を oldValue に渡し、1 つでも違えば何も書かずに VALUE_MISMATCH を返します。",
+        input_schema = schema_for_input::<SetCellsInput>().expect("set_cells の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
+    )]
+    fn set_cells(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<RowsEditOutput>, ToolError> {
+        let args = SetCellsArgs::parse(&args)?;
+        let (edit_id, (start_row, end_row)) =
+            self.table_edit(&extensions, &args.path, EditTool::SetCells, |t| {
+                args.plan(t)
+            })?;
+        Ok(Json(RowsEditOutput {
+            edit_id,
+            start_row,
+            end_row,
+        }))
+    }
+
+    #[tool(
+        description = "開いている表の文書（.csv・.tsv）に rows の行を入れます（列を足すときは insert_columns を使う）。位置は at（\"start\"・\"end\"）か before・after（{row, values}）のちょうど 1 つで、行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、指した行の今の値の並びを values に渡します。",
+        input_schema = schema_for_input::<InsertRowsInput>().expect("insert_rows の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    fn insert_rows(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<RowsEditOutput>, ToolError> {
+        let args = InsertRowsArgs::parse(&args)?;
+        let (edit_id, (start_row, end_row)) =
+            self.table_edit(&extensions, &args.path, EditTool::InsertRows, |t| {
+                args.plan(t)
+            })?;
+        Ok(Json(RowsEditOutput {
+            edit_id,
+            start_row,
+            end_row,
+        }))
+    }
+
+    #[tool(
+        description = "開いている表の文書（.csv・.tsv）の行を消します。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各行の番号（row）と今の値の並び（values）を渡し、1 つでも違えば何も消さずに VALUE_MISMATCH を返します。",
+        input_schema = schema_for_input::<DeleteRowsInput>().expect("delete_rows の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
+    )]
+    fn delete_rows(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<DeleteEditOutput>, ToolError> {
+        let args = DeleteRowsArgs::parse(&args)?;
+        let (edit_id, deleted_count) =
+            self.table_edit(&extensions, &args.path, EditTool::DeleteRows, |t| {
+                args.plan(t)
+            })?;
+        Ok(Json(DeleteEditOutput {
+            edit_id,
+            deleted_count,
+        }))
+    }
+
+    #[tool(
+        description = "開いている表の文書（.csv・.tsv）に columns の列（各列は 1 行目から下への値）を入れます（行を足すときは insert_rows を使う）。位置は at（\"start\"・\"end\"）か before・after（{column, firstRowValue}）のちょうど 1 つで、行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、指した列の 1 行目の今の値を firstRowValue に渡します。",
+        input_schema = schema_for_input::<InsertColumnsInput>().expect("insert_columns の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    fn insert_columns(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<ColumnsEditOutput>, ToolError> {
+        let args = InsertColumnsArgs::parse(&args)?;
+        let (edit_id, (start_column, end_column)) =
+            self.table_edit(&extensions, &args.path, EditTool::InsertColumns, |t| {
+                args.plan(t)
+            })?;
+        Ok(Json(ColumnsEditOutput {
+            edit_id,
+            start_column,
+            end_column,
+        }))
+    }
+
+    #[tool(
+        description = "開いている表の文書（.csv・.tsv）の列を消します。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各列の番号（column）と 1 行目の今の値（firstRowValue）を渡し、1 つでも違えば何も消さずに VALUE_MISMATCH を返します。",
+        input_schema = schema_for_input::<DeleteColumnsInput>().expect("delete_columns の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
+    )]
+    fn delete_columns(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<DeleteEditOutput>, ToolError> {
+        let args = DeleteColumnsArgs::parse(&args)?;
+        let (edit_id, deleted_count) =
+            self.table_edit(&extensions, &args.path, EditTool::DeleteColumns, |t| {
+                args.plan(t)
+            })?;
+        Ok(Json(DeleteEditOutput {
+            edit_id,
+            deleted_count,
+        }))
     }
 }
 
@@ -988,13 +1139,18 @@ mod tests {
         assert_eq!(
             names,
             [
+                "delete_columns",
+                "delete_rows",
                 "get_outline",
+                "insert_columns",
+                "insert_rows",
                 "insert_text",
                 "list_documents",
                 "read_document",
                 "read_table",
                 "replace_section",
-                "replace_text"
+                "replace_text",
+                "set_cells"
             ]
         );
         for tool in &tools {
@@ -1035,6 +1191,37 @@ mod tests {
             serde_json::to_string(summary).unwrap().contains("\"kind\""),
             "list_documents の outputSchema に kind"
         );
+        assert_eq!(required("set_cells"), ["cells", "path"]);
+        assert_eq!(required("insert_rows"), ["path", "rows"]);
+        assert_eq!(required("delete_rows"), ["path", "rows"]);
+        assert_eq!(required("insert_columns"), ["columns", "path"]);
+        assert_eq!(required("delete_columns"), ["columns", "path"]);
+        let description = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .description
+                .as_ref()
+                .unwrap()
+                .to_string()
+        };
+        for name in [
+            "set_cells",
+            "insert_rows",
+            "delete_rows",
+            "insert_columns",
+            "delete_columns",
+        ] {
+            assert!(
+                description(name).contains(
+                    "行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要る"
+                ),
+                "{name} の説明"
+            );
+        }
+        assert!(description("insert_rows").contains("列を足すときは insert_columns を使う"));
+        assert!(description("insert_columns").contains("行を足すときは insert_rows を使う"));
         let insert = tools.iter().find(|t| t.name == "insert_text").unwrap();
         for name in POSITION_NAMES {
             assert!(
@@ -1351,6 +1538,97 @@ mod tests {
                 "{bad}: {message}"
             );
         }
+    }
+
+    #[test]
+    fn table_tools_record_one_edit_spanning_every_change() {
+        let content = "名前,数\nりんご,3\nみかん,5\n";
+        let (_dir, registry, path) = open_named("a.csv", content);
+        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+
+        let output = server
+            .set_cells(
+                Extensions::new(),
+                object(json!({"path": path, "cells": [
+                    {"row": 3, "column": 2, "oldValue": "5", "value": "6"},
+                    {"row": 2, "column": 2, "oldValue": "3", "value": "4"},
+                ]})),
+            )
+            .unwrap()
+            .0;
+
+        assert_eq!(output.edit_id, "edit-1");
+        assert_eq!((output.start_row, output.end_row), (2, 3));
+        let document = registry.find(&path).unwrap();
+        assert_eq!(document.content(), "名前,数\nりんご,4\nみかん,6\n");
+        let state = document.lock();
+        let [edit] = state.agent_edits() else {
+            panic!("記録が 1 つ");
+        };
+        assert_eq!(edit.tool, EditTool::SetCells);
+        // 範囲は最初の変更から最後の変更まで（間の変えていないテキストを含む）。
+        assert_eq!(edit.deleted, "3\nみかん,5");
+        assert_eq!(edit.inserted, "4\nみかん,6");
+    }
+
+    #[test]
+    fn deleting_one_row_is_a_delete_only_edit() {
+        let content = "名前,数\nりんご,3\nみかん,5\n";
+        let (_dir, registry, path) = open_named("a.csv", content);
+        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+
+        let output = server
+            .delete_rows(
+                Extensions::new(),
+                object(json!({"path": path, "rows": [{"row": 2, "values": ["りんご", "3"]}]})),
+            )
+            .unwrap()
+            .0;
+
+        assert_eq!(output.deleted_count, 1);
+        let document = registry.find(&path).unwrap();
+        assert_eq!(document.content(), "名前,数\nみかん,5\n");
+        let state = document.lock();
+        assert_eq!(state.agent_edits()[0].deleted, "りんご,3\n");
+        assert_eq!(state.agent_edits()[0].inserted, "");
+    }
+
+    #[test]
+    fn table_tools_fail_without_changes_in_the_spec_order() {
+        let content = "名前,数\nりんご,3\n";
+        let (_dir, registry, path) = open_named("a.csv", content);
+        let (_md_dir, md_registry, md) = open_named("a.md", "# a\n");
+        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+        let md_server = WithEditorServer::new(md_registry, Sessions::new());
+        let cells = |path: &str, row: u64| {
+            object(
+                json!({"path": path, "cells": [{"row": row, "column": 1, "oldValue": "x", "value": "y"}]}),
+            )
+        };
+
+        let message = md_server
+            .set_cells(Extensions::new(), cells(&md, 1))
+            .err()
+            .unwrap();
+        assert!(message.starts_with("UNSUPPORTED_DOCUMENT: "), "{message}");
+        let message = server
+            .set_cells(Extensions::new(), cells("/nowhere/b.csv", 1))
+            .err()
+            .unwrap();
+        assert!(message.starts_with("NOT_OPEN: "), "{message}");
+        let message = server
+            .set_cells(Extensions::new(), cells(&path, 9))
+            .err()
+            .unwrap();
+        assert!(message.starts_with("OUT_OF_RANGE: "), "{message}");
+        let message = server
+            .set_cells(Extensions::new(), cells(&path, 1))
+            .err()
+            .unwrap();
+        assert!(message.starts_with("VALUE_MISMATCH: "), "{message}");
+        let document = registry.find(&path).unwrap();
+        assert_eq!(document.content(), content);
+        assert!(document.lock().agent_edits().is_empty());
     }
 
     #[test]

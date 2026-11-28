@@ -114,6 +114,47 @@ export class FakeCanonical {
   }
 
   /**
+   * 表のツールの 1 回の呼び出しのように、エージェントが正本の複数の位置を 1 回の変更で書き換えたことにし、
+   * 本体が画面に送る記録を返す（docs/spec/agent-edits.md の「表のツールの編集」）。`changes` の位置（UTF-16）は
+   * どれも変更の前の本文で、重ならず位置の順に並ぶ。範囲は最初の変更の始まりから最後の変更の終わりまで
+   * （間の変えていないテキストを含む）で、消したテキスト・入れたテキストはその範囲の前と後のテキスト。
+   */
+  agentChanges(
+    changes: { index: number; remove: number; insert: string }[],
+    record: {
+      editId: string;
+      sessionId: string | null;
+      agentName: string;
+      tool: string;
+      at: string;
+    },
+  ): AgentEditRecord {
+    const before = this.text.toString();
+    const first = changes[0].index;
+    const last = changes[changes.length - 1];
+    const deletedText = before.slice(first, last.index + last.remove);
+    let insertedText = "";
+    let cursor = first;
+    for (const change of changes) {
+      insertedText += before.slice(cursor, change.index) + change.insert;
+      cursor = change.index + change.remove;
+    }
+    this.doc.transact(() => {
+      for (const change of [...changes].reverse()) {
+        if (change.remove > 0) this.text.delete(change.index, change.remove);
+        if (change.insert) this.text.insert(change.index, change.insert);
+      }
+    }, record.editId);
+    const encode = (at: number, assoc: number) =>
+      toBase64(
+        Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(this.text, at, assoc)),
+      );
+    const start = encode(first, 0);
+    const end = insertedText === "" ? start : encode(first + insertedText.length, -1);
+    return { ...record, deletedText, insertedText, start, end };
+  }
+
+  /**
    * アプリの外での変更を取り込んだことにする: 正本の `index`（UTF-16）から `length` 文字を `text` に置き換える。
    * 人間の編集ではないので、ウィンドウには Update で届く。
    */

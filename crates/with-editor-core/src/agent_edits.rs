@@ -30,6 +30,11 @@ pub enum EditTool {
     ReplaceText,
     InsertText,
     ReplaceSection,
+    SetCells,
+    InsertRows,
+    DeleteRows,
+    InsertColumns,
+    DeleteColumns,
 }
 
 impl EditTool {
@@ -38,6 +43,11 @@ impl EditTool {
             Self::ReplaceText => "replace_text",
             Self::InsertText => "insert_text",
             Self::ReplaceSection => "replace_section",
+            Self::SetCells => "set_cells",
+            Self::InsertRows => "insert_rows",
+            Self::DeleteRows => "delete_rows",
+            Self::InsertColumns => "insert_columns",
+            Self::DeleteColumns => "delete_columns",
         }
     }
 }
@@ -262,5 +272,10 @@ mod tests {
         assert_eq!(EditTool::ReplaceText.as_str(), "replace_text");
         assert_eq!(EditTool::InsertText.as_str(), "insert_text");
         assert_eq!(EditTool::ReplaceSection.as_str(), "replace_section");
+        assert_eq!(EditTool::SetCells.as_str(), "set_cells");
+        assert_eq!(EditTool::InsertRows.as_str(), "insert_rows");
+        assert_eq!(EditTool::DeleteRows.as_str(), "delete_rows");
+        assert_eq!(EditTool::InsertColumns.as_str(), "insert_columns");
+        assert_eq!(EditTool::DeleteColumns.as_str(), "delete_columns");
     }
 }

@@ -501,3 +501,46 @@ async fn agent_026_after_human_types_at_the_deleted_point_the_point_is_still_bet
     client.cancel().await?;
     server.stop().await
 }
+
+#[tokio::test]
+async fn agent_028_one_set_cells_call_is_one_edit_and_reverting_it_restores_both_cells()
+-> anyhow::Result<()> {
+    let initial = "名前,数\nりんご,3\nみかん,5\n";
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", initial)?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+
+    let set = call(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [
+            {"row": 2, "column": 2, "oldValue": "3", "value": "4"},
+            {"row": 3, "column": 2, "oldValue": "5", "value": "6"},
+        ]}),
+    )
+    .await?;
+    structured(&set);
+
+    // 記録は set_cells の 1 件だけ。
+    let payload = events.try_recv()?.payload();
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    assert_eq!(document.lock().agent_edits().len(), 1);
+    assert_eq!(payload.tool, "set_cells");
+    window.process(&windows)?;
+    assert_eq!(window.content(), "名前,数\nりんご,4\nみかん,6\n");
+
+    // 「取り消す」で、2 つのセルが元の値に戻る。
+    revert_in_window(&window, &windows, &payload)?;
+    window.process(&windows)?;
+    assert_eq!(window.content(), initial);
+    assert_eq!(
+        read_body(&client, &a).await?,
+        initial.trim_end_matches('\n')
+    );
+    client.cancel().await?;
+    server.stop().await
+}

@@ -1258,3 +1258,42 @@ test("AGENT-009・AGENT-027（振る舞いの本文）: 取り消し 1 回は Cm
   // 複数の編集をまとめて取り消すボタンはない。
   await expect(page.getByRole("button", { name: /すべて取り消/ })).toHaveCount(0);
 });
+
+test("AGENT-028: 1 回の set_cells で 2 行 2 列と 3 行 2 列を書き換えたとき、編集の一覧に set_cells の 1 件だけが出て、「取り消す」で 2 つのセルが元の値に戻る", async ({
+  page,
+}) => {
+  // 表の文書もテキストの文書と同じ画面（テキストの表示）で、エージェントの編集の見え方は同じ（docs/spec/table.md）。
+  const before = "名前,数\nりんご,3\nみかん,5\n";
+  const canonical = new FakeCanonical(before);
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  const b2 = before.indexOf("3");
+  const b3 = before.indexOf("5");
+  const record = canonical.agentChanges(
+    [
+      { index: b2, remove: 1, insert: "4" },
+      { index: b3, remove: 1, insert: "6" },
+    ],
+    {
+      editId: "e1",
+      sessionId: "s1",
+      agentName: "claude-code",
+      tool: "set_cells",
+      at: "2026-11-28T00:05:00.000Z",
+    },
+  );
+  await emitEvent(page, EDIT_ADDED, record);
+  await expect.poll(() => canonical.content()).toBe("名前,数\nりんご,4\nみかん,6\n");
+  await expect(editor(page)).toContainText("みかん,6");
+
+  await toggleList(page);
+  // 編集の一覧には set_cells の 1 件だけが出る。
+  await expect(side(page).getByRole("listitem")).toHaveCount(1);
+  const item = side(page).getByRole("listitem").first();
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(item).toContainText("set_cells");
+
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toBe(before);
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+});
