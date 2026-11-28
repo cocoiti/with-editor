@@ -153,3 +153,4 @@
 - **MCP-037**: MCP-006 の文書に `replace_section` を `heading: "スク"` で呼んだとき `HEADING_NOT_FOUND`、`heading: "企画 > "` で呼んだとき `INVALID_ARGUMENT` のエラーになる。`heading: " 企画 >  リスク "` なら `リスク` の節が置き換わる
 - **MCP-038**: 中身が `## 目的\n本文` の文書に `insert_text` を `sectionEnd: "目的"`・`text: "追加\n"` で呼んだとき、文書が `## 目的\n本文\n追加\n` になる（仮定）
 - **MCP-039**: `replace_text` で `oldText` と `newText` に同じ `古い文` を渡したとき、成功して `editId` が返り、文書は変わらない
+- **MCP-040**: 初期化したセッションがあるときにポートを別の空いているポートに変えたとき、そのセッションが終わり、接続中のセッションから消える（[app.md](app.md)）。新しいポートでの初期化は新しいセッションとして始まる
