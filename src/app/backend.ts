@@ -29,6 +29,10 @@ export interface AppBackend {
   regenerateToken(): Promise<ConnectionInfo>;
   /** 接続情報が変わるたびに呼ばれる。戻り値で受け取るのをやめる。 */
   onConnectionInfo(handler: (info: ConnectionInfo) => void): Promise<() => void>;
+  /** ファイルを選ぶ画面を出す（docs/spec/files.md の「開く」）。画面を出したら戻る。 */
+  openFile(): Promise<void>;
+  /** 保存先を決める画面を出す（docs/spec/files.md の「新しく作る」）。画面を出したら戻る。 */
+  newFile(): Promise<void>;
 }
 
 /** Tauri の IPC で本体を呼ぶ。 */
@@ -38,6 +42,8 @@ export const tauriBackend: AppBackend = {
   regenerateToken: () => invoke<ConnectionInfo>("regenerate_token"),
   onConnectionInfo: (handler) =>
     listen<ConnectionInfo>(CONNECTION_INFO_CHANGED, (event) => handler(event.payload)),
+  openFile: () => invoke<void>("open_file_dialog"),
+  newFile: () => invoke<void>("new_file_dialog"),
 };
 
 /** 本体が返した失敗を、画面に出す文にする。 */

@@ -2,6 +2,7 @@ import { type AppBackend, type ConnectionInfo, tauriBackend } from "./app/backen
 import { createConnectionInfoView } from "./app/connection-info";
 import type { ClipboardWriter } from "./app/copy-button";
 import { createSettingsView } from "./app/settings-view";
+import { createStartActions } from "./app/start-actions";
 import type { SyncTransport } from "./document/sync";
 import { mountDocumentWindow } from "./document/window";
 import type { WindowListen } from "./editor/edit-menu";
@@ -54,10 +55,8 @@ export async function mountApp(
     const view = createConnectionInfoView(writeText);
     root.append(view.element);
     if (label === WINDOW_LABELS.start) {
-      // 「ファイルを開く」「新規作成」のボタン（docs/spec/files.md）を置く場所。
-      const actions = document.createElement("div");
-      actions.className = "start-actions";
-      root.append(actions);
+      // 「ファイルを開く」「新規作成」のボタン（docs/spec/files.md）。
+      root.append(createStartActions(backend));
     }
     update = view.update;
   } else if (label === WINDOW_LABELS.settings) {

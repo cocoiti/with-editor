@@ -32,12 +32,17 @@ describe("mountApp", () => {
     expect(root.querySelector(".connection-info")).toBeNull();
   });
 
-  it("開始ウィンドウは接続情報と、ボタンを置く場所を出す", async () => {
+  it("開始ウィンドウは接続情報と、「ファイルを開く」「新規作成」のボタンを出す", async () => {
     const root = document.createElement("div");
-    await mountApp(root, { label: "main", backend: fakeBackend().backend });
+    const fake = fakeBackend();
+    await mountApp(root, { label: "main", backend: fake.backend });
 
     expect(root.querySelector(".connection-info")).not.toBeNull();
-    expect(root.querySelector(".start-actions")).not.toBeNull();
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>(".start-actions button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["ファイルを開く", "新規作成"]);
+    buttons[0]!.click();
+    buttons[1]!.click();
+    expect(fake.fileDialogs).toEqual(["open", "new"]);
     expect(root.querySelector('[data-field="url"] .connection-value')!.textContent).toBe(
       "http://127.0.0.1:39217/mcp",
     );

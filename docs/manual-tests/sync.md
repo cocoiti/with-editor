@@ -5,7 +5,7 @@ SPEC: [docs/spec/sync.md](../spec/sync.md)。アプリの文書のウィンド�
 ## 準備（共通）
 
 - 確かめる文書を用意する（例 `/tmp/with-editor-sync.md`）
-- ファイルを開く画面ができるまでは、`WITH_EDITOR_OPEN=/tmp/with-editor-sync.md npm run tauri dev` で起動して文書のウィンドウを開く（デバッグのビルドだけ）
+- `npm run tauri dev` で起動し、メニューの「開く…」（Cmd+O）で `/tmp/with-editor-sync.md` を開く（デバッグのビルドでは `WITH_EDITOR_OPEN=/tmp/with-editor-sync.md npm run tauri dev` でも開ける）
 - 開始ウィンドウに出ているコマンドで Claude Code に with-editor を登録する
 
 ## SYNC-001: 人間が打っている間のエージェントの置き換えが両方残る

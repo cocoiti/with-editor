@@ -28,7 +28,7 @@ npm run tauri dev   # アプリを起動する（画面の開発サーバーは 
 npm run tauri build # アプリをビルドする
 ```
 
-ファイルを開く画面ができるまでは、デバッグのビルドで `WITH_EDITOR_OPEN=<絶対パス> npm run tauri dev` とすると、起動のときにそのファイルの文書のウィンドウを開く。
+ファイルはメニューの「ファイル」の「開く…」（Cmd+O）・「新規作成」（Cmd+N）か開始ウィンドウのボタンで開く。手の確かめでは、デバッグのビルドで `WITH_EDITOR_OPEN=<絶対パス> npm run tauri dev` とすると、起動のときにそのファイルの文書のウィンドウを開く。
 
 Yjs と yrs の更新の互換のテストのデータ（`crates/with-editor-core/tests/fixtures/yjs-compat/`）は、`WITH_EDITOR_UPDATE_FIXTURES=1` を付けて `cargo test -p with-editor-core compat` と `npx vitest run src/document/compat.test.ts` を流すと書き直す。
 
