@@ -1,0 +1,19 @@
+[package]
+name = "with-editor-core"
+description = "with-editor の本体のうち、Tauri に依存しない部分（文書の操作・MCP サーバ）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+rmcp = { workspace = true, features = ["server", "macros", "transport-streamable-http-server"] }
+tokio = { workspace = true, features = ["net"] }
+tokio-util = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

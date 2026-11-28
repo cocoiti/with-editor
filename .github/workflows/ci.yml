@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # private リポジトリなので Mac mini の上の Lima の VM（Ubuntu・arm64）の self-hosted runner で動かす。
+    # Linux なので Tauri のクレートは除く（docs/adr/2026-11-28-ci-excludes-tauri-crate.md）。
+    runs-on: [self-hosted, linux, mac-mini]
+    timeout-minutes: 30
+    env:
+      CI: "true"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 依存を入れる
+        run: make install
+
+      - name: 画面と本体のテスト・lint・フォーマット
+        run: make check-ci
+
+      - name: Playwright のブラウザを入れる
+        # ブラウザの依存ライブラリは runner の VM に入っている（--with-deps は使わない）
+        run: npx playwright install chromium
+
+      - name: 画面の受け入れテスト
+        run: make e2e

@@ -1,0 +1,6 @@
+//! with-editor の本体のうち、Tauri に依存しない部分。
+//!
+//! 文書の操作や MCP サーバなど、アプリの枠組みに依らないロジックをここに置き、
+//! Tauri なしでビルドとテストができるようにする（`docs/adr/2026-11-28-ci-excludes-tauri-crate.md`）。
+
+pub mod mcp;
