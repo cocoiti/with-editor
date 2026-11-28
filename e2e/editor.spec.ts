@@ -40,6 +40,84 @@ async function visibleLineNumbers(page: Page): Promise<string[]> {
   );
 }
 
+const emphasisDoc = "# 見出し\n\n**強調** と本文\n";
+
+test("EDIT-001: a.md では見出しと強調が本文と違う書式で出る", async ({ page }) => {
+  await openEditor(page, "a.md", emphasisDoc);
+  const body = await styleOf(page, "と本文");
+  const heading = await styleOf(page, "見出し");
+  const strong = await styleOf(page, "強調");
+
+  expect(heading).not.toEqual(body);
+  expect(strong).not.toEqual(body);
+  expect(heading.weight).toBeGreaterThanOrEqual(600);
+  expect(strong.weight).toBeGreaterThanOrEqual(600);
+  expect(body.weight).toBeLessThan(600);
+});
+
+test("EDIT-001: 同じ内容の a.txt では見出しと強調が本文と同じ書式で出る", async ({ page }) => {
+  await openEditor(page, "a.txt", emphasisDoc);
+  const body = await styleOf(page, "と本文");
+  expect(await styleOf(page, "見出し")).toEqual(body);
+  expect(await styleOf(page, "強調")).toEqual(body);
+});
+
+for (const content of ["一\n二\n三\n", "一\n二\n三"]) {
+  test(`EDIT-002: 3 行の文書 ${JSON.stringify(content)} では左に 1・2・3 の行番号が出る`, async ({
+    page,
+  }) => {
+    await openEditor(page, "a.md", content);
+    await expect.poll(() => visibleLineNumbers(page)).toEqual(["1", "2", "3"]);
+    // 行番号は本文の左に出る。
+    const [gutter, text] = await Promise.all([
+      page.locator(".cm-lineNumbers").boundingBox(),
+      page.locator(".cm-content").boundingBox(),
+    ]);
+    expect(gutter!.x + gutter!.width).toBeLessThanOrEqual(text!.x + 1);
+  });
+}
+
+test("EDIT-003: あいう と打って Cmd+Z で消え、Cmd+Shift+Z で戻る", async ({ page }) => {
+  await openEditor(page, "a.txt", "");
+  const text = () => page.evaluate(() => window.__editor!.text());
+
+  await page.locator(".cm-content").click();
+  await page.keyboard.insertText("あいう");
+  await expect.poll(text).toBe("あいう");
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(text).toBe("");
+
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(text).toBe("あいう");
+});
+
+test("EDIT-007: りんご を 3 か所含む文書で Cmd+F に りんご を入れると 3 か所が強調され、Enter で次の一致に移る", async ({
+  page,
+}) => {
+  const content = "りんご a りんご b りんご\n";
+  await openEditor(page, "a.md", content);
+
+  await page.keyboard.press("ControlOrMeta+f");
+  const search = page.getByPlaceholder("検索", { exact: true });
+  await expect(search).toBeFocused();
+  await search.fill("りんご");
+  // 欄は（CodeMirror の既定の欄と同じく）キーを離したときに検索を始める。fill はキーを押さないので、
+  // 打ち終えたときと同じくキーを 1 つ押して離す（End は欄の内容を変えない）。
+  await search.press("End");
+
+  await expect(page.locator(".cm-content .cm-searchMatch")).toHaveCount(3);
+
+  const selectionFrom = () =>
+    page.evaluate(() => window.__editor!.handle.view.state.selection.main.from);
+  const before = await selectionFrom();
+  await search.press("Enter");
+  const first = content.indexOf("りんご", before);
+  await expect.poll(selectionFrom).toBe(first);
+  await search.press("Enter");
+  await expect.poll(selectionFrom).toBe(content.indexOf("りんご", first + 1));
+});
+
 const headingDoc = "# 見出し1\n\n## 見出し2\n\n本文\n";
 
 for (const name of ["a.md", "A.MD", "b.markdown"]) {
