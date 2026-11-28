@@ -47,6 +47,8 @@ pub fn run() {
             commands::document::document_sync_connect,
             commands::document::document_sync,
             commands::document::document_flushed,
+            commands::document::document_save_in_place,
+            commands::document::document_save_as,
         ])
         .on_window_event(|window, event| {
             if !is_document_label(window.label()) {
@@ -94,9 +96,12 @@ pub fn run() {
             commands::app::forward_connection_info(app.handle().clone(), &controller);
             app.manage(registry);
             app.manage(controller);
-            app.manage(DocumentWindows::with_save_status_listener(
-                save_status_listener(app.handle().clone()),
-            ));
+            app.manage(
+                DocumentWindows::with_save_status_listener(save_status_listener(
+                    app.handle().clone(),
+                ))
+                .with_imported_listener(imported_listener(app.handle().clone())),
+            );
             app.manage(closing::Flushes::default());
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());
@@ -159,5 +164,13 @@ fn save_status_listener<R: Runtime>(
         }
         // 送れないのはウィンドウがないときだけで、つなぎ直すときに今の状態を取り直す。
         let _ = app.emit_to(label, closing::DOCUMENT_SAVE_STATUS, status.clone());
+    })
+}
+
+/// 外部の変更を取り込んだら、文書のウィンドウに知らせる（画面が右下に知らせを出す）。
+fn imported_listener<R: Runtime>(app: AppHandle<R>) -> with_editor_core::sync::ImportedListener {
+    Arc::new(move |label: &str| {
+        // 送れないのはウィンドウがないときだけ。
+        let _ = app.emit_to(label, closing::DOCUMENT_IMPORTED, ());
     })
 }

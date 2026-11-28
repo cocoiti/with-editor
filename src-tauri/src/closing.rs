@@ -33,6 +33,9 @@ pub const DOCUMENT_FLUSH: &str = "document-flush";
 /// 文書のウィンドウに、保存の状態（`with_editor_core::autosave::SaveStatus`）を送るイベント。
 pub const DOCUMENT_SAVE_STATUS: &str = "document-save-status";
 
+/// 文書のウィンドウに、外部の変更を取り込んだことを知らせるイベント。
+pub const DOCUMENT_IMPORTED: &str = "document-imported";
+
 /// 送り切った返事を待つ長さ。画面が応えないときも、閉じる・終了を止めない。
 pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -78,7 +81,7 @@ impl Closing {
 
 /// `labels` の文書のウィンドウに送り切らせ、すべて返事が来たら（または [`FLUSH_TIMEOUT`] たったら）main thread で
 /// `then` を呼ぶ。正本につながっていないウィンドウは待たない。
-fn flush_then<R: Runtime>(
+pub fn flush_then<R: Runtime>(
     app: &AppHandle<R>,
     labels: Vec<String>,
     then: impl FnOnce(&AppHandle<R>) + Send + 'static,
@@ -122,7 +125,8 @@ pub fn front_document_label<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
         .map(|(label, _)| label)
 }
 
-/// 文書のウィンドウ `label` を、送り切らせてからすぐ書く（メニューの「保存」）。書けなかったことは帯で知らせる。
+/// 文書のウィンドウ `label` を、送り切らせてからすぐ書く（メニューの「保存」・帯の「元の場所に保存」）。ファイルが
+/// なくなっていれば作る。書けなかったことは帯で知らせる。
 pub fn save<R: Runtime>(app: &AppHandle<R>, label: String) {
     flush_then(app, vec![label.clone()], move |app| {
         if let Err(e) = app.state::<DocumentWindows>().save(&label) {

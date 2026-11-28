@@ -5,11 +5,23 @@ import type { DocumentWindowInfo, SyncTransport } from "./sync";
 export const DOCUMENT_SYNC_CONNECT = "document_sync_connect";
 export const DOCUMENT_SYNC = "document_sync";
 export const DOCUMENT_FLUSHED = "document_flushed";
+export const DOCUMENT_SAVE_IN_PLACE = "document_save_in_place";
+export const DOCUMENT_SAVE_AS = "document_save_as";
 
 /** 閉じる・保存・終了の前に、まだ送っていない変更を送り切ったことを本体に知らせる（src-tauri/src/closing.rs）。 */
 export async function notifyFlushed(): Promise<void> {
   await invoke(DOCUMENT_FLUSHED);
 }
+
+/** 帯の「元の場所に保存」「別の場所に保存」を本体に頼む（docs/spec/files.md の「ファイルがなくなったとき」）。 */
+export const tauriFileActions = {
+  async saveInPlace(): Promise<void> {
+    await invoke(DOCUMENT_SAVE_IN_PLACE);
+  },
+  async saveAs(): Promise<void> {
+    await invoke(DOCUMENT_SAVE_AS);
+  },
+};
 
 /** 本体から Channel で届いたもの（生のバイト列は ArrayBuffer、模したものは配列のこともある）をバイト列にする。 */
 export function toBytes(message: ArrayBuffer | ArrayLike<number>): Uint8Array {

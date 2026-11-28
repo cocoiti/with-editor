@@ -30,6 +30,10 @@ pub struct DocumentWindowInfo {
     pub path: String,
     /// 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けていれば `None`。
     pub save_error: Option<String>,
+    /// ファイルがなくなっている（「ファイルが見つかりません」の帯）。
+    pub missing: bool,
+    /// アプリの外で UTF-8 でない内容に変わった（その帯）。
+    pub not_utf8: bool,
 }
 
 /// `path` の文書を登録簿に開き、文書のウィンドウを出す。すでにウィンドウがあれば前に出す。
@@ -86,7 +90,7 @@ fn present<R: Runtime>(
             window.set_focus()?;
             window
         }
-        None => match windows::build_document_window(app, &opened.label, opened.document.name()) {
+        None => match windows::build_document_window(app, &opened.label, &opened.document.name()) {
             Ok(window) => window,
             Err(e) => {
                 // ウィンドウを出せなかった文書は開いたままにしない。
@@ -118,12 +122,15 @@ pub fn document_sync_connect<R: Runtime>(
     let document = document_windows
         .connect(window.label(), send)
         .map_err(|e| e.to_string())?;
+    let status = document_windows
+        .save_status(window.label())
+        .unwrap_or_default();
     Ok(DocumentWindowInfo {
-        name: document.name().to_owned(),
+        name: document.name(),
         path: document.path().to_string_lossy().into_owned(),
-        save_error: document_windows
-            .save_status(window.label())
-            .and_then(|status| status.error),
+        save_error: status.error,
+        missing: status.missing,
+        not_utf8: status.not_utf8,
     })
 }
 
@@ -146,6 +153,22 @@ pub fn document_sync<R: Runtime>(
         }
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// 呼んだ文書のウィンドウの文書を、元の場所に保存する（帯の「元の場所に保存」。メニューの「保存」と同じ）。
+#[tauri::command]
+pub fn document_save_in_place<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>) {
+    crate::closing::save(&app, window.label().to_owned());
+}
+
+/// 呼んだ文書のウィンドウの文書を、送り切らせてから、保存先を決める画面で決めた場所に保存する（帯の「別の場所に保存」）。
+/// 画面を出したらすぐに戻る。
+#[tauri::command]
+pub fn document_save_as<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>) {
+    let label = window.label().to_owned();
+    crate::closing::flush_then(&app, vec![label.clone()], move |app| {
+        crate::files::save_as(app, label);
+    });
 }
 
 /// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、まだ本体に送っていない変更を送り切った

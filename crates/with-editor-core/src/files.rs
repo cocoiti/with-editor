@@ -1,6 +1,6 @@
-//! ファイルを開く・新しく作る（`docs/spec/files.md` の「開く」「新しく作る」「知らせのダイアログ」）のうち、
-//! OS の画面に依らない部分: 選べるファイルの絞り込み、新しく作るファイルの名前、空のファイルを作ること、
-//! 開けない・作れないときに知らせるダイアログの題名と本文。
+//! ファイルを開く・新しく作る・別の場所に保存する（`docs/spec/files.md` の「開く」「新しく作る」「知らせのダイアログ」
+//! 「ファイルがなくなったとき」）のうち、OS の画面に依らない部分: 選べるファイルの絞り込み、新しく作るファイルの名前、
+//! 空のファイルを作ること、開けない・作れない・保存できないときに知らせるダイアログの題名と本文。
 //!
 //! OS のファイルを選ぶ画面・保存先を決める画面とダイアログを出すのは `src-tauri/src/files.rs`。
 
@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::document::OpenError;
+use crate::{autosave::SaveError, document::OpenError};
 
 /// ファイルを選ぶ画面・保存先を決める画面の絞り込みの名前。
 pub const FILTER_NAME: &str = "Markdown・テキスト";
@@ -29,6 +29,12 @@ pub const CANNOT_OPEN_TITLE: &str = "開けません";
 
 /// 作れないときのダイアログの題名。
 pub const CANNOT_CREATE_TITLE: &str = "作れません";
+
+/// 「別の場所に保存」で保存できないときのダイアログの題名。
+pub const CANNOT_SAVE_TITLE: &str = "保存できません";
+
+/// 「別の場所に保存」で、ほかのウィンドウで開いている文書を決めたときのダイアログの本文（仮定）。
+pub const ALREADY_OPEN_MESSAGE: &str = "すでに開いている文書です";
 
 /// 開けない・作れないことを知らせる OS の警告のダイアログ（ボタンは「OK」の 1 つ）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +114,49 @@ impl CreateError {
         Notice {
             title: CANNOT_CREATE_TITLE,
             body,
+        }
+    }
+}
+
+/// 「別の場所に保存」で保存しなかった理由。
+#[derive(Debug)]
+pub enum SaveAsError {
+    /// 名前が「新しく作る」と同じ決まりで使えない（対象でない拡張子・`.md` を足した名前が既にある）。
+    Create(CreateError),
+    /// 決めたパスの文書を、ほかのウィンドウで開いている。
+    AlreadyOpen { path: PathBuf },
+    /// 書けなかった。理由は保存の状態の帯（`保存できません: {理由}`）に出す。
+    Save(SaveError),
+}
+
+impl From<CreateError> for SaveAsError {
+    fn from(error: CreateError) -> Self {
+        Self::Create(error)
+    }
+}
+
+impl fmt::Display for SaveAsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Create(e) => e.fmt(f),
+            Self::AlreadyOpen { path } => write!(f, "{} はすでに開いています", path.display()),
+            Self::Save(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SaveAsError {}
+
+impl SaveAsError {
+    /// 知らせるダイアログ。書けなかったとき（帯で知らせる）は `None`。
+    pub fn notice(&self) -> Option<Notice> {
+        match self {
+            Self::Create(e) => Some(e.notice()),
+            Self::AlreadyOpen { .. } => Some(Notice {
+                title: CANNOT_SAVE_TITLE,
+                body: ALREADY_OPEN_MESSAGE.to_owned(),
+            }),
+            Self::Save(_) => None,
         }
     }
 }
@@ -262,6 +311,28 @@ mod tests {
                 io::Error::from(io::ErrorKind::PermissionDenied)
             )
         );
+    }
+
+    #[test]
+    fn 別の場所に保存できないときの知らせ() {
+        let open = SaveAsError::AlreadyOpen {
+            path: "/d/b.md".into(),
+        };
+        assert_eq!(
+            open.notice(),
+            Some(Notice {
+                title: "保存できません",
+                body: "すでに開いている文書です".into(),
+            })
+        );
+        let extension = SaveAsError::from(CreateError::Extension {
+            path: "/d/a.json".into(),
+        });
+        assert_eq!(extension.notice().unwrap().title, "作れません");
+        let save = SaveAsError::Save(SaveError::from(io::Error::from(
+            io::ErrorKind::PermissionDenied,
+        )));
+        assert_eq!(save.notice(), None);
     }
 
     #[test]

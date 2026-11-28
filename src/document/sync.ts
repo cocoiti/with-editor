@@ -23,6 +23,10 @@ export interface DocumentWindowInfo {
   path: string;
   /** 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けていれば `null`（docs/spec/files.md）。 */
   saveError?: string | null;
+  /** ファイルがなくなっている（docs/spec/files.md の「ファイルがなくなったとき」）。 */
+  missing?: boolean;
+  /** アプリの外で UTF-8 でない内容に変わった（docs/spec/files.md の「外部の変更」）。 */
+  notUtf8?: boolean;
 }
 
 /**

@@ -4,9 +4,18 @@ import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
 import { fakeSyncBackend, fakeTimers, flush } from "./test-support";
 import {
   DOCUMENT_FLUSH,
+  DOCUMENT_IMPORTED,
   DOCUMENT_SAVE_STATUS,
   type DocumentWindow,
+  IMPORTED_MESSAGE,
+  IMPORTED_NOTICE_MS,
+  MISSING_BANNER_ID,
+  MISSING_MESSAGE,
+  NOT_UTF8_BANNER_ID,
+  NOT_UTF8_MESSAGE,
+  SAVE_AS_LABEL,
   SAVE_BANNER_ID,
+  SAVE_IN_PLACE_LABEL,
   SYNC_TROUBLE_MESSAGE,
   mountDocumentWindow,
 } from "./window";
@@ -34,21 +43,25 @@ async function setup(
   const timers = fakeTimers();
   const menu = fakeListen();
   const flushed = vi.fn(async () => {});
+  const fileActions = { saveInPlace: vi.fn(async () => {}), saveAs: vi.fn(async () => {}) };
   const root = document.createElement("div");
   document.body.append(root);
   const win = await mountDocumentWindow(root, {
     transport: backend.transport,
     listen: menu.listen,
     flushed,
+    fileActions,
     setTimer: timers.setTimer,
   });
   windows.push(win);
   await win.synced;
-  return { backend, timers, menu, flushed, root, win, view: win.editor.view };
+  return { backend, timers, menu, flushed, fileActions, root, win, view: win.editor.view };
 }
 
-const saveBanner = (win: DocumentWindow) =>
-  win.layout.banners.querySelector<HTMLElement>(`[data-banner="${SAVE_BANNER_ID}"]`);
+const banner = (win: DocumentWindow, id: string) =>
+  win.layout.banners.querySelector<HTMLElement>(`[data-banner="${id}"]`);
+const saveBanner = (win: DocumentWindow) => banner(win, SAVE_BANNER_ID);
+const toast = (win: DocumentWindow) => win.layout.element.querySelector<HTMLElement>(".toast");
 
 afterEach(() => {
   for (const win of windows.splice(0)) win.destroy();
@@ -147,6 +160,64 @@ describe("mountDocumentWindow", () => {
     expect(saveBanner(win)?.textContent).toBe(message);
   });
 
+  it("ファイルがなくなったら、保存のボタンのある帯を出し、戻ったら消す", async () => {
+    const { menu, win, fileActions } = await setup("本文\n");
+
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: true, notUtf8: false });
+    const missing = banner(win, MISSING_BANNER_ID);
+    expect(missing?.querySelector("span")?.textContent).toBe(MISSING_MESSAGE);
+    const buttons = Array.from(missing?.querySelectorAll("button") ?? []);
+    expect(buttons.map((b) => b.textContent)).toEqual([SAVE_IN_PLACE_LABEL, SAVE_AS_LABEL]);
+    buttons[0].click();
+    buttons[1].click();
+    expect(fileActions.saveInPlace).toHaveBeenCalledTimes(1);
+    expect(fileActions.saveAs).toHaveBeenCalledTimes(1);
+
+    // 元の場所に書けなかったときは、両方の帯を出す（FILE-047）。
+    const message = "保存できません: No such file or directory (os error 2)";
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: true, error: message, missing: true, notUtf8: false });
+    expect(saveBanner(win)?.textContent).toBe(message);
+    expect(banner(win, MISSING_BANNER_ID)).toBe(missing);
+
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false, notUtf8: false });
+    expect(win.layout.banners.childElementCount).toBe(0);
+  });
+
+  it("UTF-8 でない内容に変わったら帯を出し、書けたら消す", async () => {
+    const { menu, win } = await setup("本文\n");
+
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false, notUtf8: true });
+    expect(banner(win, NOT_UTF8_BANNER_ID)?.textContent).toBe(NOT_UTF8_MESSAGE);
+
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false, notUtf8: false });
+    expect(banner(win, NOT_UTF8_BANNER_ID)).toBeNull();
+  });
+
+  it("つないだときにファイルがなければ帯を出す", async () => {
+    const { win } = await setup("本文\n", {
+      name: "a.md",
+      path: "/tmp/a.md",
+      missing: true,
+      notUtf8: true,
+    });
+
+    expect(banner(win, MISSING_BANNER_ID)).not.toBeNull();
+    expect(banner(win, NOT_UTF8_BANNER_ID)).not.toBeNull();
+  });
+
+  it("外部の変更を取り込んだら、帯の欄の外に知らせを 3 秒出す", async () => {
+    const { menu, timers, win } = await setup("本文\n");
+
+    menu.send(DOCUMENT_IMPORTED);
+
+    expect(toast(win)?.hidden).toBe(false);
+    expect(toast(win)?.textContent).toBe(IMPORTED_MESSAGE);
+    expect(win.layout.banners.contains(toast(win))).toBe(false);
+    expect(win.layout.banners.childElementCount).toBe(0);
+    await timers.advance(IMPORTED_NOTICE_MS);
+    expect(toast(win)?.hidden).toBe(true);
+  });
+
   it("閉じたらイベントを受け取るのをやめる", async () => {
     const { menu, win } = await setup("");
 
@@ -155,5 +226,6 @@ describe("mountDocumentWindow", () => {
 
     expect(menu.has(DOCUMENT_FLUSH)).toBe(false);
     expect(menu.has(DOCUMENT_SAVE_STATUS)).toBe(false);
+    expect(menu.has(DOCUMENT_IMPORTED)).toBe(false);
   });
 });

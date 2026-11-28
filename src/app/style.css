@@ -136,6 +136,7 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .document-window {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto minmax(0, 1fr) 24px;
@@ -195,6 +196,29 @@ html:has(#app[data-kind="document"]) body,
 
 .banner[data-kind="error"] {
   color: var(--error);
+}
+
+.banner button {
+  margin-left: 8px;
+}
+
+/* 知らせ: エディタの上に重ねて右下（下端の欄の上）に出す（仮定）。エディタの広さは変えない。 */
+.toast {
+  position: absolute;
+  right: 16px;
+  bottom: 40px;
+  z-index: 10;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
+  pointer-events: none;
+}
+
+.toast[hidden] {
+  display: none;
 }
 
 .start-actions {
