@@ -120,6 +120,8 @@ export class FakeCanonical {
           const bytes = Array.from(args as Uint8Array);
           return (w.__callCanonical as (c: string, a: unknown) => Promise<unknown>)("sync", bytes);
         },
+        // エージェントの編集の見え方（e2e/agent-edits.spec.ts などは extra で差し替える）。
+        agent_edits_connect: () => ({ sessions: [], edits: [] }),
         ...extra,
         document_flushed: () => {
           const w = window as unknown as Record<string, unknown>;

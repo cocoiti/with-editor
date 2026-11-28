@@ -180,6 +180,16 @@ impl Document {
     pub fn subscribe_agent_edits(&self) -> broadcast::Receiver<AgentEdit> {
         self.lock().agent_edit_events.subscribe()
     }
+
+    /// 今までの記録（受け取った順）と、この後に足される記録の通知の購読を、間に足された記録を取りこぼさずに取る
+    /// （文書のウィンドウが本体につないだとき）。
+    pub fn agent_edits_and_subscribe(&self) -> (Vec<AgentEdit>, broadcast::Receiver<AgentEdit>) {
+        let state = self.lock();
+        (
+            state.agent_edits.clone(),
+            state.agent_edit_events.subscribe(),
+        )
+    }
 }
 
 impl DocumentState {
@@ -676,6 +686,78 @@ mod tests {
         assert_eq!(event.id, "edit-1");
         assert_eq!(event.inserted, "新しい文");
         assert!(events.try_recv().is_err(), "通知は 1 つだけ");
+    }
+
+    /// base64 を戻す（テスト用）。
+    fn unbase64(text: &str) -> Vec<u8> {
+        const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let values: Vec<u32> = text
+            .trim_end_matches('=')
+            .chars()
+            .map(|c| ALPHABET.find(c).unwrap() as u32)
+            .collect();
+        let mut bytes = Vec::new();
+        for chunk in values.chunks(4) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0, |n, (i, v)| n | v << (18 - 6 * i));
+            for i in 0..chunk.len() - 1 {
+                bytes.push((n >> (16 - 8 * i)) as u8);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn payload_positions_decode_to_the_range() {
+        use yrs::{StickyIndex, updates::decoder::Decode};
+        let edit = crate::edit::replace_text("一\n古い文\n", "古い文", "新しい文").unwrap();
+        let (_dir, document) = edited("一\n古い文\n", &edit);
+        insert_at(&document, 0, "前");
+
+        let state = document.lock();
+        let payload = state.agent_edits()[0].payload();
+        assert_eq!(payload.edit_id, "edit-1");
+        assert_eq!(payload.session_id.as_deref(), Some("s"));
+        assert_eq!(payload.agent_name, "claude-code");
+        assert_eq!(payload.tool, "replace_text");
+        assert_eq!(payload.deleted_text, "古い文");
+        assert_eq!(payload.inserted_text, "新しい文");
+        assert!(payload.at.ends_with('Z'));
+        let txn = state.doc().transact();
+        let offset = |encoded: &str| {
+            StickyIndex::decode_v1(&unbase64(encoded))
+                .unwrap()
+                .get_offset(&txn)
+                .unwrap()
+                .index
+        };
+        // 「前一\n」は UTF-16 で 3。
+        assert_eq!(offset(&payload.start), 3);
+        assert_eq!(offset(&payload.end), 7);
+    }
+
+    #[test]
+    fn snapshot_and_subscription_miss_no_record() {
+        let edit = crate::edit::replace_text("ab", "b", "c").unwrap();
+        let (_dir, document) = edited("ab", &edit);
+
+        let (records, mut events) = document.agent_edits_and_subscribe();
+        let edit = crate::edit::replace_text("ac", "a", "d").unwrap();
+        document.lock().apply_agent_edit(
+            &document.path(),
+            "edit-2".into(),
+            editor(),
+            EditTool::ReplaceText,
+            &edit,
+        );
+
+        assert_eq!(
+            records.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["edit-1"]
+        );
+        assert_eq!(events.try_recv().unwrap().id, "edit-2");
     }
 
     #[test]

@@ -1,4 +1,6 @@
 import * as Y from "yjs";
+import { createAgentEditsUi } from "../agent-edits/agent-edits";
+import { type AgentEditsBackend, tauriAgentEditsBackend } from "../agent-edits/backend";
 import { connectEditMenu, listenOnCurrentWindow, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
 import { notifyFlushed, tauriFileActions, tauriSyncTransport } from "./backend";
@@ -64,6 +66,8 @@ export interface DocumentWindowOptions {
   flushed?: () => Promise<void>;
   /** 帯のボタンで本体に頼む。単体テストでは模したものを渡す。 */
   fileActions?: FileActions;
+  /** エージェントの編集の見え方のために本体とやりとりする。単体テストでは模したものを渡す。 */
+  agentEdits?: AgentEditsBackend;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -81,6 +85,7 @@ export interface DocumentWindow {
 /**
  * 文書のウィンドウを root の中に作る。枠（docs/spec/app.md）を出し、本体の正本と同期を始め
  * （docs/spec/sync.md）、エディタ（docs/spec/editor.md）とメニューの「取り消す」「やり直す」をつなぐ。
+ * 下端の欄・右の欄・エディタに、エージェントの編集の見え方（docs/spec/agent-edits.md）を入れる。
  * 画面の `Y.Doc` の client ID は Yjs の既定の乱数にする（本体とは別）。
  */
 export async function mountDocumentWindow(
@@ -90,6 +95,7 @@ export async function mountDocumentWindow(
     listen = listenOnCurrentWindow,
     flushed = notifyFlushed,
     fileActions = tauriFileActions,
+    agentEdits = tauriAgentEditsBackend,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
@@ -154,8 +160,14 @@ export async function mountDocumentWindow(
   });
 
   const info = await sync.start();
-  const editor = mountEditor(layout.editor, { ytext, fileName: info.name });
+  const agentEditsUi = createAgentEditsUi(layout, doc, { listen, backend: agentEdits });
+  const editor = mountEditor(layout.editor, {
+    ytext,
+    fileName: info.name,
+    extensions: [agentEditsUi.extension],
+  });
   const disconnectMenu = await connectEditMenu(editor, listen);
+  const disconnectAgentEdits = await agentEditsUi.connect(editor.view);
   const unlisten = await Promise.all([
     listen(DOCUMENT_FLUSH, () => {
       void sync
@@ -176,6 +188,7 @@ export async function mountDocumentWindow(
     synced,
     destroy() {
       disconnectMenu();
+      disconnectAgentEdits();
       unlisten.forEach((stop) => stop());
       sync.destroy();
       editor.destroy();

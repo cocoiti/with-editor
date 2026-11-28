@@ -49,6 +49,7 @@ pub fn run() {
             commands::document::document_flushed,
             commands::document::document_save_in_place,
             commands::document::document_save_as,
+            commands::agent_edits::agent_edits_connect,
         ])
         .on_window_event(|window, event| {
             if !is_document_label(window.label()) {
@@ -94,6 +95,8 @@ pub fn run() {
                 settings_path,
             ))?;
             commands::app::forward_connection_info(app.handle().clone(), &controller);
+            commands::agent_edits::forward_sessions(app.handle().clone(), &controller);
+            app.manage(commands::agent_edits::AgentEditForwards::default());
             app.manage(registry);
             app.manage(controller);
             app.manage(

@@ -1,5 +1,5 @@
 import { defaultKeymap } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import * as Y from "yjs";
@@ -16,6 +16,8 @@ export interface EditorOptions {
   ytext: Y.Text;
   /** 文書のファイル名。拡張子でハイライトの有無を決める。 */
   fileName: string;
+  /** ほかの領域の拡張（docs/spec/agent-edits.md の強調・カーソルなど）。 */
+  extensions?: Extension[];
 }
 
 export interface EditorHandle {
@@ -45,7 +47,10 @@ export function createHumanUndoManager(ytext: Y.Text): Y.UndoManager {
  * Markdown のハイライト・行番号・折り返し・検索と、人間の編集だけを戻す取り消しを持つ。
  * CodeMirror の `history()` は使わず、取り消しは `Y.UndoManager` で行う。
  */
-export function mountEditor(root: HTMLElement, { ytext, fileName }: EditorOptions): EditorHandle {
+export function mountEditor(
+  root: HTMLElement,
+  { ytext, fileName, extensions = [] }: EditorOptions,
+): EditorHandle {
   const undoManager = createHumanUndoManager(ytext);
   const appearance = createAppearanceTheme();
   const state = EditorState.create({
@@ -60,6 +65,7 @@ export function mountEditor(root: HTMLElement, { ytext, fileName }: EditorOption
       keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
       yCollab(ytext, null, { undoManager }),
       appearance.extension,
+      ...extensions,
     ],
   });
   const view = new EditorView({ state, parent: root });
