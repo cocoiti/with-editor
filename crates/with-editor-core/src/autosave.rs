@@ -285,6 +285,9 @@ struct State {
     missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった。
     not_utf8: bool,
+    /// 最後に読んだ UTF-8 でない内容（`not_utf8` の間だけ）。監視が同じ変更を重ねて・遅れて知らせても、
+    /// そのあとの人間の変更を書かないことにしないよう、新しい外部の変更かを見分ける。
+    foreign: Option<Vec<u8>>,
     paused: bool,
     stopped: bool,
 }
@@ -344,6 +347,7 @@ impl AutoSave {
                 error: None,
                 missing: false,
                 not_utf8: false,
+                foreign: None,
                 paused: false,
                 stopped: false,
             }),
@@ -540,6 +544,7 @@ impl Shared {
                 state.error = None;
                 state.missing = false;
                 state.not_utf8 = false;
+                state.foreign = None;
             }
             Err(e) if e.is_missing() => {
                 if !state.missing {
@@ -620,13 +625,18 @@ impl Shared {
                 eprintln!("{} を読めない: {e}", path.display());
                 Checked::Unreadable
             }
-            Ok(bytes) => match decode(bytes) {
+            Ok(bytes) => match decode(bytes.clone()) {
                 None => {
                     let mut state = self.state();
                     state.missing = false;
                     state.not_utf8 = true;
                     // 外で書かれた内容を、人間の操作なしに上書きしない。次に文書が変わったときに書く（仮定）。
-                    state.attempted = state.changes;
+                    // 前に読んだのと同じ内容なら新しい外部の変更ではない（監視の重ねた・遅れた知らせ）。そのときは
+                    // 数え直さず、その間に人間が打った変更を書けるままにする。
+                    if state.foreign.as_deref() != Some(bytes.as_slice()) {
+                        state.attempted = state.changes;
+                        state.foreign = Some(bytes);
+                    }
                     Checked::NotUtf8
                 }
                 Some((theirs, _, _)) => {
@@ -640,6 +650,7 @@ impl Shared {
                         state.last_change = state.last_change.max((self.clock)());
                     }
                     state.not_utf8 = false;
+                    state.foreign = None;
                     if imported {
                         Checked::Imported
                     } else {
@@ -1164,6 +1175,57 @@ mod tests {
         assert!(wait_until(|| !autosave.status().not_utf8));
         assert_eq!(fs::read_to_string(&path).unwrap(), "本文\n追記!");
         assert!(!autosave.status().dirty);
+    }
+
+    #[test]
+    fn 同じ_utf_8_でない内容の知らせが遅れて届いても_そのあとの変更は書く() {
+        // 監視は同じ外部の変更を重ねて、または遅れて知らせることがある（Linux の inotify）。人間が打ったあとに
+        // 届いた知らせで、その変更を書かないことにしてはいけない。時計は手で進め、監視の知らせは手で呼ぶ。
+        const DELAY: Duration = Duration::from_secs(60);
+        let (_dir, path, document) = open("本文\n".as_bytes());
+        let clock = ManualClock::new();
+        let autosave = AutoSave::with_clock(
+            Arc::clone(&document),
+            DELAY,
+            clock.clock(),
+            Listeners::default(),
+        );
+        let sjis = b"\x93\xfa\x96\x7b\x8c\xea\n";
+        fs::write(&path, sjis).unwrap();
+        assert_eq!(autosave.check_file(), Checked::NotUtf8);
+
+        append(&document, "!");
+        // 同じ内容についての知らせが、打ったあとに届く。
+        assert_eq!(autosave.check_file(), Checked::NotUtf8);
+        clock.advance(&autosave, DELAY);
+
+        assert!(wait_until(|| !autosave.status().not_utf8));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "本文\n!");
+        assert!(!autosave.status().dirty);
+    }
+
+    #[test]
+    fn utf_8_でない内容が打ったあとにまた変わったら_そのあとの変更まで書かない() {
+        const DELAY: Duration = Duration::from_secs(60);
+        let (_dir, path, document) = open("本文\n".as_bytes());
+        let clock = ManualClock::new();
+        let autosave = AutoSave::with_clock(
+            Arc::clone(&document),
+            DELAY,
+            clock.clock(),
+            Listeners::default(),
+        );
+        fs::write(&path, b"\xff\n").unwrap();
+        assert_eq!(autosave.check_file(), Checked::NotUtf8);
+        append(&document, "!");
+        // 打ったあとに、外でまた別の UTF-8 でない内容に書き換えられた。これは新しい外部の変更なので上書きしない。
+        let other = b"\xfe\n";
+        fs::write(&path, other).unwrap();
+        assert_eq!(autosave.check_file(), Checked::NotUtf8);
+        clock.advance(&autosave, DELAY);
+        let_thread_run();
+        assert_eq!(fs::read(&path).unwrap(), other);
+        assert!(autosave.status().not_utf8);
     }
 
     #[test]
