@@ -51,7 +51,7 @@ Playwright のブラウザは初回に `npx playwright install chromium` で入�
 
 SPEC の受け入れ条件（`docs/spec/`）だけを根拠に書き、テストの名前に条件の ID を付ける。macOS では tauri-driver（WebDriver）が使えないので、アプリを起動して操作する E2E は書かない。
 
-1. **本体を MCP のクライアントから操作する**（中心）: `crates/with-editor-core/tests/acceptance/`。本体を 127.0.0.1 の空いているポートで起動し、rmcp のクライアントをエージェントの代わりにしてツールを呼び、結果を確かめる。領域ごとに 1 モジュールにし、関数の名前は ID で始める（例 `mcp_044_...`）。`cargo test` で流れる
+1. **本体を MCP のクライアントから操作する**（中心）: `crates/with-editor-core/tests/acceptance/`。本体を 127.0.0.1 の空いているポートで起動し、rmcp のクライアントをエージェントの代わりにしてツールを呼び、結果を確かめる。領域ごとに 1 モジュールにし、関数の名前は ID で始める（例 `mcp_045_...`）。`cargo test` で流れる
 2. **画面を Vite で起動し、IPC を模して確かめる**: `e2e/`。本体との IPC は `e2e/support/mock-ipc.ts` で模す。エディタだけを確かめるときは、IPC を使わない入口 `/e2e/fixtures/editor.html?name=a.md&content=...` を開く（`window.__editor` で文書の内容を読める。本番のビルドには入らない）。テストの名前は ID で始める（例 `APP-003: ...`）。`make e2e` で流れる
 3. **手で確かめる**: 日本語の IME・WKWebView に固有の表示など自動化できないものは `docs/manual-tests/` に手順を書く（書き方は `docs/manual-tests/README.md`）
 

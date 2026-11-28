@@ -200,32 +200,65 @@ impl Table {
         column: usize,
         value: &str,
     ) -> Result<Vec<Change>, TableError> {
-        let target = self.row(row)?;
-        if column == 0 {
-            return Err(TableError::ColumnOutOfRange {
-                column,
-                max: usize::MAX,
-            });
-        }
-        let text = encode(value, self.delimiter);
-        let change = match target.cells.get(column - 1) {
-            Some(cell) => Change::new(cell.start, cell.end, text),
-            None => {
-                let mut insert = self
-                    .delimiter
-                    .as_char()
-                    .to_string()
-                    .repeat(column - target.cells.len());
-                insert.push_str(&text);
-                Change::new(target.end, target.end, insert)
+        self.set_cells(&[(row, column, value)])
+    }
+
+    /// 各 `(row, column, value)`（番号はどれも操作の前の表で、1 から）のセルの値を `value` にする変更。
+    /// 同じセルを 2 回指したときは後のものにする。セルが足りない行は、行の末尾に足りない分の区切り文字を足して書く。
+    pub fn set_cells(&self, cells: &[(usize, usize, &str)]) -> Result<Vec<Change>, TableError> {
+        // 行ごとに、書く列と値を集める（行・列の順）。
+        let mut by_row: std::collections::BTreeMap<usize, std::collections::BTreeMap<usize, &str>> =
+            std::collections::BTreeMap::new();
+        for &(row, column, value) in cells {
+            self.row(row)?;
+            if column == 0 {
+                return Err(TableError::ColumnOutOfRange {
+                    column,
+                    max: usize::MAX,
+                });
             }
-        };
-        Ok(vec![change])
+            by_row.entry(row).or_default().insert(column, value);
+        }
+        let delimiter = self.delimiter.as_char();
+        let mut changes = Vec::new();
+        for (row, columns) in by_row {
+            let target = &self.rows[row - 1];
+            let count = target.cells.len();
+            for (&column, value) in columns.range(..=count) {
+                let cell = &target.cells[column - 1];
+                changes.push(Change::new(
+                    cell.start,
+                    cell.end,
+                    encode(value, self.delimiter),
+                ));
+            }
+            // セルの足りない列: 行の末尾に、いちばん右の列までの区切り文字と値をまとめて足す。
+            if let Some((&last, _)) = columns.last_key_value()
+                && last > count
+            {
+                let mut insert = String::new();
+                for column in count + 1..=last {
+                    insert.push(delimiter);
+                    if let Some(value) = columns.get(&column) {
+                        insert.push_str(&encode(value, self.delimiter));
+                    }
+                }
+                changes.push(Change::new(target.end, target.end, insert));
+            }
+        }
+        Ok(changes)
     }
 
     /// 新しい行が `row` 行目（1 から、`row_count + 1` までで、`row_count + 1` は最後の行の下）になるように、
     /// セルの値が `values` の行を入れる変更。セルは `column_count` まで空のセルで埋める。
     pub fn insert_row(&self, row: usize, values: &[String]) -> Result<Vec<Change>, TableError> {
+        self.insert_rows(row, std::slice::from_ref(&values.to_vec()))
+    }
+
+    /// 入れた行の最初が `row` 行目（1 から、`row_count + 1` まで）になるように、`rows` を上から順に入れる変更。
+    /// 各行は `column_count` まで（0 行の表では、入れる行のうち最も長い行のセルの数まで）空のセルで埋める。
+    /// セルのない行は、空のセル 1 つの行にする。
+    pub fn insert_rows(&self, row: usize, rows: &[Vec<String>]) -> Result<Vec<Change>, TableError> {
         let count = self.rows.len();
         if row == 0 || row > count + 1 {
             return Err(TableError::RowOutOfRange {
@@ -233,18 +266,23 @@ impl Table {
                 row_count: count,
             });
         }
-        let mut cells: Vec<String> = values
+        let width = rows
             .iter()
-            .map(|value| encode(value, self.delimiter))
-            .collect();
-        if cells.len() < self.column_count {
-            cells.resize(self.column_count, String::new());
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(self.column_count);
+        let delimiter = self.delimiter.as_char().to_string();
+        let mut text = String::new();
+        for values in rows {
+            let mut cells: Vec<String> = values
+                .iter()
+                .map(|value| encode(value, self.delimiter))
+                .collect();
+            cells.resize(width.max(1), String::new());
+            text.push_str(&cells.join(&delimiter));
+            text.push('\n');
         }
-        if cells.is_empty() {
-            cells.push(String::new());
-        }
-        let mut text = cells.join(&self.delimiter.as_char().to_string());
-        text.push('\n');
         if row <= count {
             let at = self.rows[row - 1].start;
             return Ok(vec![Change::new(at, at, text)]);
@@ -258,15 +296,36 @@ impl Table {
 
     /// `row` 行目（1 から）を消す変更。
     pub fn delete_row(&self, row: usize) -> Result<Vec<Change>, TableError> {
-        let target = self.row(row)?;
-        let ends_without_newline = target.next == target.end;
-        let change = if ends_without_newline && row > 1 {
-            // 最後の行で本文が `\n` で終わらない: 前の行の終わりの `\n` も消す。
-            Change::new(self.rows[row - 2].end, target.end, "")
-        } else {
-            Change::new(target.start, target.next, "")
-        };
-        Ok(vec![change])
+        self.delete_rows(&[row])
+    }
+
+    /// `rows`（番号はどれも操作の前の表で、1 から）の行をすべて消す変更。同じ行を 2 回指してもよい。
+    /// 隣り合う行の変更は 1 つにまとめる。
+    pub fn delete_rows(&self, rows: &[usize]) -> Result<Vec<Change>, TableError> {
+        let mut sorted = Vec::with_capacity(rows.len());
+        for &row in rows {
+            self.row(row)?;
+            sorted.push(row);
+        }
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut changes: Vec<Change> = Vec::new();
+        for row in sorted {
+            let target = &self.rows[row - 1];
+            match changes.last_mut() {
+                Some(last) if last.end == target.start => last.end = target.next,
+                _ => changes.push(Change::new(target.start, target.next, "")),
+            }
+        }
+        // 最後の行で本文が `\n` で終わらない: 消す範囲の前の（残る）行の終わりの `\n` も消す。
+        if let Some(last) = changes.last_mut()
+            && last.end == self.len
+            && last.start > 0
+            && self.rows.last().is_some_and(|row| row.next == row.end)
+        {
+            last.start -= 1;
+        }
+        Ok(changes)
     }
 
     /// 新しい列が `column` 列目（1 から、`column_count + 1` まで）になるように列を入れる変更。
@@ -276,6 +335,16 @@ impl Table {
         column: usize,
         values: &[String],
     ) -> Result<Vec<Change>, TableError> {
+        self.insert_columns(column, std::slice::from_ref(&values.to_vec()))
+    }
+
+    /// 入れた列の最初が `column` 列目（1 から、`column_count + 1` まで）になるように、`columns` を左から順に入れる変更。
+    /// 各列は行ごとの値（上から。足りない行は空の値）。
+    pub fn insert_columns(
+        &self,
+        column: usize,
+        columns: &[Vec<String>],
+    ) -> Result<Vec<Change>, TableError> {
         let max = self.column_count + 1;
         if column == 0 || column > max {
             return Err(TableError::ColumnOutOfRange { column, max });
@@ -283,45 +352,96 @@ impl Table {
         let delimiter = self.delimiter.as_char();
         let mut changes = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
-            let value = values.get(index).map_or("", String::as_str);
-            let text = encode(value, self.delimiter);
+            let texts: Vec<String> = columns
+                .iter()
+                .map(|values| encode(values.get(index).map_or("", String::as_str), self.delimiter))
+                .collect();
             let cells = row.cells.len();
             if cells >= column {
                 let at = row.cells[column - 1].start;
-                changes.push(Change::new(at, at, format!("{text}{delimiter}")));
-            } else if cells == column - 1 || !value.is_empty() {
-                let mut insert = delimiter.to_string().repeat(column - cells);
-                insert.push_str(&text);
-                changes.push(Change::new(row.end, row.end, insert));
+                let insert: String = texts.iter().map(|t| format!("{t}{delimiter}")).collect();
+                changes.push(Change::new(at, at, insert));
+                continue;
             }
+            // 行の末尾に足す。セルがちょうど column - 1 個の行は空の値も書き、それより少ない行は
+            // 空でない値のいちばん右までを書く（すべて空なら触らない）。
+            let written = if cells == column - 1 {
+                texts.len()
+            } else {
+                texts
+                    .iter()
+                    .rposition(|t| !t.is_empty())
+                    .map_or(0, |i| i + 1)
+            };
+            if written == 0 {
+                continue;
+            }
+            let mut insert = delimiter.to_string().repeat(column - 1 - cells);
+            for text in &texts[..written] {
+                insert.push(delimiter);
+                insert.push_str(text);
+            }
+            changes.push(Change::new(row.end, row.end, insert));
         }
         Ok(changes)
     }
 
     /// `column` 列目（1 から）を消す変更。`column_count` が 1 の表の列は消せない。
     pub fn delete_column(&self, column: usize) -> Result<Vec<Change>, TableError> {
-        if self.column_count <= 1 {
+        self.delete_columns(&[column])
+    }
+
+    /// `columns`（番号はどれも操作の前の表で、1 から）の列をすべて消す変更。同じ列を 2 回指してもよい。
+    /// 列がすべて消えるとき（`column_count` が 1 の表を含む）は消せない。
+    pub fn delete_columns(&self, columns: &[usize]) -> Result<Vec<Change>, TableError> {
+        let mut sorted = Vec::with_capacity(columns.len());
+        for &column in columns {
+            if column == 0 || column > self.column_count {
+                return Err(TableError::ColumnOutOfRange {
+                    column,
+                    max: self.column_count,
+                });
+            }
+            sorted.push(column);
+        }
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() >= self.column_count {
             return Err(TableError::SingleColumn);
         }
-        if column == 0 || column > self.column_count {
-            return Err(TableError::ColumnOutOfRange {
-                column,
-                max: self.column_count,
-            });
-        }
-        let mut changes = Vec::new();
+        let mut changes: Vec<Change> = Vec::new();
         for row in &self.rows {
-            let Some(cell) = row.cells.get(column - 1) else {
-                continue;
+            let cells = &row.cells;
+            let deleted: Vec<usize> = sorted
+                .iter()
+                .copied()
+                .filter(|&column| column <= cells.len())
+                .collect();
+            // 1 列目から続けて消す列（の数）は、そのセルのテキストと後ろの区切り文字を消す
+            // （行のセルがすべて消えるときは、セルのテキストだけ）。
+            let prefix = deleted
+                .iter()
+                .zip(1..)
+                .take_while(|(column, expected)| **column == *expected)
+                .count();
+            let mut push = |change: Change| match changes.last_mut() {
+                Some(last) if last.end == change.start => last.end = change.end,
+                _ => changes.push(change),
             };
-            let change = if column == 1 {
-                // 後ろの区切り文字まで消す（セルが 1 つだけの行は、セルのテキストだけ）。
-                let end = row.cells.get(1).map_or(cell.end, |next| next.start);
-                Change::new(cell.start, end, "")
-            } else {
-                Change::new(row.cells[column - 2].end, cell.end, "")
-            };
-            changes.push(change);
+            if prefix > 0 {
+                let end = cells
+                    .get(prefix)
+                    .map_or(cells[prefix - 1].end, |next| next.start);
+                push(Change::new(cells[0].start, end, ""));
+            }
+            // ほかの列は、そのセルのテキストとその前の区切り文字を消す。
+            for &column in &deleted[prefix..] {
+                push(Change::new(
+                    cells[column - 2].end,
+                    cells[column - 1].end,
+                    "",
+                ));
+            }
         }
         Ok(changes)
     }
@@ -375,7 +495,7 @@ pub enum TableError {
     RowOutOfRange { row: usize, row_count: usize },
     /// 列の番号が範囲の外（`max` まで指せる）。
     ColumnOutOfRange { column: usize, max: usize },
-    /// `columnCount` が 1 の表の列は消せない。
+    /// 列がすべて消える（`columnCount` が 1 の表の列は消せない）。
     SingleColumn,
 }
 
@@ -516,6 +636,128 @@ mod tests {
         assert_eq!(&content[cells[1].start..cells[1].end], "\"b,c\"");
         assert_eq!(table.rows[0].end, 7);
         assert_eq!(table.rows[0].next, 8);
+    }
+
+    fn applied(
+        content: &str,
+        op: impl FnOnce(&Table) -> Result<Vec<Change>, TableError>,
+    ) -> String {
+        let changes = op(&parse(content, Delimiter::Comma)).unwrap();
+        // 1 回の操作の変更は重ならず、位置の順に並ぶ。
+        for pair in changes.windows(2) {
+            assert!(pair[0].end <= pair[1].start, "{changes:?}");
+        }
+        apply(content, &changes)
+    }
+
+    fn owned(rows: &[&[&str]]) -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|row| row.iter().map(|v| (*v).to_owned()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn 複数のセルは操作の前の表の位置で書く() {
+        let content = "名前,数\nりんご,3\nみかん,5\n";
+        assert_eq!(
+            applied(content, |t| t.set_cells(&[
+                (3, 2, "6"),
+                (2, 2, "4"),
+                (2, 1, "a,\"b\"")
+            ])),
+            "名前,数\n\"a,\"\"b\"\"\",4\nみかん,6\n"
+        );
+        // セルの足りない行の足りない列を 2 つ書く。
+        assert_eq!(
+            applied("a,b,c\nx\n", |t| t.set_cells(&[(2, 3, "z"), (2, 2, "y")])),
+            "a,b,c\nx,y,z\n"
+        );
+        assert_eq!(
+            applied("a,b,c,d\nx\n", |t| t.set_cells(&[(2, 4, "w")])),
+            "a,b,c,d\nx,,,w\n"
+        );
+    }
+
+    #[test]
+    fn 複数の行を入れる() {
+        let content = "名前,数\nりんご,3\n";
+        assert_eq!(
+            applied(content, |t| t
+                .insert_rows(2, &owned(&[&["ぶどう", "7"], &[]]))),
+            "名前,数\nぶどう,7\n,\nりんご,3\n"
+        );
+        assert_eq!(
+            applied("a,b", |t| t.insert_rows(2, &owned(&[&["c"], &["d", "e"]]))),
+            "a,b\nc,\nd,e\n"
+        );
+        // 0 行の表は、入れる行のうち最も長い行のセルの数まで埋める。
+        assert_eq!(
+            applied("", |t| t
+                .insert_rows(1, &owned(&[&["a"], &["b", "c", "d"], &[]]))),
+            "a,,\nb,c,d\n,,\n"
+        );
+        assert_eq!(applied("", |t| t.insert_rows(1, &owned(&[&[]]))), "\n");
+    }
+
+    #[test]
+    fn 複数の行を消す() {
+        let content = "h\na\nb\nc\nd\n";
+        assert_eq!(applied(content, |t| t.delete_rows(&[2, 3])), "h\nc\nd\n");
+        let changes = parse(content, Delimiter::Comma)
+            .delete_rows(&[3, 2])
+            .unwrap();
+        assert_eq!(changes.len(), 1, "隣り合う行は 1 つの変更");
+        assert_eq!(applied(content, |t| t.delete_rows(&[2, 4])), "h\nb\nd\n");
+        // 最後の行で本文が `\n` で終わらない。
+        assert_eq!(applied("h\na\nb", |t| t.delete_rows(&[2, 3])), "h");
+        assert_eq!(applied("h\na\nb", |t| t.delete_rows(&[1, 3])), "a");
+        assert_eq!(applied("h\na\nb", |t| t.delete_rows(&[1, 2, 3])), "");
+    }
+
+    #[test]
+    fn 複数の列を入れる() {
+        let content = "名前,数\nりんご,3\nみかん,5\n";
+        assert_eq!(
+            applied(content, |t| t
+                .insert_columns(2, &owned(&[&["色", "赤"], &["産地"]]))),
+            "名前,色,産地,数\nりんご,赤,,3\nみかん,,,5\n"
+        );
+        assert_eq!(
+            applied(content, |t| t
+                .insert_columns(3, &owned(&[&["色"], &["産地"]]))),
+            "名前,数,色,産地\nりんご,3,,\nみかん,5,,\n"
+        );
+        // セルが k−1 個より少ない行は、空でない値のいちばん右までを書く。
+        assert_eq!(
+            applied("a,b\nx\ny\n", |t| t
+                .insert_columns(3, &owned(&[&["c", "", "1"], &["d", "2"]]))),
+            "a,b,c,d\nx,,,2\ny,,1\n"
+        );
+    }
+
+    #[test]
+    fn 複数の列を消す() {
+        let content = "a,b,c,d\n1,2,3,4\nx\n";
+        assert_eq!(
+            applied(content, |t| t.delete_columns(&[1, 2])),
+            "c,d\n3,4\n\n"
+        );
+        assert_eq!(
+            applied(content, |t| t.delete_columns(&[2, 3])),
+            "a,d\n1,4\nx\n"
+        );
+        assert_eq!(
+            applied(content, |t| t.delete_columns(&[4, 1])),
+            "b,c\n2,3\n\n"
+        );
+        assert_eq!(
+            applied(content, |t| t.delete_columns(&[2, 4])),
+            "a,c\n1,3\nx\n"
+        );
+        assert_eq!(
+            parse(content, Delimiter::Comma).delete_columns(&[1, 2, 3, 4]),
+            Err(TableError::SingleColumn)
+        );
     }
 
     #[test]

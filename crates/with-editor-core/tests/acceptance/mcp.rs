@@ -584,7 +584,8 @@ fn edit_ids(server: &TestServer, path: &std::path::Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn mcp_044_tools_list_has_seven_tools() -> anyhow::Result<()> {
+async fn mcp_053_tools_list_has_twelve_tools_with_descriptions_and_output_schemas()
+-> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
 
@@ -595,15 +596,32 @@ async fn mcp_044_tools_list_has_seven_tools() -> anyhow::Result<()> {
     assert_eq!(
         names,
         [
+            "delete_columns",
+            "delete_rows",
             "get_outline",
+            "insert_columns",
+            "insert_rows",
             "insert_text",
             "list_documents",
             "read_document",
             "read_table",
             "replace_section",
-            "replace_text"
+            "replace_text",
+            "set_cells"
         ]
     );
+    for tool in &tools {
+        assert!(
+            tool.description.as_ref().is_some_and(|d| !d.is_empty()),
+            "{} の説明",
+            tool.name
+        );
+        assert!(
+            tool.output_schema.is_some(),
+            "{} の outputSchema",
+            tool.name
+        );
+    }
     client.cancel().await?;
     server.stop().await
 }
@@ -1049,4 +1067,314 @@ async fn mcp_040_shutting_down_the_server_ends_sessions() -> anyhow::Result<()> 
     assert!(sessions.list().is_empty());
     assert!(call(&client, "list_documents", json!({})).await.is_err());
     Ok(())
+}
+
+/// MCP-045 の `a.csv`。
+const FRUITS: &str = "名前,数\nりんご,3\nみかん,5\n";
+
+/// `name` のツールを呼び、成功したら `structuredContent` を返す。
+async fn call_ok(
+    client: &crate::support::Client,
+    name: &str,
+    arguments: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    let result = call(client, name, arguments).await?;
+    anyhow::ensure!(
+        result.is_error != Some(true),
+        "{name} が失敗: {}",
+        error_text(&result)
+    );
+    Ok(structured(&result))
+}
+
+/// `name` のツールを呼び、エラーになったらその text を返す。
+async fn call_err(
+    client: &crate::support::Client,
+    name: &str,
+    arguments: serde_json::Value,
+) -> anyhow::Result<String> {
+    let result = call(client, name, arguments).await?;
+    anyhow::ensure!(result.is_error == Some(true), "{name} が成功した");
+    Ok(error_text(&result))
+}
+
+/// `read_table` の `rows`。
+async fn table_rows(
+    client: &crate::support::Client,
+    path: &std::path::Path,
+) -> anyhow::Result<serde_json::Value> {
+    Ok(call_ok(client, "read_table", json!({"path": path_str(path)})).await?["rows"].clone())
+}
+
+#[tokio::test]
+async fn mcp_045_set_cells_rewrites_the_cell_and_returns_the_rows() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let client = server.connect().await?;
+
+    let value = call_ok(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [{"row": 2, "column": 2, "oldValue": "3", "value": "4"}]}),
+    )
+    .await?;
+
+    assert_eq!(content(&server, &a), "名前,数\nりんご,4\nみかん,5\n");
+    assert!(value["editId"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(value["startRow"], 2);
+    assert_eq!(value["endRow"], 2);
+    assert_eq!(table_rows(&client, &a).await?[1][1], "4");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_046_wrong_old_value_is_value_mismatch_and_nothing_changes() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let client = server.connect().await?;
+
+    let message = call_err(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [{"row": 2, "column": 2, "oldValue": "9", "value": "4"}]}),
+    )
+    .await?;
+    assert!(message.starts_with("VALUE_MISMATCH: "), "{message}");
+    assert!(message.contains("「3」"), "今の値 3 を含む: {message}");
+    assert_eq!(content(&server, &a), FRUITS);
+
+    // 2 つのセルのうち 1 つだけが外れても、どちらも変わらない。
+    let message = call_err(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [
+            {"row": 2, "column": 2, "oldValue": "3", "value": "4"},
+            {"row": 3, "column": 2, "oldValue": "9", "value": "6"},
+        ]}),
+    )
+    .await?;
+    assert!(message.starts_with("VALUE_MISMATCH: "), "{message}");
+    assert_eq!(content(&server, &a), FRUITS);
+    assert!(edit_ids(&server, &a).is_empty());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_047_old_numbers_after_a_human_row_insert_are_value_mismatch() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = crate::support::FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    // 人間が 1 行目の下に `ぶどう,7` の行を足す（「名前,数\n」は UTF-16 で 5）。
+    let typed = window.type_locally(5, "ぶどう,7\n");
+    window.send(&windows, &typed)?;
+    assert_eq!(
+        content(&server, &a),
+        "名前,数\nぶどう,7\nりんご,3\nみかん,5\n"
+    );
+
+    let message = call_err(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [{"row": 2, "column": 2, "oldValue": "3", "value": "4"}]}),
+    )
+    .await?;
+
+    assert!(message.starts_with("VALUE_MISMATCH: "), "{message}");
+    assert_eq!(
+        content(&server, &a),
+        "名前,数\nぶどう,7\nりんご,3\nみかん,5\n"
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "名前,数\nぶどう,7\nりんご,3\nみかん,5\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_048_insert_rows_at_end_and_after_a_checked_row() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let b = server.open("b.csv", FRUITS)?;
+    let client = server.connect().await?;
+
+    call_ok(
+        &client,
+        "insert_rows",
+        json!({"path": path_str(&a), "at": "end", "rows": [["ぶどう"]]}),
+    )
+    .await?;
+    assert_eq!(content(&server, &a), format!("{FRUITS}ぶどう,\n"));
+
+    let value = call_ok(
+        &client,
+        "insert_rows",
+        json!({"path": path_str(&b), "after": {"row": 2, "values": ["りんご", "3"]}, "rows": [["ぶどう", "7"]]}),
+    )
+    .await?;
+    assert_eq!(
+        content(&server, &b),
+        "名前,数\nりんご,3\nぶどう,7\nみかん,5\n"
+    );
+    assert_eq!(value["startRow"], 3);
+    assert_eq!(value["endRow"], 3);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_049_delete_rows_removes_the_checked_row() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let client = server.connect().await?;
+
+    let value = call_ok(
+        &client,
+        "delete_rows",
+        json!({"path": path_str(&a), "rows": [{"row": 3, "values": ["みかん", "5"]}]}),
+    )
+    .await?;
+
+    assert_eq!(content(&server, &a), "名前,数\nりんご,3\n");
+    assert_eq!(value["deletedCount"], 1);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_050_insert_columns_then_delete_columns_restores_the_table() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let client = server.connect().await?;
+
+    let inserted = call_ok(
+        &client,
+        "insert_columns",
+        json!({"path": path_str(&a), "after": {"column": 1, "firstRowValue": "名前"}, "columns": [["色", "赤"]]}),
+    )
+    .await?;
+    assert_eq!(content(&server, &a), "名前,色,数\nりんご,赤,3\nみかん,,5\n");
+    assert_eq!(inserted["startColumn"], 2);
+    assert_eq!(inserted["endColumn"], 2);
+
+    let deleted = call_ok(
+        &client,
+        "delete_columns",
+        json!({"path": path_str(&a), "columns": [{"column": 2, "firstRowValue": "色"}]}),
+    )
+    .await?;
+    assert_eq!(content(&server, &a), FRUITS);
+    assert_eq!(deleted["deletedCount"], 1);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_051_out_of_range_unsupported_and_repeated_rows_fail_without_change()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let md = server.open("a.md", "# 見出し\n")?;
+    let client = server.connect().await?;
+
+    let message = call_err(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [{"row": 10, "column": 1, "oldValue": "", "value": "x"}]}),
+    )
+    .await?;
+    assert!(message.starts_with("OUT_OF_RANGE: "), "{message}");
+    assert!(
+        message.contains('3'),
+        "今の rowCount の 3 を含む: {message}"
+    );
+
+    let message = call_err(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&md), "cells": [{"row": 1, "column": 1, "oldValue": "", "value": "x"}]}),
+    )
+    .await?;
+    assert!(message.starts_with("UNSUPPORTED_DOCUMENT: "), "{message}");
+
+    let message = call_err(
+        &client,
+        "delete_rows",
+        json!({"path": path_str(&a), "rows": [
+            {"row": 2, "values": ["りんご", "3"]},
+            {"row": 2, "values": ["りんご", "3"]},
+        ]}),
+    )
+    .await?;
+    assert!(message.starts_with("INVALID_ARGUMENT: "), "{message}");
+
+    assert_eq!(content(&server, &a), FRUITS);
+    assert_eq!(content(&server, &md), "# 見出し\n");
+    assert!(edit_ids(&server, &a).is_empty());
+    assert!(edit_ids(&server, &md).is_empty());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_052_value_with_comma_and_quotes_is_quoted_and_reads_back() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let client = server.connect().await?;
+
+    call_ok(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [{"row": 2, "column": 1, "oldValue": "りんご", "value": "a,\"b\""}]}),
+    )
+    .await?;
+
+    // そのセルのテキストだけが変わり、ほかのセルのテキストは変わらない。
+    assert_eq!(
+        content(&server, &a),
+        "名前,数\n\"a,\"\"b\"\"\",3\nみかん,5\n"
+    );
+    let rows = table_rows(&client, &a).await?;
+    assert_eq!(rows[1][0], "a,\"b\"");
+    assert_eq!(
+        rows,
+        json!([["名前", "数"], ["a,\"b\"", "3"], ["みかん", "5"]])
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_054_concurrent_human_and_set_cells_edits_converge() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = crate::support::FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    // 人間が 2 行 1 列の `りんご` を `青りんご` にしている（まだ正本に届いていない）間に、エージェントが
+    // 3 行 2 列を書き換える（「名前,数\n」は UTF-16 で 5）。
+    let typed = window.type_locally(5, "青");
+    call_ok(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [{"row": 3, "column": 2, "oldValue": "5", "value": "6"}]}),
+    )
+    .await?;
+    window.send(&windows, &typed)?;
+    window.process(&windows)?;
+
+    let canonical = content(&server, &a);
+    assert_eq!(canonical, "名前,数\n青りんご,3\nみかん,6\n");
+    assert_eq!(
+        window.content(),
+        canonical,
+        "ウィンドウと正本が同じ内容に収束する"
+    );
+    client.cancel().await?;
+    server.stop().await
 }

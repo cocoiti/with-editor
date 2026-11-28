@@ -18,6 +18,7 @@ use crate::{
     agent_edits::{AgentEdit, EditIds, EditTool, Editor},
     edit::Edit,
     merge,
+    table::Change,
 };
 
 /// 文書の内容を入れる `Y.Text` の名前。画面の Yjs と同じ名前にする。
@@ -272,28 +273,62 @@ impl DocumentState {
         tool: EditTool,
         edit: &Edit,
     ) -> &AgentEdit {
+        let change = Change {
+            start: edit.start,
+            end: edit.end,
+            insert: edit.insert.clone(),
+        };
+        self.apply_agent_changes(path, id, editor, tool, std::slice::from_ref(&change))
+    }
+
+    /// `changes`（今の内容の位置で決めた、重ならず位置の順に並ぶ変更。表のツールの 1 回の呼び出しのもの）を
+    /// 1 つのトランザクションで正本に入れ、1 つのエージェントの編集として記録する。範囲は最初の変更の始まりから
+    /// 最後の変更の終わりまで（間の変えていないテキストを含む）で、消したテキスト・入れたテキストはその範囲の
+    /// 前と後のテキスト（`docs/spec/agent-edits.md` の「表のツールの編集」）。origin は `id`。
+    pub fn apply_agent_changes(
+        &mut self,
+        path: &Path,
+        id: String,
+        editor: Editor,
+        tool: EditTool,
+        changes: &[Change],
+    ) -> &AgentEdit {
         let content = self.content();
-        let deleted = content[edit.start..edit.end].to_owned();
+        let range_start = changes.first().map_or(0, |c| c.start);
+        let range_end = changes.last().map_or(0, |c| c.end);
+        let deleted = content[range_start..range_end].to_owned();
+        let mut inserted = String::new();
+        let mut cursor = range_start;
+        for change in changes {
+            inserted.push_str(&content[cursor..change.start]);
+            inserted.push_str(&change.insert);
+            cursor = change.end;
+        }
+        inserted.push_str(&content[cursor..range_end]);
         let text = self.doc.get_or_insert_text(CONTENT);
         let (start, end) = {
-            let start = utf16_len(&content[..edit.start]);
-            let removed = utf16_len(&deleted);
-            let inserted = utf16_len(&edit.insert);
             let mut txn = self.doc.transact_mut_with(id.as_str());
-            if removed > 0 {
-                text.remove_range(&mut txn, start, removed);
+            // 後ろの変更から入れる（前の位置がずれない）。
+            for change in changes.iter().rev() {
+                let at = utf16_len(&content[..change.start]);
+                let removed = utf16_len(&content[change.start..change.end]);
+                if removed > 0 {
+                    text.remove_range(&mut txn, at, removed);
+                }
+                if !change.insert.is_empty() {
+                    text.insert(&mut txn, at, &change.insert);
+                }
             }
-            if inserted > 0 {
-                text.insert(&mut txn, start, &edit.insert);
-            }
+            let start = utf16_len(&content[..range_start]);
+            let inserted_len = utf16_len(&inserted);
             // 始まりは後ろの文字に、終わりは前の文字に付ける（境目のすぐ外に後から入った文字は範囲に入らない）。
             let start_index = text
                 .sticky_index(&txn, start, Assoc::After)
                 .expect("範囲の始まりは文書の中");
-            let end_index = if inserted == 0 {
+            let end_index = if inserted_len == 0 {
                 start_index.clone()
             } else {
-                text.sticky_index(&txn, start + inserted, Assoc::Before)
+                text.sticky_index(&txn, start + inserted_len, Assoc::Before)
                     .expect("範囲の終わりは文書の中")
             };
             (start_index, end_index)
@@ -305,7 +340,7 @@ impl DocumentState {
             at: SystemTime::now(),
             tool,
             deleted,
-            inserted: edit.insert.clone(),
+            inserted,
             start,
             end,
         };
