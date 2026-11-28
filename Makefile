@@ -1,0 +1,40 @@
+# 開発のコマンドの入口。`make check` で、手元（macOS）のテスト・lint・フォーマットの確かめを全部流す。
+# CI（Linux）は Tauri のクレートを除いた `make check-ci` を流す（docs/adr/2026-11-28-ci-excludes-tauri-crate.md）。
+
+CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
+
+.PHONY: check check-ci check-web check-rust check-rust-ci e2e fmt install
+
+## 依存を入れる
+install:
+	npm ci
+
+## 手元で全部を確かめる（画面 → 本体の順。Tauri のクレートは画面のビルド dist/ を埋め込む）
+check: check-web check-rust
+
+## CI で全部を確かめる（Tauri のクレートを除く）
+check-ci: check-web check-rust-ci
+
+## 画面: フォーマット・型チェック・単体テスト・ビルド
+check-web:
+	npm run check
+
+## 本体: フォーマット・lint・テスト（単体テストと MCP の受け入れテスト）
+check-rust:
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets -- -D warnings
+	cargo test --workspace
+
+check-rust-ci:
+	cargo fmt --all --check
+	cargo clippy $(CARGO_EXCLUDE_TAURI) --all-targets -- -D warnings
+	cargo test $(CARGO_EXCLUDE_TAURI)
+
+## 画面の受け入れテスト（Playwright。E2E_PORT で待ち受けのポートを変えられる。既定 3100）
+e2e:
+	npm run test:e2e
+
+## フォーマットを直す
+fmt:
+	npm run format
+	cargo fmt --all

@@ -19,11 +19,20 @@
 
 ## テスト
 
-テストのコマンドはまだない。最初の Issue で、Rust（本体: `cargo test` と lint・フォーマット）と TypeScript（画面: 単体テスト・型チェック・フォーマット）の両方のコマンドと、受け入れテストの方法を決め、この節に書く。
+コマンドの一覧と受け入れテストの方法の詳細は `README.md` の「テスト」。
 
-- 受け入れテストは SPEC の受け入れ条件だけを根拠に書く
-- macOS では tauri-driver（WebDriver）が使えないため、受け入れテストは本体を MCP のクライアントから操作する形を中心にする（`docs/design/concept.md` の 8 章）。自動化できない条件（IME など）は手で確かめる手順を残す
-- CI は Mac mini の self-hosted runner（private リポジトリ）。CI の設定は最初の Issue で足す
+- 入口: `make check`（手元の macOS で全部）。CI は `make check-ci`（Tauri のクレートを除く）
+- Rust（本体）: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`
+- TypeScript（画面）: `npm run check`（Prettier・`tsc --noEmit`・Vitest・ビルド）。単体テストは `src/**/*.test.ts` に、対象のファイルの隣に置く
+- 画面の受け入れテスト: `make e2e`（Playwright。ポートは `E2E_PORT`、既定 3100）
+- Tauri に依存しないロジックは `crates/with-editor-core/` に置き、`src-tauri/` には Tauri に依存する部分だけを置く（CI は Linux で Tauri のクレートをビルドしない）
+
+受け入れテスト:
+
+- 受け入れテストは SPEC の受け入れ条件だけを根拠に書き、テストの名前に条件の ID を付ける
+- macOS では tauri-driver（WebDriver）が使えないため、受け入れテストは本体を MCP のクライアントから操作する形を中心にする（`crates/with-editor-core/tests/acceptance/`、`cargo test` で流れる）。画面は Vite で起動して IPC を模し、Playwright で確かめる（`e2e/`）
+- 自動化できない条件（IME など）は `docs/manual-tests/` に手で確かめる手順を残す
+- CI は Mac mini の self-hosted runner（private リポジトリ、`.github/workflows/ci.yml`）
 
 ## マージ
 

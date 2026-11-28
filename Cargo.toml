@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/with-editor-core", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+axum = "0.8"
+rmcp = { version = "3.12", default-features = false }
+tokio = "1"
+tokio-util = "0.7"
