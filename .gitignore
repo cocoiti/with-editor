@@ -1,0 +1,23 @@
+# Node
+node_modules/
+dist/
+.vite/
+coverage/
+*.log
+npm-debug.log*
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# 環境変数
+.env
+.env.*
+
+# OS
+.DS_Store
+
+# Claude Code
+.claude/settings.local.json
+.claude/worktrees/
