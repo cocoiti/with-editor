@@ -7,7 +7,7 @@
 use std::{
     fmt, fs, io,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, RwLock},
     time::SystemTime,
 };
 
@@ -17,10 +17,15 @@ use yrs::{Assoc, Doc, GetString, IndexedSequence, OffsetKind, Options, Text, Tra
 use crate::{
     agent_edits::{AgentEdit, EditIds, EditTool, Editor},
     edit::Edit,
+    merge,
 };
 
 /// 文書の内容を入れる `Y.Text` の名前。画面の Yjs と同じ名前にする。
 pub const CONTENT: &str = "content";
+
+/// 外部の変更（`docs/spec/files.md` の「外部の変更」）を正本に入れるトランザクションの出どころ。
+/// エージェントの編集の記録には入れず、画面では本体からの更新として入る（人間の取り消しで戻らない）。
+pub const EXTERNAL_ORIGIN: &str = "external";
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -70,11 +75,27 @@ pub enum Opened {
     AlreadyOpen,
 }
 
-/// 開いている 1 つの文書。
+/// 開いている 1 つの文書。パスは「別の場所に保存」（`docs/spec/files.md` の「ファイルがなくなったとき」）で変わる。
 pub struct Document {
+    location: RwLock<Location>,
+    state: Mutex<DocumentState>,
+}
+
+/// 文書のパス（解決したもの）とファイル名。
+#[derive(Debug, Clone)]
+struct Location {
     path: PathBuf,
     name: String,
-    state: Mutex<DocumentState>,
+}
+
+impl Location {
+    fn new(path: PathBuf) -> Self {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self { path, name }
+    }
 }
 
 /// 文書のロックの中で触る状態。
@@ -90,18 +111,13 @@ pub struct DocumentState {
 impl fmt::Debug for Document {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Document")
-            .field("path", &self.path)
-            .field("name", &self.name)
+            .field("location", &*self.location())
             .finish_non_exhaustive()
     }
 }
 
 impl Document {
     fn new(path: PathBuf, content: &str, line_ending: LineEnding, bom: bool) -> Self {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
         // Yjs の位置は UTF-16 の単位なので、合わせないと日本語・絵文字で位置がずれる。
         let doc = Doc::with_options(Options {
             offset_kind: OffsetKind::Utf16,
@@ -113,8 +129,7 @@ impl Document {
             text.insert(&mut txn, 0, content);
         }
         Self {
-            path,
-            name,
+            location: RwLock::new(Location::new(path)),
             state: Mutex::new(DocumentState {
                 doc,
                 line_ending,
@@ -126,14 +141,28 @@ impl Document {
         }
     }
 
+    fn location(&self) -> std::sync::RwLockReadGuard<'_, Location> {
+        self.location.read().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 解決したパス（登録簿のパス）。
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> PathBuf {
+        self.location().path.clone()
     }
 
     /// ファイル名。
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> String {
+        self.location().name.clone()
+    }
+
+    /// パスが `resolved` か。
+    fn is_at(&self, resolved: &Path) -> bool {
+        self.location().path == resolved
+    }
+
+    /// 文書のパスを `resolved`（解決したパス）に変える（「別の場所に保存」で書けたとき）。
+    pub(crate) fn set_path(&self, resolved: PathBuf) {
+        *self.location.write().unwrap_or_else(|e| e.into_inner()) = Location::new(resolved);
     }
 
     /// 文書のロックを取る。
@@ -181,6 +210,41 @@ impl DocumentState {
     /// ファイルに `content`（改行は LF）を書いたことにする（自動保存が書けたとき）。
     pub(crate) fn set_last_written(&mut self, content: String) {
         self.last_written = content;
+    }
+
+    /// ファイルから読んだ `theirs`（改行は LF）を外部の変更として正本に入れ、それを最後に書いた内容にする。
+    /// 最後に書いた内容から `theirs` への差分を、今の内容（まだ書いていない文字を含む）の上に当てる（[`merge::rebase`]）。
+    /// トランザクションの出どころは [`EXTERNAL_ORIGIN`]。最後に書いた内容と同じなら何もせず `false` を返す。
+    pub fn import_external(&mut self, theirs: &str) -> bool {
+        if theirs == self.last_written {
+            return false;
+        }
+        let ours = self.content();
+        if ours != theirs {
+            let splices = merge::rebase(&self.last_written, &ours, theirs);
+            // 文字の位置から `Y.Text` の位置（UTF-16）へ。当てる順は位置の大きいものからなので、今の内容の位置のまま使える。
+            let mut utf16 = Vec::with_capacity(ours.len() + 1);
+            let mut offset = 0u32;
+            for c in ours.chars() {
+                utf16.push(offset);
+                offset += u32::try_from(c.len_utf16()).expect("1 文字の長さ");
+            }
+            utf16.push(offset);
+            let text = self.doc.get_or_insert_text(CONTENT);
+            let mut txn = self.doc.transact_mut_with(EXTERNAL_ORIGIN);
+            for splice in &splices {
+                let start = utf16[splice.start];
+                let removed = utf16[splice.start + splice.delete] - start;
+                if removed > 0 {
+                    text.remove_range(&mut txn, start, removed);
+                }
+                if !splice.insert.is_empty() {
+                    text.insert(&mut txn, start, &splice.insert);
+                }
+            }
+        }
+        self.last_written = theirs.to_owned();
+        true
     }
 
     /// エージェントの編集の記録。受け取った順。
@@ -286,7 +350,7 @@ impl Registry {
 
         let mut documents = self.documents();
         // 読んでいる間にほかから同じパスが開かれていれば、そちらを返す。
-        if let Some(document) = documents.iter().find(|d| d.path == resolved) {
+        if let Some(document) = documents.iter().find(|d| d.is_at(&resolved)) {
             return Ok((Arc::clone(document), Opened::AlreadyOpen));
         }
         let document = Arc::new(Document::new(resolved, &content, line_ending, bom));
@@ -299,7 +363,15 @@ impl Registry {
         let resolved = resolve(path.as_ref());
         let mut documents = self.documents();
         let before = documents.len();
-        documents.retain(|d| d.path != resolved);
+        documents.retain(|d| !d.is_at(&resolved));
+        documents.len() != before
+    }
+
+    /// `document` を登録簿から外す（パスが変わったあとも、その文書を外す）。外したら `true`。
+    pub fn remove(&self, document: &Arc<Document>) -> bool {
+        let mut documents = self.documents();
+        let before = documents.len();
+        documents.retain(|d| !Arc::ptr_eq(d, document));
         documents.len() != before
     }
 
@@ -314,15 +386,12 @@ impl Registry {
     }
 
     fn find_resolved(&self, resolved: &Path) -> Option<Arc<Document>> {
-        self.documents()
-            .iter()
-            .find(|d| d.path == resolved)
-            .cloned()
+        self.documents().iter().find(|d| d.is_at(resolved)).cloned()
     }
 }
 
 /// ファイルの中身を、BOM を外して LF にそろえた文字列にする。UTF-8 でなければ `None`。
-fn decode(mut bytes: Vec<u8>) -> Option<(String, LineEnding, bool)> {
+pub(crate) fn decode(mut bytes: Vec<u8>) -> Option<(String, LineEnding, bool)> {
     let bom = bytes.starts_with(UTF8_BOM);
     if bom {
         bytes.drain(..UTF8_BOM.len());
@@ -523,7 +592,7 @@ mod tests {
         let path = write(&dir, "a.md", content.as_bytes());
         let (document, _) = Registry::new().open(&path).unwrap();
         document.lock().apply_agent_edit(
-            document.path(),
+            &document.path(),
             "edit-1".into(),
             editor(),
             EditTool::ReplaceText,
@@ -596,7 +665,7 @@ mod tests {
         let edit = crate::edit::replace_text("古い文\n", "古い文", "新しい文").unwrap();
 
         document.lock().apply_agent_edit(
-            document.path(),
+            &document.path(),
             "edit-1".into(),
             editor(),
             EditTool::ReplaceText,
@@ -620,6 +689,84 @@ mod tests {
         let range = state.agent_edits()[0].range(&state.doc().transact());
         assert_eq!(range, Some(2..2));
         assert_eq!(state.agent_edits()[0].deleted, "消す文");
+    }
+
+    #[test]
+    fn import_external_keeps_unsaved_text_and_becomes_last_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "一\n二\n三\n".as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+        insert_at(&document, 1, "追記");
+
+        let imported = document.lock().import_external("一\n二\n変更済み\n");
+
+        assert!(imported);
+        assert_eq!(document.content(), "一追記\n二\n変更済み\n");
+        let state = document.lock();
+        assert_eq!(state.last_written(), "一\n二\n変更済み\n");
+        assert!(
+            state.agent_edits().is_empty(),
+            "エージェントの編集に入れない"
+        );
+    }
+
+    #[test]
+    fn import_external_uses_external_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "a\n".as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+        let origins = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&origins);
+        document
+            .lock()
+            .doc()
+            .observe_update_v1("test", move |txn: &yrs::TransactionMut<'_>, _| {
+                seen.lock()
+                    .unwrap()
+                    .push(txn.origin().map(|o| o.as_ref().to_vec()));
+            })
+            .unwrap();
+
+        document.lock().import_external("🎉b\n");
+
+        assert_eq!(document.content(), "🎉b\n");
+        assert_eq!(
+            *origins.lock().unwrap(),
+            [Some(EXTERNAL_ORIGIN.as_bytes().to_vec())]
+        );
+    }
+
+    #[test]
+    fn import_external_same_as_last_written_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", b"a");
+        let (document, _) = Registry::new().open(&path).unwrap();
+        insert_at(&document, 1, "b");
+
+        assert!(!document.lock().import_external("a"));
+        assert_eq!(document.content(), "ab");
+        // 今の内容と同じなら、文書は変えずに最後に書いた内容だけを進める。
+        assert!(document.lock().import_external("ab"));
+        assert_eq!(document.content(), "ab");
+        assert_eq!(document.lock().last_written(), "ab");
+    }
+
+    #[test]
+    fn set_path_changes_path_name_and_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write(&dir, "a.md", b"a");
+        let b = write(&dir, "b.md", b"a");
+        let registry = Registry::new();
+        let (document, _) = registry.open(&a).unwrap();
+
+        document.set_path(fs::canonicalize(&b).unwrap());
+
+        assert_eq!(document.name(), "b.md");
+        assert!(registry.find(&a).is_none());
+        assert!(Arc::ptr_eq(&registry.find(&b).unwrap(), &document));
+        assert!(registry.remove(&document));
+        assert!(registry.list().is_empty());
+        assert!(!registry.remove(&document));
     }
 
     #[test]

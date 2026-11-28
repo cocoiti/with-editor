@@ -502,7 +502,7 @@ impl WithEditorServer {
             .iter()
             .map(|document| DocumentSummary {
                 path: document.path().display().to_string(),
-                name: document.name().to_owned(),
+                name: document.name(),
                 line_count: lines::count(&document.content()),
             })
             .collect();
@@ -585,7 +585,7 @@ impl WithEditorServer {
         let edit = plan(&content)?;
         let (start_line, end_line) = edit.lines(&content);
         let edit_id = self.registry.edit_ids().next();
-        state.apply_agent_edit(document.path(), edit_id.clone(), editor, tool, &edit);
+        state.apply_agent_edit(&document.path(), edit_id.clone(), editor, tool, &edit);
         Ok(Json(EditOutput {
             edit_id,
             start_line,

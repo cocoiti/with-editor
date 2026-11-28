@@ -10,7 +10,7 @@
 
 use std::{
     collections::HashMap,
-    fmt,
+    fmt, fs,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -26,9 +26,9 @@ use yrs::{
 };
 
 use crate::{
-    autosave::{AutoSave, SaveError, SaveStatus},
+    autosave::{self, AutoSave, Checked, SaveError, SaveStatus},
     document::{Document, OpenError, Opened, Registry},
-    files::{self, CreateError},
+    files::{self, CreateError, SaveAsError},
 };
 
 /// 文書のウィンドウのラベルの頭（`src-tauri/src/windows.rs` と同じ）。
@@ -200,8 +200,11 @@ pub fn decode(bytes: &[u8]) -> Result<SyncMessage, ReadError> {
     Ok(message)
 }
 
-/// 文書のウィンドウの保存の状態が変わったことを受け取る。引数はウィンドウのラベル・文書のファイル名・状態。
+/// 文書のウィンドウの保存の状態が変わったことを受け取る。引数はウィンドウのラベル・文書の（今の）ファイル名・状態。
 pub type SaveStatusListener = Arc<dyn Fn(&str, &str, &SaveStatus) + Send + Sync>;
+
+/// 文書のウィンドウの文書に、外部の変更を取り込んだことを受け取る。引数はウィンドウのラベル。
+pub type ImportedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// 開いている文書のウィンドウ（ラベル `doc-{連番}`）と、その同期の窓口・自動保存（`docs/spec/files.md`）。
 /// `clone` しても同じものを指す。
@@ -209,6 +212,7 @@ pub type SaveStatusListener = Arc<dyn Fn(&str, &str, &SaveStatus) + Send + Sync>
 pub struct DocumentWindows {
     inner: Arc<Mutex<Windows>>,
     listener: Option<SaveStatusListener>,
+    imported: Option<ImportedListener>,
 }
 
 impl fmt::Debug for DocumentWindows {
@@ -252,7 +256,14 @@ impl DocumentWindows {
         Self {
             inner: Arc::default(),
             listener: Some(listener),
+            imported: None,
         }
+    }
+
+    /// 文書のウィンドウの文書に外部の変更を取り込むたびに `listener` で知らせる。
+    pub fn with_imported_listener(mut self, listener: ImportedListener) -> Self {
+        self.imported = Some(listener);
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Windows> {
@@ -267,14 +278,26 @@ impl DocumentWindows {
     }
 
     fn start_autosave(&self, label: &str, document: &Arc<Document>) -> AutoSave {
-        let listener = self.listener.clone().map(|listener| {
+        let status = self.listener.clone().map(|listener| {
             let label = label.to_owned();
-            let name = document.name().to_owned();
-            let forward: crate::autosave::StatusListener =
-                Arc::new(move |status: &SaveStatus| listener(&label, &name, status));
+            // ファイル名は「別の場所に保存」で変わるので、知らせるときに読む。
+            let document = Arc::downgrade(document);
+            let forward: autosave::StatusListener = Arc::new(move |status: &SaveStatus| {
+                if let Some(document) = document.upgrade() {
+                    listener(&label, &document.name(), status);
+                }
+            });
             forward
         });
-        AutoSave::start(Arc::clone(document), listener)
+        let imported = self.imported.clone().map(|listener| {
+            let label = label.to_owned();
+            let forward: autosave::ImportListener = Arc::new(move || listener(&label));
+            forward
+        });
+        AutoSave::start(
+            Arc::clone(document),
+            autosave::Listeners { status, imported },
+        )
     }
 
     /// `path` を登録簿に開き、その文書のウィンドウのラベルを返す。すでにウィンドウがあればそのラベルを返す。
@@ -386,7 +409,7 @@ impl DocumentWindows {
         let window = self.lock().windows.remove(label)?;
         window.autosave.stop();
         drop(window.connection);
-        registry.close(window.document.path());
+        registry.remove(&window.document);
         Some(window.document)
     }
 
@@ -413,6 +436,39 @@ impl DocumentWindows {
             Some(autosave) => autosave.save(),
             None => Ok(()),
         }
+    }
+
+    /// ウィンドウ `label` の文書を、決めた `chosen` に書き、文書をそのパスの文書にする（帯の「別の場所に保存」。
+    /// `docs/spec/files.md` の「ファイルがなくなったとき」）。拡張子のない名前・対象でない拡張子・既にあるファイルの扱いは
+    /// [`DocumentWindows::create`] と同じ。そのパスをほかのウィンドウで開いていれば、書かずに
+    /// [`SaveAsError::AlreadyOpen`]。そのパスが文書の今のパスなら「元の場所に保存」と同じにする。
+    /// 書けなかったときは文書のパスを変えない（理由は保存の状態の帯に出る）。そのウィンドウがなければ何もしない。
+    pub fn save_as(
+        &self,
+        registry: &Registry,
+        label: &str,
+        chosen: impl AsRef<Path>,
+    ) -> Result<(), SaveAsError> {
+        let Some(autosave) = self.autosave(label) else {
+            return Ok(());
+        };
+        let chosen = chosen.as_ref();
+        let path = files::new_file_path(chosen)?;
+        if let Some(open) = registry.find(&path) {
+            if Arc::ptr_eq(&open, autosave.document()) {
+                return autosave.save().map_err(SaveAsError::Save);
+            }
+            return Err(SaveAsError::AlreadyOpen { path });
+        }
+        if path != chosen && fs::symlink_metadata(&path).is_ok() {
+            return Err(SaveAsError::Create(CreateError::Exists { path }));
+        }
+        autosave.save_as(&path).map_err(SaveAsError::Save)
+    }
+
+    /// ウィンドウ `label` のファイルを読んで確かめ、外部の変更があれば取り込む（ファイルの監視と同じ処理を、待たずに行う）。
+    pub fn check_file(&self, label: &str) -> Option<Checked> {
+        Some(self.autosave(label)?.check_file())
     }
 
     /// ウィンドウ `label` の、まだ書いていない自動保存があれば、待たずにすぐ書く（閉じる・終了のとき）。
@@ -565,7 +621,7 @@ mod tests {
             lead: 0,
         };
         document.lock().apply_agent_edit(
-            document.path(),
+            &document.path(),
             "edit-1".into(),
             Editor {
                 session_id: None,
@@ -927,6 +983,106 @@ mod tests {
         std::thread::sleep(crate::autosave::SAVE_DELAY + std::time::Duration::from_millis(300));
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "本文\n");
+    }
+
+    #[test]
+    fn save_as_moves_the_document_and_reports_the_new_name() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let windows = DocumentWindows::with_save_status_listener(Arc::new({
+            let got = Arc::clone(&got);
+            move |_: &str, name: &str, _: &SaveStatus| got.lock().unwrap().push(name.to_owned())
+        }));
+        let (dir, registry, path) = open("本文\n");
+        windows.open(&registry, &path).unwrap();
+        fs::remove_file(&path).unwrap();
+        windows.check_file("doc-1");
+
+        windows
+            .save_as(&registry, "doc-1", dir.path().join("b"))
+            .unwrap();
+
+        let b = fs::canonicalize(dir.path().join("b.md")).unwrap();
+        assert_eq!(fs::read_to_string(&b).unwrap(), "本文\n");
+        assert_eq!(registry.list()[0].path(), b);
+        assert!(registry.find(&path).is_none());
+        assert_eq!(got.lock().unwrap().last().map(String::as_str), Some("b.md"));
+        assert!(!windows.save_status("doc-1").unwrap().missing);
+        // 閉じたら、新しいパスの文書が登録簿から外れる。
+        windows.close(&registry, "doc-1");
+        assert!(registry.list().is_empty());
+    }
+
+    #[test]
+    fn save_as_an_open_document_does_nothing() {
+        let (dir, registry, path) = open("a\n");
+        let other = dir.path().join("b.md");
+        fs::write(&other, "b\n").unwrap();
+        let windows = DocumentWindows::new();
+        windows.open(&registry, &path).unwrap();
+        windows.open(&registry, &other).unwrap();
+        let before = windows.document("doc-1").unwrap().path();
+        fs::remove_file(&path).unwrap();
+        windows.check_file("doc-1");
+
+        let error = windows.save_as(&registry, "doc-1", &other).unwrap_err();
+
+        assert!(matches!(error, SaveAsError::AlreadyOpen { .. }));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "b\n");
+        assert_eq!(windows.document("doc-1").unwrap().path(), before);
+        assert!(windows.save_status("doc-1").unwrap().missing);
+    }
+
+    #[test]
+    fn save_as_follows_the_rules_of_creating() {
+        let (dir, registry, path) = open("a\n");
+        fs::write(dir.path().join("memo.md"), "memo\n").unwrap();
+        let windows = DocumentWindows::new();
+        windows.open(&registry, &path).unwrap();
+        fs::remove_file(&path).unwrap();
+        windows.check_file("doc-1");
+
+        let exists = windows
+            .save_as(&registry, "doc-1", dir.path().join("memo"))
+            .unwrap_err();
+        let extension = windows
+            .save_as(&registry, "doc-1", dir.path().join("a.json"))
+            .unwrap_err();
+
+        assert!(matches!(
+            exists,
+            SaveAsError::Create(CreateError::Exists { .. })
+        ));
+        assert!(matches!(
+            extension,
+            SaveAsError::Create(CreateError::Extension { .. })
+        ));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("memo.md")).unwrap(),
+            "memo\n"
+        );
+        assert!(!dir.path().join("a.json").exists());
+        // 元のパスを決めたら、元の場所に保存と同じ。
+        windows.save_as(&registry, "doc-1", &path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a\n");
+        assert!(!windows.save_status("doc-1").unwrap().missing);
+    }
+
+    #[test]
+    fn imported_listener_receives_the_label() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let windows = DocumentWindows::new().with_imported_listener(Arc::new({
+            let got = Arc::clone(&got);
+            move |label: &str| got.lock().unwrap().push(label.to_owned())
+        }));
+        let (_dir, registry, path) = open("a\n");
+        windows.open(&registry, &path).unwrap();
+        fs::write(&path, "b\n").unwrap();
+
+        assert_eq!(windows.check_file("doc-1"), Some(Checked::Imported));
+        assert_eq!(windows.check_file("doc-1"), Some(Checked::Unchanged));
+
+        assert_eq!(*got.lock().unwrap(), ["doc-1"]);
+        assert_eq!(registry.list()[0].content(), "b\n");
     }
 
     #[test]

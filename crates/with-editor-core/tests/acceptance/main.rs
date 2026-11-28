@@ -5,6 +5,7 @@
 //! - 本体は `support::TestServer` で 127.0.0.1 の空いているポートに起動する
 
 mod app;
+mod external;
 mod files;
 mod mcp;
 mod scaffold;

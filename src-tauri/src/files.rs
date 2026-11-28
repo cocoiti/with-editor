@@ -1,15 +1,21 @@
-//! ファイルを開く・新しく作る（`docs/spec/files.md` の「開く」「新しく作る」「知らせのダイアログ」）の OS の画面。
+//! ファイルを開く・新しく作る・別の場所に保存する（`docs/spec/files.md` の「開く」「新しく作る」「知らせのダイアログ」
+//! 「ファイルがなくなったとき」）の OS の画面。
 //!
-//! メニューの「開く…」「新規作成」と、開始ウィンドウのボタン（`commands::files`）から呼ぶ。OS のファイルを選ぶ画面・
+//! メニューの「開く…」「新規作成」と、開始ウィンドウのボタン（`commands::files`）、帯の「別の場所に保存」
+//! （`commands::document`）から呼ぶ。OS のファイルを選ぶ画面・
 //! 保存先を決める画面・警告のダイアログは、本体（Rust）から dialog のプラグインで出す。画面（WebView）には
 //! dialog のプラグインの権限を与えない（`docs/adr/2026-11-28-file-dialogs-from-rust.md`）。
 //! 名前の決め方・空のファイルを作ること・ダイアログの文は `with_editor_core::files` に置く。
 
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
-use with_editor_core::files::{DEFAULT_NEW_FILE_NAME, EXTENSIONS, FILTER_NAME, Notice};
+use with_editor_core::{
+    document::Registry,
+    files::{DEFAULT_NEW_FILE_NAME, EXTENSIONS, FILTER_NAME, Notice},
+    sync::DocumentWindows,
+};
 
 use crate::commands::document::{create_document_window_at, open_document_window_at};
 
@@ -46,6 +52,44 @@ pub fn new_file<R: Runtime>(app: &AppHandle<R>) {
                 show_notice(&handle, &notice);
             }
         });
+}
+
+/// 文書のウィンドウ `label` の文書を、保存先を決める画面で決めたパスに書き、文書をそのパスの文書にする（帯の
+/// 「別の場所に保存」）。名前の欄の既定は元のファイル名（仮定）で、元のフォルダがあればそこから選ぶ。取り消したら何もしない。
+/// 使えない名前・ほかのウィンドウで開いている文書を決めたときはダイアログで知らせる。書けなかったことは帯で知らせる。
+pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
+    let Some(document) = app.state::<DocumentWindows>().document(&label) else {
+        return;
+    };
+    let path = document.path();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_file_name(document.name())
+        .set_can_create_directories(true)
+        .add_filter(FILTER_NAME, &EXTENSIONS);
+    if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    if let Some(window) = app.get_webview_window(&label) {
+        dialog = dialog.set_parent(&window);
+    }
+    let handle = app.clone();
+    dialog.save_file(move |chosen| {
+        let Some(path) = chosen.and_then(local_path) else {
+            return;
+        };
+        let saved =
+            handle
+                .state::<DocumentWindows>()
+                .save_as(&handle.state::<Registry>(), &label, &path);
+        if let Err(e) = saved {
+            match e.notice() {
+                Some(notice) => show_notice(&handle, &notice),
+                None => eprintln!("{label} を {} に保存できない: {e}", path.display()),
+            }
+        }
+    });
 }
 
 /// 選んだファイルのパス。デスクトップの dialog のプラグインは、いつもローカルのパスを返す。
