@@ -1,20 +1,22 @@
 //! 受け入れテスト: `docs/spec/README.md` の「受け入れ条件の ID」の運用ルール（#27）。
 //!
 //! 公開された入口は `cargo test -p with-editor-core --test spec_ids`（README の運用ルールに書かれた確かめ方）。
-//! リポジトリの追跡されたファイルを `target/spec-id-rules-acceptance/ws` に写し、そこで SPEC・テスト・手順・ADR を
-//! 書き換えてその入口を流し、終了の状態で結果を確かめる。本物のリポジトリのファイルは書き換えない。
+//! リポジトリの追跡されたファイルを `target/spec-id-rules-acceptance/<テストの名前>` に写し、そこで SPEC・テスト・
+//! 手順・ADR を書き換えて、その入口と同じテストを流し、終了の状態で結果を確かめる。本物のリポジトリのファイルは
+//! 書き換えない。
 //!
-//! 写しの場所を毎回同じにするのは、入口のテストのバイナリがビルドしたときの場所を覚えるため（場所を変えると、
-//! 使い回したビルドが前の場所を読む）。同じ場所を使うので、このファイルのテストは 1 つずつ順に流す。
+//! 入口のテストは `spec_ids.rs` をこのバイナリにモジュールとして取り込み、このバイナリを `spec_ids::` に
+//! 絞って子のプロセスとして起動する（環境変数 `SPEC_IDS_ROOT` で写しを指す）。入れ子の `cargo test` で
+//! 依存ごとビルドし直さないため。
 //!
 //! このファイル自体も ID を指すファイルとして読まれうるので、存在しない ID は文字列をつないで作る。
+
+#[path = "spec_ids.rs"]
+mod spec_ids;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
-
-static WORKSPACE_LOCK: Mutex<()> = Mutex::new(());
 
 fn acceptance_dir() -> PathBuf {
     repo_root().join("target/spec-id-rules-acceptance")
@@ -33,14 +35,13 @@ fn id(prefix: &str, n: u32) -> String {
 }
 
 struct Workspace {
-    _guard: MutexGuard<'static, ()>,
     root: PathBuf,
 }
 
 impl Workspace {
     /// 追跡されたファイル（と、まだコミットしていないが無視されていないファイル）を写しの場所に写す。
-    fn copy_of_repo() -> Self {
-        let guard = WORKSPACE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    /// 写しの場所はテストごとに分けるので、テストは並行して流れてよい。
+    fn copy_of_repo(name: &str) -> Self {
         let src = repo_root();
         let out = Command::new("git")
             .args(["ls-files", "-co", "--exclude-standard", "-z"])
@@ -48,7 +49,7 @@ impl Workspace {
             .output()
             .expect("git ls-files");
         assert!(out.status.success(), "git ls-files が失敗した");
-        let root = acceptance_dir().join("ws");
+        let root = acceptance_dir().join(name);
         if root.exists() {
             fs::remove_dir_all(&root).expect("前の写しを消す");
         }
@@ -63,19 +64,7 @@ impl Workspace {
             fs::create_dir_all(to.parent().unwrap()).unwrap();
             fs::copy(&from, &to).unwrap();
         }
-        // git の追跡を前提にした確かめ方でも動くように、写しも git の作業ツリーにする
-        let _ = Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&root)
-            .status();
-        let _ = Command::new("git")
-            .args(["add", "-A"])
-            .current_dir(&root)
-            .status();
-        Workspace {
-            _guard: guard,
-            root,
-        }
+        Workspace { root }
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -90,36 +79,26 @@ impl Workspace {
         let p = self.path(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, text).unwrap();
-        let _ = Command::new("git")
-            .args(["add", "-A"])
-            .current_dir(&self.root)
-            .status();
     }
 
-    /// README の運用ルールにある確かめ方 `cargo test -p with-editor-core --test spec_ids` を写しで流す。
+    /// README の運用ルールにある確かめ方 `cargo test -p with-editor-core --test spec_ids` と同じテストを写しで流す。
     fn check(&self) -> (bool, String) {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        // 外側の cargo のロックと重ならないよう、別のビルドのディレクトリを使う（何度でも使い回す）
-        let target = acceptance_dir().join("target");
-        let out = Command::new(cargo)
-            .args([
-                "test",
-                "--offline",
-                "-p",
-                "with-editor-core",
-                "--test",
-                "spec_ids",
-            ])
-            .current_dir(&self.root)
-            .env("CARGO_TARGET_DIR", &target)
-            .env_remove("CARGO_MANIFEST_DIR")
-            .env_remove("RUSTC_WRAPPER")
+        let exe = std::env::current_exe().expect("このテストのバイナリ");
+        let out = Command::new(exe)
+            .arg("spec_ids::")
+            .env("SPEC_IDS_ROOT", &self.root)
             .output()
-            .expect("cargo test を起動できない");
+            .expect("spec_ids のテストを起動できない");
         let log = format!(
             "{}\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+        // 絞り込みが外れて何も流れていない（0 件で通る）のを、通ったと見なさない
+        assert!(
+            log.contains("spec_ids::spec_ids_are_unique_within_each_domain")
+                && log.contains("spec_ids::references_point_to_ids_defined_in_spec"),
+            "入口のテストが流れていない\n{log}"
         );
         (out.status.success(), log)
     }
@@ -132,11 +111,6 @@ impl Workspace {
     fn assert_fails(&self, what: &str, expect_in_log: &str) {
         let (ok, log) = self.check();
         assert!(!ok, "{what}: 失敗するはずが通った\n{log}");
-        // ビルドの失敗ではなく、確かめ方そのものが ID を見つけて落ちたことを確かめる
-        assert!(
-            !log.contains("error[E") && !log.contains("could not compile"),
-            "{what}: ビルドで落ちている\n{log}"
-        );
         assert!(
             log.contains(expect_in_log),
             "{what}: 失敗の出力に {expect_in_log} が出ていない\n{log}"
@@ -178,7 +152,7 @@ fn append_condition(ws: &Workspace, cond_id: &str) {
 /// main でいちばん大きい番号の次へ振り直すと通る。main にある番号は変えない。
 #[test]
 fn rebase_renumbering_duplicate_id_is_found_and_next_number_passes() {
-    let ws = Workspace::copy_of_repo();
+    let ws = Workspace::copy_of_repo("rebase-renumbering");
     // main の状態（写したまま）では通る
     ws.assert_passes("main の状態");
 
@@ -212,7 +186,7 @@ fn rebase_renumbering_duplicate_id_is_found_and_next_number_passes() {
 /// SPEC の中の参照）が、振り直す前の番号のまま残っていると確かめ方が落ち、直すと通る。
 #[test]
 fn reference_fix_stale_references_to_renumbered_id_are_found() {
-    let ws = Workspace::copy_of_repo();
+    let ws = Workspace::copy_of_repo("stale-references");
     let max = max_file_number(&ws);
     // PR が最初に振った番号（rebase で main と重なり、振り直す前のもの）と、振り直したあとの番号
     let new_id = id("FILE", max + 1);
@@ -281,7 +255,7 @@ fn reference_fix_stale_references_to_renumbered_id_are_found() {
 /// マージの前の確かめ: 領域の中で同じ ID が 2 つあると落ちる。
 #[test]
 fn reference_fix_same_id_twice_in_a_domain_fails_before_merge() {
-    let ws = Workspace::copy_of_repo();
+    let ws = Workspace::copy_of_repo("same-id-twice");
     let max = max_file_number(&ws);
     let new_id = id("FILE", max + 1);
     append_condition(&ws, &new_id);

@@ -10,8 +10,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// リポジトリの根（このクレートは `crates/with-editor-core/`）。
+///
+/// 環境変数 `SPEC_IDS_ROOT` があればそこを根とする（`spec_id_rules.rs` の受け入れテストが、書き換えた
+/// リポジトリの写しを、ビルドし直さずに同じ確かめ方で調べるため）。
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    match std::env::var_os("SPEC_IDS_ROOT") {
+        Some(root) => PathBuf::from(root),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    }
 }
 
 /// README の目次の表から、領域のファイル名と接頭辞の組を読む（例 `("files.md", "FILE")`）。
