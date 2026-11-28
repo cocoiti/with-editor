@@ -9,4 +9,6 @@ pub mod edit;
 pub mod lines;
 pub mod mcp;
 pub mod outline;
+pub mod server;
 pub mod session;
+pub mod settings;

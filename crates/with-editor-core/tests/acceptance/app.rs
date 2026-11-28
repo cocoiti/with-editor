@@ -1,0 +1,455 @@
+//! 受け入れテスト: `docs/spec/app.md` の設定（設定ファイル・ポートの変更・トークンの作り直し）と MCP サーバの状態。
+//!
+//! 画面に出ることは、本体が作る接続情報（[`ConnectionInfo`]）の値で確かめる。
+//! テストでは既定のポート 39217 で待ち受けない（手元で動いているアプリや CI とぶつかる）。39217 は設定の値と
+//! URL の文字列で確かめ、待ち受けは空いているポート（[`free_port`]）で確かめる。
+
+use std::{
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+use with_editor_core::{
+    document::Registry,
+    server::{ConnectionInfo, McpServerController, PortChangeError, ServerStatus},
+    settings::{BROKEN_FILE_NAME, DEFAULT_PORT, FILE_NAME, Settings},
+};
+
+use crate::support::{
+    Client, borrow, call, client_info, connect_url, free_port, initialize, structured,
+};
+
+/// 正しい 64 文字の 16 進数のトークン。
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// 一時フォルダの設定ファイルで動かす本体。
+struct TestApp {
+    /// 設定ファイルのフォルダ。
+    dir: PathBuf,
+    registry: Registry,
+    controller: McpServerController,
+}
+
+impl TestApp {
+    /// `dir` に `settings` の設定ファイルを置いて起動する。
+    async fn start(dir: &tempfile::TempDir, settings: Value) -> anyhow::Result<Self> {
+        fs::write(dir.path().join(FILE_NAME), settings.to_string())?;
+        Self::start_in(dir).await
+    }
+
+    /// `dir` の設定ファイル（なくてもよい）で起動する。
+    async fn start_in(dir: &tempfile::TempDir) -> anyhow::Result<Self> {
+        let registry = Registry::new();
+        let controller =
+            McpServerController::start(registry.clone(), dir.path().join(FILE_NAME)).await?;
+        Ok(Self {
+            dir: dir.path().to_owned(),
+            registry,
+            controller,
+        })
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.dir.join(FILE_NAME)
+    }
+
+    fn settings_json(&self) -> Value {
+        read_json(&self.settings_path())
+    }
+
+    fn info(&self) -> ConnectionInfo {
+        self.controller.info()
+    }
+
+    async fn stop(self) {
+        self.controller.shutdown().await;
+    }
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).expect("設定ファイルがある")).expect("JSON")
+}
+
+fn is_token(token: &str) -> bool {
+    token.len() == 64
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn addr(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+/// `port` に `token` で生の HTTP の初期化を送り、HTTP の状態を返す。つながらなければ `None`。
+async fn initialize_status(port: u16, token: &str) -> Option<u16> {
+    let headers = vec![
+        ("Host".to_owned(), format!("127.0.0.1:{port}")),
+        ("Authorization".to_owned(), format!("Bearer {token}")),
+    ];
+    initialize(addr(port), &borrow(&headers), "a")
+        .await
+        .ok()
+        .map(|response| response.status)
+}
+
+/// `port` に `token` で MCP のクライアントとして接続する。
+async fn connect(port: u16, token: &str, name: &str) -> anyhow::Result<Client> {
+    connect_url(
+        &format!("http://127.0.0.1:{port}/mcp"),
+        token,
+        client_info(name),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn app_001_missing_settings_creates_default_port_and_token() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("local.with-editor.app").join(FILE_NAME);
+
+    let loaded = Settings::load(&path)?;
+
+    assert!(loaded.save_error.is_none());
+    let settings = loaded.settings;
+    let info = ConnectionInfo::new(
+        settings.port(),
+        settings.token(),
+        ServerStatus::Listening {
+            port: settings.port(),
+        },
+        None,
+    );
+    assert_eq!(info.url, "http://127.0.0.1:39217/mcp");
+    assert!(is_token(&info.token), "{}", info.token);
+    assert_eq!(read_json(&path)["token"], info.token);
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_002_restart_keeps_the_token() -> anyhow::Result<()> {
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": free_port()})).await?;
+    let first = app.info().token;
+    app.stop().await;
+
+    let restarted = TestApp::start_in(&app_dir).await?;
+
+    assert_eq!(restarted.info().token, first);
+    restarted.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_004_changing_the_port_moves_the_server() -> anyhow::Result<()> {
+    let old = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": old, "token": TOKEN})).await?;
+    assert_eq!(initialize_status(old, TOKEN).await, Some(200));
+    let new = free_port();
+
+    app.controller.change_port(&new.to_string()).await?;
+
+    assert_eq!(app.info().url, format!("http://127.0.0.1:{new}/mcp"));
+    let client = connect(new, TOKEN, "a").await?;
+    structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(initialize_status(old, TOKEN).await, None);
+    client.cancel().await?;
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_005_out_of_range_ports_are_not_saved() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+
+    for input in ["80", "70000"] {
+        assert_eq!(
+            app.controller.change_port(input).await,
+            Err(PortChangeError::Invalid)
+        );
+        assert_eq!(app.info().port, port);
+        assert_eq!(app.settings_json()["port"], port);
+    }
+    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_006_port_in_use_still_starts_and_shows_the_reason() -> anyhow::Result<()> {
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = blocker.local_addr()?.port();
+
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+
+    let info = app.info();
+    assert!(
+        info.status_message
+            .starts_with("MCP サーバを起動できません: "),
+        "{}",
+        info.status_message
+    );
+    assert_eq!(info.url, format!("http://127.0.0.1:{port}/mcp"));
+    let path = app.dir.join("a.md");
+    fs::write(&path, "本文\n")?;
+    let (document, _) = app.registry.open(&path)?;
+    assert_eq!(document.content(), "本文\n");
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_007_regenerated_token_replaces_the_old_one() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+
+    let new = app.controller.regenerate_token().await?;
+
+    assert_ne!(new, TOKEN);
+    assert!(is_token(&new));
+    assert_eq!(app.info().token, new);
+    assert_eq!(app.settings_json()["token"], new);
+    assert_eq!(initialize_status(port, TOKEN).await, Some(401));
+    assert_eq!(initialize_status(port, &new).await, Some(200));
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_010_invalid_items_are_replaced_and_unknown_items_kept() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(FILE_NAME);
+    fs::write(&path, r#"{"port": 80, "token": "x", "extra": 1}"#)?;
+
+    let settings = Settings::load(&path)?.settings;
+
+    assert_eq!(settings.port(), DEFAULT_PORT);
+    assert!(is_token(settings.token()), "{}", settings.token());
+    assert_eq!(
+        read_json(&path),
+        json!({"port": 39217, "token": settings.token(), "extra": 1})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_011_uppercase_token_is_lowercased_and_accepted() -> anyhow::Result<()> {
+    let port = free_port();
+    let upper = TOKEN.to_ascii_uppercase();
+
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": upper})).await?;
+
+    assert_eq!(app.info().token, TOKEN);
+    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_012_unreadable_json_is_moved_aside_and_recreated() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(FILE_NAME);
+    fs::write(&path, "{port:")?;
+
+    let settings = Settings::load(&path)?.settings;
+
+    assert_eq!(
+        fs::read_to_string(dir.path().join(BROKEN_FILE_NAME))?,
+        "{port:"
+    );
+    assert_eq!(settings.port(), DEFAULT_PORT);
+    assert!(is_token(settings.token()));
+    assert_eq!(
+        read_json(&path),
+        json!({"port": 39217, "token": settings.token()})
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn app_013_unwritable_settings_still_listen_and_report() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let port = free_port();
+    let dir = tempfile::tempdir()?;
+    // トークンがなく書き直しが要る設定ファイルを置き、フォルダに書き込みの権限をなくす。
+    fs::write(
+        dir.path().join(FILE_NAME),
+        json!({"port": port}).to_string(),
+    )?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))?;
+    let result = async {
+        let app = TestApp::start_in(&dir).await?;
+        let info = app.info();
+        let save_error = info.save_error.clone().unwrap_or_default();
+        assert!(save_error.starts_with("設定を保存できません: "), "{info:?}");
+        assert_eq!(info.status, ServerStatus::Listening { port });
+        assert_eq!(
+            info.status_message,
+            format!("待ち受け中（127.0.0.1:{port}）")
+        );
+        let old = info.token;
+        assert_eq!(initialize_status(port, &old).await, Some(200));
+
+        let new = app.controller.regenerate_token().await?;
+
+        assert_eq!(initialize_status(port, &new).await, Some(200));
+        assert_eq!(initialize_status(port, &old).await, Some(401));
+        let save_error = app.info().save_error.unwrap_or_default();
+        assert!(
+            save_error.starts_with("設定を保存できません: "),
+            "{save_error}"
+        );
+        assert_eq!(app.settings_json(), json!({"port": port}));
+        app.stop().await;
+        anyhow::Ok(())
+    }
+    .await;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    result
+}
+
+#[tokio::test]
+async fn app_014_non_integer_ports_are_rejected_and_spaces_trimmed() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+
+    for input in ["", "40a", "4e4"] {
+        let error = app.controller.change_port(input).await.unwrap_err();
+        assert_eq!(error.to_string(), "1024〜65535 の整数を入れてください");
+        assert_eq!(app.settings_json()["port"], port);
+        assert_eq!(app.info().port, port);
+    }
+    let new = free_port();
+    app.controller.change_port(&format!(" {new} ")).await?;
+
+    assert_eq!(app.info().port, new);
+    assert_eq!(app.settings_json()["port"], new);
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_015_same_port_keeps_sessions() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let client = connect(port, TOKEN, "a").await?;
+    let before = app.controller.mcp().sessions().list();
+
+    app.controller.change_port(&port.to_string()).await?;
+
+    assert_eq!(app.controller.mcp().sessions().list(), before);
+    structured(&call(&client, "list_documents", json!({})).await?);
+    client.cancel().await?;
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_016_port_in_use_is_not_saved_and_old_port_keeps_working() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let taken = blocker.local_addr()?.port();
+
+    let error = app
+        .controller
+        .change_port(&taken.to_string())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        format!("ポート {taken} はほかのプログラムが使っています")
+    );
+    assert_eq!(app.settings_json()["port"], port);
+    assert_eq!(app.info().port, port);
+    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_017_free_port_after_failed_start_starts_listening() -> anyhow::Result<()> {
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let taken = blocker.local_addr()?.port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": taken, "token": TOKEN})).await?;
+    assert!(matches!(app.info().status, ServerStatus::Failed { .. }));
+    let new = free_port();
+
+    app.controller.change_port(&new.to_string()).await?;
+
+    assert_eq!(
+        app.info().status_message,
+        format!("待ち受け中（127.0.0.1:{new}）")
+    );
+    assert_eq!(initialize_status(new, TOKEN).await, Some(200));
+    assert_eq!(app.settings_json()["port"], new);
+    app.stop().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn app_018_created_and_rewritten_settings_are_0600() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| -> anyhow::Result<u32> {
+        Ok(fs::metadata(path)?.permissions().mode() & 0o777)
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(FILE_NAME);
+
+    Settings::load(&path)?;
+    assert_eq!(mode(&path)?, 0o600);
+
+    fs::write(&path, r#"{"port": 80, "token": "x"}"#)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    Settings::load(&path)?;
+    assert_eq!(mode(&path)?, 0o600);
+
+    // ポートの変更・トークンの作り直しで書き直したときも 0600 になる。
+    let app = TestApp::start(&dir, json!({"port": free_port(), "token": TOKEN})).await?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    app.controller.change_port(&free_port().to_string()).await?;
+    assert_eq!(mode(&path)?, 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    app.controller.regenerate_token().await?;
+    assert_eq!(mode(&path)?, 0o600);
+    app.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_019_status_messages() -> anyhow::Result<()> {
+    let port = free_port();
+    let listening_dir = tempfile::tempdir()?;
+    let listening = TestApp::start(&listening_dir, json!({"port": port, "token": TOKEN})).await?;
+    assert_eq!(
+        listening.info().status_message,
+        format!("待ち受け中（127.0.0.1:{port}）")
+    );
+
+    let blocker = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let taken = blocker.local_addr()?.port();
+    let failed_dir = tempfile::tempdir()?;
+    let failed = TestApp::start(&failed_dir, json!({"port": taken, "token": TOKEN})).await?;
+    assert_eq!(
+        failed.info().status_message,
+        format!("MCP サーバを起動できません: ポート {taken} はほかのプログラムが使っています")
+    );
+    listening.stop().await;
+    failed.stop().await;
+    Ok(())
+}

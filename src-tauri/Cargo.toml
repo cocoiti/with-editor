@@ -16,3 +16,4 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+with-editor-core = { path = "../crates/with-editor-core" }

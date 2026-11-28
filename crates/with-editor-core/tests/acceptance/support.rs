@@ -89,19 +89,12 @@ impl TestServer {
 
     /// `clientInfo.name` を `name` にして接続する。
     pub async fn connect_as(&self, name: &str) -> anyhow::Result<Client> {
-        let info = ClientConfig::new(
-            ClientCapabilities::default(),
-            Implementation::new(name, "0"),
-        );
-        self.connect_with(TOKEN, info).await
+        self.connect_with(TOKEN, client_info(name)).await
     }
 
     /// `token` と `info` で接続する。
     pub async fn connect_with(&self, token: &str, info: ClientConfig) -> anyhow::Result<Client> {
-        let transport = StreamableHttpClientTransport::from_config(
-            StreamableHttpClientTransportConfig::with_uri(self.url()).auth_header(token),
-        );
-        Ok(info.serve(transport).await?)
+        connect_url(&self.url(), token, info).await
     }
 
     /// 接続中のセッションのエージェントの名前。始まった順。
@@ -122,18 +115,7 @@ impl TestServer {
         headers: &[(&str, &str)],
         body: &str,
     ) -> anyhow::Result<HttpResponse> {
-        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
-        for (name, value) in headers {
-            request.push_str(&format!("{name}: {value}\r\n"));
-        }
-        if !body.is_empty() {
-            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
-        }
-        request.push_str("\r\n");
-        request.push_str(body);
-        let mut stream = TcpStream::connect(self.addr).await?;
-        stream.write_all(request.as_bytes()).await?;
-        tokio::time::timeout(Duration::from_secs(10), read_response(&mut stream)).await?
+        http(self.addr, method, path, headers, body).await
     }
 
     /// 正しい `Host` と、`Bearer {token}`（`None` なら付けない）のヘッダ。
@@ -151,21 +133,7 @@ impl TestServer {
         headers: &[(&str, &str)],
         client_name: &str,
     ) -> anyhow::Result<HttpResponse> {
-        let body = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": client_name, "version": "0"},
-            },
-        })
-        .to_string();
-        let mut all = headers.to_vec();
-        all.push(("Content-Type", "application/json"));
-        all.push(("Accept", "application/json, text/event-stream"));
-        self.http("POST", "/mcp", &all, &body).await
+        initialize(self.addr, headers, client_name).await
     }
 
     /// 正しい `Host`・トークンで初期化し、`Mcp-Session-Id` を返す。
@@ -210,6 +178,75 @@ impl TestServer {
         self.handle.await??;
         Ok(())
     }
+}
+
+/// `url` に `token` と `info` で接続し、`initialize` を済ませる。
+pub async fn connect_url(url: &str, token: &str, info: ClientConfig) -> anyhow::Result<Client> {
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(url.to_owned()).auth_header(token),
+    );
+    Ok(info.serve(transport).await?)
+}
+
+/// `clientInfo.name` が `name` のクライアントの設定。
+pub fn client_info(name: &str) -> ClientConfig {
+    ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new(name, "0"),
+    )
+}
+
+/// `addr` に HTTP のリクエストを 1 つ送る。`headers` はそのまま送る（`Host` も自動では付けない）。
+pub async fn http(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> anyhow::Result<HttpResponse> {
+    let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !body.is_empty() {
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    let mut stream = TcpStream::connect(addr).await?;
+    stream.write_all(request.as_bytes()).await?;
+    tokio::time::timeout(Duration::from_secs(10), read_response(&mut stream)).await?
+}
+
+/// 生の HTTP で `addr` の `/mcp` に `initialize` を送る。`headers` に `Content-Type`・`Accept` を足して送る。
+pub async fn initialize(
+    addr: SocketAddr,
+    headers: &[(&str, &str)],
+    client_name: &str,
+) -> anyhow::Result<HttpResponse> {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": client_name, "version": "0"},
+        },
+    })
+    .to_string();
+    let mut all = headers.to_vec();
+    all.push(("Content-Type", "application/json"));
+    all.push(("Accept", "application/json, text/event-stream"));
+    http(addr, "POST", "/mcp", &all, &body).await
+}
+
+/// 127.0.0.1 の今空いているポート。
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("空いているポートを取れる")
+        .port()
 }
 
 /// `(String, String)` のヘッダを [`TestServer::http`] に渡す形にする。

@@ -2,7 +2,7 @@
 //!
 //! ツールは読み取りの `list_documents`・`read_document`・`get_outline` と、編集の `replace_text`・
 //! `insert_text`・`replace_section`。編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
-//! アプリの起動からはまだ呼ばない。
+//! 起動・ポートの変更は [`crate::server`] が受け持つ。
 //!
 //! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
 //!
@@ -702,7 +702,7 @@ impl McpServer {
         self.end_all_sessions().await;
     }
 
-    async fn end_all_sessions(&self) {
+    pub(crate) async fn end_all_sessions(&self) {
         for session in self.sessions.list() {
             let id: SessionId = session.id.into();
             // 閉じるのに失敗しても、一覧からは消す（`close_session` が一覧から消す）。
