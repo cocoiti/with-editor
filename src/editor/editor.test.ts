@@ -127,7 +127,14 @@ describe("mountEditor の検索", () => {
     field.dispatchEvent(new Event("change"));
 
     const press = (key: string, shiftKey = false) =>
-      field.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true }));
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          keyCode: key === "Enter" ? 13 : key === "Escape" ? 27 : 0,
+          shiftKey,
+          bubbles: true,
+        }),
+      );
     const at = () => starts.indexOf(view.state.selection.main.from);
 
     press("Enter");
@@ -143,6 +150,26 @@ describe("mountEditor の検索", () => {
 
     press("Escape");
     expect(root.querySelector(".cm-search")).toBeNull();
+  });
+
+  it("IME の変換を確定した Enter（keyCode 229）では一致に移らない", () => {
+    const { root, view } = setup("りんご a りんご b りんご\n");
+    openSearchPanel(view);
+    const field = root.querySelector<HTMLInputElement>(".cm-search input[name=search]")!;
+    field.value = "りんご";
+    field.dispatchEvent(new Event("change"));
+    const before = view.state.selection.main.from;
+
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 229,
+      bubbles: true,
+      cancelable: true,
+    });
+    field.dispatchEvent(event);
+
+    expect(view.state.selection.main.from).toBe(before);
+    expect(event.defaultPrevented).toBe(false);
   });
 });
 

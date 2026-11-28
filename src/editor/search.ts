@@ -153,7 +153,9 @@ class FindPanel implements Panel {
   private keydown(event: KeyboardEvent): void {
     if (runScopeHandlers(this.view, event, "search-panel")) {
       event.preventDefault();
-    } else if (event.key === "Enter" && event.target === this.searchField) {
+    } else if (event.keyCode === 13 && event.target === this.searchField) {
+      // 既定の欄と同じく keyCode で見る。Safari（WKWebView）では IME の変換を Enter で確定したときに
+      // key が "Enter"・keyCode が 229 の keydown が来るので、key で見ると確定と同時に次の一致へ移ってしまう。
       event.preventDefault();
       (event.shiftKey ? findPrevious : findNext)(this.view);
     }
