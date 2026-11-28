@@ -1,4 +1,4 @@
-//! 受け入れテスト: `docs/spec/mcp.md` の接続の規則・セッション・エージェントの名前・読み取りのツール。
+//! 受け入れテスト: `docs/spec/mcp.md` の接続の規則・セッション・エージェントの名前・読み取りと編集のツール。
 //!
 //! SPEC の `/Users/u` は、テストごとの一時フォルダ（`TestServer::dir`）に読み替える。
 //! SPEC の「10 分」は、テストでは短いリクエストのない時間（`TestServer::start_with_idle_timeout`）に読み替える。
@@ -361,6 +361,8 @@ async fn mcp_005_read_document_returns_numbered_lines_in_range() -> anyhow::Resu
     assert_eq!(value["content"], "2\t二\n3\t三");
     assert_eq!(value["lineCount"], 3);
     assert_eq!(value["path"], path_str(&a));
+    // 読み取りのツールは記録しない。
+    assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
     server.stop().await
 }
@@ -384,6 +386,7 @@ async fn mcp_006_get_outline_returns_headings_outside_code() -> anyhow::Result<(
             {"level": 2, "text": "リスク", "line": 4, "path": "企画 > リスク"},
         ]})
     );
+    assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
     server.stop().await
 }
@@ -551,6 +554,432 @@ async fn mcp_023_get_outline_skips_non_headings() -> anyhow::Result<()> {
             {"level": 1, "text": "A", "line": 1, "path": "A"},
             {"level": 3, "text": "C", "line": 2, "path": "A > C"},
         ]})
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+/// MCP-006 の文書。
+const PLAN: &str = "# 企画\n## 目的\n本文\n## リスク\n```\n# コード\n```\n";
+
+/// 開いている `path` の文書の今の内容。
+fn content(server: &TestServer, path: &std::path::Path) -> String {
+    server.registry.find(path).expect("開いている").content()
+}
+
+/// 開いている `path` の文書のエージェントの編集の記録の `editId`。受け取った順。
+fn edit_ids(server: &TestServer, path: &std::path::Path) -> Vec<String> {
+    server
+        .registry
+        .find(path)
+        .expect("開いている")
+        .lock()
+        .agent_edits()
+        .iter()
+        .map(|edit| edit.id.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn mcp_001_tools_list_has_six_tools() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+
+    let tools = client.list_all_tools().await?;
+    let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
+    names.sort();
+
+    assert_eq!(
+        names,
+        [
+            "get_outline",
+            "insert_text",
+            "list_documents",
+            "read_document",
+            "replace_section",
+            "replace_text"
+        ]
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_007_replace_text_replaces_the_single_match() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n古い文\n三\n")?;
+    let client = server.connect_as("claude-code").await?;
+
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文"}),
+    )
+    .await?;
+
+    let value = structured(&result);
+    assert!(value["editId"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(value["startLine"], 2);
+    assert_eq!(value["endLine"], 2);
+    assert_eq!(content(&server, &a), "一\n新しい文\n三\n");
+    // 呼び出したセッションのエージェントの名前で記録する（mcp.md の「セッション」）。
+    let edits = server
+        .registry
+        .find(&a)
+        .unwrap()
+        .lock()
+        .agent_edits()
+        .to_vec();
+    let [edit] = edits.as_slice() else {
+        panic!("記録が 1 つ: {edits:?}");
+    };
+    assert_eq!(edit.editor.name, "claude-code");
+    assert_eq!(Some(edit.id.as_str()), value["editId"].as_str());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_008_missing_or_repeated_old_text_fails() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "目標 目標 目標\n")?;
+    let client = server.connect().await?;
+
+    let missing = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "ない文", "newText": "x"}),
+    )
+    .await?;
+    let repeated = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "目標", "newText": "x"}),
+    )
+    .await?;
+
+    assert!(error_text(&missing).starts_with("NOT_FOUND: "));
+    let repeated = error_text(&repeated);
+    assert!(repeated.starts_with("AMBIGUOUS: "), "{repeated}");
+    assert!(repeated.contains('3'), "{repeated}");
+    assert_eq!(content(&server, &a), "目標 目標 目標\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_009_insert_text_after_anchor_and_at_end() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "## 目的\n本文\n")?;
+    let client = server.connect().await?;
+
+    let after = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "after": "## 目的\n", "text": "追加\n"}),
+    )
+    .await?;
+    structured(&after);
+    assert_eq!(content(&server, &a), "## 目的\n追加\n本文\n");
+    let end = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "at": "end", "text": "末尾\n"}),
+    )
+    .await?;
+    structured(&end);
+    assert_eq!(content(&server, &a), "## 目的\n追加\n本文\n末尾\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_010_before_and_at_together_is_invalid_argument() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "本文\n")?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "before": "本文", "at": "end", "text": "x"}),
+    )
+    .await?;
+
+    assert!(error_text(&result).starts_with("INVALID_ARGUMENT: "));
+    assert_eq!(content(&server, &a), "本文\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_011_replace_section_replaces_only_the_body() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", PLAN)?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "replace_section",
+        json!({"path": path_str(&a), "heading": "目的", "content": "新しい目的\n"}),
+    )
+    .await?;
+
+    structured(&result);
+    assert_eq!(
+        content(&server, &a),
+        "# 企画\n## 目的\n新しい目的\n## リスク\n```\n# コード\n```\n"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_012_ambiguous_heading_lists_paths_and_parent_disambiguates() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "# A\n## まとめ\nx\n# B\n## まとめ\ny\n")?;
+    let client = server.connect().await?;
+
+    let ambiguous = call(
+        &client,
+        "replace_section",
+        json!({"path": path_str(&a), "heading": "まとめ", "content": "z\n"}),
+    )
+    .await?;
+    let ambiguous = error_text(&ambiguous);
+    assert!(ambiguous.starts_with("HEADING_AMBIGUOUS: "), "{ambiguous}");
+    assert!(ambiguous.contains("A > まとめ"), "{ambiguous}");
+    assert!(ambiguous.contains("B > まとめ"), "{ambiguous}");
+    let parent = call(
+        &client,
+        "replace_section",
+        json!({"path": path_str(&a), "heading": "B > まとめ", "content": "z\n"}),
+    )
+    .await?;
+    structured(&parent);
+    assert_eq!(
+        content(&server, &a),
+        "# A\n## まとめ\nx\n# B\n## まとめ\nz\n"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_013_section_end_inserts_before_next_heading() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", PLAN)?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "sectionEnd": "企画 > 目的", "text": "追加\n"}),
+    )
+    .await?;
+
+    structured(&result);
+    assert_eq!(
+        content(&server, &a),
+        "# 企画\n## 目的\n本文\n追加\n## リスク\n```\n# コード\n```\n"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_017_crlf_in_new_text_becomes_lf() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "古い文\n")?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "a\r\nb"}),
+    )
+    .await?;
+
+    structured(&result);
+    assert_eq!(content(&server, &a), "a\nb\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_033_overlapping_matches_are_ambiguous() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "aaa")?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "aa", "newText": "b"}),
+    )
+    .await?;
+
+    let text = error_text(&result);
+    assert!(text.starts_with("AMBIGUOUS: "), "{text}");
+    assert!(text.contains('2'), "{text}");
+    assert_eq!(content(&server, &a), "aaa");
+    // エラーになった呼び出しは記録しない。
+    assert!(edit_ids(&server, &a).is_empty());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_034_insert_at_end_reports_the_inserted_line() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n二\n")?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "at": "end", "text": "追加\n"}),
+    )
+    .await?;
+
+    let value = structured(&result);
+    assert_eq!(content(&server, &a), "一\n二\n追加\n");
+    assert_eq!(value["startLine"], 3);
+    assert_eq!(value["endLine"], 3);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_035_edit_ids_are_numbered_and_errors_do_not_skip() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n")?;
+    let client = server.connect().await?;
+    let insert = |text: &str| json!({"path": path_str(&a), "at": "end", "text": text});
+
+    let first = structured(&call(&client, "insert_text", insert("二\n")).await?);
+    let second = structured(&call(&client, "insert_text", insert("三\n")).await?);
+    let failed = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "ない", "newText": "x"}),
+    )
+    .await?;
+    let third = structured(&call(&client, "insert_text", insert("四\n")).await?);
+
+    assert_eq!(first["editId"], "edit-1");
+    assert_eq!(second["editId"], "edit-2");
+    assert!(error_text(&failed).starts_with("NOT_FOUND: "));
+    assert_eq!(third["editId"], "edit-3");
+    assert_ne!(first["editId"], second["editId"]);
+    // エラーになった呼び出しは記録しない。
+    assert_eq!(edit_ids(&server, &a), ["edit-1", "edit-2", "edit-3"]);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_036_bad_positions_and_empty_old_text_are_invalid_argument() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "本文\n")?;
+    let client = server.connect().await?;
+
+    let middle = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "at": "middle", "text": "x"}),
+    )
+    .await?;
+    let none = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "text": "x"}),
+    )
+    .await?;
+    let empty = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "", "newText": "x"}),
+    )
+    .await?;
+
+    for result in [&middle, &none, &empty] {
+        let text = error_text(result);
+        assert!(text.starts_with("INVALID_ARGUMENT: "), "{text}");
+    }
+    assert_eq!(content(&server, &a), "本文\n");
+    assert!(edit_ids(&server, &a).is_empty());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_037_heading_parts_must_match_whole_and_are_trimmed() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", PLAN)?;
+    let client = server.connect().await?;
+    let replace = |heading: &str| json!({"path": path_str(&a), "heading": heading, "content": "新しいリスク\n"});
+
+    let partial = call(&client, "replace_section", replace("スク")).await?;
+    let empty_part = call(&client, "replace_section", replace("企画 > ")).await?;
+    assert!(error_text(&partial).starts_with("HEADING_NOT_FOUND: "));
+    assert!(error_text(&empty_part).starts_with("INVALID_ARGUMENT: "));
+    assert_eq!(content(&server, &a), PLAN);
+    assert!(edit_ids(&server, &a).is_empty());
+    let spaced = call(&client, "replace_section", replace(" 企画 >  リスク ")).await?;
+
+    structured(&spaced);
+    assert_eq!(
+        content(&server, &a),
+        "# 企画\n## 目的\n本文\n## リスク\n新しいリスク\n"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_038_section_end_adds_newline_when_document_lacks_one() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "## 目的\n本文")?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "sectionEnd": "目的", "text": "追加\n"}),
+    )
+    .await?;
+
+    structured(&result);
+    assert_eq!(content(&server, &a), "## 目的\n本文\n追加\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_039_replacing_with_same_text_succeeds_without_change() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n古い文\n")?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "古い文"}),
+    )
+    .await?;
+
+    let value = structured(&result);
+    assert!(
+        value["editId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("edit-"))
+    );
+    assert_eq!(content(&server, &a), "一\n古い文\n");
+    // 内容が変わらなくてもエージェントの編集として記録する。
+    assert_eq!(
+        edit_ids(&server, &a),
+        [value["editId"].as_str().unwrap().to_owned()]
     );
     client.cancel().await?;
     server.stop().await

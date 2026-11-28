@@ -60,7 +60,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 <!-- adr-index:start -->
 | ドメイン | 有効な ADR | 目次 |
 |---------|-----------|------|
-| agent-edits | 1 | [index/agent-edits.md](index/agent-edits.md) |
+| agent-edits | 2 | [index/agent-edits.md](index/agent-edits.md) |
 | cross | 4 | [index/cross.md](index/cross.md) |
 | files | 1 | [index/files.md](index/files.md) |
 | mcp | 4 | [index/mcp.md](index/mcp.md) |
