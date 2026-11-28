@@ -3,6 +3,11 @@
 //!
 //! 記録は文書ごとに [`crate::document::DocumentState`] が受け取った順に持ち、文書を閉じたら一緒に消える。
 //! 範囲は yrs の `StickyIndex` で持ち、後から周りに変更が入っても同じ文字の間を指し続ける。
+//!
+//! 文書のウィンドウ（画面）には、記録を [`AgentEditPayload`]、セッションを [`AgentSessionPayload`] にして送る
+//! （`docs/spec/agent-edits.md` の「強調」「カーソル」「接続中のエージェント」）。範囲の始まり・終わりは
+//! `StickyIndex` を Yjs の `RelativePosition` と同じ形（`encode_v1`）で符号化して base64 にし、画面が Yjs で
+//! 絶対位置に直す。
 
 use std::{
     ops::Range,
@@ -11,10 +16,13 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use yrs::{ReadTxn, StickyIndex};
+use serde::Serialize;
+use yrs::{ReadTxn, StickyIndex, updates::encoder::Encode};
+
+use crate::session::Session;
 
 /// 編集のツールの名前。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +82,115 @@ impl AgentEdit {
     }
 }
 
+impl AgentEdit {
+    /// 画面に送る形。
+    pub fn payload(&self) -> AgentEditPayload {
+        AgentEditPayload {
+            edit_id: self.id.clone(),
+            session_id: self.editor.session_id.clone(),
+            agent_name: self.editor.name.clone(),
+            at: rfc3339(self.at),
+            tool: self.tool.as_str(),
+            deleted_text: self.deleted.clone(),
+            inserted_text: self.inserted.clone(),
+            start: base64(&self.start.encode_v1()),
+            end: base64(&self.end.encode_v1()),
+        }
+    }
+}
+
+/// 画面に送る、エージェントの編集の記録。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEditPayload {
+    pub edit_id: String,
+    /// 編集したセッション。セッションの外からの呼び出しなら `None`。
+    pub session_id: Option<String>,
+    pub agent_name: String,
+    /// 編集を入れた時刻（RFC 3339・UTC）。画面がローカルの時刻に直す。
+    pub at: String,
+    pub tool: &'static str,
+    pub deleted_text: String,
+    pub inserted_text: String,
+    /// 範囲の始まり（Yjs の `RelativePosition` の符号化を base64 にしたもの）。
+    pub start: String,
+    /// 範囲の終わり（同じ形）。
+    pub end: String,
+}
+
+/// 画面に送る、接続中のセッション。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionPayload {
+    pub session_id: String,
+    /// エージェントの名前（番号を含む）。
+    pub name: String,
+    /// 始まった時刻（RFC 3339・UTC）。
+    pub started_at: String,
+}
+
+impl From<&Session> for AgentSessionPayload {
+    fn from(session: &Session) -> Self {
+        Self {
+            session_id: session.id.clone(),
+            name: session.name.clone(),
+            started_at: rfc3339(session.started_at),
+        }
+    }
+}
+
+/// `at` を RFC 3339 の UTC の時刻（ミリ秒まで。例 `2026-11-28T00:05:00.000Z`）にする。1970 年より前は 1970 年にする。
+pub fn rfc3339(at: SystemTime) -> String {
+    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs();
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60,
+        since.subsec_millis()
+    )
+}
+
+/// 1970-01-01 からの日数を（年, 月, 日）にする（グレゴリオ暦）。
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    // Howard Hinnant の days_from_civil の逆。0000-03-01 から数え直す。
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    (year, month, day)
+}
+
+/// 標準の base64（`+`・`/`、`=` で埋める）。
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// アプリを起動してからの成功した編集の通し番号。文書をまたいで 1 から振る。複製しても同じ番号の列を指す。
 #[derive(Debug, Clone, Default)]
 pub struct EditIds {
@@ -99,6 +216,45 @@ mod tests {
         assert_eq!(ids.next(), "edit-1");
         assert_eq!(clone.next(), "edit-2");
         assert_eq!(ids.next(), "edit-3");
+    }
+
+    #[test]
+    fn rfc3339_formats_utc_with_millis() {
+        use std::time::Duration;
+        assert_eq!(rfc3339(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+        // 2026-11-28T00:05:07.250Z
+        let at = UNIX_EPOCH + Duration::from_millis(1_795_824_307_250);
+        assert_eq!(rfc3339(at), "2026-11-28T00:05:07.250Z");
+        // うるう日。
+        let leap = UNIX_EPOCH + Duration::from_secs(951_782_400);
+        assert_eq!(rfc3339(leap), "2000-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn base64_pads_like_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+    }
+
+    #[test]
+    fn session_payload_has_id_name_and_start_time() {
+        let session = Session {
+            id: "s1".into(),
+            name: "claude-code #2".into(),
+            started_at: UNIX_EPOCH,
+        };
+
+        assert_eq!(
+            AgentSessionPayload::from(&session),
+            AgentSessionPayload {
+                session_id: "s1".into(),
+                name: "claude-code #2".into(),
+                started_at: "1970-01-01T00:00:00.000Z".into(),
+            }
+        );
     }
 
     #[test]

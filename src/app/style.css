@@ -160,7 +160,7 @@ html:has(#app[data-kind="document"]) body,
 .document-side {
   grid-column: 2;
   grid-row: 2;
-  width: 280px;
+  width: 320px;
   min-height: 0;
   overflow: auto;
   border-left: 1px solid var(--border);
@@ -230,4 +230,122 @@ html:has(#app[data-kind="document"]) body,
 .start-actions button {
   min-width: 9em;
   font-size: 14px;
+}
+
+/* 下端の欄の接続中のエージェント（docs/spec/agent-edits.md）。入りきらないときは右端で切って … を出す（仮定）。 */
+.agent-presence {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-presence-item + .agent-presence-item {
+  margin-left: 12px;
+}
+
+.agent-presence-mark {
+  margin-right: 4px;
+}
+
+/* エージェントのカーソル: 幅 2px のエージェントの色の線と、その上の名前の札（仮定）。 */
+.agent-cursor {
+  position: relative;
+  display: inline-block;
+  width: 2px;
+  height: 1.2em;
+  margin: 0 -1px;
+  vertical-align: text-bottom;
+}
+
+.agent-cursor-label {
+  position: absolute;
+  bottom: 100%;
+  left: -1px;
+  z-index: 5;
+  padding: 0 4px;
+  border-radius: 3px 3px 3px 0;
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.agent-edit-tooltip {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.agent-edit-tooltip-actions {
+  margin-top: 6px;
+  display: flex;
+  gap: 6px;
+}
+
+/* 右の欄の編集の一覧（幅は .document-side の 320px。仮定）。 */
+.agent-edits-panel {
+  padding: 8px;
+  font-size: 12px;
+}
+
+.agent-edits-header {
+  margin-bottom: 8px;
+}
+
+.agent-edits-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-edits-list[hidden],
+.agent-edits-empty[hidden] {
+  display: none;
+}
+
+.agent-edits-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  column-gap: 6px;
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-edits-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-edits-tool {
+  grid-column: 2;
+  color: var(--muted);
+}
+
+.agent-edits-time,
+.agent-edits-status {
+  color: var(--muted);
+}
+
+.agent-edits-text {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-edits-empty {
+  margin: 0;
+  color: var(--muted);
 }

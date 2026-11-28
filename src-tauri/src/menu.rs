@@ -25,12 +25,20 @@ pub mod id {
     pub const QUIT: &str = "quit";
     pub const UNDO: &str = "undo";
     pub const REDO: &str = "redo";
+    pub const AGENT_EDITS: &str = "agent-edits";
 }
 
 /// 前にある文書のウィンドウに送る、「取り消す」が選ばれたことのイベント。
 pub const MENU_UNDO: &str = "menu-undo";
 /// 前にある文書のウィンドウに送る、「やり直す」が選ばれたことのイベント。
 pub const MENU_REDO: &str = "menu-redo";
+
+/// 前にある文書のウィンドウに送る、「エージェントの編集」が選ばれたことのイベント（右の欄の一覧を出す・隠す）。
+pub const MENU_AGENT_EDITS: &str = "menu-agent-edits";
+
+/// 「表示」の項目（名前, ID, ショートカット）。前にある文書のウィンドウに効く（docs/spec/agent-edits.md の「編集の一覧」）。
+pub const VIEW_ITEMS: [(&str, &str, &str); 1] =
+    [("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E")];
 
 /// 最上位のメニューの名前（並びの順）。
 pub const TOP_LEVEL: [&str; 5] = ["with-editor", "ファイル", "編集", "表示", "ウィンドウ"];
@@ -121,7 +129,15 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
 
 /// 文書の表示の項目を置く（docs/spec/agent-edits.md の「エージェントの編集」など）。
 fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
-    SubmenuBuilder::new(app, name).build()
+    let mut menu = SubmenuBuilder::new(app, name);
+    for (text, item_id, accelerator) in VIEW_ITEMS {
+        menu = menu.item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .build(app)?,
+        );
+    }
+    menu.build()
 }
 
 fn window_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
@@ -147,6 +163,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::OPEN_FILE => crate::files::open_file(app),
         id::UNDO => send_to_front_document(app, MENU_UNDO),
         id::REDO => send_to_front_document(app, MENU_REDO),
+        id::AGENT_EDITS => send_to_front_document(app, MENU_AGENT_EDITS),
         id::CLOSE => {
             if let Some(label) = front_document_label(app) {
                 crate::closing::request_close(app, label);
@@ -202,6 +219,12 @@ mod tests {
     }
 
     #[test]
+    fn 表示にはエージェントの編集がある() {
+        let items: Vec<_> = VIEW_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(items, [("エージェントの編集", "CmdOrCtrl+Shift+E")]);
+    }
+
+    #[test]
     fn 項目の_id_は互いに違う() {
         let ids = [
             id::NEW_FILE,
@@ -213,6 +236,7 @@ mod tests {
             id::QUIT,
             id::UNDO,
             id::REDO,
+            id::AGENT_EDITS,
         ];
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len());

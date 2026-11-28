@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AGENT_SESSION_STARTED, MENU_AGENT_EDITS } from "../agent-edits/backend";
+import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
+import { session } from "../agent-edits/test-support";
 import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
 import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
 import { fakeSyncBackend, fakeTimers, flush } from "./test-support";
@@ -44,6 +47,7 @@ async function setup(
   const menu = fakeListen();
   const flushed = vi.fn(async () => {});
   const fileActions = { saveInPlace: vi.fn(async () => {}), saveAs: vi.fn(async () => {}) };
+  const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
   const root = document.createElement("div");
   document.body.append(root);
   const win = await mountDocumentWindow(root, {
@@ -51,6 +55,7 @@ async function setup(
     listen: menu.listen,
     flushed,
     fileActions,
+    agentEdits,
     setTimer: timers.setTimer,
   });
   windows.push(win);
@@ -218,6 +223,20 @@ describe("mountDocumentWindow", () => {
     expect(toast(win)?.hidden).toBe(true);
   });
 
+  it("下端の欄に接続中のエージェントを出し、メニューの「エージェントの編集」で右の欄を出す・隠す", async () => {
+    const { menu, win } = await setup("");
+
+    expect(win.layout.statusBar.textContent).toBe(NO_AGENTS_MESSAGE);
+    menu.send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
+    expect(win.layout.statusBar.textContent).toBe("●claude-code");
+    expect(win.layout.side.hidden).toBe(true);
+    menu.send(MENU_AGENT_EDITS);
+    expect(win.layout.side.hidden).toBe(false);
+    expect(win.layout.side.textContent).toContain("エージェントの編集はまだありません");
+    menu.send(MENU_AGENT_EDITS);
+    expect(win.layout.side.hidden).toBe(true);
+  });
+
   it("閉じたらイベントを受け取るのをやめる", async () => {
     const { menu, win } = await setup("");
 
@@ -227,5 +246,6 @@ describe("mountDocumentWindow", () => {
     expect(menu.has(DOCUMENT_FLUSH)).toBe(false);
     expect(menu.has(DOCUMENT_SAVE_STATUS)).toBe(false);
     expect(menu.has(DOCUMENT_IMPORTED)).toBe(false);
+    expect(menu.has(MENU_AGENT_EDITS)).toBe(false);
   });
 });
