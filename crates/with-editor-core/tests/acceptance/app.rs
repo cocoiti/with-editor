@@ -292,6 +292,10 @@ async fn app_013_unwritable_settings_still_listen_and_report() -> anyhow::Result
         let save_error = info.save_error.clone().unwrap_or_default();
         assert!(save_error.starts_with("設定を保存できません: "), "{info:?}");
         assert_eq!(info.status, ServerStatus::Listening { port });
+        assert_eq!(
+            info.status_message,
+            format!("待ち受け中（127.0.0.1:{port}）")
+        );
         let old = info.token;
         assert_eq!(initialize_status(port, &old).await, Some(200));
 
@@ -323,6 +327,7 @@ async fn app_014_non_integer_ports_are_rejected_and_spaces_trimmed() -> anyhow::
         let error = app.controller.change_port(input).await.unwrap_err();
         assert_eq!(error.to_string(), "1024〜65535 の整数を入れてください");
         assert_eq!(app.settings_json()["port"], port);
+        assert_eq!(app.info().port, port);
     }
     let new = free_port();
     app.controller.change_port(&format!(" {new} ")).await?;
@@ -413,6 +418,16 @@ async fn app_018_created_and_rewritten_settings_are_0600() -> anyhow::Result<()>
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
     Settings::load(&path)?;
     assert_eq!(mode(&path)?, 0o600);
+
+    // ポートの変更・トークンの作り直しで書き直したときも 0600 になる。
+    let app = TestApp::start(&dir, json!({"port": free_port(), "token": TOKEN})).await?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    app.controller.change_port(&free_port().to_string()).await?;
+    assert_eq!(mode(&path)?, 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    app.controller.regenerate_token().await?;
+    assert_eq!(mode(&path)?, 0o600);
+    app.stop().await;
     Ok(())
 }
 
