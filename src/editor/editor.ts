@@ -1,0 +1,79 @@
+import { defaultKeymap } from "@codemirror/commands";
+import { EditorState } from "@codemirror/state";
+import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
+import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import * as Y from "yjs";
+import { editorLineNumbers } from "./line-numbers";
+import { languageForFileName } from "./markdown";
+import { editorSearch } from "./search";
+import { createAppearanceTheme } from "./theme";
+
+/** 続けて打った文字を 1 回の取り消しにまとめる間隔（ms）。0.5 秒以上あいたら区切る（docs/spec/editor.md）。 */
+export const UNDO_CAPTURE_TIMEOUT_MS = 500;
+
+export interface EditorOptions {
+  /** 文書の内容。エディタはこの `Y.Text`（名前 `content`）につなぎ、内容は常にここにある。 */
+  ytext: Y.Text;
+  /** 文書のファイル名。拡張子でハイライトの有無を決める。 */
+  fileName: string;
+}
+
+export interface EditorHandle {
+  readonly view: EditorView;
+  /** 人間の編集を 1 つ戻す。戻すものがなければ false。 */
+  undo(): boolean;
+  /** 戻した人間の編集を 1 つやり直す。やり直すものがなければ false。 */
+  redo(): boolean;
+  /** エディタと人間の取り消しの履歴を捨てる。 */
+  destroy(): void;
+}
+
+/**
+ * 人間の取り消しの履歴。追う出どころは、このエディタの入力（`yCollab` が付ける出どころ）だけにする。
+ * Yjs の既定は出どころのない更新（`null`）も追うので、空の集合から始める。
+ * `yCollab` がエディタの出どころを、`Y.UndoManager` が自身（取り消し・やり直しの更新）を足す。
+ */
+export function createHumanUndoManager(ytext: Y.Text): Y.UndoManager {
+  return new Y.UndoManager(ytext, {
+    captureTimeout: UNDO_CAPTURE_TIMEOUT_MS,
+    trackedOrigins: new Set(),
+  });
+}
+
+/**
+ * 文書のウィンドウのエディタを root の中に作る（docs/spec/editor.md）。
+ * Markdown のハイライト・行番号・折り返し・検索と、人間の編集だけを戻す取り消しを持つ。
+ * CodeMirror の `history()` は使わず、取り消しは `Y.UndoManager` で行う。
+ */
+export function mountEditor(root: HTMLElement, { ytext, fileName }: EditorOptions): EditorHandle {
+  const undoManager = createHumanUndoManager(ytext);
+  const appearance = createAppearanceTheme();
+  const state = EditorState.create({
+    doc: ytext.toString(),
+    extensions: [
+      editorLineNumbers(),
+      drawSelection(),
+      dropCursor(),
+      EditorView.lineWrapping,
+      languageForFileName(fileName),
+      editorSearch(),
+      keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
+      yCollab(ytext, null, { undoManager }),
+      appearance.extension,
+    ],
+  });
+  const view = new EditorView({ state, parent: root });
+  const detachAppearance = appearance.attach(view);
+
+  return {
+    view,
+    undo: () => undoManager.undo() != null,
+    redo: () => undoManager.redo() != null,
+    destroy() {
+      detachAppearance();
+      view.destroy();
+      undoManager.clear();
+      undoManager.destroy();
+    },
+  };
+}
