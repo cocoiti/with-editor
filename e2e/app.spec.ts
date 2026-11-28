@@ -6,7 +6,8 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 // 「ポートの変更」「トークンの作り直し」の振る舞いをまね、接続情報が変わったら開いているすべてのウィンドウ
 // （ページ）に connection-info-changed を送る。本体そのものの振る舞いは
 // crates/with-editor-core/tests/acceptance/app.rs で確かめる。
-// アプリのメニュー・ウィンドウの数・Dock（APP-026・APP-027・APP-030）は docs/manual-tests/app.md で手で確かめる。
+// アプリのメニュー・ウィンドウの数・Dock（APP-026・APP-027・APP-030）と、設定ファイル・実際の接続（APP-001・APP-002・
+// APP-004・APP-006・APP-007 の本体の側）は docs/manual-tests/app.md で手で確かめる。
 
 const INITIAL_TOKEN = "0123456789abcdef".repeat(4);
 const PORT_ERROR = "1024〜65535 の整数を入れてください";
@@ -17,7 +18,7 @@ interface ConnectionInfo {
   token: string;
   url: string;
   command: string;
-  status: { state: "listening"; port: number };
+  status: { state: "listening"; port: number } | { state: "failed"; port: number; reason: string };
   statusMessage: string;
   saveError: string | null;
 }
@@ -36,15 +37,27 @@ class FakeBackend {
   private token = INITIAL_TOKEN;
   private generated = 0;
   private readonly pages: Page[] = [];
+  /** ポートの変更のコマンドの結果（成功したら true）。 */
+  readonly changePortResults: boolean[] = [];
+
+  /** `failure` を渡すと、MCP サーバを起動できなかった状態（理由は `failure`）で始める。 */
+  constructor(private failure: string | null = null) {}
 
   info(): ConnectionInfo {
+    const status: ConnectionInfo["status"] =
+      this.failure === null
+        ? { state: "listening", port: this.port }
+        : { state: "failed", port: this.port, reason: this.failure };
     return {
       port: this.port,
       token: this.token,
       url: urlOf(this.port),
       command: commandOf(this.port, this.token),
-      status: { state: "listening", port: this.port },
-      statusMessage: `待ち受け中（127.0.0.1:${this.port}）`,
+      status,
+      statusMessage:
+        this.failure === null
+          ? `待ち受け中（127.0.0.1:${this.port}）`
+          : `MCP サーバを起動できません: ${this.failure}`,
       saveError: null,
     };
   }
@@ -83,8 +96,10 @@ class FakeBackend {
         const input = String((args as { input: string }).input).trim();
         const port = /^[0-9]+$/.test(input) ? Number(input) : NaN;
         if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+          this.changePortResults.push(false);
           return { error: PORT_ERROR };
         }
+        this.changePortResults.push(true);
         if (port !== this.port) {
           this.port = port;
           await this.broadcast();
@@ -171,6 +186,97 @@ test.use({ viewport: { width: 640, height: 520 } });
 
 test.beforeEach(async ({ context }) => {
   await installPageHelpers(context);
+});
+
+test("APP-001: 開始ウィンドウの接続情報に http://127.0.0.1:39217/mcp と 64 文字の 16 進数のトークンが出る", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  const start = await backend.open(context, "main");
+
+  await expect(valueOf(start, "URL")).toHaveText("http://127.0.0.1:39217/mcp");
+  await expect(valueOf(start, "トークン")).toHaveText(/^[0-9a-f]{64}$/);
+  await expect(valueOf(start, "トークン")).toHaveText(INITIAL_TOKEN);
+});
+
+test("APP-003: コマンドの「コピー」で、クリップボードに SPEC のとおりの Claude Code に登録するコマンドが入る", async ({
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const backend = new FakeBackend();
+  const start = await backend.open(context, "main");
+
+  await copyButton(start, "Claude Code に登録するコマンド").click();
+  await expect
+    .poll(() => start.evaluate(() => navigator.clipboard.readText()))
+    .toBe(
+      `claude mcp add --transport http with-editor http://127.0.0.1:39217/mcp --header "Authorization: Bearer ${INITIAL_TOKEN}"`,
+    );
+});
+
+test("APP-004: 設定のウィンドウでポートを 40001 で保存すると、接続情報の URL が http://127.0.0.1:40001/mcp になる", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  const start = await backend.open(context, "main");
+  const settings = await backend.open(context, "settings");
+
+  await portInput(settings).fill("40001");
+  await settings.getByRole("button", { name: "保存" }).click();
+
+  await expect(valueOf(start, "URL")).toHaveText("http://127.0.0.1:40001/mcp");
+  expect(backend.changePortResults).toEqual([true]);
+});
+
+test("APP-005: ポートに 80・70000 を入れて保存すると、理由の文が出て、保存のコマンドは失敗し、URL は変わらない", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  const start = await backend.open(context, "main");
+  const settings = await backend.open(context, "settings");
+  const input = portInput(settings);
+
+  for (const value of ["80", "70000"]) {
+    await input.fill(value);
+    await settings.getByRole("button", { name: "保存" }).click();
+    await expect(settings.getByText(PORT_ERROR, { exact: true })).toBeVisible();
+    await expect(input).toHaveValue(value);
+    await expect(valueOf(start, "URL")).toHaveText("http://127.0.0.1:39217/mcp");
+  }
+  await expect.poll(() => backend.changePortResults).toEqual([false, false]);
+  expect(backend.info().port).toBe(39217);
+});
+
+test("APP-006: MCP サーバを起動できないとき、接続情報に「MCP サーバを起動できません」と理由が出る", async ({
+  context,
+}) => {
+  const backend = new FakeBackend("ポート 39217 はほかのプログラムが使っています");
+  const start = await backend.open(context, "main");
+
+  await expect(start.getByRole("status")).toHaveText(
+    "MCP サーバを起動できません: ポート 39217 はほかのプログラムが使っています",
+  );
+  // 待ち受けられていないときも、URL は設定のポートのもの。
+  await expect(valueOf(start, "URL")).toHaveText("http://127.0.0.1:39217/mcp");
+});
+
+test("APP-007: 「トークンを作り直す」を押すと、出ているトークンとコマンドが新しいトークンに変わる", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  const start = await backend.open(context, "main");
+  const settings = await backend.open(context, "settings");
+  await expect(settingsToken(settings)).toHaveText(INITIAL_TOKEN);
+
+  await settings.getByRole("button", { name: "トークンを作り直す" }).click();
+
+  const newToken = backend.info().token;
+  expect(newToken).not.toBe(INITIAL_TOKEN);
+  await expect(settingsToken(settings)).toHaveText(newToken);
+  await expect(valueOf(start, "トークン")).toHaveText(newToken);
+  await expect(valueOf(start, "Claude Code に登録するコマンド")).toHaveText(
+    commandOf(39217, newToken),
+  );
 });
 
 test("APP-020: 開始ウィンドウの題名が with-editor で、接続情報の 3 行が省略されずコピーのボタン付きで出て、その下に状態が出る", async ({

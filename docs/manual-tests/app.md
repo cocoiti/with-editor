@@ -2,6 +2,59 @@
 
 SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニュー・クリップボード・Dock など、Tauri のアプリを起動しないと確かめられないことを確かめる。画面の中の振る舞い（出す文言・出し直し）は `e2e/` でも確かめる。
 
+## APP-001・APP-002: 設定ファイルができ、起動し直してもトークンが変わらない
+
+準備
+- アプリを終了し、`~/Library/Application Support/local.with-editor.app/settings.json` があれば別の場所に移す（終わったら戻す）
+
+操作
+1. `npm run tauri dev` でアプリを起動する
+2. `cat ~/Library/Application\ Support/local.with-editor.app/settings.json` と `stat -f %Lp ~/Library/Application\ Support/local.with-editor.app/settings.json` を実行する
+3. メニューの「with-editor を終了」（Cmd+Q）で終わり、もう一度 `npm run tauri dev` で起動する
+
+期待する結果
+- 手順 1: 開始ウィンドウの URL が `http://127.0.0.1:39217/mcp`、トークンが 64 文字の 16 進数で出る
+- 手順 2: ファイルがあり、`port` が `39217`、`token` が開始ウィンドウに出ているトークンと同じ。権限は `600`
+- 手順 3: 出るトークンが手順 1 と同じ
+- 開始ウィンドウに出ているコマンドをターミナルで実行して Claude Code に登録し、Claude Code から with-editor のツールの一覧（`tools/list`）が取れる
+
+## APP-004: ポートを変えると新しいポートで接続できる
+
+操作
+1. 設定のウィンドウでポートを `40001` にして「保存」を押す
+2. 開始ウィンドウに出ている新しいコマンドで Claude Code に登録し直し（`claude mcp remove with-editor` のあとに実行する）、ツールの一覧を取る
+3. `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:39217/mcp` を実行する
+
+期待する結果
+- 手順 1: URL が `http://127.0.0.1:40001/mcp` になる
+- 手順 2: 一覧が取れる
+- 手順 3: 接続できない（`000`）
+- 終わったらポートを `39217` に戻す
+
+## APP-006: ポートがほかのプログラムに使われているとき
+
+準備
+- アプリを終了し、別のターミナルで `nc -l 39217` を実行したままにする
+
+操作
+1. `npm run tauri dev` でアプリを起動する
+
+期待する結果
+- アプリは起動し、開始ウィンドウの状態に「MCP サーバを起動できません: ポート 39217 はほかのプログラムが使っています」が出る。URL は `http://127.0.0.1:39217/mcp` のまま
+- 終わったら `nc` を止める（ファイルを開いて編集できることは docs/spec/files.md の手の確かめで見る）
+
+## APP-007: トークンを作り直すと古いトークンは拒否される
+
+操作
+1. 開始ウィンドウのトークンを控えてから、設定のウィンドウの「トークンを作り直す」を押す
+2. 控えた古いトークンで `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:39217/mcp -H "Authorization: Bearer {古いトークン}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}'` を実行する
+3. 新しいトークンで同じことをする
+
+期待する結果
+- 手順 1: 出るトークンが変わる（確かめの問いは出ない）
+- 手順 2: `401`
+- 手順 3: `200`
+
 ## APP-020: 起動すると開始ウィンドウに接続情報と状態が出る
 
 準備
