@@ -280,8 +280,17 @@ html:has(#app[data-kind="document"]) body,
 
 .agent-edit-tooltip-actions {
   margin-top: 6px;
+}
+
+/* 浮かぶ枠と一覧の行の「確認済みにする」「取り消す」と、取り消せない理由（docs/spec/agent-edits.md の「取り消し」）。 */
+.agent-edit-buttons {
   display: flex;
   gap: 6px;
+}
+
+.agent-edit-note {
+  margin: 4px 0 0;
+  color: var(--muted);
 }
 
 /* 右の欄の編集の一覧（幅は .document-side の 320px。仮定）。 */
@@ -303,6 +312,14 @@ html:has(#app[data-kind="document"]) body,
 .agent-edits-list[hidden],
 .agent-edits-empty[hidden] {
   display: none;
+}
+
+.agent-edits-item {
+  margin-bottom: 8px;
+}
+
+.agent-edits-item .agent-edit-actions {
+  padding: 0 6px;
 }
 
 .agent-edits-row {

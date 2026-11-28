@@ -22,6 +22,8 @@ export interface EditorOptions {
 
 export interface EditorHandle {
   readonly view: EditorView;
+  /** 人間の取り消しの履歴（エージェントの編集の取り消しもここに積む。docs/spec/agent-edits.md）。 */
+  readonly undoManager: Y.UndoManager;
   /** 人間の編集を 1 つ戻す。戻すものがなければ false。 */
   undo(): boolean;
   /** 戻した人間の編集を 1 つやり直す。やり直すものがなければ false。 */
@@ -73,6 +75,7 @@ export function mountEditor(
 
   return {
     view,
+    undoManager,
     undo: () => undoManager.undo() != null,
     redo: () => undoManager.redo() != null,
     destroy() {

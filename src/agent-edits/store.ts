@@ -35,7 +35,11 @@ export interface AgentEditsSnapshot {
 }
 
 /** エージェントの編集の状態（docs/spec/agent-edits.md の「状態」）。 */
-export type AgentEditStatus = "未確認" | "確認済み";
+export type AgentEditStatus = "未確認" | "確認済み" | "変更済み" | "取り消し済み";
+
+/** 取り消せる状態か（docs/spec/agent-edits.md の「取り消し」）。 */
+export const isRevertible = (status: AgentEditStatus): boolean =>
+  status === "未確認" || status === "確認済み";
 
 /** 画面で持つエージェントの編集。 */
 export interface AgentEdit {
@@ -52,7 +56,12 @@ export interface AgentEdit {
   readonly order: number;
   readonly start: Y.RelativePosition;
   readonly end: Y.RelativePosition;
+  /** 今の状態。`confirmed`・`reverted` と範囲のテキストから決まる。 */
   status: AgentEditStatus;
+  /** 「確認済みにする」を押したか。範囲が変わっている間も覚えておき、戻ったら `確認済み` に戻す。 */
+  confirmed: boolean;
+  /** 取り消したか（人間の Cmd+Z で戻すと `false` に戻る）。 */
+  reverted: boolean;
 }
 
 /** 接続中のエージェント。 */
@@ -94,13 +103,15 @@ export interface AgentEditsStore {
   confirm(editId: string): void;
   /** `未確認` の編集をすべて `確認済み` にする。 */
   confirmAll(): void;
+  /** `editId` の編集を取り消したか（取り消した・Cmd+Z で戻した・やり直した）を入れる。 */
+  setReverted(editId: string, reverted: boolean): void;
   /** 接続中のエージェント。始まった順。 */
   connected(): ConnectedAgent[];
   /** エージェントの編集。新しい順。 */
   edits(): AgentEdit[];
   /** `未確認` の編集があるか。 */
   hasUnconfirmed(): boolean;
-  /** 強調する編集（`未確認` で、入れたテキストが空でないもの）。古い順。 */
+  /** 強調する編集（`未確認` か `変更済み` で、入れたテキストが空でないもの）。古い順。 */
   highlighted(): AgentEdit[];
   /** 編集の今の範囲。範囲をまだ辿れない（その編集の更新がまだ届いていない）ときは `null`。 */
   range(edit: AgentEdit): EditRange | null;
@@ -119,6 +130,21 @@ const decodePosition = (encoded: string) => Y.decodeRelativePosition(fromBase64(
 
 /** 色の割り当ての鍵。セッションの外からの編集は名前ごとにまとめる。 */
 const colorKey = (sessionId: string | null, name: string) => sessionId ?? `name:${name}`;
+
+/**
+ * 編集の今の状態（docs/spec/agent-edits.md の「状態」）。`text` は範囲のある `Y.Text` の今の内容。
+ * 取り消した編集は比べない。消しただけの編集（範囲が 1 点）は `変更済み` にしない（仮定）。
+ */
+function statusOf(edit: AgentEdit, range: EditRange | null, text: string | null): AgentEditStatus {
+  if (edit.reverted) return "取り消し済み";
+  const modified =
+    edit.insertedText !== "" &&
+    range !== null &&
+    text !== null &&
+    text.slice(range.from, range.to) !== edit.insertedText;
+  if (modified) return "変更済み";
+  return edit.confirmed ? "確認済み" : "未確認";
+}
 
 export function createAgentEditsStore(
   doc: Y.Doc,
@@ -165,6 +191,8 @@ export function createAgentEditsStore(
       start: decodePosition(payload.start),
       end: decodePosition(payload.end),
       status: "未確認",
+      confirmed: false,
+      reverted: false,
     };
     edits.push(edit);
     if (edit.sessionId !== null && !ended.has(edit.sessionId)) lastEdit.set(edit.sessionId, edit);
@@ -175,21 +203,48 @@ export function createAgentEditsStore(
     if (event.kind === "ended") return end(event.session);
     return add(event.edit);
   };
+  const resolve = (position: Y.RelativePosition) =>
+    Y.createAbsolutePositionFromRelativePosition(position, doc);
+  const range = (edit: AgentEdit): EditRange | null => {
+    const from = resolve(edit.start)?.index ?? null;
+    const to = resolve(edit.end)?.index ?? null;
+    if (from === null || to === null) return null;
+    return { from, to: Math.max(from, to) };
+  };
+  /** 状態を範囲のテキストと比べて決め直す。変わったものがあれば true。 */
+  const restate = () => {
+    const contents = new Map<Y.AbstractType<unknown>, string>();
+    const contentOf = (edit: AgentEdit) => {
+      const type = resolve(edit.start)?.type;
+      if (!type) return null;
+      if (!contents.has(type)) contents.set(type, type.toString());
+      return contents.get(type)!;
+    };
+    let any = false;
+    for (const edit of edits) {
+      const compare = !edit.reverted && edit.insertedText !== "";
+      const status = statusOf(edit, compare ? range(edit) : null, compare ? contentOf(edit) : null);
+      if (status !== edit.status) {
+        edit.status = status;
+        any = true;
+      }
+    }
+    return any;
+  };
   const receive = (event: Pending) => {
     if (!loaded) {
       pending.push(event);
       return;
     }
-    if (apply(event)) changed();
+    if (apply(event)) {
+      restate();
+      changed();
+    }
   };
-  const resolve = (position: Y.RelativePosition) =>
-    Y.createAbsolutePositionFromRelativePosition(position, doc)?.index ?? null;
-  const range = (edit: AgentEdit): EditRange | null => {
-    const from = resolve(edit.start);
-    const to = resolve(edit.end);
-    if (from === null || to === null) return null;
-    return { from, to: Math.max(from, to) };
-  };
+  // 比べるのは文書が変わるたびで、変更の出どころに依らない。
+  doc.on("afterTransaction", () => {
+    if (edits.length > 0 && restate()) changed();
+  });
 
   return {
     load(snapshot) {
@@ -200,6 +255,7 @@ export function createAgentEditsStore(
       snapshot.edits.forEach(add);
       loaded = true;
       pending.splice(0).forEach(apply);
+      restate();
       changed();
     },
     sessionStarted: (session) => receive({ kind: "started", session }),
@@ -208,19 +264,31 @@ export function createAgentEditsStore(
     confirm(editId) {
       const edit = edits.find((e) => e.editId === editId);
       if (edit?.status !== "未確認") return;
-      edit.status = "確認済み";
+      edit.confirmed = true;
+      restate();
       changed();
     },
     confirmAll() {
       const unconfirmed = edits.filter((e) => e.status === "未確認");
       if (unconfirmed.length === 0) return;
-      unconfirmed.forEach((e) => (e.status = "確認済み"));
+      unconfirmed.forEach((e) => (e.confirmed = true));
+      restate();
+      changed();
+    },
+    setReverted(editId, reverted) {
+      const edit = edits.find((e) => e.editId === editId);
+      if (!edit || edit.reverted === reverted) return;
+      edit.reverted = reverted;
+      restate();
       changed();
     },
     connected: () => [...sessions.values()],
     edits: () => [...edits].reverse(),
     hasUnconfirmed: () => edits.some((e) => e.status === "未確認"),
-    highlighted: () => edits.filter((e) => e.status === "未確認" && e.insertedText !== ""),
+    highlighted: () =>
+      edits.filter(
+        (e) => (e.status === "未確認" || e.status === "変更済み") && e.insertedText !== "",
+      ),
     range,
     cursors() {
       const cursors: AgentCursor[] = [];

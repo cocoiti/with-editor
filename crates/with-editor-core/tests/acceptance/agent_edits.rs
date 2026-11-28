@@ -4,11 +4,20 @@
 //! 画面に送る記録のイベントは、`Document::agent_edits_and_subscribe` の購読（Tauri のコマンド
 //! `agent_edits_connect` がウィンドウに送るもの）で確かめる（docs/adr/2026-11-28-agent-edit-events-to-window.md）。
 //! 画面での見え方（強調・カーソル・一覧・下端の一覧）は `e2e/agent-edits.spec.ts` で確かめる。
+//!
+//! 取り消し（AGENT-005・006・009・010・026・027）は画面が人間の編集として入れる（SPEC の「取り消し」）。ここでは
+//! ウィンドウが SPEC の形の変更（範囲を消して始まりに消したテキストを入れる 1 回の変更）を送ったことにし、
+//! エージェントが `read_document` で読む本文と、本体の記録が増えないことを確かめる。
 
 use serde_json::json;
 use tokio::sync::broadcast::error::TryRecvError;
+use with_editor_core::agent_edits::AgentEditPayload;
 use with_editor_core::{agent_edits::AgentSessionPayload, sync::DocumentWindows};
-use yrs::{StickyIndex, Transact, updates::decoder::Decode};
+use yrs::{
+    ReadTxn, StateVector, StickyIndex, Text, Transact,
+    sync::SyncMessage,
+    updates::{decoder::Decode, encoder::Encode},
+};
 
 use crate::support::{FakeWindow, TestServer, call, path_str, structured};
 
@@ -242,5 +251,253 @@ async fn mcp_016_two_claude_code_sessions_are_sent_to_the_window_as_claude_code_
     assert!(sessions[0].started_at <= sessions[1].started_at);
     first.cancel().await?;
     second.cancel().await?;
+    server.stop().await
+}
+
+/// ウィンドウで `[start, end)`（UTF-16）を消して `start` に `text` を入れる 1 回の変更を、人間の編集として正本に送る。
+fn replace_in_window(
+    window: &FakeWindow,
+    windows: &DocumentWindows,
+    start: u32,
+    end: u32,
+    text: &str,
+) -> anyhow::Result<()> {
+    let before: StateVector = window.doc.transact().state_vector();
+    {
+        let mut txn = window.doc.transact_mut();
+        if end > start {
+            window.text.remove_range(&mut txn, start, end - start);
+        }
+        if !text.is_empty() {
+            window.text.insert(&mut txn, start, text);
+        }
+    }
+    let update = window.doc.transact().encode_diff_v1(&before);
+    window.send(windows, &SyncMessage::Update(update).encode_v1())
+}
+
+/// 画面の「取り消す」に当たる変更: 記録の範囲を消して、範囲の始まりに消したテキストを入れる。
+/// 戻り値は、取り消しのあとの、戻したテキストの範囲（Cmd+Z で戻すときに使う）。
+fn revert_in_window(
+    window: &FakeWindow,
+    windows: &DocumentWindows,
+    payload: &AgentEditPayload,
+) -> anyhow::Result<(u32, u32)> {
+    let start = offset_in_window(window, &payload.start);
+    let end = offset_in_window(window, &payload.end);
+    replace_in_window(window, windows, start, end, &payload.deleted_text)?;
+    let restored = payload.deleted_text.encode_utf16().count() as u32;
+    Ok((start, start + restored))
+}
+
+/// `read_document` の本文（行番号の付いた形）から、行番号を外した本文を作る。
+async fn read_body(
+    client: &crate::support::Client,
+    path: &std::path::Path,
+) -> anyhow::Result<String> {
+    let read = call(client, "read_document", json!({"path": path_str(path)})).await?;
+    let content = structured(&read)["content"]
+        .as_str()
+        .expect("content")
+        .to_owned();
+    Ok(content
+        .lines()
+        .map(|line| line.split_once('\t').map_or(line, |(_, text)| text))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[tokio::test]
+async fn agent_005_027_after_reverting_in_the_window_read_document_returns_old_text_and_records_do_not_grow()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n古い文\n二\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+
+    let replaced = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文"}),
+    )
+    .await?;
+    structured(&replaced);
+    let payload = events.try_recv()?.payload();
+    assert_eq!(payload.deleted_text, "古い文");
+    assert_eq!(payload.inserted_text, "新しい文");
+    window.process(&windows)?;
+    assert_eq!(window.content(), "一\n新しい文\n二\n");
+    let before = document.lock().agent_edits().len();
+    assert_eq!(before, 1);
+
+    revert_in_window(&window, &windows, &payload)?;
+    window.process(&windows)?;
+
+    // AGENT-027: 取り消しのあとの read_document は 古い文 を含む本文を返す。
+    let body = read_body(&client, &a).await?;
+    assert!(body.contains("古い文"), "{body}");
+    assert!(!body.contains("新しい文"), "{body}");
+    assert_eq!(body, "一\n古い文\n二");
+    // 取り消しは記録に入らない（件数は変わらず、記録のイベントも出ない）。
+    assert_eq!(document.lock().agent_edits().len(), before);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_006_reverting_edit_a_in_the_window_leaves_edit_b() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "古い甲\n古い乙\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+
+    for (old, new) in [("古い甲", "新しい甲"), ("古い乙", "新しい乙")] {
+        let replaced = call(
+            &client,
+            "replace_text",
+            json!({"path": path_str(&a), "oldText": old, "newText": new}),
+        )
+        .await?;
+        structured(&replaced);
+    }
+    let edit_a = events.try_recv()?.payload();
+    let edit_b = events.try_recv()?.payload();
+    assert_eq!(edit_a.inserted_text, "新しい甲");
+    assert_eq!(edit_b.inserted_text, "新しい乙");
+    window.process(&windows)?;
+    assert_eq!(window.content(), "新しい甲\n新しい乙\n");
+
+    revert_in_window(&window, &windows, &edit_a)?;
+    window.process(&windows)?;
+
+    assert_eq!(read_body(&client, &a).await?, "古い甲\n新しい乙");
+    assert_eq!(document.lock().agent_edits().len(), 2);
+    // B の範囲はそのまま 新しい乙 を指す。
+    let utf16: Vec<u16> = window.content().encode_utf16().collect();
+    let (start, end) = (
+        offset_in_window(&window, &edit_b.start),
+        offset_in_window(&window, &edit_b.end),
+    );
+    assert_eq!(
+        String::from_utf16(&utf16[start as usize..end as usize])?,
+        "新しい乙"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_009_undoing_the_revert_in_the_window_brings_back_new_text_for_read_document()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n古い文\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+
+    let replaced = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文"}),
+    )
+    .await?;
+    structured(&replaced);
+    let payload = events.try_recv()?.payload();
+    window.process(&windows)?;
+    let (start, end) = revert_in_window(&window, &windows, &payload)?;
+    window.process(&windows)?;
+    assert_eq!(read_body(&client, &a).await?, "一\n古い文");
+
+    // 人間の Cmd+Z: 取り消しの変更を逆にした変更が、人間の編集として届く。
+    replace_in_window(&window, &windows, start, end, &payload.inserted_text)?;
+    window.process(&windows)?;
+
+    assert_eq!(read_body(&client, &a).await?, "一\n新しい文");
+    assert_eq!(document.lock().agent_edits().len(), 1);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_010_reverting_a_deleting_edit_puts_deleted_text_back_at_the_point()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n前消す文後\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+
+    let replaced = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "消す文", "newText": ""}),
+    )
+    .await?;
+    structured(&replaced);
+    let payload = events.try_recv()?.payload();
+    assert_eq!(payload.deleted_text, "消す文");
+    window.process(&windows)?;
+    assert_eq!(read_body(&client, &a).await?, "一\n前後");
+
+    // AGENT-010: 取り消すと消した位置に 消す文 が戻る。
+    revert_in_window(&window, &windows, &payload)?;
+    window.process(&windows)?;
+    assert_eq!(read_body(&client, &a).await?, "一\n前消す文後");
+    assert_eq!(document.lock().agent_edits().len(), 1);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_026_after_human_types_at_the_deleted_point_the_point_is_still_between_the_neighbours()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n前消す文後\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+
+    let replaced = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "消す文", "newText": ""}),
+    )
+    .await?;
+    structured(&replaced);
+    let payload = events.try_recv()?.payload();
+    window.process(&windows)?;
+
+    // 人間が消した位置（「前」と「後」の間）に打つ。
+    let typed = window.type_locally("一\n前".encode_utf16().count() as u32, "人");
+    window.send(&windows, &typed)?;
+    window.process(&windows)?;
+    assert_eq!(read_body(&client, &a).await?, "一\n前人後");
+
+    revert_in_window(&window, &windows, &payload)?;
+    window.process(&windows)?;
+
+    // 消した位置（打った「人」のどちら側かは決めていない）に 消す文 が戻り、人間の文字は残る。
+    let body = read_body(&client, &a).await?;
+    assert!(
+        body == "一\n前人消す文後" || body == "一\n前消す文人後",
+        "{body}"
+    );
+    assert_eq!(document.lock().agent_edits().len(), 1);
+    client.cancel().await?;
     server.stop().await
 }

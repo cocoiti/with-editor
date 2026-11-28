@@ -11,6 +11,8 @@ import { emitEvent } from "./support/mock-ipc";
 // メニューの項目の名前とショートカット・WKWebView での見え方は docs/manual-tests/agent-edits.md で手で確かめる。
 // 本体の側（AGENT-004、記録のイベントの中身、AGENT-013 の記録の寿命）は crates/with-editor-core/tests/acceptance/agent_edits.rs。
 // 時刻はページのタイムゾーンを決めて確かめ、実時間では待たない（待ちは要素の状態で待つ）。
+// 状態と取り消し（AGENT-005〜010・023〜027）は画面で確かめ、取り消しのあとに本体（read_document）から見える本文は
+// crates/with-editor-core/tests/acceptance/agent_edits.rs でも確かめる。正本の内容（FakeCanonical の content）を read_document の代わりにする。
 
 const SESSION_STARTED = "agent-session-started";
 const SESSION_ENDED = "agent-session-ended";
@@ -192,6 +194,18 @@ async function placeHumanCaret(page: Page, index: number): Promise<void> {
   }, index);
 }
 
+/** 強調の上に浮かぶ枠（一覧の行にも同じ名前のボタンがあるので、浮かぶ枠のボタンはこの中で探す）。 */
+const tooltip = (page: Page): Locator => page.locator(".agent-edit-tooltip");
+
+/** 編集の一覧の、`text` を含む行（行そのもののボタンと、「確認済みにする」「取り消す」を含む）。 */
+function listItem(page: Page, text: string): Locator {
+  return side(page).getByRole("listitem").filter({ hasText: text });
+}
+
+const CONFIRM = "確認済みにする";
+const REVERT = "取り消す";
+const CANNOT_REVERT = "この編集のあとに範囲が変わったため取り消せません";
+
 async function toggleList(page: Page): Promise<void> {
   await emitEvent(page, MENU_AGENT_EDITS, null);
 }
@@ -243,10 +257,7 @@ test("AGENT-002: AGENT-001 の強調の上にポインタを置いたとき、cl
   await highlight(page, "追加の文").hover();
   await expect(page.getByText("claude-code · 14:30 · insert_text", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "確認済みにする", exact: true })).toBeVisible();
-  // 「取り消す」は出るが、取り消しは別の Issue で入れるので、この間は押せない。
-  const revert = page.getByRole("button", { name: "取り消す", exact: true });
-  await expect(revert).toBeVisible();
-  await expect(revert).toBeDisabled();
+  await expect(page.getByRole("button", { name: "取り消す", exact: true })).toBeVisible();
 });
 
 test("AGENT-003: 2 つのエージェントが同じ文書を編集したとき、それぞれの強調とカーソルが別の色で出る", async ({
@@ -281,7 +292,7 @@ test("AGENT-003: 2 つのエージェントが同じ文書を編集したとき�
   expect(await aroundCursor(page, "claude-code #2")).toEqual({ before: "別の文", after: "二" });
 });
 
-test("AGENT-008: 「確認済みにする」を押したとき、強調が消え、一覧の状態が 確認済み になる", async ({
+test("AGENT-008: 「確認済みにする」を押したとき、強調が消え、一覧の状態が 確認済み になり、「取り消す」はまだ押せる", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n");
@@ -299,7 +310,7 @@ test("AGENT-008: 「確認済みにする」を押したとき、強調が消え
   await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
 
   await highlight(page, "追加の文").hover();
-  await page.getByRole("button", { name: "確認済みにする", exact: true }).click();
+  await tooltip(page).getByRole("button", { name: "確認済みにする", exact: true }).click();
 
   await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(1);
   await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(0);
@@ -307,6 +318,15 @@ test("AGENT-008: 「確認済みにする」を押したとき、強調が消え
   await expect(highlight(page, "追加の文")).toHaveCount(0);
   expect(await lineTexts(page)).toEqual(["一", "二", "追加の文"]);
   await expect(cursorLabel(page, "claude-code")).toBeVisible();
+
+  // 「取り消す」はまだ押せる（強調が消えたので、一覧の行のボタンで確かめる）。
+  const item = listItem(page, "追加の文");
+  const revert = item.getByRole("button", { name: REVERT, exact: true });
+  await expect(revert).toBeEnabled();
+  await expect(item.getByText(CANNOT_REVERT, { exact: true })).toHaveCount(0);
+  await revert.click();
+  await expect.poll(() => canonical.content()).toBe("一\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
 });
 
 test("AGENT-011: 編集の一覧に 3 件あるとき、新しい順に並び、行を押すとその範囲が選ばれる。「すべて確認済みにする」で 未確認 の 3 件がすべて 確認済み になる", async ({
@@ -839,12 +859,12 @@ test("AGENT-022: 一覧の編集がすべて確認済みのとき、「すべて
 
   // 浮かぶ枠の「確認済みにする」で 1 件ずつ確認済みにする。1 件残っている間は押せる。
   await highlight(page, "甲の文").hover();
-  await page.getByRole("button", { name: "確認済みにする", exact: true }).click();
+  await tooltip(page).getByRole("button", { name: "確認済みにする", exact: true }).click();
   await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(1);
   await expect(confirmAll).toBeEnabled();
 
   await highlight(page, "乙の文").hover();
-  await page.getByRole("button", { name: "確認済みにする", exact: true }).click();
+  await tooltip(page).getByRole("button", { name: "確認済みにする", exact: true }).click();
   await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(2);
   await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(0);
   await expect(confirmAll).toBeDisabled();
@@ -873,4 +893,368 @@ test("AGENT-022: 「すべて確認済みにする」ですべて確認済みに
   await confirmAll.click();
   await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(3);
   await expect(confirmAll).toBeDisabled();
+});
+
+// --- 状態と取り消し（docs/spec/agent-edits.md の「状態」「取り消し」） -------------------------------
+
+/** エージェントが `replace_text` で `oldText` を `newText` にしたことにする。 */
+async function replaceText(
+  page: Page,
+  canonical: FakeCanonical,
+  oldText: string,
+  newText: string,
+  editId: string,
+): Promise<AgentEditRecord> {
+  const index = canonical.content().indexOf(oldText);
+  expect(index).toBeGreaterThanOrEqual(0);
+  return agentEdit(page, canonical, {
+    index,
+    remove: oldText.length,
+    insert: newText,
+    editId,
+    sessionId: "s1",
+    agentName: "claude-code",
+    tool: "replace_text",
+  });
+}
+
+/** `古い文` を `新しい文` にした文書のウィンドウを、一覧を出した状態で用意する（AGENT-005 の前提）。 */
+async function openWithReplacedText(
+  page: Page,
+  before = "一\n古い文\n二\n",
+): Promise<FakeCanonical> {
+  const canonical = new FakeCanonical(before);
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await replaceText(page, canonical, "古い文", "新しい文", "e1");
+  await expect.poll(() => canonical.content()).toBe(before.replace("古い文", "新しい文"));
+  await toggleList(page);
+  await expect(listItem(page, "新しい文").getByText("未確認", { exact: true })).toBeVisible();
+  return canonical;
+}
+
+/** 人間が文書のウィンドウで Cmd+Z（`redo` なら Cmd+Shift+Z）を押す。 */
+async function humanUndo(page: Page, redo = false): Promise<void> {
+  await editor(page).focus();
+  await page.keyboard.press(redo ? "ControlOrMeta+Shift+KeyZ" : "ControlOrMeta+z");
+}
+
+const selectionOf = (page: Page) =>
+  page.evaluate(() => {
+    const { anchor, head } = window.__documentWindow!.editor.view.state.selection.main;
+    return { anchor, head };
+  });
+
+test("AGENT-005: replace_text で 古い文 を 新しい文 にしたあと「取り消す」を押したとき、本文が 古い文 に戻り、一覧の状態が 取り消し済み になり、強調が消える", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  await expect(highlight(page, "新しい文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+
+  await highlight(page, "新しい文").hover();
+  await tooltip(page).getByRole("button", { name: REVERT, exact: true }).click();
+
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  await expect.poll(() => lineTexts(page)).toEqual(["一", "古い文", "二", ""]);
+  const item = listItem(page, "新しい文");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect(item.getByText("未確認", { exact: true })).toHaveCount(0);
+  await expect(highlight(page, "新しい文")).toHaveCount(0);
+  await expect(highlight(page, "古い文")).toHaveCount(0);
+});
+
+test("AGENT-006: 編集 A・B の順に別の箇所を編集したあと、A の「取り消す」を押したとき、A だけが戻り、B はそのまま残る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("古い甲\n古い乙\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await replaceText(page, canonical, "古い甲", "新しい甲", "eA");
+  await replaceText(page, canonical, "古い乙", "新しい乙", "eB");
+  await expect.poll(() => canonical.content()).toBe("新しい甲\n新しい乙\n");
+  await toggleList(page);
+
+  await listItem(page, "新しい甲").getByRole("button", { name: REVERT, exact: true }).click();
+
+  await expect.poll(() => canonical.content()).toBe("古い甲\n新しい乙\n");
+  await expect(listItem(page, "新しい甲").getByText("取り消し済み", { exact: true })).toBeVisible();
+  // B はそのまま（状態・強調・取り消せること）。
+  const b = listItem(page, "新しい乙");
+  await expect(b.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(b.getByRole("button", { name: REVERT, exact: true })).toBeEnabled();
+  await expect(highlight(page, "新しい乙")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(highlight(page, "古い甲")).toHaveCount(0);
+});
+
+test("AGENT-007: 新しい文 の中に人間が とても と打ったとき 変更済み になり「取り消す」を押せず理由が出る。Cmd+Z で とても を消すと 未確認 に戻り取り消せる", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const item = listItem(page, "新しい文");
+
+  await placeHumanCaret(page, canonical.content().indexOf("新しい文") + "新しい".length);
+  await page.keyboard.insertText("とても");
+  await expect.poll(() => canonical.content()).toBe("一\n新しいとても文\n二\n");
+
+  await expect(item.getByText("変更済み", { exact: true })).toBeVisible();
+  await highlight(page, "新しいとても文").hover();
+  await expect(tooltip(page).getByRole("button", { name: REVERT, exact: true })).toBeDisabled();
+  await expect(tooltip(page).getByText(CANNOT_REVERT, { exact: true })).toBeVisible();
+
+  await humanUndo(page);
+  await expect.poll(() => canonical.content()).toBe("一\n新しい文\n二\n");
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(item.getByText("変更済み", { exact: true })).toHaveCount(0);
+  await highlight(page, "新しい文").hover();
+  await expect(tooltip(page).getByRole("button", { name: REVERT, exact: true })).toBeEnabled();
+  await expect(tooltip(page).getByText(CANNOT_REVERT, { exact: true })).toHaveCount(0);
+  await expect(item.getByRole("button", { name: REVERT, exact: true })).toBeEnabled();
+  await expect(item.getByText(CANNOT_REVERT, { exact: true })).toHaveCount(0);
+
+  // 取り消せる。
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+});
+
+test("AGENT-009: AGENT-005 の取り消しのあとに人間が Cmd+Z を押したとき、本文が 新しい文 に戻り、状態が 未確認 に戻る", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const item = listItem(page, "新しい文");
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+
+  await humanUndo(page);
+
+  await expect.poll(() => canonical.content()).toBe("一\n新しい文\n二\n");
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(item.getByText("取り消し済み", { exact: true })).toHaveCount(0);
+  // 未確認なので強調も戻り、また取り消せる。
+  await expect(highlight(page, "新しい文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(item.getByRole("button", { name: REVERT, exact: true })).toBeEnabled();
+});
+
+test("AGENT-010: replace_text で newText を空にして 消す文 を消したとき、強調は出ず、一覧に出る。「取り消す」で消した位置に 消す文 が戻る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n前消す文後\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await replaceText(page, canonical, "消す文", "", "e1");
+  await expect.poll(() => canonical.content()).toBe("一\n前後\n二\n");
+
+  // 強調は出ない（強調の背景の要素がない）。
+  await expect(editor(page).locator("span").filter({ hasText: /前|後/ })).toHaveCount(0);
+  await toggleList(page);
+  const item = listItem(page, "（削除）消す文");
+  await expect(item).toHaveCount(1);
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toBe("一\n前消す文後\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+});
+
+test("AGENT-023: AGENT-007 で 変更済み になったとき、一覧の行の「取り消す」も押せず、ボタンの下に理由が出る。強調は 未確認 と同じ見た目で出たまま（仮定）", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const item = listItem(page, "新しい文");
+  const unconfirmedBackground = await css(highlight(page, "新しい文"), "background-color");
+  expect(unconfirmedBackground).toBe(rgb(BLUE, 0.18));
+
+  await placeHumanCaret(page, canonical.content().indexOf("新しい文") + "新しい".length);
+  await page.keyboard.insertText("とても");
+  await expect.poll(() => canonical.content()).toBe("一\n新しいとても文\n二\n");
+  await expect(item.getByText("変更済み", { exact: true })).toBeVisible();
+
+  const revert = item.getByRole("button", { name: REVERT, exact: true });
+  await expect(revert).toBeDisabled();
+  const reason = item.getByText(CANNOT_REVERT, { exact: true });
+  await expect(reason).toBeVisible();
+  const buttonBox = (await revert.boundingBox())!;
+  const reasonBox = (await reason.boundingBox())!;
+  expect(reasonBox.y).toBeGreaterThanOrEqual(buttonBox.y + buttonBox.height - 1);
+  // 「確認済みにする」も押せない（未確認のときだけ押せる）。
+  await expect(item.getByRole("button", { name: CONFIRM, exact: true })).toBeDisabled();
+  // 強調は未確認と同じ見た目。
+  await expect(highlight(page, "新しいとても文")).toHaveCSS(
+    "background-color",
+    unconfirmedBackground,
+  );
+});
+
+test("AGENT-024: AGENT-005 で取り消した編集の行には「確認済みにする」「取り消す」が出ない。戻った 古い文 の中に打っても 取り消し済み のまま（仮定）", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const item = listItem(page, "新しい文");
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect(item.getByRole("button", { name: CONFIRM, exact: true })).toHaveCount(0);
+  await expect(item.getByRole("button", { name: REVERT, exact: true })).toHaveCount(0);
+
+  await placeHumanCaret(page, canonical.content().indexOf("古い文") + "古い".length);
+  await page.keyboard.insertText("とても");
+  await expect.poll(() => canonical.content()).toBe("一\n古いとても文\n二\n");
+
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect(item.getByText("変更済み", { exact: true })).toHaveCount(0);
+  await expect(item.getByRole("button", { name: CONFIRM, exact: true })).toHaveCount(0);
+  await expect(item.getByRole("button", { name: REVERT, exact: true })).toHaveCount(0);
+  await expect(highlight(page, "古いとても文")).toHaveCount(0);
+});
+
+test("AGENT-025: AGENT-009 の Cmd+Z のあとに Cmd+Shift+Z を押したとき、本文が 古い文 に戻り、取り消し済み になって強調が消える", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const item = listItem(page, "新しい文");
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  await humanUndo(page);
+  await expect.poll(() => canonical.content()).toBe("一\n新しい文\n二\n");
+  await expect(highlight(page, "新しい文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+
+  await humanUndo(page, true);
+
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect(highlight(page, "新しい文")).toHaveCount(0);
+  await expect(highlight(page, "古い文")).toHaveCount(0);
+});
+
+test("AGENT-025: 確認済み にした編集を取り消してから Cmd+Z を押したとき、状態が 確認済み に戻り、強調は出ない", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const item = listItem(page, "新しい文");
+  await item.getByRole("button", { name: CONFIRM, exact: true }).click();
+  await expect(item.getByText("確認済み", { exact: true })).toBeVisible();
+  await expect(highlight(page, "新しい文")).toHaveCount(0);
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+
+  await humanUndo(page);
+
+  await expect.poll(() => canonical.content()).toBe("一\n新しい文\n二\n");
+  await expect(item.getByText("確認済み", { exact: true })).toBeVisible();
+  await expect(item.getByText("未確認", { exact: true })).toHaveCount(0);
+  await expect.poll(() => lineTexts(page)).toEqual(["一", "新しい文", "二", ""]);
+  await expect(highlight(page, "新しい文")).toHaveCount(0);
+});
+
+test("AGENT-026: newText を空にして 消す文 を消したあと、人間がその位置に文字を打っても 未確認 のままで「取り消す」を押せ、押すと消した位置に 消す文 が戻る（仮定）", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n前消す文後\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await replaceText(page, canonical, "消す文", "", "e1");
+  await expect.poll(() => canonical.content()).toBe("一\n前後\n二\n");
+  await toggleList(page);
+  const item = listItem(page, "（削除）消す文");
+
+  await placeHumanCaret(page, "一\n前".length);
+  await page.keyboard.insertText("人");
+  await expect.poll(() => canonical.content()).toBe("一\n前人後\n二\n");
+
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(item.getByText("変更済み", { exact: true })).toHaveCount(0);
+  const revert = item.getByRole("button", { name: REVERT, exact: true });
+  await expect(revert).toBeEnabled();
+  await expect(item.getByText(CANNOT_REVERT, { exact: true })).toHaveCount(0);
+
+  await revert.click();
+  // 消した位置（「前」と「後」の間。打った「人」のどちら側かは決めていない）に戻る。人間の文字は残る。
+  await expect.poll(() => canonical.content()).toMatch(/^一\n前(人消す文|消す文人)後\n二\n$/);
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+});
+
+test("AGENT-027: AGENT-005 の取り消しのあとにエージェントが read_document を呼んだとき、古い文 を含む本文が返り、編集の一覧の件数は取り消しの前と変わらない", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const rows = side(page).getByRole("listitem");
+  const before = await rows.count();
+  expect(before).toBe(1);
+
+  await listItem(page, "新しい文").getByRole("button", { name: REVERT, exact: true }).click();
+  await expect(listItem(page, "新しい文").getByText("取り消し済み", { exact: true })).toBeVisible();
+
+  // read_document が読む正本の内容。
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  expect(canonical.content()).toContain("古い文");
+  await expect(rows).toHaveCount(before);
+});
+
+test("AGENT-008・AGENT-024（振る舞いの本文）: 一覧の行の「確認済みにする」は 未確認 のときだけ押せ、行のボタンを押しても行のスクロール・選択はしない（仮定）", async ({
+  page,
+}) => {
+  const filler = Array.from({ length: 80 }, (_, i) => `埋め${i + 1}`).join("\n");
+  const canonical = new FakeCanonical(`一\n${filler}\n古い甲\n古い乙\n`);
+  await page.setViewportSize({ width: 1000, height: 400 });
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await replaceText(page, canonical, "古い甲", "新しい甲", "eA");
+  await replaceText(page, canonical, "古い乙", "新しい乙", "eB");
+  await expect.poll(() => canonical.content()).toContain("新しい甲\n新しい乙");
+  await toggleList(page);
+
+  await placeHumanCaret(page, 0);
+  const scrollTop = () => page.locator(".cm-scroller").evaluate((e) => e.scrollTop);
+  await expect.poll(() => selectionOf(page)).toEqual({ anchor: 0, head: 0 });
+  const top = await scrollTop();
+  await expect(editor(page).getByText("新しい甲", { exact: true })).not.toBeInViewport();
+
+  const a = listItem(page, "新しい甲");
+  const confirm = a.getByRole("button", { name: CONFIRM, exact: true });
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(a.getByText("確認済み", { exact: true })).toBeVisible();
+  // 確認済みの行の「確認済みにする」は押せない。
+  await expect(confirm).toBeDisabled();
+  expect(await selectionOf(page)).toEqual({ anchor: 0, head: 0 });
+  expect(await scrollTop()).toBe(top);
+
+  const b = listItem(page, "新しい乙");
+  await b.getByRole("button", { name: REVERT, exact: true }).click();
+  await expect.poll(() => canonical.content()).toContain("新しい甲\n古い乙");
+  expect(await selectionOf(page)).toEqual({ anchor: 0, head: 0 });
+  expect(await scrollTop()).toBe(top);
+  await expect(editor(page).getByText("古い乙", { exact: true })).not.toBeInViewport();
+});
+
+test("AGENT-009・AGENT-027（振る舞いの本文）: 取り消し 1 回は Cmd+Z 1 回で戻り、前後に打った文字とはまとめない。取り消しは記録に入らず、まとめての取り消しはない", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  const item = listItem(page, "新しい文");
+
+  // 間をあけずに、打つ → 取り消す → 打つ。
+  await placeHumanCaret(page, 0);
+  await page.keyboard.insertText("前");
+  await item.getByRole("button", { name: REVERT, exact: true }).click();
+  await placeHumanCaret(page, "前一".length);
+  await page.keyboard.insertText("後");
+  await expect.poll(() => canonical.content()).toBe("前一後\n古い文\n二\n");
+  // 取り消しは記録（一覧）に入らない。
+  await expect(side(page).getByRole("listitem")).toHaveCount(1);
+
+  await humanUndo(page);
+  await expect.poll(() => canonical.content()).toBe("前一\n古い文\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+
+  await humanUndo(page);
+  await expect.poll(() => canonical.content()).toBe("前一\n新しい文\n二\n");
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+
+  await humanUndo(page);
+  await expect.poll(() => canonical.content()).toBe("一\n新しい文\n二\n");
+
+  // 複数の編集をまとめて取り消すボタンはない。
+  await expect(page.getByRole("button", { name: /すべて取り消/ })).toHaveCount(0);
 });

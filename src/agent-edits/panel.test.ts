@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { REVERT_BLOCKED_MESSAGE } from "./actions";
 import { CONFIRM_ALL_LABEL, createAgentEditsPanel, NO_EDITS_MESSAGE } from "./panel";
 import { type AgentEdit, createAgentEditsStore } from "./store";
 import { agentEdit, session } from "./test-support";
@@ -11,14 +12,34 @@ function setup() {
   store.load({ sessions: [session("s1", "claude-code")], edits: [] });
   const onSelect = vi.fn<(edit: AgentEdit) => void>();
   const onConfirmAll = vi.fn();
-  const panel = createAgentEditsPanel({ onSelect, onConfirmAll });
+  const onConfirm = vi.fn<(edit: AgentEdit) => void>();
+  const onRevert = vi.fn<(edit: AgentEdit) => void>();
+  const panel = createAgentEditsPanel({ onSelect, onConfirmAll, onConfirm, onRevert });
   const confirmAll = () =>
     Array.from(panel.element.querySelectorAll("button")).find(
       (b) => b.textContent === CONFIRM_ALL_LABEL,
     )!;
   const rows = () => Array.from(panel.element.querySelectorAll<HTMLElement>(".agent-edits-row"));
   const empty = () => panel.element.querySelector<HTMLElement>(".agent-edits-empty")!;
-  return { text, store, panel, onSelect, onConfirmAll, confirmAll, rows, empty };
+  const items = () => Array.from(panel.element.querySelectorAll<HTMLElement>(".agent-edits-item"));
+  const buttons = (item: HTMLElement) =>
+    Array.from(item.querySelectorAll<HTMLButtonElement>(".agent-edit-buttons button"));
+  const note = (item: HTMLElement) => item.querySelector(".agent-edit-note")?.textContent ?? null;
+  return {
+    text,
+    store,
+    panel,
+    onSelect,
+    onConfirmAll,
+    onConfirm,
+    onRevert,
+    confirmAll,
+    rows,
+    empty,
+    items,
+    buttons,
+    note,
+  };
 }
 
 describe("createAgentEditsPanel", () => {
@@ -76,5 +97,56 @@ describe("createAgentEditsPanel", () => {
 
     expect(confirmAll().disabled).toBe(true);
     expect(rows().map((row) => row.dataset.status)).toEqual(["確認済み", "確認済み"]);
+  });
+
+  it("各行に「確認済みにする」「取り消す」を出し、押してもその行は選ばない", () => {
+    const { text, store, panel, items, buttons, note, onSelect, onConfirm, onRevert } = setup();
+    store.editAdded(agentEdit(text, 0, 0, "文"));
+    panel.render(store.edits());
+    const [item] = items();
+    const [confirm, revert] = buttons(item);
+
+    expect([confirm.textContent, revert.textContent]).toEqual(["確認済みにする", "取り消す"]);
+    expect([confirm.disabled, revert.disabled]).toEqual([false, false]);
+    expect(note(item)).toBeNull();
+    confirm.click();
+    revert.click();
+
+    expect(onConfirm).toHaveBeenCalledWith(store.edits()[0]);
+    expect(onRevert).toHaveBeenCalledWith(store.edits()[0]);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("確認済みの行は「取り消す」だけを押せる（AGENT-008）", () => {
+    const { text, store, panel, items, buttons } = setup();
+    store.editAdded(agentEdit(text, 0, 0, "文"));
+    store.confirmAll();
+    panel.render(store.edits());
+
+    expect(buttons(items()[0]).map((b) => b.disabled)).toEqual([true, false]);
+  });
+
+  it("変更済みの行は「取り消す」を押せず、その下に理由を出す（AGENT-023）", () => {
+    const { text, store, panel, items, buttons, note } = setup();
+    store.editAdded(agentEdit(text, 0, 0, "新しい文"));
+    text.insert(1, "と");
+    panel.render(store.edits());
+    const [item] = items();
+
+    expect(item.querySelector(".agent-edits-status")!.textContent).toBe("変更済み");
+    expect(buttons(item).map((b) => b.disabled)).toEqual([true, true]);
+    expect(note(item)).toBe(REVERT_BLOCKED_MESSAGE);
+  });
+
+  it("取り消し済みの行にはボタンを出さない（AGENT-024）", () => {
+    const { text, store, panel, items, buttons } = setup();
+    store.editAdded(agentEdit(text, 0, 0, "新しい文"));
+    store.setReverted(store.edits()[0].editId, true);
+    panel.render(store.edits());
+    const [item] = items();
+
+    expect(item.querySelector(".agent-edits-status")!.textContent).toBe("取り消し済み");
+    expect(buttons(item)).toEqual([]);
+    expect(item.querySelector(".agent-edit-actions")).toBeNull();
   });
 });

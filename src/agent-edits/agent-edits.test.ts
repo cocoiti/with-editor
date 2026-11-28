@@ -10,6 +10,7 @@ import {
   AGENT_SESSION_STARTED,
   MENU_AGENT_EDITS,
 } from "./backend";
+import { REVERT_BLOCKED_MESSAGE } from "./actions";
 import { createTooltipContent } from "./decorations";
 import type { AgentEditsSnapshot } from "./store";
 import { agentEdit, session } from "./test-support";
@@ -51,7 +52,10 @@ async function setup(
     fileName: "a.md",
     extensions: [ui.extension],
   });
-  const disconnect = await ui.connect(editor.view);
+  const disconnect = await ui.connect(editor.view, {
+    ytext: doc.getText("content"),
+    undoManager: editor.undoManager,
+  });
   cleanups.push(() => {
     disconnect();
     editor.destroy();
@@ -60,7 +64,7 @@ async function setup(
     handlers.get(event)?.(payload);
     await flush();
   };
-  return { text, doc, ui, view: editor.view, side, statusBar, send, handlers };
+  return { text, doc, ui, editor, view: editor.view, side, statusBar, send, handlers };
 }
 
 const highlights = (view: EditorView) =>
@@ -231,24 +235,95 @@ describe("createAgentEditsUi", () => {
     expect(highlights(view)).toEqual([]);
   });
 
-  it("浮かぶ枠の「確認済みにする」で確認済みにして強調を消す。「取り消す」はまだ押せない（AGENT-002・AGENT-008・AGENT-018）", async () => {
+  it("浮かぶ枠の「確認済みにする」で確認済みにして強調を消す。「取り消す」はまだ押せる（AGENT-002・AGENT-008・AGENT-018）", async () => {
     const { text, view, send, ui } = await setup("");
     await send(AGENT_SESSION_STARTED, session("s1"));
     const at = new Date(2026, 10, 28, 9, 5).toISOString();
     await send(AGENT_EDIT_ADDED, agentEdit(text, 0, 0, "追加の文", { at }));
     const [edit] = ui.store.edits();
+    const onRevert = vi.fn();
 
-    const tooltip = createTooltipContent(edit, () => ui.store.confirm(edit.editId));
-    const [confirm, revert] = Array.from(tooltip.querySelectorAll("button"));
-    expect(tooltip.querySelector(".agent-edit-tooltip-title")!.textContent).toBe(
+    const tooltip = createTooltipContent(edit, {
+      onConfirm: () => ui.store.confirm(edit.editId),
+      onRevert,
+    });
+    const buttons = () => Array.from(tooltip.dom.querySelectorAll("button"));
+    const [confirm, revert] = buttons();
+    expect(tooltip.dom.querySelector(".agent-edit-tooltip-title")!.textContent).toBe(
       "claude-code · 09:05 · insert_text",
     );
     expect([confirm.textContent, revert.textContent]).toEqual(["確認済みにする", "取り消す"]);
-    expect(revert.disabled).toBe(true);
+    expect([confirm.disabled, revert.disabled]).toEqual([false, false]);
     confirm.click();
     await flush();
+    tooltip.render();
 
     expect(ui.store.edits()[0].status).toBe("確認済み");
     expect(highlights(view)).toEqual([]);
+    expect(buttons().map((b) => b.disabled)).toEqual([true, false]);
+    buttons()[1].click();
+    expect(onRevert).toHaveBeenCalledWith(edit);
+  });
+
+  it("一覧の「取り消す」で古い文に戻して強調を消し、Cmd+Z で戻すと強調も戻る（AGENT-005・AGENT-009・AGENT-027）", async () => {
+    const { text, doc, view, send, side, editor, ui } = await setup("前古い文後");
+    await send(AGENT_SESSION_STARTED, session("s1"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 1, 3, "新しい文", { tool: "replace_text" }));
+    const revert = () =>
+      Array.from(side.querySelectorAll<HTMLButtonElement>(".agent-edits-item button")).find(
+        (b) => b.textContent === "取り消す",
+      );
+    const status = () => side.querySelector(".agent-edits-status")!.textContent;
+
+    revert()!.click();
+    await flush();
+
+    expect(view.state.doc.toString()).toBe("前古い文後");
+    expect(doc.getText("content").toString()).toBe("前古い文後");
+    expect(status()).toBe("取り消し済み");
+    expect(revert()).toBeUndefined();
+    expect(highlights(view)).toEqual([]);
+    expect(ui.store.edits()).toHaveLength(1);
+    // 行のボタンでは選択しない。
+    expect(view.state.selection.main).toMatchObject({ from: 0, to: 0 });
+
+    editor.undo();
+    await flush();
+    expect(view.state.doc.toString()).toBe("前新しい文後");
+    expect(status()).toBe("未確認");
+    expect(highlights(view).map((h) => h.textContent)).toEqual(["新しい文"]);
+
+    editor.redo();
+    await flush();
+    expect(view.state.doc.toString()).toBe("前古い文後");
+    expect(status()).toBe("取り消し済み");
+    expect(highlights(view)).toEqual([]);
+  });
+
+  it("人間が範囲の中に打つと変更済みになり、取り消せない理由を出す。強調は出たまま（AGENT-007・AGENT-023）", async () => {
+    const { text, view, send, side, editor } = await setup("前古い文後");
+    await send(AGENT_SESSION_STARTED, session("s1"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 1, 3, "新しい文", { tool: "replace_text" }));
+
+    view.dispatch({ changes: { from: 3, insert: "とても" } });
+    await flush();
+
+    const item = side.querySelector<HTMLElement>(".agent-edits-item")!;
+    const buttons = Array.from(
+      item.querySelectorAll<HTMLButtonElement>(".agent-edit-buttons button"),
+    );
+    expect(item.querySelector(".agent-edits-status")!.textContent).toBe("変更済み");
+    expect(buttons.map((b) => b.disabled)).toEqual([true, true]);
+    expect(item.querySelector(".agent-edit-note")!.textContent).toBe(REVERT_BLOCKED_MESSAGE);
+    expect(
+      highlights(view)
+        .map((h) => h.textContent)
+        .join(""),
+    ).toBe("新しとてもい文");
+
+    editor.undo();
+    await flush();
+    expect(side.querySelector(".agent-edits-status")!.textContent).toBe("未確認");
+    expect(side.querySelector(".agent-edit-note")).toBeNull();
   });
 });
