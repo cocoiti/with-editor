@@ -9,6 +9,7 @@ import { emitEvent } from "./support/mock-ipc";
 // 本体が送るイベント（記録・セッションの始まりと終わり）で模す（docs/adr/2026-11-28-agent-edit-events-to-window.md）。
 // メニューの「表示」の「エージェントの編集」（Cmd+Shift+E）は本体のメニューなので、本体がウィンドウに送るイベントで模す。
 // メニューの項目の名前とショートカット・WKWebView での見え方は docs/manual-tests/agent-edits.md で手で確かめる。
+// 本体の側（AGENT-004、記録のイベントの中身、AGENT-013 の記録の寿命）は crates/with-editor-core/tests/acceptance/agent_edits.rs。
 // 時刻はページのタイムゾーンを決めて確かめ、実時間では待たない（待ちは要素の状態で待つ）。
 
 const SESSION_STARTED = "agent-session-started";
@@ -196,6 +197,247 @@ async function toggleList(page: Page): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------
+
+test("AGENT-001: claude-code が接続して insert_text で 追加の文 を入れたとき、追加の文 がエージェントの色の背景で強調され、その終わりに claude-code の札のカーソルが出て、下端に claude-code が出る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await expect(statusBar(page).getByText("claude-code", { exact: true })).toBeVisible();
+  await expect(presenceMark(page, "claude-code")).toHaveCSS("color", rgb(BLUE));
+
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+    tool: "insert_text",
+  });
+
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(cursorLabel(page, "claude-code")).toBeVisible();
+  expect(await aroundCursor(page, "claude-code")).toEqual({ before: "追加の文", after: "" });
+  await expect(statusBar(page).getByText("claude-code", { exact: true })).toBeVisible();
+});
+
+test("AGENT-002: AGENT-001 の強調の上にポインタを置いたとき、claude-code・時刻・insert_text と、「確認済みにする」「取り消す」が出る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+    tool: "insert_text",
+    // Asia/Tokyo で 14:30。
+    at: "2026-11-28T05:30:00.000Z",
+  });
+
+  await expect(page.getByText("claude-code · 14:30 · insert_text")).toHaveCount(0);
+  await highlight(page, "追加の文").hover();
+  await expect(page.getByText("claude-code · 14:30 · insert_text", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "確認済みにする", exact: true })).toBeVisible();
+  // 「取り消す」は出るが、取り消しは別の Issue で入れるので、この間は押せない。
+  const revert = page.getByRole("button", { name: "取り消す", exact: true });
+  await expect(revert).toBeVisible();
+  await expect(revert).toBeDisabled();
+});
+
+test("AGENT-003: 2 つのエージェントが同じ文書を編集したとき、それぞれの強調とカーソルが別の色で出る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n三\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await emitEvent(page, SESSION_STARTED, session("s2", "claude-code #2", 2));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("二"),
+    insert: "別の文",
+    editId: "e2",
+    sessionId: "s2",
+    agentName: "claude-code #2",
+  });
+
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(highlight(page, "別の文")).toHaveCSS("background-color", rgb(RED, 0.18));
+  await expect(cursorLine(page, "claude-code")).toHaveCSS("background-color", rgb(BLUE));
+  await expect(cursorLine(page, "claude-code #2")).toHaveCSS("background-color", rgb(RED));
+  await expect(cursorLabel(page, "claude-code")).toHaveCSS("background-color", rgb(BLUE));
+  await expect(cursorLabel(page, "claude-code #2")).toHaveCSS("background-color", rgb(RED));
+  expect(await aroundCursor(page, "claude-code")).toEqual({ before: "追加の文", after: "" });
+  expect(await aroundCursor(page, "claude-code #2")).toEqual({ before: "別の文", after: "二" });
+});
+
+test("AGENT-008: 「確認済みにする」を押したとき、強調が消え、一覧の状態が 確認済み になる", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await toggleList(page);
+  await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(1);
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+
+  await highlight(page, "追加の文").hover();
+  await page.getByRole("button", { name: "確認済みにする", exact: true }).click();
+
+  await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(1);
+  await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(0);
+  // 強調が消える（本文とカーソルは残る）。
+  await expect(highlight(page, "追加の文")).toHaveCount(0);
+  expect(await lineTexts(page)).toEqual(["一", "二", "追加の文"]);
+  await expect(cursorLabel(page, "claude-code")).toBeVisible();
+});
+
+test("AGENT-011: 編集の一覧に 3 件あるとき、新しい順に並び、行を押すとその範囲が選ばれる。「すべて確認済みにする」で 未確認 の 3 件がすべて 確認済み になる", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n三\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  const texts = ["甲の文", "乙の文", "丙の文"];
+  for (const [i, text] of texts.entries()) {
+    await agentEdit(page, canonical, {
+      index: canonical.content().indexOf(["一", "二", "三"][i]),
+      insert: text,
+      editId: `e${i + 1}`,
+      sessionId: "s1",
+      agentName: "claude-code",
+      at: `2026-11-28T00:0${i + 1}:00.000Z`,
+    });
+  }
+  await expect.poll(() => canonical.content()).toBe("甲の文一\n乙の文二\n丙の文三\n");
+  await toggleList(page);
+
+  const rows = side(page).getByRole("button").filter({ hasText: "claude-code" });
+  await expect(rows).toHaveCount(3);
+  await expect
+    .poll(() => rows.locator(".agent-edits-text").allInnerTexts())
+    .toEqual(["丙の文", "乙の文", "甲の文"]);
+  await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(3);
+
+  const selection = () =>
+    page.evaluate(() => {
+      const { from, to } = window.__documentWindow!.editor.view.state.selection.main;
+      return { from, to };
+    });
+  const content = canonical.content();
+  for (const text of texts) {
+    await rows.filter({ hasText: text }).click();
+    const from = content.indexOf(text);
+    await expect.poll(selection).toEqual({ from, to: from + text.length });
+  }
+
+  await side(page).getByRole("button", { name: CONFIRM_ALL }).click();
+  await expect(side(page).getByText("確認済み", { exact: true })).toHaveCount(3);
+  await expect(side(page).getByText("未確認", { exact: true })).toHaveCount(0);
+  for (const text of texts) await expect(highlight(page, text)).toHaveCount(0);
+});
+
+test("AGENT-012: エージェントのセッションが終わったとき、そのエージェントのカーソルと下端の名前が消え、強調と編集の一覧は残る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  const s1 = session("s1", "claude-code", 1);
+  const s2 = session("s2", "claude-code #2", 2);
+  await emitEvent(page, SESSION_STARTED, s1);
+  await emitEvent(page, SESSION_STARTED, s2);
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("二"),
+    insert: "別の文",
+    editId: "e2",
+    sessionId: "s2",
+    agentName: "claude-code #2",
+  });
+  await toggleList(page);
+  await expect(cursorLabel(page, "claude-code #2")).toBeVisible();
+  await expect(statusBar(page).getByText("claude-code #2", { exact: true })).toBeVisible();
+
+  await emitEvent(page, SESSION_ENDED, s2);
+
+  await expect(statusBar(page).getByText("claude-code #2", { exact: true })).toHaveCount(0);
+  await expect(cursorLabel(page, "claude-code #2")).toHaveCount(0);
+  // 強調と一覧の行は残る。
+  await expect(highlight(page, "別の文")).toHaveCSS("background-color", rgb(RED, 0.18));
+  await expect(side(page).getByRole("button").filter({ hasText: "別の文" })).toHaveCount(1);
+  // 終わっていないエージェントはそのまま。
+  await expect(statusBar(page).getByText("claude-code", { exact: true })).toBeVisible();
+  await expect(cursorLabel(page, "claude-code")).toBeVisible();
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+});
+
+test("AGENT-013: エージェントの編集があるウィンドウを閉じて同じファイルを開き直したとき、強調と編集の一覧は出ない", async ({
+  page,
+  context,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await expect(highlight(page, "追加の文")).toBeVisible();
+  await expect.poll(() => canonical.content()).toBe("一\n二\n追加の文");
+  await page.close();
+
+  // 同じファイルを開き直す。本体の記録は文書を閉じたときに消えるので、つないだときの記録は空
+  // （crates/with-editor-core/tests/acceptance/agent_edits.rs の agent_013_...）。セッションはまだ続いている。
+  const reopened = await context.newPage();
+  const again = new FakeCanonical(canonical.content());
+  await openWindow(reopened, again, { sessions: [session("s1", "claude-code", 1)], edits: [] });
+
+  await expect(editor(reopened)).toContainText("追加の文");
+  await expect(highlight(reopened, "追加の文")).toHaveCount(0);
+  await expect(cursorLabel(reopened, "claude-code")).toHaveCount(0);
+  await toggleList(reopened);
+  await expect(side(reopened).getByText(EMPTY_LIST, { exact: true })).toBeVisible();
+  await expect(side(reopened).getByRole("button").filter({ hasText: "追加の文" })).toHaveCount(0);
+});
+
+test("MCP-016: clientInfo.name が claude-code のセッションが 2 つ同時にあるとき、下端に claude-code と claude-code #2 が出る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await emitEvent(page, SESSION_STARTED, session("s2", "claude-code #2", 2));
+
+  await expect.poll(() => presenceNames(page)).toEqual(["claude-code", "claude-code#2"]);
+  await expect(statusBar(page).getByText("claude-code", { exact: true })).toBeVisible();
+  await expect(statusBar(page).getByText("claude-code #2", { exact: true })).toBeVisible();
+});
 
 test("AGENT-014: エージェントが接続していないとき、文書のウィンドウの下端に「エージェントの接続なし」が出る", async ({
   page,
