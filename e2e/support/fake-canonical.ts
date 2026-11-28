@@ -1,9 +1,25 @@
 import type { Page } from "@playwright/test";
+import { toBase64 } from "lib0/buffer";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { type IpcHandlers, mockIpc } from "./mock-ipc";
+
+/** 本体が画面に送るエージェントの編集の記録（docs/adr/2026-11-28-agent-edit-events-to-window.md）。 */
+export interface AgentEditRecord {
+  editId: string;
+  sessionId: string | null;
+  agentName: string;
+  /** 編集を入れた時刻（RFC 3339、UTC）。 */
+  at: string;
+  tool: string;
+  deletedText: string;
+  insertedText: string;
+  /** 範囲の始まり・終わり（Yjs の RelativePosition の符号化を base64 にしたもの）。 */
+  start: string;
+  end: string;
+}
 
 /** 画面から届いた更新を正本に入れるときの出どころ（送り返さない）。 */
 const FROM_WINDOW = "fake-canonical:window";
@@ -64,6 +80,37 @@ export class FakeCanonical {
   /** エージェントが正本の `index`（UTF-16 で数える。省略すると末尾）に `text` を入れたことにする。 */
   agentInsert(text: string, index: number = this.text.length): void {
     this.doc.transact(() => this.text.insert(index, text), "agent");
+  }
+
+  /**
+   * エージェントが正本の `index`（UTF-16）から `remove` 文字を消して `insert` を入れたことにし、本体が画面に送る
+   * 記録（イベント `agent-edit-added` の中身）を返す（docs/adr/2026-11-28-agent-edit-events-to-window.md）。
+   * 範囲の始まりは後ろの文字に、終わりは前の文字に付け、入れたテキストが空なら始まりと同じ 1 点にする。
+   */
+  agentEdit(
+    index: number,
+    remove: number,
+    insert: string,
+    record: {
+      editId: string;
+      sessionId: string | null;
+      agentName: string;
+      tool: string;
+      at: string;
+    },
+  ): AgentEditRecord {
+    const deletedText = this.text.toString().slice(index, index + remove);
+    this.doc.transact(() => {
+      if (remove > 0) this.text.delete(index, remove);
+      if (insert) this.text.insert(index, insert);
+    }, record.editId);
+    const encode = (at: number, assoc: number) =>
+      toBase64(
+        Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(this.text, at, assoc)),
+      );
+    const start = encode(index, 0);
+    const end = insert === "" ? start : encode(index + insert.length, -1);
+    return { ...record, deletedText, insertedText: insert, start, end };
   }
 
   /**
