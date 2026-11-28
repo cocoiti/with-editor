@@ -49,7 +49,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 検討したほかの案と、選ばなかった理由
 
 ## 影響
-関係する SPEC の ID（例 `MCP-001`）・パス（例 `src-tauri/src/mcp.rs`）と、この決定で生じること
+関係する SPEC の ID（例 `MCP-044`）・パス（例 `src-tauri/src/mcp.rs`）と、この決定で生じること
 ```
 
 - 決定を変えるときは、既存の ADR の本文を書き換えない。新しい ADR を書き、古い ADR の frontmatter の `status` を `superseded` にして `superseded_by` を書く
