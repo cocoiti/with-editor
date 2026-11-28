@@ -6,6 +6,7 @@
 pub mod agent_edits;
 pub mod document;
 pub mod edit;
+pub mod files;
 pub mod lines;
 pub mod mcp;
 pub mod outline;

@@ -25,7 +25,10 @@ use yrs::{
     },
 };
 
-use crate::document::{Document, OpenError, Opened, Registry};
+use crate::{
+    document::{Document, OpenError, Opened, Registry},
+    files::{self, CreateError},
+};
 
 /// 文書のウィンドウのラベルの頭（`src-tauri/src/windows.rs` と同じ）。
 pub const WINDOW_LABEL_PREFIX: &str = "doc-";
@@ -267,6 +270,26 @@ impl DocumentWindows {
             document,
             new: true,
         })
+    }
+
+    /// 保存先を決める画面で決めた `chosen` に空のファイルを作り、その文書のウィンドウのラベルを返す
+    /// （`docs/spec/files.md` の「新しく作る」）。拡張子がなければ `.md` を足す（[`files::new_file_path`]）。
+    /// そのパスの文書をすでに開いていれば、ファイルを空にせず、その文書のウィンドウのラベルを返す。
+    pub fn create(
+        &self,
+        registry: &Registry,
+        chosen: impl AsRef<Path>,
+    ) -> Result<OpenedWindow, CreateError> {
+        let path = files::new_file_path(chosen.as_ref())?;
+        if registry.find(&path).is_none() {
+            files::create_empty(&path)?;
+        }
+        self.open(registry, &path).map_err(CreateError::Open)
+    }
+
+    /// 文書のウィンドウが 1 つもないか。
+    pub fn is_empty(&self) -> bool {
+        self.lock().windows.is_empty()
     }
 
     /// ウィンドウ `label` の文書。
@@ -641,6 +664,78 @@ mod tests {
             windows.receive("doc-2", &[0, 0]),
             Err(SyncError::NotConnected("doc-2".into()))
         );
+    }
+
+    #[test]
+    fn is_empty_after_closing_every_window() {
+        let (_dir, registry, path) = open("a");
+        let windows = DocumentWindows::new();
+        assert!(windows.is_empty());
+
+        let opened = windows.open(&registry, &path).unwrap();
+        assert!(!windows.is_empty());
+
+        windows.close(&registry, &opened.label);
+        assert!(windows.is_empty());
+    }
+
+    #[test]
+    fn create_makes_an_empty_file_and_opens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new();
+        let windows = DocumentWindows::new();
+
+        let created = windows.create(&registry, dir.path().join("memo")).unwrap();
+
+        assert!(created.new);
+        assert_eq!(created.document.name(), "memo.md");
+        assert_eq!(fs::read(dir.path().join("memo.md")).unwrap(), b"");
+        assert!(!dir.path().join("memo").exists());
+        let state = created.document.lock();
+        assert_eq!(state.content(), "");
+        assert!(!state.bom());
+        assert_eq!(state.line_ending(), crate::document::LineEnding::Lf);
+    }
+
+    #[test]
+    fn create_empties_an_existing_file_that_is_not_open() {
+        let (dir, registry, _) = open("中身\n");
+        let windows = DocumentWindows::new();
+
+        let created = windows.create(&registry, dir.path().join("a.md")).unwrap();
+
+        assert!(created.new);
+        assert_eq!(fs::read(dir.path().join("a.md")).unwrap(), b"");
+        assert_eq!(created.document.content(), "");
+    }
+
+    #[test]
+    fn create_on_an_open_document_keeps_the_file_and_returns_its_window() {
+        let (_dir, registry, path) = open("中身\n");
+        let windows = DocumentWindows::new();
+        let opened = windows.open(&registry, &path).unwrap();
+
+        let again = windows.create(&registry, &path).unwrap();
+
+        assert!(!again.new);
+        assert_eq!(again.label, opened.label);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "中身\n");
+        assert_eq!(registry.list().len(), 1);
+    }
+
+    #[test]
+    fn create_rejects_other_extensions_without_making_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new();
+        let windows = DocumentWindows::new();
+
+        let error = windows
+            .create(&registry, dir.path().join("a.json"))
+            .unwrap_err();
+
+        assert!(matches!(error, CreateError::Extension { .. }));
+        assert!(!dir.path().join("a.json").exists());
+        assert!(registry.list().is_empty());
     }
 
     /// Yjs と yrs の更新の互換（`docs/design/concept.md` 8 章「Yjs と yrs の違い」）。

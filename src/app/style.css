@@ -196,3 +196,14 @@ html:has(#app[data-kind="document"]) body,
 .banner[data-kind="error"] {
   color: var(--error);
 }
+
+.start-actions {
+  margin-top: 20px;
+  display: flex;
+  gap: 8px;
+}
+
+.start-actions button {
+  min-width: 9em;
+  font-size: 14px;
+}

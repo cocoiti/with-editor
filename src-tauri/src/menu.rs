@@ -16,6 +16,8 @@ use crate::windows::{AppWindow, is_document_label};
 
 /// 項目の ID。
 pub mod id {
+    pub const NEW_FILE: &str = "new-file";
+    pub const OPEN_FILE: &str = "open-file";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
@@ -64,9 +66,23 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu
         .build()
 }
 
-/// 文書を開く・作る・保存する・閉じる項目を置く（docs/spec/files.md）。
+/// 「ファイル」の先頭の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md）。
+pub const FILE_ITEMS: [(&str, &str, &str); 2] = [
+    ("新規作成", id::NEW_FILE, "CmdOrCtrl+N"),
+    ("開く…", id::OPEN_FILE, "CmdOrCtrl+O"),
+];
+
+/// 先頭に「新規作成」「開く…」を置く。後の Issue が、保存する・閉じる項目をそのあとに足す（docs/spec/files.md）。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
-    SubmenuBuilder::new(app, name).build()
+    let mut menu = SubmenuBuilder::new(app, name);
+    for (text, item_id, accelerator) in FILE_ITEMS {
+        menu = menu.item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .build(app)?,
+        );
+    }
+    menu.build()
 }
 
 fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
@@ -112,6 +128,8 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::SETTINGS => show(app, AppWindow::Settings),
         id::CONNECTION => show(app, AppWindow::Connection),
         id::QUIT => app.exit(0),
+        id::NEW_FILE => crate::files::new_file(app),
+        id::OPEN_FILE => crate::files::open_file(app),
         id::UNDO => send_to_front_document(app, MENU_UNDO),
         id::REDO => send_to_front_document(app, MENU_REDO),
         _ => {}
@@ -148,8 +166,25 @@ mod tests {
     }
 
     #[test]
+    fn ファイルの先頭は新規作成と開く() {
+        let items: Vec<_> = FILE_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(
+            items,
+            [("新規作成", "CmdOrCtrl+N"), ("開く…", "CmdOrCtrl+O")]
+        );
+    }
+
+    #[test]
     fn 項目の_id_は互いに違う() {
-        let ids = [id::SETTINGS, id::CONNECTION, id::QUIT, id::UNDO, id::REDO];
+        let ids = [
+            id::NEW_FILE,
+            id::OPEN_FILE,
+            id::SETTINGS,
+            id::CONNECTION,
+            id::QUIT,
+            id::UNDO,
+            id::REDO,
+        ];
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len());
     }

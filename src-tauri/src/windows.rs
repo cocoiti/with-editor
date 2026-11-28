@@ -66,9 +66,22 @@ impl AppWindow {
 pub const DOCUMENT_LABEL_PREFIX: &str = with_editor_core::sync::WINDOW_LABEL_PREFIX;
 
 /// 文書のウィンドウの大きさ（幅, 高さ）の初め。
-pub const DOCUMENT_WINDOW_SIZE: (f64, f64) = (900.0, 700.0);
+pub const DOCUMENT_WINDOW_SIZE: (f64, f64) = (960.0, 720.0);
 
-/// ラベル `label`、題名 `title`（ファイル名）の文書のウィンドウを作る。
+/// 新しい文書のウィンドウを、前に開いた文書のウィンドウからずらす量（右・下とも。論理ピクセル）。
+pub const DOCUMENT_WINDOW_OFFSET: f64 = 24.0;
+
+/// 画面の中の矩形（論理ピクセル）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// ラベル `label`、題名 `title`（ファイル名）の文書のウィンドウを作る。前に開いた文書のウィンドウがあれば
+/// そこから右下にずらして出し（[`next_document_position`]）、なければ画面の中央に出す。
 pub fn build_document_window<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
@@ -76,10 +89,96 @@ pub fn build_document_window<R: Runtime>(
 ) -> tauri::Result<WebviewWindow<R>> {
     debug_assert!(is_document_label(label));
     let (width, height) = DOCUMENT_WINDOW_SIZE;
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(title)
-        .inner_size(width, height)
-        .build()
+        .inner_size(width, height);
+    let builder = match previous_document_position(app, label) {
+        Some(((x, y), area)) => {
+            let (x, y) = next_document_position((x, y), area);
+            builder.position(x, y)
+        }
+        None => builder.center(),
+    };
+    builder.build()
+}
+
+/// 前に開いた文書のウィンドウ（`except` を除いて番号のいちばん大きいもの）の左上の位置と、それがある画面の
+/// 使える範囲（論理ピクセル）。
+fn previous_document_position<R: Runtime>(
+    app: &AppHandle<R>,
+    except: &str,
+) -> Option<((f64, f64), Option<Area>)> {
+    let open = app.webview_windows();
+    let label = latest_document_label(open.keys().map(String::as_str).filter(|l| *l != except))?;
+    let window = open.get(label)?;
+    let scale = window.scale_factor().ok()?;
+    let position = window.outer_position().ok()?.to_logical::<f64>(scale);
+    let area = window.current_monitor().ok().flatten().map(|monitor| {
+        let work = monitor.work_area();
+        let origin = work.position.to_logical::<f64>(monitor.scale_factor());
+        let size = work.size.to_logical::<f64>(monitor.scale_factor());
+        Area {
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+        }
+    });
+    Some(((position.x, position.y), area))
+}
+
+/// 番号（`doc-{連番}`）のいちばん大きい文書のウィンドウのラベル。
+pub fn latest_document_label<'a>(labels: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    labels
+        .filter_map(|label| {
+            let number = label
+                .strip_prefix(DOCUMENT_LABEL_PREFIX)?
+                .parse::<u64>()
+                .ok()?;
+            Some((number, label))
+        })
+        .max_by_key(|(number, _)| *number)
+        .map(|(_, label)| label)
+}
+
+/// 前の文書のウィンドウの左上が `previous` のとき、新しい文書のウィンドウの左上。右下に
+/// [`DOCUMENT_WINDOW_OFFSET`] ずらす。ずらすと画面の使える範囲 `area` からはみ出すときは、範囲の左上から
+/// ずらした位置に戻す（前のウィンドウと同じ位置には重ねない）。
+pub fn next_document_position(previous: (f64, f64), area: Option<Area>) -> (f64, f64) {
+    let (x, y) = (
+        previous.0 + DOCUMENT_WINDOW_OFFSET,
+        previous.1 + DOCUMENT_WINDOW_OFFSET,
+    );
+    let Some(area) = area else {
+        return (x, y);
+    };
+    let (width, height) = DOCUMENT_WINDOW_SIZE;
+    let fits_x = x + width <= area.x + area.width;
+    let fits_y = y + height <= area.y + area.height;
+    if fits_x && fits_y {
+        return (x, y);
+    }
+    let restart = (
+        area.x + DOCUMENT_WINDOW_OFFSET,
+        area.y + DOCUMENT_WINDOW_OFFSET,
+    );
+    if restart == previous {
+        (
+            restart.0 + DOCUMENT_WINDOW_OFFSET,
+            restart.1 + DOCUMENT_WINDOW_OFFSET,
+        )
+    } else {
+        restart
+    }
+}
+
+/// 開始ウィンドウを閉じる（文書のウィンドウを開いたとき。`docs/spec/files.md` の「メニューと開始ウィンドウ」）。
+pub fn close_start_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(AppWindow::Start.label())
+        && let Err(e) = window.close()
+    {
+        eprintln!("開始ウィンドウを閉じられない: {e}");
+    }
 }
 
 /// 文書のウィンドウのラベルか。
@@ -122,6 +221,58 @@ mod tests {
         assert!(is_document_label("doc-1"));
         assert!(!is_document_label("main"));
         assert!(!is_document_label("document"));
+    }
+
+    #[test]
+    fn 文書のウィンドウは_960x720() {
+        assert_eq!(DOCUMENT_WINDOW_SIZE, (960.0, 720.0));
+    }
+
+    #[test]
+    fn 前に開いた文書のウィンドウは番号のいちばん大きいもの() {
+        assert_eq!(
+            latest_document_label(["main", "doc-2", "doc-10", "doc-9"].into_iter()),
+            Some("doc-10")
+        );
+        assert_eq!(
+            latest_document_label(["main", "settings"].into_iter()),
+            None
+        );
+        assert_eq!(latest_document_label(["doc-x"].into_iter()), None);
+    }
+
+    const SCREEN: Area = Area {
+        x: 0.0,
+        y: 25.0,
+        width: 1440.0,
+        height: 875.0,
+    };
+
+    #[test]
+    fn 新しい文書のウィンドウは前のウィンドウから右下にずらす() {
+        assert_eq!(
+            next_document_position((100.0, 80.0), Some(SCREEN)),
+            (124.0, 104.0)
+        );
+        assert_eq!(next_document_position((100.0, 80.0), None), (124.0, 104.0));
+    }
+
+    #[test]
+    fn はみ出すときは画面の左上に戻し_前と同じ位置には重ねない() {
+        let (x, y) = next_document_position((500.0, 200.0), Some(SCREEN));
+        assert_eq!((x, y), (24.0, 49.0));
+        assert_ne!((x, y), (500.0, 200.0));
+        // 戻した位置が前と同じなら、さらにずらす（画面が文書のウィンドウより小さいとき）。
+        let small = Area {
+            x: 0.0,
+            y: 0.0,
+            width: 900.0,
+            height: 700.0,
+        };
+        assert_eq!(
+            next_document_position((24.0, 24.0), Some(small)),
+            (48.0, 48.0)
+        );
     }
 
     #[test]

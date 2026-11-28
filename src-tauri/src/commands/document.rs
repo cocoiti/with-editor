@@ -14,7 +14,8 @@ use tauri::{
 };
 use with_editor_core::{
     document::Registry,
-    sync::{DocumentWindows, SyncError},
+    files::{CANNOT_CREATE_TITLE, CANNOT_OPEN_TITLE, Notice},
+    sync::{DocumentWindows, OpenedWindow, SyncError},
 };
 
 use crate::windows;
@@ -30,35 +31,71 @@ pub struct DocumentWindowInfo {
 }
 
 /// `path` の文書を登録簿に開き、文書のウィンドウを出す。すでにウィンドウがあれば前に出す。
+/// 開けなかったときは、知らせのダイアログの本文を返す。
 #[tauri::command]
 pub fn open_document_window<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
     open_document_window_at(&app, Path::new(&path))
         .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|notice| notice.body)
 }
 
 /// [`open_document_window`] の本体。メニューや起動のときからも呼ぶ。開いた（前に出した）ウィンドウを返す。
+/// 開けなかったときは、知らせるダイアログ（題名 `開けません`）を返す。
 pub fn open_document_window_at<R: Runtime>(
     app: &AppHandle<R>,
     path: &Path,
-) -> Result<WebviewWindow<R>, Box<dyn std::error::Error>> {
-    let registry = app.state::<Registry>();
-    let document_windows = app.state::<DocumentWindows>();
-    let opened = document_windows.open(&registry, path)?;
-    if let Some(window) = app.get_webview_window(&opened.label) {
-        window.unminimize()?;
-        window.show()?;
-        window.set_focus()?;
-        return Ok(window);
-    }
-    match windows::build_document_window(app, &opened.label, opened.document.name()) {
-        Ok(window) => Ok(window),
-        Err(e) => {
-            // ウィンドウを出せなかった文書は開いたままにしない。
-            document_windows.close(&registry, &opened.label);
-            Err(e.into())
+) -> Result<WebviewWindow<R>, Notice> {
+    let opened = app
+        .state::<DocumentWindows>()
+        .open(&app.state::<Registry>(), path)
+        .map_err(|e| e.notice())?;
+    present(app, &opened).map_err(|e| Notice {
+        title: CANNOT_OPEN_TITLE,
+        body: format!("開けません: {e}"),
+    })
+}
+
+/// 保存先を決める画面で決めた `chosen` に空のファイルを作り、文書のウィンドウを出す（`DocumentWindows::create`）。
+/// そのパスの文書をすでに開いていれば、ファイルを空にせずそのウィンドウを前に出す。
+/// 作れなかったときは、知らせるダイアログ（題名 `作れません`）を返す。
+pub fn create_document_window_at<R: Runtime>(
+    app: &AppHandle<R>,
+    chosen: &Path,
+) -> Result<WebviewWindow<R>, Notice> {
+    let created = app
+        .state::<DocumentWindows>()
+        .create(&app.state::<Registry>(), chosen)
+        .map_err(|e| e.notice())?;
+    present(app, &created).map_err(|e| Notice {
+        title: CANNOT_CREATE_TITLE,
+        body: format!("作れません: {e}"),
+    })
+}
+
+/// 開いた文書のウィンドウを出す。すでにあれば最小化から戻して前に出す。出したら開始ウィンドウを閉じる。
+fn present<R: Runtime>(
+    app: &AppHandle<R>,
+    opened: &OpenedWindow,
+) -> tauri::Result<WebviewWindow<R>> {
+    let window = match app.get_webview_window(&opened.label) {
+        Some(window) => {
+            window.unminimize()?;
+            window.show()?;
+            window.set_focus()?;
+            window
         }
-    }
+        None => match windows::build_document_window(app, &opened.label, opened.document.name()) {
+            Ok(window) => window,
+            Err(e) => {
+                // ウィンドウを出せなかった文書は開いたままにしない。
+                app.state::<DocumentWindows>()
+                    .close(&app.state::<Registry>(), &opened.label);
+                return Err(e);
+            }
+        },
+    };
+    windows::close_start_window(app);
+    Ok(window)
 }
 
 /// 呼んだ文書のウィンドウを正本の同期の窓口につなぐ（つなぎ直すときも呼ぶ）。正本の更新と同期の返事は
