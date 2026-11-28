@@ -217,7 +217,8 @@ async fn mcp_029_delete_ends_the_session() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn mcp_029_idle_session_ends() -> anyhow::Result<()> {
-    // SPEC の「10 分」を短いリクエストのない時間に読み替える。
+    // SPEC の「10 分」を短いリクエストのない時間に読み替える。初期化の応答のあと一覧に足すより先に
+    // 時間が切れても一覧に残らないことは、`TrackedSessionManager` の単体テストで順番を決めて確かめる。
     let server = TestServer::start_with_idle_timeout(Duration::from_millis(200)).await?;
 
     let idle = server.start_session("idle").await?;
