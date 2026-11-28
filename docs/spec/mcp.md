@@ -10,8 +10,9 @@
 |---|---|
 | セッション | 1 つのエージェントの MCP の接続。初期化（`initialize`）で始まり、エージェントが終了を送るか、10 分リクエストがないと終わる（仮定） |
 | エージェントの名前 | 初期化で送られた `clientInfo.name`。同じ名前のセッションが同時にあるときは、後から始まった方に ` #2`・` #3` … を付ける。`clientInfo.name` が空なら `agent` |
-| `path` | 文書を指すファイルの絶対パス（[files.md](files.md) の「パス」）。シンボリックリンクや `..` を含んでも、解決した先が開いている文書なら同じ文書を指す |
-| 見出し | Markdown の ATX 見出し（行頭の `#`〜`######` と空白に続く文）。フェンス（```` ``` ````・`~~~`）で囲んだコードの中の行は見出しにしない。Setext 見出し（下線の `===`・`---`）は扱わない（仮定） |
+| `path` | 文書を指すファイルの絶対パス（[files.md](files.md) の「パス」）。シンボリックリンクや `..` を含んでも、解決した先が開いている文書なら同じ文書を指す。解決は、シンボリックリンクをたどれればたどった先、たどれなければ（ファイルが消えた後など）`.`・`..` を字句的に畳んだパスで、開いている文書のパスと比べる |
+| 行 | 文書を改行（LF）で区切ったもの。末尾の改行の後の空の部分は行に数えない（`一\n二\n三\n` は 3 行、`a` は 1 行、`a\n\n` は 2 行）。空の文書は 1 行（中身が空の 1 行目）と数える（仮定） |
+| 見出し | Markdown の ATX 見出し（行頭の `#`〜`######` と空白に続く文）。フェンス（```` ``` ````・`~~~`）で囲んだコードの中の行は見出しにしない。Setext 見出し（下線の `===`・`---`）は扱わない（仮定）。細部は下の「見出しの判定」 |
 | 見出しのパス | 見出しを上位の見出しから ` > ` でつないだもの（例 `企画 > リスク`） |
 | 節の本文 | 見出しの次の行から、次の同じかより上のレベルの見出しの手前（なければ文書の末尾）まで |
 
@@ -28,17 +29,20 @@
 - ツールで扱えるのは、アプリで開いている文書だけ。開いていないパスを指したら `NOT_OPEN` のエラーにする。エージェントがファイルを開く・作るツールはない（[ADR](../adr/2026-11-28-single-human-local-agents.md)）
 
 ### ツール
-ツールの結果は JSON を 1 つの text の内容として返し、同じものを `structuredContent` にも入れる。行番号は 1 から数える。
+ツールの結果は JSON を 1 つの text の内容として返し、同じものを `structuredContent` にも入れる。各ツールは `tools/list` で、日本語で 1〜2 文の説明（`description`）と、成功の結果の形（`outputSchema`）を示す。行番号は 1 から数える。
 
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
-| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount"}]}`。`name` はファイル名。開いた順 |
-| `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content"}`。`content` は各行を `{行番号}\t{行の内容}` にして改行でつないだもの。範囲の指定がなければ全体 |
+| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。開いた順。開いている文書がなければ `documents` は空の配列 |
+| `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体 |
 | `get_outline` | `path` | `{"headings": [{"level", "text", "line", "path"}]}`。文書の中の順 |
 | `replace_text` | `path`・`oldText`・`newText` | `{"editId", "startLine", "endLine"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に） |
 | `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ） | 同上（`text` が入った範囲） |
 | `replace_section` | `path`・`heading`・`content` | 同上（`content` が入った範囲） |
 
+- `read_document` の範囲: `startLine`・`endLine` は 1 以上の整数。`startLine` だけなら末尾まで、`endLine` だけなら 1 行目から。`startLine` が `endLine` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startLine` が `lineCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `lineCount` を入れる（仮定）。`endLine` が `lineCount` より大きいときは `lineCount` までに切り詰めて返す（仮定）
+- 空の文書の `read_document` の `content` は `1\t`（仮定）
+- 読み取りのツールは、呼ばれた時点の文書の内容（保存前の人間の編集を含む）を返す
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
 - `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が改行で終わらず、後ろに見出しが続くときは、改行を 1 つ足す
@@ -46,8 +50,17 @@
 - 入力のテキストの CRLF は LF にしてから扱う
 - 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツールは記録しない
 
+### 見出しの判定
+`get_outline` と、見出しを指定する編集（`replace_section`・`sectionEnd`）は同じ規則で見出しを判定する。CommonMark の ATX 見出しに合わせる。
+
+- 行頭の空白が 0〜3 個、`#` が 1〜6 個、その後が空白（スペース・タブ）か行の終わりの行を見出しにする。`#` の数がレベル。行頭の空白が 4 個以上の行、`#` が 7 個以上の行、`#` の直後に空白のない行（`#タグ`）は見出しにしない
+- 見出しの文は、`#` の後ろの前後の空白を除き、末尾の閉じの `#` の並び（前に空白があるもの）を除いたもの（`## 目的 ##` の文は `目的`）
+- 文が空の見出し（`#` だけの行など）は目次に入れない（仮定）
+- フェンスは、行頭の空白 0〜3 個に続く ```` ``` ```` か `~~~` の 3 文字以上で始まり、同じ文字で同じ長さ以上の並びの行で閉じる。閉じないフェンスは文書の末尾まで続く。フェンスの中の行は見出しにしない
+- 見出しのパスの親は、その前にある、よりレベルの小さい見出しのうち最も近いもの。レベルが飛んでもよい（`# A` の次の `### C` のパスは `A > C`）
+
 ### エラー
-エラーは `isError: true` のツールの結果で返し、文書は変えない。text の内容は `{コード}: {説明と、次にどうすればよいか}` の形にする。
+エラーは `isError: true` のツールの結果で返し、文書は変えない。結果は text の内容だけで、`structuredContent` は付けない。text の内容は `{コード}: {説明と、次にどうすればよいか}` の形にする。
 
 | コード | いつ | 説明に入れること |
 |---|---|---|
@@ -56,7 +69,13 @@
 | `AMBIGUOUS` | `oldText`・アンカーが 2 か所以上に一致する | 一致した数と、前後の文を足して 1 か所にすること |
 | `HEADING_NOT_FOUND` | 見出しが見つからない | `get_outline` で見出しを確かめること |
 | `HEADING_AMBIGUOUS` | 見出しが 2 つ以上に当たる | 当たった見出しのパスの一覧と、親の見出しを足すこと |
-| `INVALID_ARGUMENT` | 入力が足りない・形が違う（`oldText` が空、位置が 0 個か 2 個以上、行の範囲が逆、など） | どの入力がどう違うか |
+| `INVALID_ARGUMENT` | 入力が足りない・形が違う（`path` が絶対パスでない、`oldText` が空、位置が 0 個か 2 個以上、行の範囲が逆、など） | どの入力がどう違うか |
+
+エラーの文の例:
+
+- `NOT_OPEN: {path} はアプリで開いていません。list_documents で開いている文書を確かめてください。`
+- `INVALID_ARGUMENT: path は絶対パスで指定してください: {path}`
+- `INVALID_ARGUMENT: startLine（5）が endLine（3）より大きいです。`
 
 ## 受け入れ条件
 - **MCP-001**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section` の 6 つが出る
@@ -76,3 +95,9 @@
 - **MCP-015**: `/Users/u/link.md` が開いている `/Users/u/a.md` へのシンボリックリンクのとき、`read_document` を `path: "/Users/u/link.md"` で呼ぶと `a.md` の内容が返る
 - **MCP-016**: `clientInfo.name` が `claude-code` のセッションが 2 つ同時にあるとき、エージェントの名前が `claude-code` と `claude-code #2` になる（[agent-edits.md](agent-edits.md) の接続中の一覧で確かめる）
 - **MCP-017**: `newText` に `a\r\nb` を渡した `replace_text` の結果、文書には `a\nb` が入る（CRLF のファイルでは保存のときに CRLF になる。[files.md](files.md)）
+- **MCP-018**: 相対パス `a.md` を `read_document` に渡したとき、`isError: true` で text が `INVALID_ARGUMENT: path は絶対パスで指定してください: a.md` になる
+- **MCP-019**: 3 行の文書に `read_document` を `startLine: 3`・`endLine: 2` で呼んだとき、`INVALID_ARGUMENT` のエラーになる。`startLine: 0` でも `INVALID_ARGUMENT` になる
+- **MCP-020**: 中身が `一\n二\n三\n` の文書に `read_document` を `startLine: 4` で呼んだとき、説明に `3` を含む `INVALID_ARGUMENT` のエラーになる。`startLine: 2`・`endLine: 10` では `content` が `2\t二\n3\t三` になる（仮定）
+- **MCP-021**: 中身が空の文書に `list_documents`・`read_document` を呼んだとき、`lineCount` が 1、`content` が `1\t` になる（仮定）
+- **MCP-022**: `/Users/u/a.md` を開いているとき、`read_document` を `path: "/Users/u/x/../a.md"` で呼ぶと `a.md` の内容が返り、結果の `path` は `/Users/u/a.md` になる
+- **MCP-023**: `# A ##\n### C\n    # 字下げ\n#タグ\n#\n\`\`\`\n# 閉じない\n` に `get_outline` を呼んだとき、見出しが `A`（level 1・line 1・path `A`）と `C`（3・2・`A > C`）の 2 つだけになる（4 個の空白の行・`#` の直後に空白のない行・文が空の行・閉じないフェンスの中の行は入らない）（仮定）
