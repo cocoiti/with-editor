@@ -7,3 +7,4 @@ pub mod document;
 pub mod lines;
 pub mod mcp;
 pub mod outline;
+pub mod session;

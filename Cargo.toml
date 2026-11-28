@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 axum = "0.8"
+futures = "0.3"
 rmcp = { version = "3.12", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

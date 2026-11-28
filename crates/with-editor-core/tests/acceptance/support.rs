@@ -1,57 +1,189 @@
 //! 受け入れテストの共通の部品。
 
-use std::path::{Path, PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use rmcp::{
     RoleClient, ServiceExt,
-    model::{CallToolRequestParams, CallToolResult, ClientConfig},
+    model::{
+        CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
+    },
     service::RunningService,
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
 use serde_json::Value;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
-use with_editor_core::document::Registry;
+use with_editor_core::{
+    document::Registry,
+    mcp::{DEFAULT_IDLE_TIMEOUT, McpServer},
+};
+
+/// テストのサーバが受け付けるトークン。
+pub const TOKEN: &str = "test-token";
+
+/// MCP のクライアント。
+pub type Client = RunningService<RoleClient, ClientConfig>;
 
 /// テストのために 127.0.0.1 の空いているポートで動かす本体の MCP サーバ。
 ///
-/// 開いている文書の登録簿（`registry`）を直接触れる。文書は一時フォルダ（`dir`）に書いて開く。
+/// 開いている文書の登録簿（`registry`）と MCP サーバ（`mcp`）を直接触れる。文書は一時フォルダ（`dir`）に書いて開く。
 pub struct TestServer {
     pub registry: Registry,
+    pub mcp: McpServer,
     dir: tempfile::TempDir,
-    url: String,
+    addr: SocketAddr,
     cancellation_token: CancellationToken,
     handle: JoinHandle<std::io::Result<()>>,
 }
 
 impl TestServer {
     pub async fn start() -> anyhow::Result<Self> {
+        Self::start_with_idle_timeout(DEFAULT_IDLE_TIMEOUT).await
+    }
+
+    /// リクエストのないまま `idle_timeout` たったセッションを終えるサーバを動かす。
+    pub async fn start_with_idle_timeout(idle_timeout: Duration) -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}/mcp", listener.local_addr()?);
+        let addr = listener.local_addr()?;
         let cancellation_token = CancellationToken::new();
         let registry = Registry::new();
-        let handle = tokio::spawn(with_editor_core::mcp::serve(
-            listener,
-            registry.clone(),
-            cancellation_token.clone(),
-        ));
+        let mcp = McpServer::with_idle_timeout(registry.clone(), TOKEN, idle_timeout);
+        let handle = tokio::spawn({
+            let mcp = mcp.clone();
+            let cancellation_token = cancellation_token.clone();
+            async move { mcp.serve(listener, cancellation_token).await }
+        });
         Ok(Self {
             registry,
+            mcp,
             dir: tempfile::tempdir()?,
-            url,
+            addr,
             cancellation_token,
             handle,
         })
     }
 
+    /// 待ち受けているポート。
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/mcp", self.addr)
+    }
+
     /// エージェントの代わりに MCP のクライアントとして接続し、`initialize` を済ませる。
-    pub async fn connect(&self) -> anyhow::Result<RunningService<RoleClient, ClientConfig>> {
-        let transport = StreamableHttpClientTransport::from_config(
-            StreamableHttpClientTransportConfig::with_uri(self.url.clone()),
+    pub async fn connect(&self) -> anyhow::Result<Client> {
+        self.connect_with(TOKEN, ClientConfig::default()).await
+    }
+
+    /// `clientInfo.name` を `name` にして接続する。
+    pub async fn connect_as(&self, name: &str) -> anyhow::Result<Client> {
+        let info = ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new(name, "0"),
         );
-        Ok(ClientConfig::default().serve(transport).await?)
+        self.connect_with(TOKEN, info).await
+    }
+
+    /// `token` と `info` で接続する。
+    pub async fn connect_with(&self, token: &str, info: ClientConfig) -> anyhow::Result<Client> {
+        let transport = StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(self.url()).auth_header(token),
+        );
+        Ok(info.serve(transport).await?)
+    }
+
+    /// 接続中のセッションのエージェントの名前。始まった順。
+    pub fn session_names(&self) -> Vec<String> {
+        self.mcp
+            .sessions()
+            .list()
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    }
+
+    /// HTTP のリクエストを 1 つ送る。`headers` はそのまま送る（`Host` も自動では付けない）。
+    pub async fn http(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> anyhow::Result<HttpResponse> {
+        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if !body.is_empty() {
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
+        let mut stream = TcpStream::connect(self.addr).await?;
+        stream.write_all(request.as_bytes()).await?;
+        tokio::time::timeout(Duration::from_secs(10), read_response(&mut stream)).await?
+    }
+
+    /// 正しい `Host` と、`Bearer {token}`（`None` なら付けない）のヘッダ。
+    pub fn headers(&self, token: Option<&str>) -> Vec<(String, String)> {
+        let mut headers = vec![("Host".to_owned(), format!("127.0.0.1:{}", self.port()))];
+        if let Some(token) = token {
+            headers.push(("Authorization".to_owned(), format!("Bearer {token}")));
+        }
+        headers
+    }
+
+    /// 生の HTTP で `/mcp` に `initialize` を送る。`headers` に `Content-Type`・`Accept` を足して送る。
+    pub async fn initialize(
+        &self,
+        headers: &[(&str, &str)],
+        client_name: &str,
+    ) -> anyhow::Result<HttpResponse> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": client_name, "version": "0"},
+            },
+        })
+        .to_string();
+        let mut all = headers.to_vec();
+        all.push(("Content-Type", "application/json"));
+        all.push(("Accept", "application/json, text/event-stream"));
+        self.http("POST", "/mcp", &all, &body).await
+    }
+
+    /// 正しい `Host`・トークンで初期化し、`Mcp-Session-Id` を返す。
+    pub async fn start_session(&self, client_name: &str) -> anyhow::Result<String> {
+        let headers = self.headers(Some(TOKEN));
+        let response = self.initialize(&borrow(&headers), client_name).await?;
+        anyhow::ensure!(response.status == 200, "初期化の応答: {response:?}");
+        response
+            .header("mcp-session-id")
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("Mcp-Session-Id がない: {response:?}"))
+    }
+
+    /// `Mcp-Session-Id` を付けた DELETE でセッションを終える。
+    pub async fn end_session(&self, session_id: &str) -> anyhow::Result<HttpResponse> {
+        let mut headers = self.headers(Some(TOKEN));
+        headers.push(("Mcp-Session-Id".to_owned(), session_id.to_owned()));
+        self.http("DELETE", "/mcp", &borrow(&headers), "").await
     }
 
     /// 一時フォルダの（シンボリックリンクを解決した）絶対パス。SPEC の `/Users/u` に当たる。
@@ -80,12 +212,88 @@ impl TestServer {
     }
 }
 
+/// `(String, String)` のヘッダを [`TestServer::http`] に渡す形にする。
+pub fn borrow(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect()
+}
+
+/// HTTP の応答。本文は `Content-Length` があるときだけ読む（SSE の応答は読まない）。
+#[derive(Debug)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl HttpResponse {
+    /// 名前（大文字・小文字を区別しない）が `name` のヘッダの値。
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+async fn read_response(stream: &mut TcpStream) -> anyhow::Result<HttpResponse> {
+    let mut buffer = Vec::new();
+    let head_end = loop {
+        if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end;
+        }
+        let mut chunk = [0; 1024];
+        let n = stream.read(&mut chunk).await?;
+        anyhow::ensure!(n > 0, "応答のヘッダの途中で切れた");
+        buffer.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8(buffer[..head_end].to_vec())?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .ok_or_else(|| anyhow::anyhow!("状態の行がない: {head}"))?
+        .parse()?;
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
+        .collect();
+    let mut response = HttpResponse {
+        status,
+        headers,
+        body: String::new(),
+    };
+    if let Some(length) = response.header("content-length") {
+        let length: usize = length.parse()?;
+        let mut body = buffer[head_end + 4..].to_vec();
+        while body.len() < length {
+            let mut chunk = [0; 1024];
+            let n = stream.read(&mut chunk).await?;
+            anyhow::ensure!(n > 0, "応答の本文の途中で切れた");
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body.truncate(length);
+        response.body = String::from_utf8(body)?;
+    }
+    Ok(response)
+}
+
+/// `condition` が真になるまで待つ。`timeout` を過ぎたら偽を返す。
+pub async fn eventually(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    condition()
+}
+
 /// ツールを呼ぶ。`arguments` は JSON のオブジェクト。
-pub async fn call(
-    client: &RunningService<RoleClient, ClientConfig>,
-    name: &str,
-    arguments: Value,
-) -> anyhow::Result<CallToolResult> {
+pub async fn call(client: &Client, name: &str, arguments: Value) -> anyhow::Result<CallToolResult> {
     let mut params = CallToolRequestParams::new(name.to_owned());
     if let Value::Object(arguments) = arguments {
         params = params.with_arguments(arguments);
