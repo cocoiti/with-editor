@@ -1,0 +1,129 @@
+/* 開始・設定・MCP の接続情報のウィンドウ（docs/spec/app.md の「ウィンドウ」）。 */
+:root {
+  color-scheme: light dark;
+  --fg: #1f2328;
+  --muted: #59636e;
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  --border: #d0d7de;
+  --error: #cf222e;
+  --ok: #1a7f37;
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+  font-size: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e6edf3;
+    --muted: #9198a1;
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --error: #ff7b72;
+    --ok: #3fb950;
+  }
+}
+
+body {
+  margin: 0;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+#app[data-window="main"],
+#app[data-window="connection"],
+#app[data-window="settings"] {
+  padding: 20px;
+}
+
+.connection-rows {
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.connection-row dt {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.connection-row dd {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.connection-value,
+.settings-token {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  /* 値は省略せず、長いコマンドはウィンドウの幅で折り返す。人間が選んでコピーできるようにする。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.copy-button {
+  flex: none;
+  min-width: 7.5em;
+}
+
+.server-status {
+  margin: 16px 0 0;
+  color: var(--ok);
+}
+
+.server-status[data-state="failed"],
+.save-error,
+.port-error,
+.token-error {
+  color: var(--error);
+}
+
+.save-error {
+  margin: 8px 0 0;
+}
+
+.port-form label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.port-field {
+  display: flex;
+  gap: 8px;
+}
+
+.port-field input {
+  width: 8em;
+  font-size: 14px;
+}
+
+.port-error,
+.token-error {
+  margin: 6px 0 0;
+}
+
+.token-section {
+  margin-top: 20px;
+}
+
+.token-section h2 {
+  font-size: 14px;
+  margin: 0 0 4px;
+}
+
+.settings-token {
+  display: block;
+  margin-bottom: 8px;
+}

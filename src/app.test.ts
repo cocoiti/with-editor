@@ -1,14 +1,87 @@
 import { describe, expect, it } from "vitest";
 import { mountApp } from "./app";
+import { connectionInfo, fakeBackend } from "./app/test-support";
 
 describe("mountApp", () => {
-  it("ルートの要素を空にして、準備ができた印を付ける", () => {
+  it("ルートの要素を作り直して、準備ができた印を付ける", async () => {
     const root = document.createElement("div");
     root.append(document.createElement("p"));
 
-    mountApp(root);
+    await mountApp(root, { label: "doc-1", backend: fakeBackend().backend });
 
     expect(root.childElementCount).toBe(0);
     expect(root.dataset.ready).toBe("true");
+  });
+
+  it("開始ウィンドウは接続情報と、ボタンを置く場所を出す", async () => {
+    const root = document.createElement("div");
+    await mountApp(root, { label: "main", backend: fakeBackend().backend });
+
+    expect(root.querySelector(".connection-info")).not.toBeNull();
+    expect(root.querySelector(".start-actions")).not.toBeNull();
+    expect(root.querySelector('[data-field="url"] .connection-value')!.textContent).toBe(
+      "http://127.0.0.1:39217/mcp",
+    );
+  });
+
+  it("MCP の接続情報のウィンドウは接続情報だけを出す", async () => {
+    const root = document.createElement("div");
+    await mountApp(root, { label: "connection", backend: fakeBackend().backend });
+
+    expect(root.querySelector(".connection-info")).not.toBeNull();
+    expect(root.querySelector(".start-actions")).toBeNull();
+  });
+
+  it("設定のウィンドウはポートの欄とトークンを出す", async () => {
+    const root = document.createElement("div");
+    await mountApp(root, { label: "settings", backend: fakeBackend().backend });
+
+    expect(root.querySelector<HTMLInputElement>("#port-input")!.value).toBe("39217");
+    expect(root.querySelector(".settings-token")!.textContent).toBe("a".repeat(64));
+  });
+
+  it("本体から変わったことを受け取ると、開いているウィンドウのすべてを出し直す", async () => {
+    const fake = fakeBackend();
+    const roots = ["main", "connection", "settings"].map((label) => {
+      const root = document.createElement("div");
+      return { label, root, mounted: mountApp(root, { label, backend: fake.backend }) };
+    });
+    await Promise.all(roots.map((r) => r.mounted));
+
+    fake.emit(connectionInfo(40001, "e".repeat(64)));
+
+    for (const { label, root } of roots) {
+      if (label === "settings") {
+        expect(root.querySelector(".settings-token")!.textContent).toBe("e".repeat(64));
+      } else {
+        expect(root.querySelector('[data-field="url"] .connection-value')!.textContent).toBe(
+          "http://127.0.0.1:40001/mcp",
+        );
+        expect(root.querySelector('[data-field="command"] .connection-value')!.textContent).toBe(
+          connectionInfo(40001, "e".repeat(64)).command,
+        );
+        expect(root.querySelector(".server-status")!.textContent).toBe(
+          "待ち受け中（127.0.0.1:40001）",
+        );
+      }
+    }
+  });
+
+  it("取っている間に届いた変更を、取った古い値で上書きしない", async () => {
+    const fake = fakeBackend();
+    const stale = connectionInfo();
+    const backend = {
+      ...fake.backend,
+      connectionInfo: async () => {
+        fake.emit(connectionInfo(40001));
+        return stale;
+      },
+    };
+    const root = document.createElement("div");
+    await mountApp(root, { label: "main", backend });
+
+    expect(root.querySelector('[data-field="url"] .connection-value')!.textContent).toBe(
+      "http://127.0.0.1:40001/mcp",
+    );
   });
 });

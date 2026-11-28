@@ -1,0 +1,4 @@
+//! 画面から呼ぶ Tauri のコマンド。領域（`docs/spec/<領域>.md`）ごとにモジュールを分け、
+//! `lib.rs` の [`crate::run`] で登録する。
+
+pub mod app;
