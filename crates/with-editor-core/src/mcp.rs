@@ -1186,8 +1186,12 @@ mod tests {
     }
 
     fn open(content: &str) -> (tempfile::TempDir, Registry, String) {
+        open_named("a.md", content)
+    }
+
+    fn open_named(name: &str, content: &str) -> (tempfile::TempDir, Registry, String) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.md");
+        let path = dir.path().join(name);
         std::fs::write(&path, content).unwrap();
         let registry = Registry::new();
         let (document, _) = registry.open(&path).unwrap();
@@ -1283,5 +1287,87 @@ mod tests {
         );
         assert!(error(json!({})).starts_with("INVALID_ARGUMENT: path "));
         assert!(error(json!({"path": 1})).starts_with("INVALID_ARGUMENT: path "));
+    }
+
+    #[test]
+    fn read_table_args_accept_range_and_reject_bad_input() {
+        let args = ReadTableArgs::parse(&object(json!({"path": "/u/a.csv", "endRow": 1}))).unwrap();
+        assert_eq!(
+            args,
+            ReadTableArgs {
+                path: "/u/a.csv".into(),
+                start_row: None,
+                end_row: Some(1),
+            }
+        );
+
+        let error = |value| ReadTableArgs::parse(&object(value)).unwrap_err();
+        assert_eq!(
+            error(json!({"path": "/a.csv", "startRow": 2, "endRow": 1})),
+            "INVALID_ARGUMENT: startRow（2）が endRow（1）より大きいです。"
+        );
+        for bad in [json!(0), json!(-1), json!(1.5), json!("2")] {
+            let message = error(json!({"path": "/a.csv", "startRow": bad}));
+            assert!(
+                message.starts_with("INVALID_ARGUMENT: startRow "),
+                "{message}"
+            );
+            let message = error(json!({"path": "/a.csv", "endRow": bad}));
+            assert!(
+                message.starts_with("INVALID_ARGUMENT: endRow "),
+                "{message}"
+            );
+        }
+        assert!(error(json!({"path": "a.csv"})).starts_with("INVALID_ARGUMENT: path "));
+    }
+
+    #[test]
+    fn read_table_follows_the_range_rules() {
+        let (_dir, registry, path) = open_named("a.csv", "a,1\nb,2\nc,3\n");
+        let server = WithEditorServer::new(registry, Sessions::new());
+        let read = |extra: Value| {
+            let mut args = object(json!({"path": path}));
+            args.extend(object(extra));
+            server.read_table(args)
+        };
+
+        let end_only = read(json!({"endRow": 1})).unwrap().0;
+        assert_eq!(end_only.rows, [["a", "1"]]);
+        assert_eq!(end_only.start_row, Some(1));
+        assert_eq!(end_only.end_row, Some(1));
+        assert!(!end_only.truncated);
+
+        let cut = read(json!({"startRow": 2, "endRow": 99})).unwrap().0;
+        assert_eq!(cut.rows, [["b", "2"], ["c", "3"]]);
+        assert_eq!(cut.start_row, Some(2));
+        assert_eq!(cut.end_row, Some(3));
+        assert!(!cut.truncated);
+        assert_eq!(cut.row_count, 3);
+
+        for bad in [json!({"startRow": 2, "endRow": 1}), json!({"startRow": 0})] {
+            let message = read(bad.clone()).err().unwrap();
+            assert!(
+                message.starts_with("INVALID_ARGUMENT: "),
+                "{bad}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn replace_section_on_a_table_is_unsupported_and_keeps_the_document() {
+        let content = "名前,数\nりんご,3\n";
+        let (_dir, registry, path) = open_named("a.csv", content);
+        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+
+        let result = server.replace_section(
+            Extensions::new(),
+            object(json!({"path": path, "heading": "名前", "content": "x\n"})),
+        );
+
+        let message = result.err().unwrap();
+        assert!(message.starts_with("UNSUPPORTED_DOCUMENT: "), "{message}");
+        let document = registry.find(&path).unwrap();
+        assert_eq!(document.content(), content);
+        assert!(document.lock().agent_edits().is_empty());
     }
 }
