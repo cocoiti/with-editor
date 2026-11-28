@@ -263,3 +263,30 @@ fn reference_fix_same_id_twice_in_a_domain_fails_before_merge() {
     append_condition(&ws, &new_id);
     ws.assert_fails("同じ領域に同じ ID が 2 つ", &new_id);
 }
+
+/// 欠番: 承認済みの ADR は当時の記録なので欠番を指したままで通り、ほかのファイルが欠番を指すと落ちる。
+#[test]
+fn retired_id_may_stay_in_adr_but_not_elsewhere() {
+    let ws = Workspace::copy_of_repo("retired-id");
+    let max = max_file_number(&ws);
+    // max + 1 を欠番にし、max + 2 だけを SPEC に置く
+    let retired = id("FILE", max + 1);
+    append_condition(&ws, &id("FILE", max + 2));
+    ws.assert_passes("欠番のある SPEC");
+
+    let adr = "docs/adr/2026-11-28-local-file-canonical.md";
+    let adr_orig = ws.read(adr);
+    ws.write(
+        adr,
+        &format!("{adr_orig}\n- `{retired}` もこの決定に当たる\n"),
+    );
+    ws.assert_passes("ADR が欠番を指す");
+
+    let mt = "docs/manual-tests/files.md";
+    let mt_orig = ws.read(mt);
+    ws.write(
+        mt,
+        &format!("{mt_orig}\n## {retired}: 仮の条件\n\n1. 仮の手順\n"),
+    );
+    ws.assert_fails("手順が欠番を指す", &retired);
+}
