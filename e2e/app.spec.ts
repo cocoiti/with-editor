@@ -1,4 +1,5 @@
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { FakeCanonical } from "./support/fake-canonical";
 import { emitEvent, mockIpc } from "./support/mock-ipc";
 
 // アプリの起動・設定（docs/spec/app.md）の画面の受け入れテスト。
@@ -510,4 +511,139 @@ test("APP-029: 文書のウィンドウで あいう と打ち、メニューの
   await expect.poll(text).toBe("AGENT");
   await emitEvent(page, "menu-undo", null);
   await expect.poll(text).toBe("AGENT");
+});
+
+test.describe("文書のウィンドウの枠", () => {
+  // 文書のウィンドウの大きさは SPEC で決めていないので、800×600 で確かめる。
+  const WIDTH = 800;
+  const HEIGHT = 600;
+  test.use({ viewport: { width: WIDTH, height: HEIGHT } });
+
+  interface Rect {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    height: number;
+    width: number;
+  }
+
+  /** 文書のウィンドウの枠の部品の位置（fixtures/document-window.html の window.__documentWindow から）。 */
+  function layoutRects(page: Page) {
+    return page.evaluate(() => {
+      const rect = (el: Element): Rect => {
+        const r = el.getBoundingClientRect();
+        return {
+          top: r.top,
+          bottom: r.bottom,
+          left: r.left,
+          right: r.right,
+          height: r.height,
+          width: r.width,
+        };
+      };
+      const layout = window.__documentWindow!.layout;
+      return {
+        banners: rect(layout.banners),
+        bannerItems: Array.from(layout.banners.children).map(rect),
+        editor: rect(layout.editor),
+        cmEditor: rect(document.querySelector(".cm-editor")!),
+        side: rect(layout.side),
+        sideVisible: layout.side.checkVisibility(),
+        statusBar: rect(layout.statusBar),
+        statusBarVisible: layout.statusBar.checkVisibility(),
+        scrollHeight: document.documentElement.scrollHeight,
+        scrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+  }
+
+  async function openFixture(page: Page): Promise<void> {
+    const canonical = new FakeCanonical("一\n二\n");
+    await canonical.attach(page, "doc-1");
+    await page.goto("/e2e/fixtures/document-window.html");
+    await expect(page.locator("#app")).toHaveAttribute("data-ready", "true");
+    await expect(page.locator(".cm-content")).toContainText("一");
+  }
+
+  test("APP-031: 帯のない文書のウィンドウ（本番の入口）では、エディタが上端から下端の欄（24px）の上までを横いっぱいに使う（仮定）", async ({
+    page,
+  }) => {
+    const canonical = new FakeCanonical("一\n二\n");
+    await canonical.attach(page, "doc-1");
+    await page.goto("/");
+    await expect(page.locator(".cm-content")).toContainText("一");
+
+    const editor = await page.locator(".cm-editor").boundingBox();
+    expect(editor).not.toBeNull();
+    expect(editor!.y).toBe(0);
+    expect(editor!.x).toBe(0);
+    // 右の欄は出ていない（エディタが右端まで届く）。
+    expect(editor!.x + editor!.width).toBe(WIDTH);
+    // 最下段の 24px は下端の欄。
+    expect(editor!.y + editor!.height).toBe(HEIGHT - 24);
+    const scroll = await page.evaluate(() => ({
+      height: document.documentElement.scrollHeight,
+      width: document.documentElement.scrollWidth,
+    }));
+    expect(scroll).toEqual({ height: HEIGHT, width: WIDTH });
+  });
+
+  test("APP-031: 帯のない文書のウィンドウでは、エディタが上端から始まり、右の欄は出ず、最下段に高さ 24px の下端の欄がある（仮定）", async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const r = await layoutRects(page);
+
+    expect(r.banners.height).toBe(0);
+    expect(r.editor.top).toBe(0);
+    expect(r.cmEditor.top).toBe(0);
+    expect(r.sideVisible).toBe(false);
+    expect(r.editor.right).toBe(WIDTH);
+    expect(r.statusBarVisible).toBe(true);
+    expect(r.statusBar.height).toBe(24);
+    expect(r.statusBar.bottom).toBe(HEIGHT);
+    expect(r.statusBar.left).toBe(0);
+    expect(r.statusBar.right).toBe(WIDTH);
+    expect(r.editor.bottom).toBe(r.statusBar.top);
+    expect({ height: r.scrollHeight, width: r.scrollWidth }).toEqual({
+      height: HEIGHT,
+      width: WIDTH,
+    });
+  });
+
+  test("APP-031: 帯を 2 つ出すと、2 つの帯がエディタの上に縦に並び、エディタはその下から始まる（仮定）", async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await page.evaluate(() => {
+      const layout = window.__documentWindow!.layout;
+      layout.showBanner("e2e-first", "一つ目の帯");
+      layout.showBanner("e2e-second", "二つ目の帯");
+    });
+    await expect(page.getByText("一つ目の帯")).toBeVisible();
+    await expect(page.getByText("二つ目の帯")).toBeVisible();
+
+    const first = await page.getByText("一つ目の帯").boundingBox();
+    const second = await page.getByText("二つ目の帯").boundingBox();
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    // 縦に並ぶ（1 つ目の下に 2 つ目）。
+    expect(second!.y).toBeGreaterThanOrEqual(first!.y + first!.height);
+
+    const r = await layoutRects(page);
+    expect(r.bannerItems).toHaveLength(2);
+    expect(r.banners.top).toBe(0);
+    expect(r.bannerItems[0].top).toBe(0);
+    expect(r.bannerItems[1].top).toBeGreaterThanOrEqual(r.bannerItems[0].bottom);
+    // エディタは帯の下から始まる。
+    expect(r.editor.top).toBeGreaterThanOrEqual(r.bannerItems[1].bottom);
+    expect(r.editor.top).toBe(r.banners.bottom);
+    expect(r.cmEditor.top).toBe(r.editor.top);
+    // 右の欄は出ず、下端の欄は 24px のまま最下段にある。
+    expect(r.sideVisible).toBe(false);
+    expect(r.statusBar.height).toBe(24);
+    expect(r.statusBar.bottom).toBe(HEIGHT);
+    expect(r.editor.bottom).toBe(r.statusBar.top);
+  });
 });
