@@ -9,7 +9,7 @@ related: [docs/spec/mcp.md, crates/with-editor-core/src/mcp.rs]
 
 ## 背景
 - SPEC（`docs/spec/mcp.md` の「エラー」）は、入力が足りない・形が違う（`path` が絶対パスでない、`startLine` が整数でない・1 未満、など）ときに `isError: true` のツールの結果で `INVALID_ARGUMENT: {どの入力がどう違うか}` を返すと定める
-- rmcp の `Parameters<T>` は、入力を `T` に逆シリアライズできないと JSON-RPC のエラー（`-32602 invalid params`、英語の serde の文）を返す。多くの MCP のクライアントはこれをエージェントに中身を見せずに出すので、エージェントが入力を直せない
+- rmcp 3.12 の `Parameters<T>` は、入力を `T` に逆シリアライズできないと `isError: true` のツールの結果を返す（`router/tool.rs` の `into_tool_argument_error`）。ただし文は英語の `failed to deserialize parameters: {serde の文}` に固定され、SPEC の `INVALID_ARGUMENT: {説明}` の形と日本語の説明にできない。エージェントはエラーの種類を先頭の符号で見分けられず、どの入力をどう直すかも serde の文からしか読めない
 - 以後の編集のツール（`replace_text`・`insert_text`・`replace_section`）も、位置の指定が 0 個・2 個以上などを同じ形で返す必要がある
 
 ## 決定
@@ -18,7 +18,7 @@ related: [docs/spec/mcp.md, crates/with-editor-core/src/mcp.rs]
 - 知らない入力の名前は無視する
 
 ## 却下した案
-- `Parameters<T>` の型付きの逆シリアライズ（rmcp の既定）: 形の違いが JSON-RPC のエラーになり、SPEC のエラーの形と日本語の説明を返せない
+- `Parameters<T>` の型付きの逆シリアライズ（rmcp の既定）: 形の違いは `isError` のツールの結果になるが、文が英語の `failed to deserialize parameters: ...` に固定され、SPEC の `INVALID_ARGUMENT: {説明}` の形と日本語の説明を返せない
 - 各フィールドを `serde_json::Value` にした型を `Parameters` で受ける: 必須の入力がないときに逆シリアライズで落ちる。`#[serde(default)]` を付けると `inputSchema` から `required` が消える
 - 逆シリアライズのエラーを rmcp の層で包み直す: rmcp の内部（`FromContextPart`）を置き換える必要があり、版を上げるたびに壊れやすい
 
