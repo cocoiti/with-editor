@@ -12,3 +12,4 @@ mod mcp;
 mod scaffold;
 mod support;
 mod sync;
+mod table;

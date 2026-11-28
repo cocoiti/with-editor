@@ -369,7 +369,7 @@ async fn file_048_save_as_moves_the_document_to_the_new_path() -> anyhow::Result
     assert_eq!(observed.title().as_deref(), Some("b.md"));
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&b), "name": "b.md", "lineCount": 2}])
+        json!([{"path": path_str(&b), "name": "b.md", "lineCount": 2, "kind": "text"}])
     );
     assert_eq!(observed.status(), SaveStatus::default());
     let old = call(&client, "read_document", json!({"path": path_str(&a)})).await?;

@@ -339,8 +339,8 @@ async fn mcp_004_list_documents_returns_documents_in_opened_order() -> anyhow::R
     assert_eq!(
         structured(&result),
         json!({"documents": [
-            {"path": path_str(&a), "name": "a.md", "lineCount": 3},
-            {"path": path_str(&b), "name": "b.md", "lineCount": 1},
+            {"path": path_str(&a), "name": "a.md", "lineCount": 3, "kind": "text"},
+            {"path": path_str(&b), "name": "b.md", "lineCount": 1, "kind": "text"},
         ]})
     );
     client.cancel().await?;
@@ -584,7 +584,7 @@ fn edit_ids(server: &TestServer, path: &std::path::Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn mcp_001_tools_list_has_six_tools() -> anyhow::Result<()> {
+async fn mcp_044_tools_list_has_seven_tools() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
 
@@ -599,6 +599,7 @@ async fn mcp_001_tools_list_has_six_tools() -> anyhow::Result<()> {
             "insert_text",
             "list_documents",
             "read_document",
+            "read_table",
             "replace_section",
             "replace_text"
         ]

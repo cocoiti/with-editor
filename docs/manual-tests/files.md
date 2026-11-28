@@ -3,19 +3,19 @@
 SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md)。OS のファイルを選ぶ画面・保存先を決める画面・警告のダイアログ・ウィンドウの位置など、Tauri のアプリを起動しないと確かめられないことを確かめる。開く・作るの本体の側（開けない理由・作るファイル・`list_documents`）は `crates/with-editor-core/tests/acceptance/files.rs` でも確かめる。
 
 共通の準備
-- `mkdir -p /tmp/we-files/x /tmp/we-files/y` を実行し、`printf '# 見出し\n本文\n' > /tmp/we-files/a.md`、`printf 'x\n' > /tmp/we-files/x/a.md`、`printf 'y\n' > /tmp/we-files/y/a.md`、`printf '{}' > /tmp/we-files/a.json` でファイルを作る
+- `mkdir -p /tmp/we-files/x /tmp/we-files/y` を実行し、`printf '# 見出し\n本文\n' > /tmp/we-files/a.md`、`printf 'x\n' > /tmp/we-files/x/a.md`、`printf 'y\n' > /tmp/we-files/y/a.md`、`printf '{}' > /tmp/we-files/a.json`、`printf 'x,y\n' > /tmp/we-files/a.csv`、`printf 'x\ty\n' > /tmp/we-files/b.tsv`、`printf 'x,y\n' > /tmp/we-files/C.CSV` でファイルを作る
 - `npm run tauri dev` でアプリを起動する。手順のあいだ、開始ウィンドウの接続情報で Claude Code を登録しておき、`list_documents` を呼べるようにする
 
-## FILE-001・FILE-014・FILE-015・FILE-016・FILE-017・FILE-018: メニュー・開始ウィンドウから開く
+## FILE-001・FILE-014・FILE-015・FILE-016・FILE-017・FILE-018・FILE-056: メニュー・開始ウィンドウから開く
 
 操作
 1. メニューの「ファイル」を開く
-2. 開始ウィンドウの「ファイルを開く」を押す。出た画面で `/tmp/we-files/` を開き、`a.md` を選んだまま Cmd を押して `x` のフォルダの中の `a.md` も選ぼうとし、`a.json` を選ぼうとする
+2. 開始ウィンドウの「ファイルを開く」を押す。出た画面で `/tmp/we-files/` を開き、`a.md` を選んだまま Cmd を押して `x` のフォルダの中の `a.md` も選ぼうとし、`a.json` を選ぼうとする。`a.csv`・`b.tsv`・`C.CSV` がそれぞれ選べる（灰色でない）ことを見る
 3. `a.md` だけを選んで「開く」を押す
 
 期待する結果
 - 手順 1: 先頭に「新規作成」（⌘N）・「開く…」（⌘O）がこの順で並ぶ
-- 手順 2: ファイルを選ぶ画面が出る。絞り込みは `Markdown・テキスト`。2 つ目のファイルは同時に選べない。`a.json` は灰色で選べない
+- 手順 2: ファイルを選ぶ画面が出る。絞り込みは `Markdown・テキスト・CSV・TSV`。2 つ目のファイルは同時に選べない。`a.json` は灰色で選べない。`a.csv`・`b.tsv`・`C.CSV` は選べる
 - 手順 3: 題名が `a.md` の文書のウィンドウが開き、`# 見出し` と `本文` が出る。開始ウィンドウが閉じる
 
 ## FILE-019: 選ぶ画面を取り消す
@@ -57,7 +57,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 1: ウィンドウは開かず、題名 `開けません`・本文 `UTF-8 のテキストではないため開けません`・ボタン「OK」の警告のダイアログが出る。「OK」で閉じる。`list_documents` に `sjis.txt` は出ない
 - 手順 2: ウィンドウは開かず、題名 `開けません`・本文 `開けません: ` に理由が続く警告のダイアログが出る
 
-## FILE-012・FILE-024・FILE-025・FILE-026・FILE-030・FILE-031: 新しく作る
+## FILE-012・FILE-024・FILE-025・FILE-057・FILE-030・FILE-031: 新しく作る
 
 操作
 1. Cmd+N を押す
@@ -65,15 +65,17 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 3. 開始ウィンドウを出した状態（文書のウィンドウをすべて閉じる）で「新規作成」を押し、「キャンセル」を押す
 4. Cmd+N で名前を `memo` にして「保存」を押す
 5. Cmd+N で名前を `a2.json` にして「保存」を押す（OS が拡張子を聞いたら `.json` を使う）
-6. `memo.md` のウィンドウを閉じ、`printf '中身\n' > /tmp/we-files/memo.md` を実行する。Cmd+N で名前を `memo` にして「保存」を押す。`cat /tmp/we-files/memo.md` を実行する
+6. Cmd+N で名前を `new.csv` にして「保存」を押す。`xxd /tmp/we-files/new.csv` を実行する
+7. `memo.md` のウィンドウを閉じ、`printf '中身\n' > /tmp/we-files/memo.md` を実行する。Cmd+N で名前を `memo` にして「保存」を押す。`cat /tmp/we-files/memo.md` を実行する
 
 期待する結果
 - 手順 1: 保存先を決める画面が出て、名前の欄が `untitled.md`
 - 手順 2: 題名が `new.md` の空のウィンドウが開く。`xxd` の出力が空（0 バイト、BOM なし）
 - 手順 3: ファイルもウィンドウも作られない
 - 手順 4: `/tmp/we-files/memo.md` が 0 バイトで作られ、題名が `memo.md` のウィンドウが開く
-- 手順 5: ファイルもウィンドウも作られず、題名 `作れません`・本文 `拡張子は .md・.markdown・.txt のどれかにしてください` の警告のダイアログが出る
-- 手順 6: ウィンドウは開かず、題名 `作れません`・本文 `memo.md は既にあります` の警告のダイアログが出る。`cat` の出力が `中身`
+- 手順 5: ファイルもウィンドウも作られず、題名 `作れません`・本文 `拡張子は .md・.markdown・.txt・.csv・.tsv のどれかにしてください` の警告のダイアログが出る
+- 手順 6: 題名が `new.csv` の空のウィンドウが開く。`xxd` の出力が空
+- 手順 7: ウィンドウは開かず、題名 `作れません`・本文 `memo.md は既にあります` の警告のダイアログが出る。`cat` の出力が `中身`
 - 手順 2 のあと、`new.md` のウィンドウで `一行目` Enter `二行目` Enter と打って Cmd+S を押し、`xxd /tmp/we-files/new.md` を実行すると、改行が `0a` だけで `0d` がない（FILE-030）
 
 ## FILE-027・FILE-028・FILE-029: 置き換え・作れないとき

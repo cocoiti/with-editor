@@ -1,0 +1,172 @@
+[
+  {
+    "name": "TABLE-001 の a.csv",
+    "delimiter": ",",
+    "content": "名前,数\nりんご,3\n",
+    "rows": [
+      ["名前", "数"],
+      ["りんご", "3"]
+    ],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "TABLE-003 の引用符付きのセル",
+    "delimiter": ",",
+    "content": "a,\"b,c\",\"d\"\"e\"\n\"f\ng\",h\n",
+    "rows": [
+      ["a", "b,c", "d\"e"],
+      ["f\ng", "h", ""]
+    ],
+    "columnCount": 3,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "TABLE-004 の TSV",
+    "delimiter": "\t",
+    "content": "x\ty\n1\t2\n",
+    "rows": [
+      ["x", "y"],
+      ["1", "2"]
+    ],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "TABLE-004 の同じ中身の CSV",
+    "delimiter": ",",
+    "content": "x\ty\n1\t2\n",
+    "rows": [["x\ty"], ["1\t2"]],
+    "columnCount": 1,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "TABLE-005 の閉じない引用符",
+    "delimiter": ",",
+    "content": "a,b\n\"c,d\n",
+    "rows": [
+      ["a", "b"],
+      ["c,d\n", ""]
+    ],
+    "columnCount": 2,
+    "unclosedQuoteLine": 2
+  },
+  {
+    "name": "TABLE-007 の空の文書",
+    "delimiter": ",",
+    "content": "",
+    "rows": [],
+    "columnCount": 0,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "末尾に改行がない",
+    "delimiter": ",",
+    "content": "a,b\nc",
+    "rows": [
+      ["a", "b"],
+      ["c", ""]
+    ],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "途中の空の行は空のセル 1 つ",
+    "delimiter": ",",
+    "content": "a\n\nb\n",
+    "rows": [["a"], [""], ["b"]],
+    "columnCount": 1,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "末尾の \\n\\n の前の空の行",
+    "delimiter": ",",
+    "content": "a\n\n",
+    "rows": [["a"], [""]],
+    "columnCount": 1,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "改行だけの文書",
+    "delimiter": ",",
+    "content": "\n",
+    "rows": [[""]],
+    "columnCount": 1,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "前後の空白は削らない",
+    "delimiter": ",",
+    "content": " a , b \n",
+    "rows": [[" a ", " b "]],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "閉じの引用符の後ろも値に足す",
+    "delimiter": ",",
+    "content": "\"a\"b,c\n",
+    "rows": [["ab", "c"]],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "引用符付きでないセルの途中の引用符",
+    "delimiter": ",",
+    "content": "a\"b,c\n",
+    "rows": [["a\"b", "c"]],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "末尾の区切り文字の後ろは空のセル",
+    "delimiter": ",",
+    "content": "a,\n",
+    "rows": [["a", ""]],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "セミコロンは CSV の区切り文字でない",
+    "delimiter": ",",
+    "content": "a;b\n",
+    "rows": [["a;b"]],
+    "columnCount": 1,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "引用符付きの空の値",
+    "delimiter": ",",
+    "content": "\"\",x\n",
+    "rows": [["", "x"]],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "閉じない引用符の行番号はテキストの行",
+    "delimiter": ",",
+    "content": "\"a\nb\",c\n\"d",
+    "rows": [
+      ["a\nb", "c"],
+      ["d", ""]
+    ],
+    "columnCount": 2,
+    "unclosedQuoteLine": 3
+  },
+  {
+    "name": "値の中の CR はそのまま",
+    "delimiter": ",",
+    "content": "a\rb,c\n",
+    "rows": [["a\rb", "c"]],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  },
+  {
+    "name": "TSV の値の中のカンマ",
+    "delimiter": "\t",
+    "content": "a,b\tc\n",
+    "rows": [["a,b", "c"]],
+    "columnCount": 2,
+    "unclosedQuoteLine": null
+  }
+]
