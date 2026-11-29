@@ -666,7 +666,7 @@ html:has(#app[data-kind="document"]) body,
   border: none;
   border-radius: 4px;
   background: none;
-  color: var(--muted);
+  color: var(--secondary-label);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
@@ -722,7 +722,7 @@ html:has(#app[data-kind="document"]) body,
 
 .notice-log-empty {
   margin: 4px 0;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 /*
