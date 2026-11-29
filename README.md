@@ -2,6 +2,8 @@
 
 MCP サーバと人間が同時編集できるエディタ。人間がデスクトップアプリ（macOS）で開いている Markdown／テキスト／CSV・TSV のファイルを、AI エージェント（Claude Code など）が MCP のツールで同時に読み書きできる。エージェントの編集は誰が書いたか分かる形で現れ、1 件ずつ取り消せる。
 
+**使う人は [使い方（`docs/usage.md`）](docs/usage.md) を読む**（できること・入れ方・MCP の接続・Claude Code のフック・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
+
 - 構成: Tauri。画面は TypeScript（CodeMirror 6・Yjs）、本体は Rust（yrs・rmcp）
 - 企画: `docs/design/concept.md`
 - 仕様: `docs/spec/`（領域ごとの今の仕様）。設計判断の記録: `docs/adr/`
@@ -34,32 +36,20 @@ Yjs と yrs の更新の互換のテストのデータ（`crates/with-editor-cor
 
 ## Claude Code のフック
 
-Claude Code は MCP の with-editor のツールがあっても、`Edit`・`Write` でディスクのファイルを直接書き換えることがある。PreToolUse のフックに `scripts/claude-code/pre-tool-use.sh` を入れると、アプリで開いている文書への `Edit`・`Write`・`MultiEdit`・`NotebookEdit` を止め、MCP のツール（`read_document`・`replace_text` など）を使うよう理由を返す（`docs/spec/mcp.md` の「Claude Code のフック」）。
+PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.sh`。アプリのバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh` に同じものを同梱する（`src-tauri/tauri.conf.json` の `bundle.resources`）。利用者向けの設定の手順は [`docs/usage.md` の「Claude Code のフック」](docs/usage.md#claude-code-のフック)、振る舞いは `docs/spec/mcp.md` の「Claude Code のフック」。
 
-- アプリの MCP サーバの登録（接続情報のウィンドウに出る `claude mcp add --transport http with-editor ...` のコマンド）と合わせて使う。フックだけ入れても、Claude Code は止められたあとに使う MCP のツールを持たない
-- 設定はプロジェクトの `.claude/settings.json` か `~/.claude/settings.json`（すべてのプロジェクト）に書く。`/path/to/with-editor` は、このリポジトリを置いた場所の絶対パスに読み替える
+- ソースから動かすとき（`npm run tauri dev`）は、設定例の `command` をこのリポジトリの `scripts/claude-code/pre-tool-use.sh` の絶対パスに読み替える
+- ビルドしたバンドルに同梱できているかは、`npx tauri build --debug --bundles app` のあとに `WITH_EDITOR_APP_BUNDLE="$PWD/target/debug/bundle/macos/with-editor.app" cargo test -p with-editor-core --test acceptance mcp_096` で確かめる（MCP-096。環境変数がなければバンドルの確かめは飛ばし、設定と使い方の文書だけを確かめる）
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/path/to/with-editor/scripts/claude-code/pre-tool-use.sh",
-            "timeout": 5
-          }
-        ]
-      }
-    ]
-  }
-}
-```
+## 版と CHANGELOG
 
-- スクリプトは設定ファイル（`~/Library/Application Support/local.with-editor.desktop/settings.json`。そこになく以前の版の `local.with-editor.app/settings.json` があればそちら。環境変数 `WITH_EDITOR_SETTINGS` で替えられる）からポートとトークンを読み、本体の `POST /hooks/claude-code/pre-tool-use` に問い合わせる。POSIX sh と macOS に標準で入っている `cat`・`curl`・`sed` だけを使う。問い合わせずに終わるときも、標準入力を最後まで読んでから終了コード 0 で終わる
-- アプリが起動していない・つながらない・設定ファイルが読めないときは止めない（何も出さずに終了コード 0）。トークンを作り直しても、スクリプトは毎回設定ファイルを読むので設定し直さなくてよい
+- 版は [SemVer](https://semver.org/lang/ja/)。次の場所をそろえる（今は `0.1.0`）
+  - `package.json` の `version`（`npm install --package-lock-only` で `package-lock.json` も合わせる）
+  - `Cargo.toml` の `[workspace.package]` の `version`（`src-tauri/` と `crates/with-editor-core/` は `version.workspace = true` で引き継ぐ。`Cargo.lock` も合わせて更新する）
+  - `src-tauri/tauri.conf.json` の `version`（アプリのバンドルの版。「with-editor について」に出る）
+- 上げ方: 0.x の間は、機能を足すたびに minor を上げる（`0.1.0` → `0.2.0`）。直しだけなら patch（`0.1.1`）
+- リリースは、`CHANGELOG.md` の `[Unreleased]` を `[0.1.0] - YYYY-MM-DD` の節にし、上の場所の版をそろえてコミットしてから、タグ `v0.1.0` を付ける
+- `CHANGELOG.md` は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) の形。利用者の言葉で書き、PR の番号は書かない。利用者に関わる変更の PR では `[Unreleased]` に行を足す
 
 ## テスト
 
