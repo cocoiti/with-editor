@@ -17,6 +17,7 @@ import {
   type Preview,
   type PreviewMode,
 } from "../preview/preview";
+import { editorScroller } from "../preview/scroll-sync";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { createTableView, type TableView } from "../table/grid";
 import { delimiterForName } from "../table/table";
@@ -388,6 +389,7 @@ export async function mountDocumentTab({
     notify: (message, ms) => {
       if (isSelected()) notify(message, ms);
     },
+    editorScroller: editorScroller(editor.view),
   });
   let markdown = isMarkdownFileName(info.name);
   previewHidesEditor = () => preview.mode === "only";

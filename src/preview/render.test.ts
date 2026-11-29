@@ -21,7 +21,8 @@ import {
   mapOffset,
   MAX_PREVIEW_LENGTH,
   renderPreview,
-  SOURCE_LINE_ATTRIBUTE,
+  LINE_END_ATTRIBUTE,
+  LINE_START_ATTRIBUTE,
   TOO_LARGE_MESSAGE,
 } from "./render";
 
@@ -153,11 +154,15 @@ describe("renderPreview", () => {
     expect(Array.from(el.querySelectorAll("a")).map((a) => a.textContent)).toEqual(["d"]);
   });
 
-  it("ブロックの要素に元の行を付ける", () => {
-    const el = rendered("# a\n\n段落\n\n- 項目\n");
-    expect(el.querySelector("h1")?.getAttribute(SOURCE_LINE_ATTRIBUTE)).toBe("0");
-    expect(el.querySelector("p")?.getAttribute(SOURCE_LINE_ATTRIBUTE)).toBe("2");
-    expect(el.querySelector("li")?.getAttribute(SOURCE_LINE_ATTRIBUTE)).toBe("4");
+  it("ブロックの要素に元の行の範囲 [始め, 終わり) を付ける", () => {
+    const el = rendered("# a\n\n段落\nの 2 行目\n\n- 項目\n");
+    const range = (selector: string) => {
+      const target = el.querySelector(selector);
+      return [target?.getAttribute(LINE_START_ATTRIBUTE), target?.getAttribute(LINE_END_ATTRIBUTE)];
+    };
+    expect(range("h1")).toEqual(["0", "1"]);
+    expect(range("p")).toEqual(["2", "4"]);
+    expect(range("li")).toEqual(["5", "6"]);
   });
 
   it("空・空白と改行だけの文書は文言にする（PREVIEW-012）", () => {
@@ -231,7 +236,8 @@ describe("図のコードブロック", () => {
     );
     const wrappers = el.querySelectorAll(`.${DIAGRAM_CLASS}`);
     expect(wrappers).toHaveLength(2);
-    expect(wrappers[0].getAttribute(SOURCE_LINE_ATTRIBUTE)).toBe("0");
+    expect(wrappers[0].getAttribute(LINE_START_ATTRIBUTE)).toBe("0");
+    expect(wrappers[0].getAttribute(LINE_END_ATTRIBUTE)).toBe("4");
     expect(wrappers[0].querySelector("pre code")?.textContent).toBe("graph TD\n  A-->B\n");
     expect(diagrams).toEqual([
       { language: "mermaid", source: "graph TD\n  A-->B\n" },

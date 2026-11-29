@@ -16,13 +16,23 @@ import {
 import {
   createMarkdownRenderer,
   elementIndexForLine,
+  LINE_END_ATTRIBUTE,
+  LINE_START_ATTRIBUTE,
   lineAt,
   lineStarts,
   mapOffset,
   renderPreview,
-  SOURCE_LINE_ATTRIBUTE,
 } from "./render";
 import { createRenderScheduler } from "./schedule";
+import {
+  atEnd,
+  atStart,
+  type BlockPosition,
+  createEchoGuard,
+  type EditorScroller,
+  lineForPosition,
+  positionForLine,
+} from "./scroll-sync";
 
 /** Markdown の文書のタブの中身の出し方（docs/spec/preview.md の「配置と切り替え」）。 */
 export type PreviewMode = "editor" | "split" | "only";
@@ -81,6 +91,10 @@ export interface PreviewOptions {
   notify?: (message: string, ms: number) => void;
   /** 画像の Blob の URL の作り方と大きさの測り方（単体テストで差し替える）。 */
   imageOptions?: Omit<ImageLoaderOptions, "read">;
+  /** エディタのスクロール。「エディタとプレビュー」のとき、プレビューの欄のスクロールと連動させる。 */
+  editorScroller?: EditorScroller;
+  /** 次の描画のフレームで呼ぶ（単体テストで差し替える）。 */
+  requestFrame?: (callback: () => void) => unknown;
 }
 
 export interface Preview {
@@ -108,7 +122,9 @@ interface Anchor {
 
 /**
  * Markdown の文書のプレビュー（docs/spec/preview.md）。`host` の中のエディタの右に、境目とプレビューの欄を並べる。
- * 出している間は、文書の内容が変わるたびに間隔をあけて描き直し、描き直す前に上端にあった要素を上端に戻す。
+ * 出している間は、文書の内容が変わるたびに間隔をあけて描き直す。「エディタとプレビュー」では、エディタと欄の
+ * スクロールを両方向に連動させ、描き直したあとはエディタの上端の行に欄を合わせ直す。「プレビューだけ」では、
+ * 描き直す前に上端にあった要素を上端に戻し、隠れているエディタには触れない。
  * 選んでいないタブ・「エディタだけ」のときは描かず、出したときに描く。
  */
 export function createPreview({
@@ -121,6 +137,8 @@ export function createPreview({
   backend = null,
   notify = () => {},
   imageOptions,
+  editorScroller,
+  requestFrame,
 }: PreviewOptions): Preview {
   const md = createMarkdownRenderer(diagramRenderers.flatMap((r) => r.languages));
   const painter = createDiagramPainter(diagramRenderers);
@@ -166,8 +184,63 @@ export function createPreview({
   const visible = () => active && mode !== "editor";
 
   const blocks = () =>
-    Array.from(content.querySelectorAll<HTMLElement>(`[${SOURCE_LINE_ATTRIBUTE}]`));
-  const lineOf = (el: HTMLElement) => Number(el.getAttribute(SOURCE_LINE_ATTRIBUTE));
+    Array.from(content.querySelectorAll<HTMLElement>(`[${LINE_START_ATTRIBUTE}]`));
+  const lineOf = (el: HTMLElement) => Number(el.getAttribute(LINE_START_ATTRIBUTE));
+
+  // エディタとプレビューのスクロールの連動（docs/spec/preview.md の「連動」「合わせ直すとき」）。
+  const guard = createEchoGuard(requestFrame);
+  /** エディタと欄のスクロールを連動させるか。「プレビューだけ」の間は、隠れているエディタに触れない。 */
+  const linked = () =>
+    active && mode === "split" && editorScroller !== undefined && starts !== null;
+  /** 要素の位置（欄の中身の先頭から）。描き直した・図や画像を描いた・欄の大きさが変わったら測り直す。 */
+  let positions: BlockPosition[] | null = null;
+  const invalidatePositions = () => {
+    positions = null;
+  };
+  const measurePositions = (): BlockPosition[] => {
+    if (positions) return positions;
+    const origin = pane.getBoundingClientRect().top - pane.scrollTop;
+    positions = blocks().map((el) => {
+      const rect = el.getBoundingClientRect();
+      const start = lineOf(el);
+      const end = Number(el.getAttribute(LINE_END_ATTRIBUTE) ?? start + 1);
+      return { start, end, top: rect.top - origin, bottom: rect.bottom - origin };
+    });
+    return positions;
+  };
+  const extent = () => ({ lines: starts?.length ?? 0, height: pane.scrollHeight });
+  const maxScroll = (el: Element) => Math.max(0, el.scrollHeight - el.clientHeight);
+  /** 欄のスクロールの位置を連動で変える（動かした知らせは連動のもとにしない）。 */
+  const scrollPaneTo = (top: number) => {
+    if (Math.abs(pane.scrollTop - top) < 1) return;
+    pane.scrollTop = top;
+    guard.mark(pane);
+  };
+  /** エディタの上端の小数の行番号に欄を合わせる。エディタは動かさない。 */
+  const alignPaneToEditor = () => {
+    if (!linked() || !editorScroller) return;
+    const el = editorScroller.element;
+    if (atStart(el)) scrollPaneTo(0);
+    else if (atEnd(el)) scrollPaneTo(maxScroll(pane));
+    else scrollPaneTo(positionForLine(measurePositions(), editorScroller.topLine(), extent()));
+  };
+  /** エディタの上端を小数の行番号 `line`（先頭・末尾なら端）にする。欄は動かさない。 */
+  const scrollEditorTo = (line: number | "start" | "end") => {
+    if (!editorScroller) return;
+    const el = editorScroller.element;
+    const before = el.scrollTop;
+    if (line === "start") el.scrollTop = 0;
+    else if (line === "end") el.scrollTop = maxScroll(el);
+    else editorScroller.scrollToLine(line);
+    if (Math.abs(el.scrollTop - before) >= 1) guard.mark(el);
+  };
+  /** 欄の上端の小数の行番号にエディタを合わせる。欄は動かさない。 */
+  const alignEditorToPane = () => {
+    if (!linked()) return;
+    if (atStart(pane)) scrollEditorTo("start");
+    else if (atEnd(pane)) scrollEditorTo("end");
+    else scrollEditorTo(lineForPosition(measurePositions(), pane.scrollTop, extent()));
+  };
 
   /** 上端にある要素（重なっていれば内側のもの）を、描いた内容の中の位置で覚える。 */
   const captureAnchor = (): Anchor | null => {
@@ -204,14 +277,20 @@ export function createPreview({
       el.getBoundingClientRect().top - pane.getBoundingClientRect().top + anchor.delta;
   };
 
-  /** 図を後から差し替えるとき、差し替える前に上端にあった要素を、差し替えたあとも上端に戻す。 */
+  /**
+   * 図を後から差し替えるとき、「エディタとプレビュー」ではエディタの上端の行に欄を合わせ直し、「プレビューだけ」では
+   * 差し替える前に上端にあった要素を、差し替えたあとも上端に戻す。
+   */
   const keepAnchor = (replace: () => void) => {
-    const anchor = visible() ? captureAnchor() : null;
+    const anchor = visible() && !linked() ? captureAnchor() : null;
     replace();
-    if (anchor) restoreAnchor(anchor);
+    invalidatePositions();
+    if (linked()) alignPaneToEditor();
+    else if (anchor) restoreAnchor(anchor);
   };
 
-  const draw = () => {
+  /** `keepPane` なら、「エディタとプレビュー」でも欄をエディタに合わせず、上端にあった要素を上端に戻す。 */
+  const draw = (keepPane = false) => {
     scheduler.cancel();
     const anchor = saved;
     saved = null;
@@ -226,7 +305,9 @@ export function createPreview({
       message.hidden = true;
       message.textContent = "";
       starts = lineStarts(source);
-      if (anchor) restoreAnchor(anchor);
+      invalidatePositions();
+      if (!keepPane && linked()) alignPaneToEditor();
+      else if (anchor) restoreAnchor(anchor);
     } else {
       content.replaceChildren();
       images.paint(content);
@@ -236,9 +317,10 @@ export function createPreview({
       if (result.error) message.dataset.error = "";
       else delete message.dataset.error;
       starts = null;
+      invalidatePositions();
     }
   };
-  const scheduler = createRenderScheduler(draw, setTimer);
+  const scheduler = createRenderScheduler(() => draw(), setTimer);
   const observer = (event: Y.YTextEvent) => {
     // 描いた中身は変更の前の内容なので、そこで上端の要素を覚えてから、変更に合わせて位置をずらす。
     if (!saved && visible() && !scheduler.pending) saved = captureAnchor();
@@ -253,6 +335,30 @@ export function createPreview({
     draw();
   };
   colorScheme?.addEventListener("change", onColorScheme);
+
+  // 片方をスクロールすると、もう一方を 1 回だけ動かす。描き直しを待っている間は、欄の中身が文書の今の内容と
+  // 違うので連動させず、描き直したあとにエディタの上端の行に合わせ直す。
+  const onEditorScroll = () => {
+    if (!editorScroller || guard.isEcho(editorScroller.element)) return;
+    if (!scheduler.pending) alignPaneToEditor();
+  };
+  const onPaneScroll = () => {
+    if (guard.isEcho(pane)) return;
+    if (!scheduler.pending) alignEditorToPane();
+  };
+  editorScroller?.element.addEventListener("scroll", onEditorScroll, { passive: true });
+  pane.addEventListener("scroll", onPaneScroll, { passive: true });
+  // 図・画像を描き終えて要素の高さが変わった・欄の幅が変わった（境目・ウィンドウの大きさ・右の欄）ら測り直し、
+  // エディタの上端の行に欄を合わせ直す。
+  const resizeObserver =
+    typeof ResizeObserver === "function"
+      ? new ResizeObserver(() => {
+          invalidatePositions();
+          if (!scheduler.pending) alignPaneToEditor();
+        })
+      : null;
+  resizeObserver?.observe(pane);
+  resizeObserver?.observe(content);
 
   const applyPercent = () => {
     host.style.setProperty("--editor-ratio", String(percent / 100));
@@ -309,6 +415,11 @@ export function createPreview({
     );
     if (!heading) return;
     pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    // 「エディタとプレビュー」では、エディタもその見出しの行を上端にする。
+    if (linked() && !scheduler.pending) {
+      guard.mark(pane);
+      scrollEditorTo(lineOf(heading));
+    }
   };
   const tell = (text: string) => notify(text, LINK_NOTICE_MS);
   /** ファイルへのパスのリンクを、このウィンドウのタブで開いてもらう（docs/spec/preview.md の「リンク」）。 */
@@ -371,6 +482,7 @@ export function createPreview({
       if (next === mode) return;
       const wasVisible = visible();
       if (!saved && wasVisible) saved = captureAnchor();
+      const previous = mode;
       mode = next;
       applyMode();
       if (!visible()) {
@@ -381,7 +493,10 @@ export function createPreview({
         painter.retry();
         images.reset();
       }
-      draw();
+      // 「プレビューだけ」から「エディタとプレビュー」に移ったら、欄は動かさず、欄の上端の行にエディタを合わせる。
+      const fromOnly = wasVisible && previous === "only";
+      draw(fromOnly);
+      if (fromOnly) alignEditorToPane();
     },
     setPercent,
     activate() {
@@ -401,6 +516,8 @@ export function createPreview({
       ytext.unobserve(observer);
       colorScheme?.removeEventListener("change", onColorScheme);
       images.reset();
+      editorScroller?.element.removeEventListener("scroll", onEditorScroll);
+      resizeObserver?.disconnect();
       separator.remove();
       pane.remove();
     },

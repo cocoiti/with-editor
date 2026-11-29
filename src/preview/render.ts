@@ -17,8 +17,12 @@ export const EMPTY_MESSAGE = "プレビューする内容がありません";
 export const TOO_LARGE_MESSAGE = "文書が大きいため、プレビューを止めています（100 万文字まで）";
 export const RENDER_FAILED_MESSAGE = "プレビューを描けません";
 
-/** 描いたブロックの要素に付ける、文書の中の始まりの行（0 から）の属性。描き直したときのスクロールの位置に使う。 */
-export const SOURCE_LINE_ATTRIBUTE = "data-source-line";
+/**
+ * 描いたブロックの要素に付ける、文書の中の元の行の範囲 [始め, 終わり)（0 から。markdown-it のトークンの `map`）の属性
+ * （docs/spec/preview.md の「行の対応」）。エディタとのスクロールの連動と、描き直したときのスクロールの位置に使う。
+ */
+export const LINE_START_ATTRIBUTE = "data-line-start";
+export const LINE_END_ATTRIBUTE = "data-line-end";
 
 /** 図を描くコードブロックの要素の class。描き終わるまでは中にコードブロックを出しておく。 */
 export const DIAGRAM_CLASS = "preview-diagram";
@@ -110,9 +114,13 @@ function diagramFences(md: MarkdownIt, diagramLanguages: readonly string[]): voi
       const diagrams = (env.diagrams ??= []);
       if (diagrams.length >= MAX_DIAGRAMS) return html + note(TOO_MANY_DIAGRAMS_MESSAGE);
       diagrams.push({ language, source: token.content });
-      const line = token.attrGet(SOURCE_LINE_ATTRIBUTE);
-      const lineAttr = line === null ? "" : ` ${SOURCE_LINE_ATTRIBUTE}="${escape(line)}"`;
-      return `<div class="${DIAGRAM_CLASS}"${lineAttr}>${html}</div>\n`;
+      const lineAttrs = [LINE_START_ATTRIBUTE, LINE_END_ATTRIBUTE]
+        .map((name) => {
+          const value = token.attrGet(name);
+          return value === null ? "" : ` ${name}="${escape(value)}"`;
+        })
+        .join("");
+      return `<div class="${DIAGRAM_CLASS}"${lineAttrs}>${html}</div>\n`;
     }
     if (UNSUPPORTED_DIAGRAM_LANGUAGES.includes(language)) {
       return html + note(PLANTUML_UNSUPPORTED_MESSAGE);
@@ -129,7 +137,8 @@ function decorate(md: MarkdownIt): void {
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i];
       if (token.map && token.nesting !== -1 && token.block && token.type !== "inline") {
-        token.attrSet(SOURCE_LINE_ATTRIBUTE, String(token.map[0]));
+        token.attrSet(LINE_START_ATTRIBUTE, String(token.map[0]));
+        token.attrSet(LINE_END_ATTRIBUTE, String(token.map[1]));
       }
       if (token.type === "heading_open") {
         const inline = tokens[i + 1];

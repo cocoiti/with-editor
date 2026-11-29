@@ -19,7 +19,13 @@ import {
   type PreviewOptions,
   SEPARATOR_LABEL,
 } from "./preview";
-import { DIAGRAM_CLASS, EMPTY_MESSAGE, SOURCE_LINE_ATTRIBUTE, TOO_LARGE_MESSAGE } from "./render";
+import {
+  DIAGRAM_CLASS,
+  EMPTY_MESSAGE,
+  LINE_END_ATTRIBUTE,
+  LINE_START_ATTRIBUTE,
+  TOO_LARGE_MESSAGE,
+} from "./render";
 import { RENDER_DEBOUNCE_MS } from "./schedule";
 
 function setup(content: string, extra: Partial<PreviewOptions> = {}) {
@@ -360,7 +366,7 @@ describe("createPreview", () => {
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement) {
         if (this === preview.pane) return { top: 0, bottom: 600 } as DOMRect;
-        const top = Number(this.getAttribute(SOURCE_LINE_ATTRIBUTE) ?? 0) * 20 - scrollTop;
+        const top = Number(this.getAttribute(LINE_START_ATTRIBUTE) ?? 0) * 20 - scrollTop;
         return { top, bottom: top + 20 } as DOMRect;
       });
     const heading = () =>
@@ -528,7 +534,7 @@ describe("図", () => {
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement) {
         if (this === preview.pane) return { top: 0, bottom: 600 } as DOMRect;
-        const line = Number(this.getAttribute(SOURCE_LINE_ATTRIBUTE) ?? 0);
+        const line = Number(this.getAttribute(LINE_START_ATTRIBUTE) ?? 0);
         const grown = diagram(preview).dataset.state === DIAGRAM_READY && line > 0 ? 300 : 0;
         const top = line * 20 + grown - scrollTop;
         return { top, bottom: top + 20 } as DOMRect;
@@ -589,5 +595,233 @@ describe("図", () => {
     ytext.insert(ytext.length, "\n本文\n");
     await timers.advance(RENDER_DEBOUNCE_MS);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("スクロールの連動", () => {
+  /** 1 行を 20px とし、エディタも欄も、元の行の位置にそのまま並んでいることにする。 */
+  const LINE = 20;
+  const VIEW = 600;
+
+  /** `## 見出し{n}` と 3 行の本文の段落からなる 200 節の文書（PREVIEW-033）。節 n の見出しは 6(n-1) 行目。 */
+  const sections = (count = 200) =>
+    Array.from(
+      { length: count },
+      (_, i) => `## 見出し${i + 1}\n\n本文${i + 1}の1\n本文${i + 1}の2\n本文${i + 1}の3\n`,
+    ).join("\n");
+  const headingLine = (n: number, offset = 0) => 6 * (n - 1) + offset;
+
+  /** スクロールの位置を読み書きできる要素にする。 */
+  function scrollable(el: HTMLElement, height: () => number) {
+    let top = 0;
+    Object.defineProperty(el, "scrollTop", {
+      get: () => top,
+      set: (value: number) => (top = Math.max(0, Math.min(value, height() - VIEW))),
+    });
+    Object.defineProperty(el, "scrollHeight", { get: height });
+    Object.defineProperty(el, "clientHeight", { get: () => VIEW });
+  }
+
+  /**
+   * `grown` は元の行 `line` の要素がずれる高さ（図を描き終えて高さが変わったことにする）。
+   */
+  function setupLinked(
+    content: string,
+    {
+      diagramRenderers = [],
+      grown = () => 0,
+    }: { diagramRenderers?: DiagramRenderer[]; grown?: (line: number) => number } = {},
+  ) {
+    const doc = new Y.Doc();
+    const ytext = doc.getText("content");
+    ytext.insert(0, content);
+    const host = document.createElement("div");
+    const editor = document.createElement("div");
+    host.append(editor);
+    document.body.append(host);
+    const timers = fakeTimers();
+    const lines = () => ytext.toString().split("\n").length;
+    scrollable(editor, () => lines() * LINE);
+    const scroller = {
+      element: editor,
+      topLine: vi.fn(() => editor.scrollTop / LINE),
+      scrollToLine: vi.fn((line: number) => {
+        editor.scrollTop = line * LINE;
+      }),
+    };
+    const frames: (() => void)[] = [];
+    const preview = createPreview({
+      host,
+      editor,
+      ytext,
+      setTimer: timers.setTimer,
+      editorScroller: scroller,
+      requestFrame: (callback) => frames.push(callback),
+      diagramRenderers,
+      colorScheme: null,
+    });
+    const pane = preview.pane;
+    scrollable(pane, () => lines() * LINE);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === pane) return { top: 0, bottom: VIEW } as DOMRect;
+      const start = Number(this.getAttribute(LINE_START_ATTRIBUTE) ?? 0);
+      const end = Number(this.getAttribute(LINE_END_ATTRIBUTE) ?? start + 1);
+      const top = start * LINE + grown(start) - pane.scrollTop;
+      return {
+        top,
+        bottom: end * LINE + grown(Math.max(start, end - 1)) - pane.scrollTop,
+      } as DOMRect;
+    });
+    preview.activate();
+    const scroll = (el: HTMLElement, top: number) => {
+      el.scrollTop = top;
+      el.dispatchEvent(new Event("scroll"));
+    };
+    /** 連動で動かした側のスクロールの知らせ（ブラウザが後から出すもの）を出し、描画のフレームを進める。 */
+    const settle = () => {
+      editor.dispatchEvent(new Event("scroll"));
+      pane.dispatchEvent(new Event("scroll"));
+      frames.splice(0).forEach((f) => f());
+      editor.dispatchEvent(new Event("scroll"));
+      pane.dispatchEvent(new Event("scroll"));
+    };
+    /** 欄の上端から見出し `text` の上端までの差。 */
+    const headingOffset = (text: string) => {
+      const h = Array.from(pane.querySelectorAll("h2")).find((e) => e.textContent === text)!;
+      return h.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    };
+    return { ytext, editor, pane, scroller, timers, preview, scroll, settle, headingOffset };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("エディタをスクロールすると、エディタの上端の行に当たる位置を欄の上端にし、動かし返さない（PREVIEW-033）", () => {
+    const { editor, pane, scroller, preview, scroll, settle, headingOffset } =
+      setupLinked(sections());
+    preview.setMode("split");
+    scroll(editor, headingLine(100) * LINE);
+    expect(headingOffset("見出し100")).toBe(0);
+    // 段落の中ほどの行は、段落の中で補間する。
+    scroll(editor, headingLine(100, 3.5) * LINE);
+    expect(pane.scrollTop).toBe(headingLine(100, 3.5) * LINE);
+    settle();
+    expect(scroller.scrollToLine).not.toHaveBeenCalled();
+    expect(editor.scrollTop).toBe(headingLine(100, 3.5) * LINE);
+  });
+
+  it("欄をスクロールすると、欄の上端の行をエディタの上端にし、そのあと欄は動かない（PREVIEW-034）", () => {
+    const { editor, pane, scroller, preview, scroll, settle, headingOffset } =
+      setupLinked(sections());
+    preview.setMode("split");
+    scroll(pane, headingLine(50) * LINE);
+    expect(scroller.scrollToLine).toHaveBeenLastCalledWith(headingLine(50));
+    expect(editor.scrollTop).toBe(headingLine(50) * LINE);
+    // 連動で動かしたエディタの知らせでは、欄を動かし返さない。
+    settle();
+    expect(scroller.topLine).not.toHaveBeenCalled();
+    expect(headingOffset("見出し50")).toBe(0);
+    expect(editor.scrollTop).toBe(headingLine(50) * LINE);
+  });
+
+  it("片方が先頭・末尾なら、もう一方も先頭・末尾にする", () => {
+    const { editor, pane, preview, scroll, settle } = setupLinked(sections());
+    preview.setMode("split");
+    scroll(editor, editor.scrollHeight);
+    expect(pane.scrollTop).toBe(pane.scrollHeight - VIEW);
+    settle();
+    scroll(editor, 0);
+    expect(pane.scrollTop).toBe(0);
+    settle();
+    scroll(pane, pane.scrollHeight);
+    expect(editor.scrollTop).toBe(editor.scrollHeight - VIEW);
+    settle();
+    scroll(pane, 0);
+    expect(editor.scrollTop).toBe(0);
+  });
+
+  it("先頭に段落が入っても、描き直したあとはエディタの上端の行に欄を合わせ直す（PREVIEW-035）", async () => {
+    const { ytext, editor, timers, preview, scroll, settle, headingOffset } =
+      setupLinked(sections());
+    preview.setMode("split");
+    scroll(editor, headingLine(100) * LINE);
+    settle();
+
+    const lines = Array.from({ length: 30 }, (_, i) => `前に入れた行${i + 1}`).join("\n");
+    ytext.insert(0, `${lines}\n\n`);
+    // エディタは見えている行を保つ（SYNC-007）。描き直すまでは、欄の中身が古いので連動させない。
+    scroll(editor, (headingLine(100) + 31) * LINE);
+    expect(headingOffset("見出し100")).toBe(0);
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(preview.pane.querySelector("p")?.textContent).toContain("前に入れた行30");
+    expect(headingOffset("見出し100")).toBe(0);
+    expect(editor.scrollTop).toBe((headingLine(100) + 31) * LINE);
+  });
+
+  it("見出しへのリンクを押すと、欄とエディタの上端をその見出しにする（PREVIEW-036）", () => {
+    const body = Array.from({ length: 200 }, (_, i) => `本文${i + 1}`).join("\n");
+    const { editor, scroller, preview, settle, headingOffset } = setupLinked(
+      `[目的へ](#目的)\n\n${body}\n\n## 目的\n\n${body}\n`,
+    );
+    preview.setMode("split");
+    preview.pane
+      .querySelector("a")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(headingOffset("目的")).toBe(0);
+    expect(scroller.scrollToLine).toHaveBeenLastCalledWith(203);
+    expect(editor.scrollTop).toBe(203 * LINE);
+    settle();
+    expect(headingOffset("目的")).toBe(0);
+  });
+
+  it("「プレビューだけ」の間は、欄をスクロールしても隠れているエディタに触れない。「エディタとプレビュー」に移ると欄の上端の行にエディタを合わせる", () => {
+    const { editor, pane, scroller, preview, scroll, settle, headingOffset } =
+      setupLinked(sections());
+    preview.setMode("split");
+    scroll(editor, headingLine(10) * LINE);
+    settle();
+    const read = scroller.topLine.mock.calls.length;
+    preview.setMode("only");
+    scroll(pane, headingLine(70) * LINE);
+    settle();
+    expect(scroller.scrollToLine).not.toHaveBeenCalled();
+    expect(scroller.topLine).toHaveBeenCalledTimes(read);
+    expect(editor.scrollTop).toBe(headingLine(10) * LINE);
+
+    preview.setMode("split");
+    expect(headingOffset("見出し70")).toBe(0);
+    expect(editor.scrollTop).toBe(headingLine(70) * LINE);
+  });
+
+  it("図を描き終えて要素の高さが変わったら、エディタの上端の行に欄を合わせ直す（PREVIEW-033）", async () => {
+    let resolve: (result: DiagramResult) => void = () => {};
+    const renderer: DiagramRenderer = {
+      languages: ["mermaid"],
+      render: () => new Promise((r) => (resolve = r)),
+    };
+    let ready = false;
+    const { editor, scroll, settle, preview, headingOffset } = setupLinked(
+      `\`\`\`mermaid\ngraph TD\n  A-->B\n\`\`\`\n\n${sections()}`,
+      { diagramRenderers: [renderer], grown: (line) => (ready && line > 3 ? 300 : 0) },
+    );
+    preview.setMode("split");
+    scroll(editor, headingLine(100, 5) * LINE);
+    settle();
+    expect(headingOffset("見出し100")).toBe(0);
+
+    ready = true;
+    resolve({ ok: true, svg: "<svg></svg>" });
+    await flush();
+    expect(headingOffset("見出し100")).toBe(0);
+  });
+
+  it("「エディタだけ」から「エディタとプレビュー」に移ると、エディタの上端の行に欄を合わせる", () => {
+    const { editor, preview, scroll, headingOffset } = setupLinked(sections());
+    scroll(editor, headingLine(30) * LINE);
+    preview.setMode("split");
+    expect(headingOffset("見出し30")).toBe(0);
   });
 });
