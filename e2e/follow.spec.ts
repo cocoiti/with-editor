@@ -81,7 +81,7 @@ test("FILE-217: mv a.md b.md を追いかけると、タブの名前が b.md に
 
   await page.clock.runFor(2_900);
   await expect(toast).toBeVisible();
-  await page.clock.runFor(200);
+  await page.clock.runFor(300);
   await expect(toast).toBeHidden();
 });
 

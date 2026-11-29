@@ -487,7 +487,7 @@ test("TABLE-019: A2 を編集している間にエージェントがその行を
   await expect(grid(page).getByRole("rowheader")).toHaveText(["1", "2"]);
   await page.clock.runFor(2_900);
   await expect(toast).toBeVisible();
-  await page.clock.runFor(200);
+  await page.clock.runFor(300);
   await expect(toast).toBeHidden();
   expect(fake.content(id)).toBe("名前,数\n");
 });

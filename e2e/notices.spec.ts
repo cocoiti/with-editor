@@ -456,7 +456,7 @@ test("APP-107: 視差効果を減らす設定では、知らせは出たとき�
   await expect(toast(page)).toBeHidden();
 });
 
-test("APP-108: コントラストを上げる設定で、選んでいないタブの文字の不透明度が 1、帯・知らせ・知らせの一覧の枠に文字の色の 1px の枠線、F6 のフォーカスの輪が 3px。設定を外すと開き直さずに 0.7・枠線なし・2px に戻る", async ({
+test("APP-108: コントラストを上げる設定で、選んでいないタブの文字の不透明度が 1、帯・知らせ・知らせの一覧の枠に文字の色の 1px の枠線、F6 のフォーカスの輪が 3px。設定を外すと開き直さずに 0.7・帯は枠線なし・知らせと一覧の枠はふだんの薄い灰色の枠線・2px に戻る", async ({
   page,
 }) => {
   await page.emulateMedia({ contrast: "more" });
@@ -500,7 +500,29 @@ test("APP-108: コントラストを上げる設定で、選んでいないタ�
       .toBe(true);
   };
   const expectUnframed = async (target: Locator, what: string) => {
-    await expect.soft.poll(async () => (await frameOf(target)).border, what).toBeNull();
+    await expect.poll(async () => (await frameOf(target)).border, what).toBeNull();
+  };
+  // ふだんの枠線: CSS の変数 `--border` の色の 1px（文字の色ではない）。
+  const expectNormalFrame = async (target: Locator, what: string) => {
+    await expect
+      .poll(async () => {
+        const f = await frameOf(target);
+        const normal = await page.evaluate(() => {
+          const probe = document.createElement("div");
+          probe.style.color = "var(--border)";
+          document.body.append(probe);
+          const c = getComputedStyle(probe).color;
+          probe.remove();
+          return c;
+        });
+        return (
+          f.border !== null &&
+          f.border.width === "1px" &&
+          f.border.color === normal &&
+          !f.colors.includes(f.border.color)
+        );
+      }, what)
+      .toBe(true);
   };
 
   await expect.poll(() => tabTextAlpha(unselected)).toBeCloseTo(1, 2);
@@ -527,8 +549,8 @@ test("APP-108: コントラストを上げる設定で、選んでいないタ�
   await expect.poll(ringWidth).toBe("2px");
   await expect.poll(() => tabTextAlpha(unselected)).toBeCloseTo(0.7, 2);
   await expectUnframed(band, "帯");
-  await expectUnframed(toast(page), "知らせ");
+  await expectNormalFrame(toast(page), "知らせ");
   await noticeButton(page, "知らせ").click();
   await expect(list).toBeVisible();
-  await expectUnframed(list, "知らせの一覧の枠");
+  await expectNormalFrame(list, "知らせの一覧の枠");
 });
