@@ -330,8 +330,18 @@ async fn mcp_032_other_paths_are_404_after_checks() -> anyhow::Result<()> {
         )
         .await?;
 
+    let hook_deeper = server
+        .http(
+            "POST",
+            "/hooks/claude-code/pre-tool-use/extra",
+            &borrow(&server.headers(Some(TOKEN))),
+            "{}",
+        )
+        .await?;
+
     assert_eq!(found.status, 404);
     assert_eq!(hook_sibling.status, 404);
+    assert_eq!(hook_deeper.status, 404);
     assert_eq!(unauthorized.status, 401);
     server.stop().await
 }
@@ -1723,6 +1733,14 @@ async fn mcp_063_hook_checks_token_body_and_method_without_a_session() -> anyhow
     let missing = server
         .http("POST", path, &borrow(&server.headers(None)), &input)
         .await?;
+    let wrong = server
+        .http(
+            "POST",
+            path,
+            &borrow(&server.headers(Some("wrong"))),
+            &input,
+        )
+        .await?;
     let not_json = server
         .http(
             "POST",
@@ -1741,6 +1759,9 @@ async fn mcp_063_hook_checks_token_body_and_method_without_a_session() -> anyhow
 
     assert_eq!(missing.status, 401);
     assert_eq!(missing.body, "Unauthorized");
+    // MCP-002: 違うトークンも 401。
+    assert_eq!(wrong.status, 401);
+    assert_eq!(wrong.body, "Unauthorized");
     assert_eq!(not_json.status, 400);
     assert_eq!(not_json.body, "Bad Request");
     assert_eq!(not_object.status, 400);
@@ -1754,14 +1775,24 @@ async fn mcp_063_hook_checks_token_body_and_method_without_a_session() -> anyhow
     server.stop().await
 }
 
-/// スクリプトの終了コードと標準出力。
+/// スクリプトの終了コードと標準出力・標準エラー。
 struct HookRun {
     code: Option<i32>,
     stdout: String,
+    stderr: String,
 }
 
 /// `settings` を `WITH_EDITOR_SETTINGS` に指して `scripts/claude-code/pre-tool-use.sh` を起動し、`input` を標準入力に渡す。
 async fn run_hook_script(
+    settings: &std::path::Path,
+    input: &serde_json::Value,
+) -> anyhow::Result<HookRun> {
+    run_hook_script_with(None, settings, input).await
+}
+
+/// `shell` があればそのシェルで（なければスクリプトを直接）`scripts/claude-code/pre-tool-use.sh` を起動する。
+async fn run_hook_script_with(
+    shell: Option<&str>,
     settings: &std::path::Path,
     input: &serde_json::Value,
 ) -> anyhow::Result<HookRun> {
@@ -1770,13 +1801,22 @@ async fn run_hook_script(
         .join("../../scripts/claude-code/pre-tool-use.sh");
     let settings = settings.to_owned();
     let input = input.to_string();
+    let shell = shell.map(str::to_owned);
     // 本体は同じランタイムで動いているので、待つあいだも止めないよう別のスレッドで起動する。
     tokio::task::spawn_blocking(move || {
-        let mut child = std::process::Command::new(script)
+        let mut command = match shell {
+            Some(shell) => {
+                let mut command = std::process::Command::new(shell);
+                command.arg(script);
+                command
+            }
+            None => std::process::Command::new(script),
+        };
+        let mut child = command
             .env("WITH_EDITOR_SETTINGS", settings)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()?;
         child
             .stdin
@@ -1787,6 +1827,7 @@ async fn run_hook_script(
         Ok(HookRun {
             code: output.status.code(),
             stdout: String::from_utf8(output.stdout)?,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     })
     .await?
@@ -1817,6 +1858,43 @@ async fn mcp_064_hook_script_prints_the_answer_or_nothing() -> anyhow::Result<()
     let output: serde_json::Value = serde_json::from_str(&ok.stdout)?;
     deny_reason(&output);
     assert!(!ok.stdout.contains(&token));
+    assert!(!ok.stderr.contains(&token));
+    // HTTP 200 の本文をそのまま出す（同じ問い合わせを直接送った本文と同じ）。
+    let direct = {
+        let mut headers = server.headers(Some(&token));
+        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+        server
+            .http(
+                "POST",
+                "/hooks/claude-code/pre-tool-use",
+                &borrow(&headers),
+                &input.to_string(),
+            )
+            .await?
+    };
+    assert_eq!(direct.status, 200);
+    assert_eq!(ok.stdout, direct.body);
+    // 止めない応答（HTTP 200・`{}`）もそのまま出す。
+    let b = server.write("b.md", "b\n")?;
+    let pass = run_hook_script(
+        &current,
+        &json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&b)}}),
+    )
+    .await?;
+    assert_eq!(pass.code, Some(0));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&pass.stdout)?,
+        json!({})
+    );
+    // POSIX sh（dash があればそれでも）で同じように動く。
+    for shell in ["/bin/sh", "/bin/dash"] {
+        if !std::path::Path::new(shell).exists() {
+            continue;
+        }
+        let run = run_hook_script_with(Some(shell), &current, &input).await?;
+        assert_eq!(run.code, Some(0), "{shell}: {}", run.stderr);
+        assert_eq!(run.stdout, direct.body, "{shell}");
+    }
 
     let not_listening = write_settings("closed.json", free_port(), &token)?;
     let missing = settings_dir.path().join("missing.json");
@@ -1829,7 +1907,59 @@ async fn mcp_064_hook_script_prints_the_answer_or_nothing() -> anyhow::Result<()
         let run = run_hook_script(settings, &input).await?;
         assert_eq!(run.code, Some(0), "{case}");
         assert_eq!(run.stdout, "", "{case}");
+        assert!(!run.stderr.contains(&token), "{case}");
     }
     assert!(server.session_names().is_empty());
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_063_agent_014_015_hook_queries_do_not_start_sessions_nor_shift_colors()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n")?;
+    let b = server.write("b.md", "b\n")?;
+    let mut events = server.mcp.sessions().subscribe();
+
+    // 止める問い合わせ・止めない問い合わせ・断られる問い合わせを送る。
+    deny_reason(
+        &hook_output(
+            &server,
+            json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}}),
+        )
+        .await?,
+    );
+    hook_output(
+        &server,
+        json!({"tool_name": "Write", "tool_input": {"file_path": path_str(&b)}}),
+    )
+    .await?;
+    server
+        .http(
+            "POST",
+            "/hooks/claude-code/pre-tool-use",
+            &borrow(&server.headers(Some(TOKEN))),
+            "not json",
+        )
+        .await?;
+
+    // AGENT-014: 接続中のエージェントはいないまま（下端は「エージェントの接続なし」）。
+    assert!(server.session_names().is_empty());
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+
+    // AGENT-015: 問い合わせのあとに始めたセッションが 1 番目（色の数え方がずれない）。
+    let first = server.start_session("claude-code").await?;
+    let second = server.start_session("claude-code").await?;
+    assert_eq!(server.session_names(), ["claude-code", "claude-code #2"]);
+    let started: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            SessionEvent::Started(session) => Some(session.id),
+            SessionEvent::Ended(_) => None,
+        })
+        .collect();
+    assert_eq!(started, [first, second]);
     server.stop().await
 }
