@@ -53,6 +53,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 ```
 
 - 決定を変えるときは、既存の ADR の本文を書き換えない。新しい ADR を書き、古い ADR の frontmatter の `status` を `superseded` にして `superseded_by` を書く
+- 元の決定を変えずに足すだけの ADR は、元の ADR を `superseded` にしない（元の決定が有効なまま目次から消えるため）。新しい ADR の「背景」で元の ADR を指す。元の決定を一部でも変える ADR は、上のとおり置き換える ADR として書き、古い ADR を `superseded` にする
 - 目次（この README の目次と `index/`）は手で書かない。ADR を足したり `status` を変えたりしたら、リポジトリのルートで `python3 ~/dotfiles/scripts/adr-index.py` を実行して作り直し、同じ PR でコミットする。`--check` を付けると、目次が古いときに終了コード 1 になる
 
 ## 目次
