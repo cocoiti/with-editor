@@ -662,3 +662,44 @@ test.describe("文書のウィンドウの枠", () => {
     expect(r.editor.bottom).toBe(r.statusBar.top);
   });
 });
+
+test("APP-063: 開始ウィンドウと接続情報のウィンドウに「イベントの流れ（SSE）」の行がコマンドの行の下に「コピー」付きで出て、ポート・トークンを変えると値が変わり、状態はその下に出る", async ({
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const backend = new FakeBackend();
+  const start = await backend.open(context, "main");
+  const connection = await backend.open(context, "connection");
+  const settings = await backend.open(context, "settings");
+  const heading = "イベントの流れ（SSE）";
+
+  for (const page of [start, connection]) {
+    await expect(valueOf(page, heading)).toHaveText(eventsCommandOf(39217, INITIAL_TOKEN));
+    await expect(copyButton(page, heading)).toHaveText("コピー");
+    const command = await row(page, "Claude Code に登録するコマンド").boundingBox();
+    const events = await row(page, heading).boundingBox();
+    expect(events!.y).toBeGreaterThanOrEqual(command!.y + command!.height - 1);
+    const status = await page.getByRole("status").boundingBox();
+    expect(status!.y).toBeGreaterThanOrEqual(events!.y + events!.height - 1);
+  }
+
+  await copyButton(start, heading).click();
+  await expect
+    .poll(() => start.evaluate(() => navigator.clipboard.readText()))
+    .toBe(
+      `curl -N -H "Authorization: Bearer ${INITIAL_TOKEN}" http://127.0.0.1:39217/events | grep --line-buffered "^data: "`,
+    );
+
+  await portInput(settings).fill("40001");
+  await settings.getByRole("button", { name: "保存" }).click();
+  for (const page of [start, connection]) {
+    await expect(valueOf(page, heading)).toHaveText(eventsCommandOf(40001, INITIAL_TOKEN));
+  }
+
+  await settings.getByRole("button", { name: "トークンを作り直す" }).click();
+  await expect.poll(() => backend.info().token).not.toBe(INITIAL_TOKEN);
+  const newToken = backend.info().token;
+  for (const page of [start, connection]) {
+    await expect(valueOf(page, heading)).toHaveText(eventsCommandOf(40001, newToken));
+  }
+});
