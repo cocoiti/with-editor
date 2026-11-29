@@ -503,27 +503,53 @@ test("PREVIEW-013: 見出し100 を上端にした「プレビューだけ」の
 test("PREVIEW-015: 1,000,001 文字の a.md では描かずに知らせを出し、エディタで 2 文字を消して 999,999 文字にすると 0.5 秒以内に描く @heavy", async ({
   page,
 }) => {
+  // 模した本体から画面へ中身を運ぶ時間（Node とページの間の受け渡し）は本体の側の時間なので、上限を決めずに
+  // 届くまで待つ（テスト全体の時間の上限だけがかかる。CI の負荷で 5 秒を超えて落ちた: #116）。届いたら
+  // エディタが文書を受け取り終えたこと（末尾の行が出ること）を確かめてから、ページの時計で 0.5 秒を測る。
+  test.slow();
   // 10 文字の行 100,000 行（1,000,000 文字）と `b` の 1 文字。
   const content = "aaaaaaaaa\n".repeat(100_000) + "b";
   expect(content.length).toBe(1_000_001);
+  const fake = new FakeTabs([{ name: "a.md", content }]);
+  await fake.attach(page);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const deliver = w.__deliverToTab as (id: string, bytes: ArrayLike<number>) => void;
+    w.__deliverToTab = (id: string, bytes: ArrayLike<number>) => {
+      // 画面は届いた更新をその場で文書とエディタに入れるので、返ってきたら受け取り終えている。
+      deliver(id, bytes);
+      if (bytes.length > 1_000_000) w.__bigDelivered = true;
+    };
+  });
   await page.clock.install();
-  const fake = await openTabs(page, [{ name: "a.md", content }]);
+  await page.goto("/");
+  await page.waitForFunction(
+    () => (window as unknown as { __bigDelivered?: boolean }).__bigDelivered === true,
+    null,
+    { timeout: 0 },
+  );
+  await expect(editorContent(page)).toContainText("aaaaaaaaa");
   await splitMenu(page);
-  await expect(preview(page).getByText(TOO_BIG, { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(preview(page).getByText(TOO_BIG, { exact: true })).toBeVisible();
 
+  // エディタで末尾へ動くと、文書の最後の行（`b`）が出る（エディタが文書をすべて持っている）。
+  const lastLine = editorContent(page).locator(".cm-line").last();
   await editorContent(page).click();
   await page.keyboard.press("ControlOrMeta+End");
+  await expect(lastLine).toHaveText("b");
+
+  // ページの時計を止めてから 2 文字を消し、エディタに消したことが出てから時計を 0.5 秒だけ進める。
   await page.clock.pauseAt(Date.now() + 60_000);
   await page.keyboard.press("Backspace");
   await page.keyboard.press("Backspace");
+  await expect(lastLine).toHaveText("aaaaaaaaa");
+  await expect(preview(page).getByText(TOO_BIG, { exact: true })).toBeVisible();
   await page.clock.runFor(500);
-  await expect(preview(page).getByText(TOO_BIG, { exact: true })).toHaveCount(0, {
-    timeout: 30_000,
-  });
+  await expect(preview(page).getByText(TOO_BIG, { exact: true })).toHaveCount(0);
   await expect(preview(page)).toContainText("aaaaaaaaa");
   await page.clock.resume();
   // エディタでの編集は正本にも届いている。
-  await expect.poll(() => fake.content(fake.ids()[0]).length, { timeout: 30_000 }).toBe(999_999);
+  await expect.poll(() => fake.content(fake.ids()[0]).length, { timeout: 0 }).toBe(999_999);
 });
 
 test("PREVIEW-016: 画像は破線の枠の中の 画像: 図の説明 になり img も外へのリクエストもない。javascript: のリンクはリンクにならず文字のまま出る", async ({

@@ -193,8 +193,8 @@ test("TABLE-022: 10,000 行×20 列の CSV を開くと、2 秒以内に表が�
   await fake.attach(page);
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, unknown>;
-    const deliver = w.__deliverToTab as (id: string, bytes: number[]) => void;
-    w.__deliverToTab = (id: string, bytes: number[]) => {
+    const deliver = w.__deliverToTab as (id: string, bytes: ArrayLike<number>) => void;
+    w.__deliverToTab = (id: string, bytes: ArrayLike<number>) => {
       if (bytes.length > 100_000 && w.__bigArrived === undefined) {
         w.__bigArrived = performance.now();
       }
@@ -213,7 +213,7 @@ test("TABLE-022: 10,000 行×20 列の CSV を開くと、2 秒以内に表が�
   const big = Array.from({ length: 10_000 }, (_, i) => row(i + 1)).join("\n") + "\n";
 
   await fake.open({ name: "big.csv", content: big });
-  // 中身（約 1.4MB の更新を数の配列にしたもの）の受け渡しは、並行で動くテストの負荷で 5 秒を超えることがある。
+  // 中身（約 1.4MB の更新を base64 にしたもの）の受け渡しは、並行で動くテストの負荷で 5 秒を超えることがある。
   // 数えない時間なので、ページに届くまでは長めに待つ。
   await page.waitForFunction(
     () => (window as unknown as { __bigArrived?: number }).__bigArrived !== undefined,
