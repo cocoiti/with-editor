@@ -1,3 +1,4 @@
+import { forceParsing } from "@codemirror/language";
 import { openSearchPanel } from "@codemirror/search";
 import type { EditorView } from "@codemirror/view";
 import { type Tag, tags } from "@lezer/highlight";
@@ -32,6 +33,16 @@ function type(view: EditorView, text: string) {
 const isMac = /Mac/.test(navigator.platform);
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 構文の解析を文書の終わりまで済ませ、ハイライトを描き直させる。
+ * CodeMirror は開いた直後の解析に 20 ミリ秒の予算しか使わず、残りは後から少しずつ解析する。
+ * 負荷が高いと開いた直後は文書の途中までしか解析されていないため、ハイライトを確かめる前に呼ぶ。
+ * 時間の予算は解析が済むまでの上限で、済めばすぐに戻る。
+ */
+function parseAll(view: EditorView) {
+  expect(forceParsing(view, view.state.doc.length, 10_000)).toBe(true);
+}
+
 function classOf(tag: Tag) {
   const cls = markdownHighlightStyle.style([tag]);
   if (!cls) throw new Error("ハイライトのクラスがない");
@@ -48,7 +59,8 @@ describe("mountEditor の表示", () => {
     "# 見出し1\n## 見出し2\n本文 **強調** *斜体*\n- 項目\n\n`code` [リンク](https://example.com)\n";
 
   it.each(["a.md", "A.MD", "b.markdown"])("%s では Markdown の書式をハイライトする", (fileName) => {
-    const { root } = setup(content, fileName);
+    const { root, view } = setup(content, fileName);
+    parseAll(view);
     const textOf = (tag: Tag) =>
       Array.from(root.querySelectorAll(`.${classOf(tag)}`), (el) => el.textContent).join("");
 
@@ -68,9 +80,10 @@ describe("mountEditor の表示", () => {
   });
 
   it("ファイル名が変わったら、拡張子でハイライトの有無を決め直す", () => {
-    const { root, handle } = setup(content, "a.csv");
+    const { root, handle, view } = setup(content, "a.csv");
     expect(root.querySelector(`.${classOf(tags.heading1)}`)).toBeNull();
     handle.setFileName("a.md");
+    parseAll(view);
     expect(root.querySelector(`.${classOf(tags.heading1)}`)).not.toBeNull();
     handle.setFileName("a.csv");
     expect(root.querySelector(`.${classOf(tags.heading1)}`)).toBeNull();
