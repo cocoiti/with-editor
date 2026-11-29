@@ -81,10 +81,26 @@ describe("createSettingsView", () => {
     expect(input.value).toBe("4000");
   });
 
-  it("「トークンを作り直す」は確かめずに作り直し、新しいトークンを出す", async () => {
+  it("「トークンを作り直す」で確かめて「作り直す」を選ぶと、新しいトークンを出す", async () => {
     const { view, token } = setup();
     view.element.querySelector<HTMLButtonElement>(".regenerate-token")!.click();
     await expect.poll(() => token.textContent).toBe("b".repeat(64));
+  });
+
+  it("「トークンを作り直す」で確かめて「キャンセル」を選ぶと、トークンは変わらない", async () => {
+    const { fake, view, token } = setup();
+    fake.answerRegenerate(false);
+    let answered = false;
+    const original = fake.backend.regenerateToken;
+    fake.backend.regenerateToken = async () => {
+      const info = await original();
+      answered = true;
+      return info;
+    };
+    view.element.querySelector<HTMLButtonElement>(".regenerate-token")!.click();
+    await expect.poll(() => answered).toBe(true);
+    expect(token.textContent).toBe("a".repeat(64));
+    expect(view.element.querySelector<HTMLElement>(".token-error")!.hidden).toBe(true);
   });
 
   it("ポートの欄の下にフォントのポップアップと大きさの欄が並び、今の値を出す", () => {

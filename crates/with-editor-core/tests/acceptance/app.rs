@@ -31,8 +31,8 @@ use with_editor_core::{
 };
 
 use crate::support::{
-    Client, Closer, FakeWindow, SharedTabs, TestServer, borrow, call, client_info, connect_url,
-    free_port, initialize, structured, watch_selection,
+    Client, Closer, EventStream, FakeWindow, SharedTabs, TestServer, borrow, call, client_info,
+    connect_url, free_port, initialize, structured, watch_selection,
 };
 
 /// 正しい 64 文字の 16 進数のトークン。
@@ -534,8 +534,11 @@ async fn app_023_invalid_port_shows_the_reason_and_keeps_the_url() -> anyhow::Re
     Ok(())
 }
 
+/// 確かめのシートで「作り直す」を選んだあとの本体の動き。シート（題名・本文・ボタン・「キャンセル」）は
+/// `docs/manual-tests/app.md` と e2e で確かめる（「キャンセル」では本体の作り直しを呼ばない）。
 #[tokio::test]
-async fn app_024_regenerated_token_is_sent_to_every_window() -> anyhow::Result<()> {
+async fn app_121_confirmed_regeneration_reaches_every_window_and_cuts_connections()
+-> anyhow::Result<()> {
     let port = free_port();
     let app_dir = tempfile::tempdir()?;
     let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
@@ -545,6 +548,11 @@ async fn app_024_regenerated_token_is_sent_to_every_window() -> anyhow::Result<(
         app.controller.subscribe(),
         app.controller.subscribe(),
     ];
+    let client = connect(port, TOKEN, "a").await?;
+    structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(app.controller.mcp().sessions().list().len(), 1);
+    let mut events = EventStream::open_at(addr(port), TOKEN, &[]).await?;
+    assert_eq!(events.status, 200);
 
     let new = app.controller.regenerate_token().await?;
 
@@ -559,6 +567,88 @@ async fn app_024_regenerated_token_is_sent_to_every_window() -> anyhow::Result<(
             )
         );
     }
+    assert!(app.controller.mcp().sessions().list().is_empty());
+    assert!(
+        call(&client, "list_documents", json!({})).await.is_err(),
+        "それまでのセッションは終わる"
+    );
+    assert!(
+        events
+            .closed_within(std::time::Duration::from_secs(5))
+            .await,
+        "/events の接続が切れる"
+    );
+    app.stop().await;
+    Ok(())
+}
+
+/// APP-121 の確かめの中身: 題名・本文・ボタン（「キャンセル」と「作り直す」）。シートの出し方とボタンの並び・既定は
+/// `docs/manual-tests/app.md` で確かめる。
+#[test]
+fn app_121_confirmation_has_the_title_body_and_buttons() {
+    let confirmation = with_editor_core::settings::regenerate_confirmation();
+    assert_eq!(confirmation.title, "トークンを作り直しますか？");
+    assert_eq!(
+        confirmation.body,
+        "接続中のエージェントはすべて切断され、イベントの流れ（SSE）の接続も切れます。エージェントには新しいトークンで登録し直す必要があります。この操作は取り消せません。"
+    );
+    assert_eq!(confirmation.cancel, "キャンセル");
+    assert_eq!(confirmation.reopen, "作り直す");
+}
+
+/// APP-121・APP-122 の「キャンセル」（Return・Esc も既定の「キャンセル」）と、シートを出せずに答えが来ないとき: 答えを
+/// 待ってから「作り直す」のときだけ作り直す本体の処理（`regenerate_token_if_confirmed`。Tauri のコマンドが呼ぶ）に
+/// 答えを渡し、トークン・設定ファイル・それまでのセッション・`/events` の接続がそのままなことを確かめる。答えを返す前
+/// （シートが出ている間）にも何も変わっていないことを確かめる。`/events` が切れていなかったことは、そのあと
+/// 「作り直す」を選んだときに切れることで確かめる（実時間で待たない）。
+#[tokio::test]
+async fn app_121_121_cancelled_confirmation_keeps_token_sessions_and_events() -> anyhow::Result<()>
+{
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let client = connect(port, TOKEN, "a").await?;
+    structured(&call(&client, "list_documents", json!({})).await?);
+    let mut events = EventStream::open_at(addr(port), TOKEN, &[]).await?;
+    assert_eq!(events.status, 200);
+
+    // 「キャンセル」（Some(false)）と、答えが来ない（None）。古いトークンでの initialize もセッションを 1 つ足す。
+    for (sessions, answer) in (1..).zip([Some(false), None]) {
+        let result = app
+            .controller
+            .regenerate_token_if_confirmed(async {
+                assert_eq!(app.info().token, TOKEN, "答える前には作り直さない");
+                assert_eq!(app.settings_json()["token"], TOKEN);
+                answer
+            })
+            .await?;
+        assert_eq!(result, None, "{answer:?}: 作り直さない");
+        assert_eq!(app.info().token, TOKEN);
+        assert_eq!(app.settings_json()["token"], TOKEN);
+        structured(&call(&client, "list_documents", json!({})).await?);
+        assert_eq!(app.controller.mcp().sessions().list().len(), sessions);
+        assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+    }
+
+    // もう一度押して「作り直す」（Some(true)）を選ぶと、ここまで続いていた /events の接続が切れる。
+    let info = app
+        .controller
+        .regenerate_token_if_confirmed(async {
+            assert_eq!(app.info().token, TOKEN, "答える前には作り直さない");
+            Some(true)
+        })
+        .await?
+        .expect("作り直す");
+    assert_ne!(info.token, TOKEN);
+    assert_eq!(app.info().token, info.token);
+    assert_eq!(app.settings_json()["token"], info.token);
+    assert!(
+        events
+            .closed_within(std::time::Duration::from_secs(5))
+            .await,
+        "キャンセルのあとも続いていた /events の接続が、作り直しで切れる"
+    );
+    assert!(call(&client, "list_documents", json!({})).await.is_err());
     app.stop().await;
     Ok(())
 }

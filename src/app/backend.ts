@@ -41,7 +41,11 @@ export interface AppBackend {
   connectionInfo(): Promise<ConnectionInfo>;
   /** ポートを変える。変えられなかったときは理由の文で失敗する。 */
   changePort(input: string): Promise<ConnectionInfo>;
-  regenerateToken(): Promise<ConnectionInfo>;
+  /**
+   * 設定のウィンドウのシートで確かめ、「作り直す」を選んだらトークンを作り直して新しい接続情報を返す。「キャンセル」なら
+   * 何もせず `null` を返す（docs/spec/app.md の「トークンの作り直し」）。
+   */
+  regenerateToken(): Promise<ConnectionInfo | null>;
   /** 接続情報が変わるたびに呼ばれる。戻り値で受け取るのをやめる。 */
   onConnectionInfo(handler: (info: ConnectionInfo) => void): Promise<() => void>;
   /** ファイルを選ぶ画面を出す（docs/spec/files.md の「開く」）。画面を出したら戻る。 */
@@ -61,7 +65,7 @@ export interface AppBackend {
 export const tauriBackend: AppBackend = {
   connectionInfo: () => invoke<ConnectionInfo>("connection_info"),
   changePort: (input) => invoke<ConnectionInfo>("change_port", { input }),
-  regenerateToken: () => invoke<ConnectionInfo>("regenerate_token"),
+  regenerateToken: () => invoke<ConnectionInfo | null>("regenerate_token"),
   onConnectionInfo: (handler) =>
     listen<ConnectionInfo>(CONNECTION_INFO_CHANGED, (event) => handler(event.payload)),
   openFile: () => invoke<void>("open_file_dialog"),

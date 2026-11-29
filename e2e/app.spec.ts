@@ -7,7 +7,8 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 // 「ポートの変更」「トークンの作り直し」の振る舞いをまね、接続情報が変わったら開いているすべてのウィンドウ
 // （ページ）に connection-info-changed を送る。本体そのものの振る舞いは
 // crates/with-editor-core/tests/acceptance/app.rs で確かめる。
-// アプリのメニュー・ウィンドウの数・Dock（APP-026・APP-027・APP-030）と、設定ファイル・実際の接続（APP-001・APP-002・
+// アプリのメニュー・ウィンドウの数・Dock・トークンを作り直す前の確かめのシート（APP-027・APP-030・APP-117〜APP-122 の
+// シートとキー）と、設定ファイル・実際の接続（APP-001・APP-002・
 // APP-004・APP-006・APP-007 の本体の側）は docs/manual-tests/app.md で手で確かめる。
 
 const INITIAL_TOKEN = "0123456789abcdef".repeat(4);
@@ -45,6 +46,15 @@ class FakeBackend {
   private readonly pages: Page[] = [];
   /** ポートの変更のコマンドの結果（成功したら true）。 */
   readonly changePortResults: boolean[] = [];
+  /**
+   * トークンを作り直す前の確かめ（本体が出すシート）で選ぶボタン。`true` なら「作り直す」、`false` なら「キャンセル」。
+   * シートそのものは docs/manual-tests/app.md で確かめる。
+   */
+  regenerateAnswer = true;
+  /** トークンを作り直す前の確かめを出した回数。 */
+  confirmations = 0;
+  /** 設定ファイルを書けないときの理由（`null` なら書ける）。書けないときも作り直しはメモリの値を変える。 */
+  saveError: string | null = null;
 
   /** `failure` を渡すと、MCP サーバを起動できなかった状態（理由は `failure`）で始める。 */
   constructor(private failure: string | null = null) {}
@@ -65,7 +75,7 @@ class FakeBackend {
         this.failure === null
           ? `待ち受け中（127.0.0.1:${this.port}）`
           : `MCP サーバを起動できません: ${this.failure}`,
-      saveError: null,
+      saveError: this.saveError,
     };
   }
 
@@ -114,6 +124,8 @@ class FakeBackend {
         return { value: this.info() };
       }
       case "regenerate_token": {
+        this.confirmations += 1;
+        if (!this.regenerateAnswer) return { value: null };
         this.generated += 1;
         this.token = this.generated.toString(16).padStart(2, "0").repeat(32);
         await this.broadcast();
@@ -267,7 +279,7 @@ test("APP-006: MCP サーバを起動できないとき、接続情報に「MCP 
   await expect(valueOf(start, "URL")).toHaveText("http://127.0.0.1:39217/mcp");
 });
 
-test("APP-007: 「トークンを作り直す」を押すと、出ているトークンとコマンドが新しいトークンに変わる", async ({
+test("APP-007: 「トークンを作り直す」を押して確かめで「作り直す」を選ぶと、出ているトークンとコマンドが新しいトークンに変わる", async ({
   context,
 }) => {
   const backend = new FakeBackend();
@@ -284,6 +296,28 @@ test("APP-007: 「トークンを作り直す」を押すと、出ているト�
   await expect(valueOf(start, "Claude Code に登録するコマンド")).toHaveText(
     commandOf(39217, newToken),
   );
+});
+
+test("APP-013: 設定ファイルを書けないときも 設定を保存できません が出て、確かめで「作り直す」を選ぶと新しいトークンになり、設定を保存できません が出たまま", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  backend.saveError = "設定を保存できません: Permission denied (os error 13)";
+  const start = await backend.open(context, "main");
+  const settings = await backend.open(context, "settings");
+  await expect(start.getByRole("status")).toHaveText("待ち受け中（127.0.0.1:39217）");
+  await expect(start.getByText(/^設定を保存できません: .+/)).toBeVisible();
+  await expect(valueOf(start, "トークン")).toHaveText(INITIAL_TOKEN);
+
+  backend.regenerateAnswer = true;
+  await settings.getByRole("button", { name: "トークンを作り直す" }).click();
+
+  await expect.poll(() => backend.confirmations).toBe(1);
+  const newToken = backend.info().token;
+  expect(newToken).not.toBe(INITIAL_TOKEN);
+  await expect(settingsToken(settings)).toHaveText(newToken);
+  await expect(valueOf(start, "トークン")).toHaveText(newToken);
+  await expect(start.getByText(/^設定を保存できません: .+/)).toBeVisible();
 });
 
 test("APP-020: 開始ウィンドウの題名が with-editor で、接続情報の 3 行が省略されずコピーのボタン付きで出て、その下に状態が出る", async ({
@@ -408,7 +442,7 @@ test("APP-023: ポートに 80 を入れて保存すると理由が出て欄も 
   await expect(valueOf(start, "URL")).toHaveText("http://127.0.0.1:40001/mcp");
 });
 
-test("APP-024: 3 つのウィンドウを開いて「トークンを作り直す」を押すと、確かめの問いが出ずに、3 つのトークンとコマンドが同じ新しいトークンになる", async ({
+test("APP-121: 3 つのウィンドウを開いて「トークンを作り直す」を押すと確かめが出て、「キャンセル」では変わらず、「作り直す」で 3 つのトークンとコマンドが同じ新しいトークンになる", async ({
   context,
 }) => {
   const backend = new FakeBackend();
@@ -416,6 +450,7 @@ test("APP-024: 3 つのウィンドウを開いて「トークンを作り直す
   const connection = await backend.open(context, "connection");
   const settings = await backend.open(context, "settings");
 
+  // 確かめは本体のシートで出す（ブラウザの確かめの問いは出さない）。
   const dialogs: string[] = [];
   for (const page of [start, connection, settings]) {
     page.on("dialog", (dialog) => {
@@ -425,8 +460,20 @@ test("APP-024: 3 つのウィンドウを開いて「トークンを作り直す
   }
   await expect(settingsToken(settings)).toHaveText(INITIAL_TOKEN);
 
+  backend.regenerateAnswer = false;
+  await settings.getByRole("button", { name: "トークンを作り直す" }).click();
+  await expect.poll(() => backend.confirmations).toBe(1);
+  expect(backend.info().token).toBe(INITIAL_TOKEN);
+  await expect(settingsToken(settings)).toHaveText(INITIAL_TOKEN);
+  for (const page of [start, connection]) {
+    await expect(valueOf(page, "トークン")).toHaveText(INITIAL_TOKEN);
+  }
+  await expect(settings.locator(".token-error")).toBeHidden();
+
+  backend.regenerateAnswer = true;
   await settings.getByRole("button", { name: "トークンを作り直す" }).click();
 
+  await expect.poll(() => backend.confirmations).toBe(2);
   const newToken = backend.info().token;
   expect(newToken).not.toBe(INITIAL_TOKEN);
   await expect(settingsToken(settings)).toHaveText(newToken);
