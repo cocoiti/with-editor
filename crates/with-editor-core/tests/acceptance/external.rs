@@ -7,7 +7,7 @@
 //! パスは `DocumentWindows::save_as` に渡すこと、「Cmd+W」は閉じる確かめを [`Closer`] で進めること、ダイアログは
 //! 本体が作る値で確かめる。タブ・題名の `●` は保存の状態の `dirty` とする。
 //!
-//! 未保存の変更があるときの外部の変更と上書きの確かめ（FILE-075〜FILE-083）は、ファイルを監視せずに開き
+//! 未保存の変更があるときの外部の変更と上書きの確かめ（FILE-075〜FILE-084）は、ファイルを監視せずに開き
 //! （`DocumentWindows::without_watching`）、「監視の知らせが届く」を `DocumentWindows::check_file` を呼ぶことに、
 //! 「知らせを読む前（200 ms でまとめている間）」を呼ぶ前に差し替えて、実時間で待たずに確かめる。「帯が出る」は保存の
 //! 状態の `external_change`、帯の「ディスクの内容にする」「自分の内容を残す」は `DocumentWindows::use_disk`・
@@ -558,7 +558,7 @@ async fn file_053_changes_after_closing_are_ignored() -> anyhow::Result<()> {
     server.stop().await
 }
 
-// ---- 未保存の変更があるときの外部の変更と上書きの確かめ（FILE-075〜FILE-083） ----
+// ---- 未保存の変更があるときの外部の変更と上書きの確かめ（FILE-075〜FILE-084） ----
 
 /// 1 行目が空の 3 行の文書。人間が 1 行目に `人間` と打つ。
 const ORIGINAL: &str = "\n二\n三\n";
@@ -821,6 +821,32 @@ async fn file_083_closing_with_save_while_the_banner_is_shown_asks_the_sheet() -
     assert_eq!(closer.next(), Step::Close);
     assert!(asking.windows.document(&label).is_none(), "タブが閉じる");
     asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_084_cmd_s_of_a_clean_document_before_the_watch_notice_imports_without_the_sheet()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", ORIGINAL)?;
+    let observed = Observed::default();
+    let windows = observed.unwatched_windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    fs::write(&a, THEIRS)?;
+    // 監視の知らせはまだ読んでいない（200 ms でまとめている間）。
+
+    assert_eq!(
+        windows.save(&window.label)?,
+        Saved::Written,
+        "シートは出ない"
+    );
+
+    window.process(&windows)?;
+    assert_eq!(window.content(), THEIRS, "文書が別のプログラムの内容になる");
+    assert_eq!(observed.imports(), 1, "取り込みの知らせが出る");
+    assert_eq!(read(&a), THEIRS);
+    assert_eq!(observed.status(), SaveStatus::default(), "● は出ない");
+    assert_ne!(observed.title().as_deref(), Some("a.md ●"));
+    server.stop().await
 }
 
 /// FILE-075・FILE-080 を、`check_file` に差し替えずに本当の監視の知らせで確かめる（監視から帯までの道筋）。
