@@ -1,7 +1,7 @@
 /**
  * 表の文書（docs/spec/table.md）の、テキストから表をどう読むか・表を変える操作をテキストにどう書くか。
  * 本体の `crates/with-editor-core/src/table.rs` と同じ規則を画面の側にも書き、同じ例
- * （`crates/with-editor-core/tests/fixtures/table/`）で確かめる（docs/adr/2026-11-28-table-as-text-view.md）。
+ * （`crates/with-editor-core/tests/fixtures/table/`）で確かめる（docs/adr/2026-11-30-table-as-text-view.md）。
  * 位置は本文（LF の文字列）の UTF-16 のオフセット（`Y.Text` の位置と同じ）。
  */
 

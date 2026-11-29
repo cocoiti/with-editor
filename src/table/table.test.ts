@@ -21,7 +21,7 @@ import {
   tableValues,
 } from "./table";
 
-/** 本体と同じ読み方・書き方の例（docs/adr/2026-11-28-table-as-text-view.md）。 */
+/** 本体と同じ読み方・書き方の例（docs/adr/2026-11-30-table-as-text-view.md）。 */
 const DIR = join(import.meta.dirname, "../../crates/with-editor-core/tests/fixtures/table");
 const cases = <T>(name: string): T[] => JSON.parse(readFileSync(join(DIR, name), "utf8")) as T[];
 

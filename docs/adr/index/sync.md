@@ -4,4 +4,4 @@
 
 | ADR | 決定の要点 | 関連 |
 |-----|-----------|------|
-| [2026-11-28-crdt-yjs-yrs](../2026-11-28-crdt-yjs-yrs.md) | 人間とエージェントの同時編集は CRDT で収束させ、画面は Yjs、本体の正本は yrs にする（OT・ロックは却下） | docs/spec/sync.md, docs/spec/agent-edits.md, docs/spec/editor.md, docs/design/concept.md |
+| [2026-11-30-crdt-yjs-yrs](../2026-11-30-crdt-yjs-yrs.md) | 人間とエージェントの同時編集は CRDT で収束させ、画面はタブの文書ごとの Yjs、本体の正本は yrs にし、範囲は相対位置・人間の取り消しは出どころで分ける（awareness は使わず、人間のカーソルは本体にもエージェントにも送らない。OT・ロック・Automerge は却下） | docs/spec/sync.md, docs/spec/agent-edits.md, docs/spec/editor.md, docs/design/concept.md, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/sync.rs, src/document/tab.ts, src/document/sync.ts, src/document/compat.test.ts |

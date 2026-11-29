@@ -1,7 +1,7 @@
 //! 開いている文書の正本と、その登録簿。
 //!
 //! 文書の内容の正本は yrs の `Doc` の `Y.Text`（名前は [`CONTENT`]。画面の Yjs と同じ名前）に置く
-//! （`docs/adr/2026-11-28-crdt-yjs-yrs.md`）。エージェントが扱えるのは、ここに登録した（アプリで開いている）
+//! （`docs/adr/2026-11-30-crdt-yjs-yrs.md`）。エージェントが扱えるのは、ここに登録した（アプリで開いている）
 //! 文書だけ（`docs/adr/2026-11-28-single-human-local-agents.md`）。
 
 use std::{
