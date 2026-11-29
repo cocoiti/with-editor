@@ -257,14 +257,13 @@ async fn file_104_typing_writes_a_0600_backup_after_two_seconds_and_cmd_s_remove
         })
     );
     let name = data.file_for(&a);
-    // 名前は a.md のパスの SHA-256 の小文字の 16 進数に .json を付けたもの。
-    let expected = recovery::file_name_for(&a).unwrap();
-    assert_eq!(expected.len(), 64 + ".json".len());
-    assert!(
-        expected[..64]
-            .chars()
-            .all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-    );
+    // 名前は a.md のパス（解決した先）の UTF-8 のバイト列の SHA-256 の小文字の 16 進数に .json を付けたもの。
+    let expected = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(path_str(&a).as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{hex}.json")
+    };
     assert_eq!(data.entries(), [expected]);
     #[cfg(unix)]
     {
@@ -445,6 +444,7 @@ async fn file_109_overlapping_external_change_restores_the_backup_with_the_banne
     // 帯の「ディスクの内容にする」
     app.windows.use_disk(label);
     assert_eq!(app.content(label), theirs);
+    assert_eq!(read(&a), theirs, "ファイルは変わらない");
     assert!(!app.status(label).dirty);
     assert!(!app.status(label).external_change);
     assert!(eventually(WITHIN, || data.backup_of(&a).is_none()).await);
@@ -677,6 +677,10 @@ async fn file_116_dont_save_on_cmd_w_removes_the_backup_and_a_pending_one_is_not
     assert_eq!(closer.next(), Step::Close);
     assert!(app.windows.is_empty());
     assert!(eventually(WITHIN, || data.backup_of(&a).is_none()).await);
+    app.wait(TWO_SECONDS);
+    tokio::time::sleep(SETTLE).await;
+    assert!(data.backup_of(&a).is_none(), "閉じたあとに控えは戻らない");
+    assert_eq!(read(&a), "一\n");
 
     // 打った直後（1 秒以内）に閉じる。
     let b = data.write("b.md", "一\n")?;
@@ -787,6 +791,38 @@ async fn app_063_clean_quit_removes_backups_and_the_next_launch_does_not_ask() -
     let app = App::launch(&data).await?;
     assert!(app.offered().is_empty());
     assert!(data.entries().is_empty());
+    app.quit(Answer::Save).await
+}
+
+#[tokio::test]
+async fn app_009_a_file_opened_and_closed_is_not_reopened_after_quitting_and_relaunching()
+-> anyhow::Result<()> {
+    let data = Data::new()?;
+    let app = App::launch(&data).await?;
+    let a = data.write("a.md", "一\n")?;
+    // 打って 2 秒待ち（控えができたあと）、閉じる（確かめでは「保存」）。
+    let window = FakeWindow::open(&app.windows, &app.server, &a)?;
+    window.type_at_end(&app.windows, "二")?;
+    app.wait(TWO_SECONDS);
+    assert!(eventually(WITHIN, || data.backup_of(&a).is_some()).await);
+    let mut closer = Closer::new(&app.windows, &app.server.registry, &[&window.label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    assert_eq!(closer.next(), Step::Close);
+    assert!(app.windows.is_empty());
+    app.quit(Answer::Save).await?;
+
+    let app = App::launch(&data).await?;
+    assert!(app.offered().is_empty(), "復元のダイアログは出ない");
+    assert!(app.windows.is_empty(), "開始ウィンドウだけが出る");
+    let client = app.server.connect().await?;
+    assert_eq!(
+        without_versions(structured(
+            &call(&client, "list_documents", json!({})).await?
+        )),
+        json!({"documents": []})
+    );
+    client.cancel().await?;
     app.quit(Answer::Save).await
 }
 
