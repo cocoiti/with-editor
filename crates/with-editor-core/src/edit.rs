@@ -117,6 +117,17 @@ pub fn replace_text(content: &str, old_text: &str, new_text: &str) -> Result<Edi
     Ok(Edit::new(start, start + old_text.len(), new_text))
 }
 
+/// `needle` にちょうど 1 か所で一致する範囲（バイト）。一致の規則とエラーは `replace_text` の `oldText` と同じで、
+/// エラーの入力の名前は `input`（`add_comment` の `anchorText`。`docs/spec/comments.md`）。
+pub fn find_unique(
+    content: &str,
+    needle: &str,
+    input: &'static str,
+) -> Result<std::ops::Range<usize>, EditError> {
+    let start = find_once(content, needle, input)?;
+    Ok(start..start + needle.len())
+}
+
 /// `insert_text`: `position` に `text` を入れる。
 pub fn insert_text(content: &str, position: &Position, text: &str) -> Result<Edit, EditError> {
     let at = match position {

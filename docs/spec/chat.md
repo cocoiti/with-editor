@@ -86,11 +86,15 @@ MCP の接続の規則（Host・Origin・トークンの検査）は [mcp.md](mc
 | 種類 | いつ | `data` |
 |---|---|---|
 | `chat.message` | 人のメッセージを受け取った | `{"eventId", "type": "chat.message", "message": メッセージ}`。`message` は「メッセージ」の形で、`receivedAt` はイベントを作った時点の値 |
+| `comment.added` | 人がコメントのスレッドを作った | `{"eventId", "type": "comment.added", "thread": スレッド, "commentId"}`。形は [comments.md](comments.md) の「イベント」 |
+| `comment.replied` | 人がスレッドに返信した | `{"eventId", "type": "comment.replied", "thread": スレッド, "commentId"}`。同上 |
+| `comment.resolved` | 人がスレッドを解決した | `{"eventId", "type": "comment.resolved", "thread": スレッド, "commentId": null}`。同上 |
+| `comment.reopened` | 人が解決済みのスレッドを再び開いた | `{"eventId", "type": "comment.reopened", "thread": スレッド, "commentId": null}`。同上 |
 
 ほかの領域が種類を足すときは、この表に行を足す。
 
 つないだとき:
-- `Last-Event-ID` のヘッダがない（または整数でない）とき: まだ受け取り済みでない人のメッセージの `chat.message` のイベントを古い順に送ってから、新しいイベントを送る
+- `Last-Event-ID` のヘッダがない（または整数でない）とき: まだ受け取り済みでない人のメッセージの `chat.message` のイベントを古い順に送ってから、新しいイベントを送る。ほかの種類（`comment.*`）のそれまでのイベントは送らない
 - `Last-Event-ID` が整数のとき: 本体が覚えているイベントのうち、それより大きい番号のものを番号の順に送ってから、新しいイベントを送る
 - 送り直しと新しいイベントの間で、同じイベントを 2 回送らず、抜けも作らない
 

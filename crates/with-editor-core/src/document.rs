@@ -7,7 +7,7 @@
 use std::{
     fmt, fs, io,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, RwLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock},
     time::SystemTime,
 };
 
@@ -19,6 +19,7 @@ use yrs::{
 
 use crate::{
     agent_edits::{AgentEdit, EditIds, EditTool, Editor},
+    comments::CommentStore,
     edit::Edit,
     merge,
     recovery::Backup,
@@ -100,6 +101,8 @@ pub enum Restored {
 /// 開いている 1 つの文書。パスは「別の場所に保存」（`docs/spec/files.md` の「ファイルがなくなったとき」）で変わる。
 pub struct Document {
     location: RwLock<Location>,
+    /// 文書の ID（`doc-{番号}`）。文書のウィンドウで開いたときに振る（[`crate::sync::DocumentWindows::open`]）。
+    id: OnceLock<String>,
     state: Mutex<DocumentState>,
 }
 
@@ -132,6 +135,8 @@ pub struct DocumentState {
     external_edit_ids: EditIds,
     /// 文書の版と、本文の変更の記録（`docs/spec/mcp.md` の「版と重なりの確かめ」）。
     versions: VersionLog,
+    /// 本文の範囲に付いたコメントのスレッド（`docs/spec/comments.md`）。本文には入れない。
+    comments: CommentStore,
 }
 
 impl fmt::Debug for Document {
@@ -161,8 +166,11 @@ impl Document {
         // 開いたときの内容は変更に数えず、そのあとの変更を記録する。
         let versions = VersionLog::open(versions);
         versions.observe(&text);
+        let comments = CommentStore::default();
+        comments.observe(&text);
         Self {
             location: RwLock::new(Location::new(path)),
+            id: OnceLock::new(),
             state: Mutex::new(DocumentState {
                 doc,
                 line_ending,
@@ -172,6 +180,7 @@ impl Document {
                 agent_edit_events: broadcast::channel(AGENT_EDIT_EVENT_CAPACITY).0,
                 external_edit_ids,
                 versions,
+                comments,
             }),
         }
     }
@@ -188,6 +197,16 @@ impl Document {
     /// ファイル名。
     pub fn name(&self) -> String {
         self.location().name.clone()
+    }
+
+    /// 文書の ID（`doc-{番号}`）。文書のウィンドウで開いていなければ `None`。
+    pub fn id(&self) -> Option<&str> {
+        self.id.get().map(String::as_str)
+    }
+
+    /// 文書の ID を `id` にする。すでに振っていれば変えない。
+    pub(crate) fn set_id(&self, id: &str) {
+        let _ = self.id.set(id.to_owned());
     }
 
     /// パスが `resolved` か。
@@ -393,6 +412,11 @@ impl DocumentState {
             .collect();
         self.versions
             .check_any(&self.doc.transact(), base, caller, &targets)
+    }
+
+    /// 本文の範囲に付いたコメントのスレッド。
+    pub fn comments(&self) -> &CommentStore {
+        &self.comments
     }
 
     /// エージェントの編集の記録。受け取った順。

@@ -7,6 +7,7 @@
 mod agent_edits;
 mod app;
 mod chat;
+mod comments;
 mod external;
 mod files;
 mod mcp;
