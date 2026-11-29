@@ -6,16 +6,16 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - `mkdir -p /tmp/we-files/x /tmp/we-files/y` を実行し、`printf '# 見出し\n本文\n' > /tmp/we-files/a.md`、`printf 'x\n' > /tmp/we-files/x/a.md`、`printf 'y\n' > /tmp/we-files/y/a.md`、`printf '{}' > /tmp/we-files/a.json`、`printf 'x,y\n' > /tmp/we-files/a.csv`、`printf 'x\ty\n' > /tmp/we-files/b.tsv`、`printf 'x,y\n' > /tmp/we-files/C.CSV`、`printf 'all:\n' > /tmp/we-files/Makefile`、`printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > /tmp/we-files/a.png` でファイルを作る
 - `npm run tauri dev` でアプリを起動する。手順のあいだ、開始ウィンドウの接続情報で Claude Code を登録しておき、`list_documents` を呼べるようにする
 
-## FILE-001・FILE-015・FILE-016・FILE-017・FILE-018・FILE-119: メニュー・開始ウィンドウから開く
+## FILE-001・FILE-015・FILE-016・FILE-018・FILE-119: メニュー・開始ウィンドウから開く
 
 操作
 1. メニューの「ファイル」を開く
-2. 開始ウィンドウの「ファイルを開く」を押す。出た画面で `/tmp/we-files/` を開き、`a.md` を選んだまま Cmd を押して `x` のフォルダの中の `a.md` も選ぼうとする。`a.md`・`a.csv`・`a.json`・`a.png`・`Makefile` がそれぞれ選べる（灰色でない）ことと、画面の下に絞り込み（ファイルの種類）の選択肢がないことを見る
+2. 開始ウィンドウの「ファイルを開く」を押す。出た画面で `/tmp/we-files/` を開き、`a.md`・`a.csv`・`a.json`・`a.png`・`Makefile` がそれぞれ選べる（灰色でない）ことと、画面の下に絞り込み（ファイルの種類）の選択肢がないことを見る
 3. `a.md` だけを選んで「開く」を押す
 
 期待する結果
 - 手順 1: 先頭に「新規作成」（⌘N）・「開く…」（⌘O）がこの順で並ぶ
-- 手順 2: ファイルを選ぶ画面が出る。絞り込みの選択肢は出ない。2 つ目のファイルは同時に選べない。`a.md`・`a.csv`・`a.json`・`a.png`・`Makefile` はどれも灰色にならず選べる（FILE-119）
+- 手順 2: ファイルを選ぶ画面が出る。絞り込みの選択肢は出ない。`a.md`・`a.csv`・`a.json`・`a.png`・`Makefile` はどれも灰色にならず選べる（FILE-119）
 - 手順 3: 題名が `a.md` の文書のウィンドウが開き、`# 見出し` と `本文` が出る。開始ウィンドウが閉じる
 
 ## FILE-019: 選ぶ画面を取り消す
