@@ -785,3 +785,107 @@ test("FILE-060: b.md を選んでいるときにエージェントが a.md を�
   await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
   await expect(editor(page)).toContainText("ビー");
 });
+
+// ---- 保存のあとの取り消しの履歴・エージェントの編集の記録（editor.md の EDIT-014・EDIT-015、agent-edits.md の AGENT-030・AGENT-031） ----
+// Cmd+S で書くのは本体で、画面は書けたあとの保存の状態（タブの ● が消える）を受け取るだけなので、「Cmd+S で保存する」は本体が
+// 未保存の印を消したこと（FakeTabs.setDirty）に、「Cmd+W で「保存しない」を押して閉じる」は本体がタブを閉じたことに読み替える。
+
+test("EDIT-014: a.md に x と打って Cmd+S で保存したあとに Cmd+Z を押すと x が消え、本体が未保存にするとタブに ● が出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [{ name: "a.md", content: "一\n" }]);
+  const [a] = fake.ids();
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("x");
+  await expect.poll(() => fake.content(a)).toBe("一\nx");
+  await fake.setDirty(a, false);
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-label", "a.md");
+
+  await emitEvent(page, "menu-undo", null);
+
+  await expect.poll(() => fake.content(a)).toBe("一\n");
+  await expect(editor(page)).not.toContainText("x");
+  await fake.setDirty(a, true);
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-label", /未保存/);
+});
+
+test("EDIT-015: 保存してもう一度打ってから「保存しない」で閉じ、開き直して Cmd+Z を押しても文書は変わらない", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [
+    { name: "b.md", content: "ビー\n" },
+    { name: "a.md", content: "一\n" },
+  ]);
+  const [, a] = fake.ids();
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("x");
+  await expect.poll(() => fake.content(a)).toBe("一\nx");
+  await fake.setDirty(a, false);
+  await page.keyboard.insertText("y");
+  await expect.poll(() => fake.content(a)).toBe("一\nxy");
+
+  await fake.close(a);
+  await expect.poll(() => tabNames(page)).toEqual(["b.md"]);
+  // ファイルは保存した内容のまま。
+  const reopened = await fake.open({ name: "a.md", content: "一\nx" });
+  await expect(editor(page)).toContainText("x");
+  await editor(page).click();
+  await emitEvent(page, "menu-undo", null);
+
+  await expect(editor(page)).toContainText("x");
+  expect(fake.content(reopened)).toBe("一\nx");
+});
+
+test("AGENT-030: エージェントの 新しい文 と人間の x を Cmd+S で保存したあとも、強調と一覧が残り、「取り消す」で 新しい文 が消える", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [{ name: "a.md", content: "一\n" }]);
+  const [a] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(1);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 2, 0, "新しい文", agentRecord("e1"));
+  await expect(highlight(page, "新しい文")).toBeVisible();
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("x");
+  await expect.poll(() => fake.content(a)).toBe("一\n新しい文x");
+
+  await fake.setDirty(a, false);
+
+  await expect(highlight(page, "新しい文")).toBeVisible();
+  await emitEvent(page, "menu-agent-edits", null);
+  const item = side(page).getByRole("listitem").filter({ hasText: "新しい文" });
+  await expect(item).toHaveCount(1);
+  await item.getByRole("button", { name: "取り消す", exact: true }).click();
+  await expect.poll(() => fake.content(a)).toBe("一\nx");
+  await fake.setDirty(a, true);
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-label", /未保存/);
+});
+
+test("AGENT-031: 保存のあとに「保存しない」で閉じて開き直すと、エージェントの編集の一覧は空で、強調も出ない", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [
+    { name: "b.md", content: "ビー\n" },
+    { name: "a.md", content: "一\n" },
+  ]);
+  const [, a] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 2, 0, "新しい文", agentRecord("e1"));
+  await expect(highlight(page, "新しい文")).toBeVisible();
+  await fake.setDirty(a, false);
+
+  await fake.close(a);
+  await expect.poll(() => tabNames(page)).toEqual(["b.md"]);
+  await fake.open({ name: "a.md", content: "一\n新しい文" });
+
+  await expect(editor(page)).toContainText("新しい文");
+  await expect(highlight(page, "新しい文")).toHaveCount(0);
+  await emitEvent(page, "menu-agent-edits", null);
+  await expect(
+    side(page).getByText("エージェントの編集はまだありません", { exact: true }),
+  ).toBeVisible();
+});

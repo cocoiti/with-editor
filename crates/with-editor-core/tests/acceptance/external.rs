@@ -7,8 +7,16 @@
 //! パスは `DocumentWindows::save_as` に渡すこと、「Cmd+W」は閉じる確かめを [`Closer`] で進めること、ダイアログは
 //! 本体が作る値で確かめる。タブ・題名の `●` は保存の状態の `dirty` とする。
 //!
+//! 未保存の変更があるときの外部の変更と上書きの確かめ（FILE-075〜FILE-083）は、ファイルを監視せずに開き
+//! （`DocumentWindows::without_watching`）、「監視の知らせが届く」を `DocumentWindows::check_file` を呼ぶことに、
+//! 「知らせを読む前（200 ms でまとめている間）」を呼ぶ前に差し替えて、実時間で待たずに確かめる。「帯が出る」は保存の
+//! 状態の `external_change`、帯の「ディスクの内容にする」「自分の内容を残す」は `DocumentWindows::use_disk`・
+//! `keep_mine`、「シートが出る」は保存が `Saved::NeedsConfirmation` を返すこと（閉じるときは `Step::Overwrite`）、
+//! シートの「上書き保存」は `DocumentWindows::overwrite` に読み替える。
+//!
 //! 画面の側（知らせが右下に出て 3 秒で消える FILE-042・帯とボタン・EDIT-005 の取り消し）は `e2e/` で、
-//! OS の保存先の画面（FILE-049 の取り消し）とダイアログが OS の画面に出ることは `docs/manual-tests/files.md` の手順で確かめる。
+//! OS の保存先の画面（FILE-049 の取り消し）と、ダイアログ・上書きの確かめのシートが OS の画面に出ることは
+//! `docs/manual-tests/files.md` の手順で確かめる。
 
 use std::{
     fs,
@@ -22,9 +30,12 @@ use std::{
 
 use serde_json::{Value, json};
 use with_editor_core::{
-    closing::Step,
+    closing::{Answer, Step},
     files::{Notice, SaveAsError},
-    save::{MISSING_MESSAGE, SaveStatus, window_title},
+    save::{
+        Checked, MISSING_MESSAGE, OverwriteAnswer, SaveStatus, Saved, overwrite_confirmation,
+        window_title,
+    },
     sync::DocumentWindows,
 };
 
@@ -66,6 +77,11 @@ impl Observed {
         .with_imported_listener(Arc::new(move |_label: &str| {
             imports.fetch_add(1, Ordering::SeqCst);
         }))
+    }
+
+    /// [`Self::windows`] と同じ。ただしファイルを監視しない（監視の知らせは `check_file` を呼ぶことにする）。
+    fn unwatched_windows(&self) -> DocumentWindows {
+        self.windows().without_watching()
     }
 
     fn title(&self) -> Option<String> {
@@ -130,40 +146,6 @@ async fn file_007_external_rewrite_of_line_2_is_imported_and_notified() -> anyho
         .await
     );
     assert_eq!(observed.imports(), 1);
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_069_unsaved_typing_and_external_change_both_remain_until_cmd_s() -> anyhow::Result<()>
-{
-    let server = TestServer::start().await?;
-    let a = server.write("a.md", "一\n二\n三\n")?;
-    let observed = Observed::default();
-    let windows = observed.windows();
-    let window = FakeWindow::open(&windows, &server, &a)?;
-    tokio::time::sleep(WATCH_STARTS).await;
-
-    // 1 行目に打って保存していない間に、3 行目が書き換えられる。
-    window.send(&windows, &window.type_locally(1, "目"))?;
-    let theirs = "一\n二\n三行目を変更\n";
-    fs::write(&a, theirs)?;
-
-    let both = "一目\n二\n三行目を変更\n";
-    assert!(
-        eventually(WITHIN, || {
-            window.process(&windows).unwrap();
-            window.content() == both
-        })
-        .await,
-        "{}",
-        window.content()
-    );
-    assert!(observed.status().dirty, "● が残る");
-    assert_eq!(read(&a), theirs);
-
-    windows.save(&window.label)?;
-
-    assert_eq!(read(&a), both);
     server.stop().await
 }
 
@@ -574,4 +556,269 @@ async fn file_053_changes_after_closing_are_ignored() -> anyhow::Result<()> {
     assert_eq!(list_documents(&client).await?, json!([]));
     client.cancel().await?;
     server.stop().await
+}
+
+// ---- 未保存の変更があるときの外部の変更と上書きの確かめ（FILE-075〜FILE-083） ----
+
+/// 1 行目が空の 3 行の文書。人間が 1 行目に `人間` と打つ。
+const ORIGINAL: &str = "\n二\n三\n";
+/// 人間が打ったあとの文書。
+const MINE: &str = "人間\n二\n三\n";
+/// 別のプログラムが 3 行目を書き換えた内容。
+const THEIRS: &str = "\n二\n外の変更\n";
+
+/// 未保存の変更がある文書で外部の変更の帯が出ている状態（FILE-075）。
+struct Asking {
+    server: TestServer,
+    path: std::path::PathBuf,
+    observed: Observed,
+    windows: DocumentWindows,
+    window: FakeWindow,
+}
+
+impl Asking {
+    /// `a.md` の 1 行目に `人間` と打つ。まだ別のプログラムは書き換えていない。
+    async fn typed() -> anyhow::Result<Self> {
+        let server = TestServer::start().await?;
+        let path = server.write("a.md", ORIGINAL)?;
+        let observed = Observed::default();
+        let windows = observed.unwatched_windows();
+        let window = FakeWindow::open(&windows, &server, &path)?;
+        window.send(&windows, &window.type_locally(0, "人間"))?;
+        Ok(Self {
+            server,
+            path,
+            observed,
+            windows,
+            window,
+        })
+    }
+
+    /// [`Self::typed`] のあと、別のプログラムが 3 行目を書き換え、監視の知らせが届く。
+    async fn start() -> anyhow::Result<Self> {
+        let asking = Self::typed().await?;
+        fs::write(&asking.path, THEIRS)?;
+        assert_eq!(
+            asking.windows.check_file(&asking.window.label),
+            Some(Checked::Asked)
+        );
+        Ok(asking)
+    }
+
+    fn label(&self) -> &str {
+        &self.window.label
+    }
+
+    fn content(&self) -> String {
+        self.window.process(&self.windows).unwrap();
+        self.window.content()
+    }
+
+    /// 帯（外部の変更の帯）と `●` が出ている。
+    fn assert_asking(&self) {
+        let status = self.observed.status();
+        assert!(status.external_change, "帯が出る: {status:?}");
+        assert!(status.dirty, "● が出る");
+        assert_eq!(self.observed.title().as_deref(), Some("a.md ●"));
+    }
+}
+
+#[tokio::test]
+async fn file_075_external_change_while_unsaved_shows_the_banner_and_keeps_the_document()
+-> anyhow::Result<()> {
+    let asking = Asking::start().await?;
+
+    asking.assert_asking();
+    assert_eq!(
+        asking.content(),
+        MINE,
+        "1 行目は 人間 のまま、3 行目は元のまま"
+    );
+    assert_eq!(asking.observed.imports(), 0, "取り込みの知らせは出ない");
+    assert_eq!(read(&asking.path), THEIRS);
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_076_use_disk_makes_the_document_the_file_and_clears_banner_and_mark()
+-> anyhow::Result<()> {
+    let asking = Asking::start().await?;
+    let modified = fs::metadata(&asking.path)?.modified()?;
+
+    asking.windows.use_disk(asking.label());
+
+    assert_eq!(asking.content(), THEIRS);
+    assert_eq!(asking.observed.status(), SaveStatus::default());
+    assert_eq!(asking.observed.title().as_deref(), Some("a.md"));
+    assert_eq!(read(&asking.path), THEIRS);
+    assert_eq!(fs::metadata(&asking.path)?.modified()?, modified);
+    assert_eq!(asking.observed.imports(), 0);
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_077_keep_mine_clears_the_banner_and_cmd_s_writes_without_the_sheet()
+-> anyhow::Result<()> {
+    let asking = Asking::start().await?;
+
+    asking.windows.keep_mine(asking.label());
+
+    let status = asking.observed.status();
+    assert!(!status.external_change, "帯が消える");
+    assert!(status.dirty, "● が残る");
+    assert_eq!(asking.content(), MINE);
+    // Cmd+S: シートは出ずに書く。
+    assert_eq!(asking.windows.save(asking.label())?, Saved::Written);
+    assert_eq!(read(&asking.path), MINE);
+    assert_eq!(asking.observed.status(), SaveStatus::default());
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_078_cmd_s_while_the_banner_is_shown_asks_and_cancel_or_overwrite()
+-> anyhow::Result<()> {
+    let asking = Asking::start().await?;
+
+    assert_eq!(
+        asking.windows.save(asking.label())?,
+        Saved::NeedsConfirmation
+    );
+    let dialog = overwrite_confirmation(&asking.windows.document(asking.label()).unwrap().name());
+    assert_eq!(dialog.title, "“a.md” はアプリの外で変更されています");
+    assert_eq!(
+        dialog.body,
+        "最後に読み込んでから、別のプログラムがこのファイルを変更しました。上書きすると、その変更は失われます。"
+    );
+    assert_eq!(
+        (dialog.cancel, dialog.overwrite, dialog.use_disk),
+        ("キャンセル", "上書き保存", "ディスクの内容にする")
+    );
+    // キャンセル: 何も書かず、帯と ● が残る。
+    assert_eq!(read(&asking.path), THEIRS);
+    asking.assert_asking();
+
+    // もう一度 Cmd+S から「上書き保存」。
+    assert_eq!(
+        asking.windows.save(asking.label())?,
+        Saved::NeedsConfirmation
+    );
+    asking.windows.overwrite(asking.label())?;
+
+    assert_eq!(read(&asking.path), MINE);
+    assert_eq!(asking.observed.status(), SaveStatus::default());
+    assert_eq!(asking.observed.title().as_deref(), Some("a.md"));
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_079_cmd_s_before_the_watch_notice_is_read_asks_the_same_sheet() -> anyhow::Result<()>
+{
+    let asking = Asking::typed().await?;
+    fs::write(&asking.path, THEIRS)?;
+    // 監視の知らせはまだ読んでいない（200 ms でまとめている間）。
+
+    assert_eq!(
+        asking.windows.save(asking.label())?,
+        Saved::NeedsConfirmation
+    );
+
+    assert_eq!(read(&asking.path), THEIRS, "答えるまでファイルは変わらない");
+    assert_eq!(asking.content(), MINE);
+    assert_eq!(asking.observed.imports(), 0);
+    // そのあと知らせが届いても、ファイルは変わらない。
+    asking.windows.check_file(asking.label());
+    assert_eq!(read(&asking.path), THEIRS);
+    asking.assert_asking();
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_080_file_back_to_the_original_clears_the_banner_and_keeps_the_mark()
+-> anyhow::Result<()> {
+    let asking = Asking::start().await?;
+
+    fs::write(&asking.path, ORIGINAL)?;
+    asking.windows.check_file(asking.label());
+
+    let status = asking.observed.status();
+    assert!(!status.external_change, "帯が消える");
+    assert!(status.dirty, "● は残る");
+    assert_eq!(asking.content(), MINE);
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_081_file_rewritten_to_the_current_text_clears_the_mark_without_banner_or_notice()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let observed = Observed::default();
+    let windows = observed.unwatched_windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    window.type_at_end(&windows, "x")?;
+    assert_eq!(observed.title().as_deref(), Some("a.md ●"));
+
+    fs::write(&a, "一\nx")?;
+    windows.check_file(&window.label);
+
+    assert_eq!(observed.status(), SaveStatus::default());
+    assert_eq!(observed.title().as_deref(), Some("a.md"));
+    assert_eq!(observed.imports(), 0);
+    window.process(&windows)?;
+    assert_eq!(window.content(), "一\nx");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_082_agent_replace_text_succeeds_while_the_banner_is_shown() -> anyhow::Result<()> {
+    let asking = Asking::start().await?;
+    let client = asking.server.connect().await?;
+
+    let replaced = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&asking.path), "oldText": "二", "newText": "エージェント"}),
+    )
+    .await?;
+    structured(&replaced);
+
+    let read = read_document(&client, &asking.path).await?;
+    assert_eq!(read["content"], "1\t人間\n2\tエージェント\n3\t三");
+    assert!(asking.observed.status().external_change, "帯は残る");
+    client.cancel().await?;
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_083_closing_with_save_while_the_banner_is_shown_asks_the_sheet() -> anyhow::Result<()>
+{
+    let asking = Asking::start().await?;
+    let label = asking.label().to_owned();
+
+    // Cmd+W から「保存」: シートが出る。「キャンセル」でタブは閉じない。
+    let mut closer = Closer::new(&asking.windows, &asking.server.registry, &[&label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    assert_eq!(
+        closer.next(),
+        Step::Overwrite {
+            document: label.clone(),
+            dialog: overwrite_confirmation("a.md"),
+        }
+    );
+    closer.overwrite(OverwriteAnswer::Cancel);
+    assert_eq!(closer.next(), Step::Cancelled);
+    assert!(asking.windows.document(&label).is_some(), "タブは閉じない");
+    assert_eq!(read(&asking.path), THEIRS);
+
+    // もう一度 Cmd+W から「保存」・「上書き保存」: 書いてから閉じる。
+    let mut closer = Closer::new(&asking.windows, &asking.server.registry, &[&label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    assert!(matches!(closer.next(), Step::Overwrite { .. }));
+    closer.overwrite(OverwriteAnswer::Overwrite);
+    assert_eq!(read(&asking.path), MINE);
+    assert_eq!(closer.next(), Step::Close);
+    assert!(asking.windows.document(&label).is_none(), "タブが閉じる");
+    asking.server.stop().await
 }

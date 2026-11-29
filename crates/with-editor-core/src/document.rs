@@ -228,9 +228,10 @@ impl DocumentState {
         self.last_written = content;
     }
 
-    /// ファイルから読んだ `theirs`（改行は LF）を外部の変更として正本に入れ、それを最後に書いた内容にする。
-    /// 最後に書いた内容から `theirs` への差分を、今の内容（まだ書いていない文字を含む）の上に当てる（[`merge::rebase`]）。
-    /// トランザクションの出どころは [`EXTERNAL_ORIGIN`]。最後に書いた内容と同じなら何もせず `false` を返す。
+    /// ファイルから読んだ `theirs`（改行は LF）を外部の変更として正本に入れ、それを最後に書いた内容にする（未保存の
+    /// 変更がない文書の取り込み）。最後に書いた内容から `theirs` への差分を、今の内容（画面から届いたばかりの文字を
+    /// 含む）の上に当てる（[`merge::rebase`]）。トランザクションの出どころは [`EXTERNAL_ORIGIN`]。最後に書いた内容と
+    /// 同じなら何もせず `false` を返す。
     pub fn import_external(&mut self, theirs: &str) -> bool {
         if theirs == self.last_written {
             return false;
@@ -238,29 +239,47 @@ impl DocumentState {
         let ours = self.content();
         if ours != theirs {
             let splices = merge::rebase(&self.last_written, &ours, theirs);
-            // 文字の位置から `Y.Text` の位置（UTF-16）へ。当てる順は位置の大きいものからなので、今の内容の位置のまま使える。
-            let mut utf16 = Vec::with_capacity(ours.len() + 1);
-            let mut offset = 0u32;
-            for c in ours.chars() {
-                utf16.push(offset);
-                offset += u32::try_from(c.len_utf16()).expect("1 文字の長さ");
-            }
-            utf16.push(offset);
-            let text = self.doc.get_or_insert_text(CONTENT);
-            let mut txn = self.doc.transact_mut_with(EXTERNAL_ORIGIN);
-            for splice in &splices {
-                let start = utf16[splice.start];
-                let removed = utf16[splice.start + splice.delete] - start;
-                if removed > 0 {
-                    text.remove_range(&mut txn, start, removed);
-                }
-                if !splice.insert.is_empty() {
-                    text.insert(&mut txn, start, &splice.insert);
-                }
-            }
+            self.apply_external(&ours, &splices);
         }
         self.last_written = theirs.to_owned();
         true
+    }
+
+    /// 文書を `disk`（ファイルの内容。改行は LF）にし、それを最後に書いた内容にする（外部の変更の帯・上書きの確かめの
+    /// 「ディスクの内容にする」）。今の内容から `disk` への差分（[`merge::changes`]）を出どころ [`EXTERNAL_ORIGIN`] の
+    /// 1 つのトランザクションで入れ、丸ごとは置き換えない（変わらない部分のエージェントの編集の範囲を保つ）。
+    pub fn reload_external(&mut self, disk: &str) {
+        let ours = self.content();
+        if ours != disk {
+            let splices = merge::changes(&ours, disk);
+            self.apply_external(&ours, &splices);
+        }
+        self.last_written = disk.to_owned();
+    }
+
+    /// `splices`（`ours` の文字の位置で決め、位置の大きいものから並べたもの）を出どころ [`EXTERNAL_ORIGIN`] の
+    /// 1 つのトランザクションで正本に当てる。`ours` は今の内容。
+    fn apply_external(&mut self, ours: &str, splices: &[merge::Splice]) {
+        // 文字の位置から `Y.Text` の位置（UTF-16）へ。当てる順は位置の大きいものからなので、今の内容の位置のまま使える。
+        let mut utf16 = Vec::with_capacity(ours.len() + 1);
+        let mut offset = 0u32;
+        for c in ours.chars() {
+            utf16.push(offset);
+            offset += u32::try_from(c.len_utf16()).expect("1 文字の長さ");
+        }
+        utf16.push(offset);
+        let text = self.doc.get_or_insert_text(CONTENT);
+        let mut txn = self.doc.transact_mut_with(EXTERNAL_ORIGIN);
+        for splice in splices {
+            let start = utf16[splice.start];
+            let removed = utf16[splice.start + splice.delete] - start;
+            if removed > 0 {
+                text.remove_range(&mut txn, start, removed);
+            }
+            if !splice.insert.is_empty() {
+                text.insert(&mut txn, start, &splice.insert);
+            }
+        }
     }
 
     /// エージェントの編集の記録。受け取った順。
@@ -890,6 +909,53 @@ mod tests {
         assert!(document.lock().import_external("ab"));
         assert_eq!(document.content(), "ab");
         assert_eq!(document.lock().last_written(), "ab");
+    }
+
+    #[test]
+    fn reload_external_makes_the_disk_content_in_one_external_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "一\n二\n三\n".as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+        insert_at(&document, 1, "人間");
+        let origins = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&origins);
+        document
+            .lock()
+            .doc()
+            .observe_update_v1("test", move |txn: &yrs::TransactionMut<'_>, _| {
+                seen.lock()
+                    .unwrap()
+                    .push(txn.origin().map(|o| o.as_ref().to_vec()));
+            })
+            .unwrap();
+
+        document.lock().reload_external("一\n二\n外の変更\n");
+
+        assert_eq!(document.content(), "一\n二\n外の変更\n");
+        assert_eq!(document.lock().last_written(), "一\n二\n外の変更\n");
+        assert_eq!(
+            *origins.lock().unwrap(),
+            [Some(EXTERNAL_ORIGIN.as_bytes().to_vec())]
+        );
+    }
+
+    #[test]
+    fn reload_external_keeps_agent_edit_ranges_in_unchanged_text() {
+        let (_dir, document) = edited(
+            "一\n古い文\n三\n",
+            &Edit {
+                start: "一\n".len(),
+                end: "一\n古い文".len(),
+                insert: "新しい文".into(),
+                lead: 0,
+            },
+        );
+        insert_at(&document, 0, "人間");
+
+        document.lock().reload_external("一\n新しい文\n外\n");
+
+        assert_eq!(document.content(), "一\n新しい文\n外\n");
+        assert_eq!(range_text(&document), "新しい文");
     }
 
     #[test]

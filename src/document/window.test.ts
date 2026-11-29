@@ -12,6 +12,8 @@ import {
   DOCUMENT_IMPORTED,
   DOCUMENT_SAVE_STATUS,
   type DocumentWindow,
+  EXTERNAL_CHANGE_BANNER_ID,
+  EXTERNAL_CHANGE_MESSAGE,
   IMPORTED_MESSAGE,
   IMPORTED_NOTICE_MS,
   MISSING_BANNER_ID,
@@ -21,9 +23,11 @@ import {
   SAVE_AS_LABEL,
   SAVE_BANNER_ID,
   SAVE_IN_PLACE_LABEL,
+  KEEP_MINE_LABEL,
   SHOW_TEXT_LABEL,
   SYNC_TROUBLE_MESSAGE,
   UNCLOSED_QUOTE_BANNER_ID,
+  USE_DISK_LABEL,
   mountDocumentWindow,
   unclosedQuoteMessage,
   tabShortcut,
@@ -52,7 +56,12 @@ async function setup(
   const timers = fakeTimers();
   const menu = fakeListen();
   const flushed = vi.fn(async (_documentId: string) => {});
-  const fileActions = { saveInPlace: vi.fn(async () => {}), saveAs: vi.fn(async () => {}) };
+  const fileActions = {
+    saveInPlace: vi.fn(async () => {}),
+    saveAs: vi.fn(async () => {}),
+    useDisk: vi.fn(async () => {}),
+    keepMine: vi.fn(async () => {}),
+  };
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
   const tabs = fakeTabsBackend([tabInfo("doc-1", info.name, info.path)]);
   const root = document.createElement("div");
@@ -208,6 +217,38 @@ describe("mountDocumentWindow", () => {
     expect(banner(win, NOT_UTF8_BANNER_ID)).toBeNull();
   });
 
+  it("未保存の間にファイルが変わったら、ディスクの内容にする・自分の内容を残すのボタンのある帯を出し、消えたら消す", async () => {
+    const { menu, win, fileActions } = await setup("本文\n");
+    const status = { dirty: true, error: null, missing: false, notUtf8: false };
+
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, externalChange: true });
+    const changed = banner(win, EXTERNAL_CHANGE_BANNER_ID);
+    expect(changed?.querySelector("span")?.textContent).toBe(EXTERNAL_CHANGE_MESSAGE);
+    const buttons = Array.from(changed?.querySelectorAll("button") ?? []);
+    expect(buttons.map((b) => b.textContent)).toEqual([USE_DISK_LABEL, KEEP_MINE_LABEL]);
+    buttons[0].click();
+    buttons[1].click();
+    expect(fileActions.useDisk).toHaveBeenCalledTimes(1);
+    expect(fileActions.keepMine).toHaveBeenCalledTimes(1);
+    // 同じ状態がまた届いても作り直さない。
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, externalChange: true });
+    expect(banner(win, EXTERNAL_CHANGE_BANNER_ID)).toBe(changed);
+    expect(win.editor.view.state.doc.toString()).toBe("本文\n");
+
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, externalChange: false });
+    expect(win.layout.banners.childElementCount).toBe(0);
+  });
+
+  it("つないだときに外部の変更の帯の状態なら帯を出す", async () => {
+    const { win } = await setup("本文\n", {
+      name: "a.md",
+      path: "/tmp/a.md",
+      externalChange: true,
+    });
+
+    expect(banner(win, EXTERNAL_CHANGE_BANNER_ID)).not.toBeNull();
+  });
+
   it("つないだときにファイルがなければ帯を出す", async () => {
     const { win } = await setup("本文\n", {
       name: "a.md",
@@ -284,7 +325,12 @@ async function setupTabs(
     transport: (id) => backends.get(id)!.transport,
     listen: menu.listen,
     flushed,
-    fileActions: () => ({ saveInPlace: async () => {}, saveAs: async () => {} }),
+    fileActions: () => ({
+      saveInPlace: async () => {},
+      saveAs: async () => {},
+      useDisk: async () => {},
+      keepMine: async () => {},
+    }),
     agentEdits: () => agentEdits,
     tabs: tabs.backend,
     viewMenu,

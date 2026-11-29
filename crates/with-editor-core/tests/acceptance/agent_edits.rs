@@ -547,3 +547,78 @@ async fn agent_028_one_set_cells_call_is_one_edit_and_reverting_it_restores_both
     client.cancel().await?;
     server.stop().await
 }
+
+#[tokio::test]
+async fn agent_030_records_remain_after_saving_and_reverting_makes_the_document_unsaved()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+    let inserted = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "at": "end", "text": "新しい文"}),
+    )
+    .await?;
+    structured(&inserted);
+    let payload = events.try_recv()?.payload();
+    window.process(&windows)?;
+    window.type_at_end(&windows, "x")?;
+
+    // Cmd+S で保存する。
+    windows.save(&window.label)?;
+    assert!(!windows.save_status(&window.label).unwrap().dirty);
+
+    // 編集の一覧と強調（つなぎ直したウィンドウが受け取る記録も）は残る。
+    assert_eq!(document.lock().agent_edits().len(), 1);
+    let (records, _) = document.agent_edits_and_subscribe();
+    assert_eq!(records.len(), 1);
+    // 「取り消す」が効き、`新しい文` が消えて ● が出る。
+    revert_in_window(&window, &windows, &payload)?;
+    window.process(&windows)?;
+    assert_eq!(window.content(), "一\nx");
+    assert!(windows.save_status(&window.label).unwrap().dirty);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_031_records_are_gone_after_closing_without_saving_and_reopening()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect_as("claude-code").await?;
+    let inserted = call(
+        &client,
+        "insert_text",
+        json!({"path": path_str(&a), "at": "end", "text": "新しい文"}),
+    )
+    .await?;
+    structured(&inserted);
+    window.process(&windows)?;
+    window.type_at_end(&windows, "x")?;
+    windows.save(&window.label)?;
+    window.type_at_end(&windows, "y")?;
+
+    // Cmd+W で「保存しない」。
+    let mut closer = Closer::new(&windows, &server.registry, &[&window.label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::DontSave);
+    assert_eq!(closer.next(), Step::Close);
+    let reopened = FakeWindow::open(&windows, &server, &a)?;
+
+    let (records, _) = windows
+        .document(&reopened.label)
+        .expect("文書")
+        .agent_edits_and_subscribe();
+    assert!(records.is_empty(), "{records:?}");
+    assert_eq!(reopened.content(), "一\n新しい文x");
+    client.cancel().await?;
+    server.stop().await
+}

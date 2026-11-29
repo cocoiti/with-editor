@@ -27,6 +27,8 @@ export interface DocumentWindowInfo {
   missing?: boolean;
   /** アプリの外で UTF-8 でない内容に変わった（docs/spec/files.md の「外部の変更」）。 */
   notUtf8?: boolean;
+  /** 未保存の間にアプリの外でファイルが変わった（docs/spec/files.md の「未保存の変更があるとき」）。 */
+  externalChange?: boolean;
 }
 
 /**

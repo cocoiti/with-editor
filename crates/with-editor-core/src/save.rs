@@ -15,8 +15,14 @@
 //! UTF-8 でない内容に変わったか（[`SaveStatus`]）が変わったら、作るときに渡した関数で知らせる。
 //!
 //! ファイルは `crate::watch` で監視し、変化を知ったら読んで確かめる（[`Saver::check_file`]）。読むのも書き込みと
-//! 同じく 1 つずつにし、自分が書いている途中の内容を外部の変更と取り違えない。外部の変更を取り込んだら、作るときに
-//! 渡した関数で知らせる。
+//! 同じく 1 つずつにし、自分が書いている途中の内容を外部の変更と取り違えない。読んだ時点の文書が未保存でなければ
+//! 取り込み、作るときに渡した関数で知らせる。未保存なら取り込まず、読んだ内容を「ディスクの内容」として覚えて
+//! 外部の変更の帯を出させ（[`SaveStatus::external_change`]）、人間が [`Saver::use_disk`]・[`Saver::keep_mine`] で
+//! 選ぶのを待つ（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
+//!
+//! メニューの「保存」と閉じる・終了の確かめの「保存」では、書く前に書き込みと同じロックの中でファイルを読み、
+//! 最後に書いた内容とも今の本文とも違えば書かずに [`Saved::NeedsConfirmation`] を返す（上書きの確かめ）。
+//! 監視の知らせを待っている（[`watch::DEBOUNCE`]）間の変更もここで見つける。
 //!
 //! ロックは「書き込み → 文書（`Document::lock`）→ 保存の状態」の順にだけ取る。正本の変更の通知は文書の
 //! ロックの中で届くので、そこでは文書のロックを取らず、通知のトランザクションから本文を読む。
@@ -49,7 +55,68 @@ pub const MISSING_MESSAGE: &str = "ファイルが見つかりません";
 pub const NOT_UTF8_MESSAGE: &str =
     "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
 
+/// 未保存の変更がある文書のファイルがアプリの外で変わったときの帯の文言。
+pub const EXTERNAL_CHANGE_MESSAGE: &str =
+    "アプリの外でファイルが変更されました。保存していない変更があります。";
+
+/// 外部の変更の帯・上書きの確かめの、文書をファイルの内容にするボタン。
+pub const USE_DISK: &str = "ディスクの内容にする";
+
+/// 外部の変更の帯の、文書を変えずに帯を消すボタン。
+pub const KEEP_MINE: &str = "自分の内容を残す";
+
+/// 上書きの確かめの、今の本文を書くボタン。
+pub const OVERWRITE: &str = "上書き保存";
+
+/// 上書きの確かめの、何も書かないボタン（既定。Return・Esc）。
+pub const OVERWRITE_CANCEL: &str = "キャンセル";
+
+/// 上書きの確かめの本文。
+pub const OVERWRITE_BODY: &str = "最後に読み込んでから、別のプログラムがこのファイルを変更しました。上書きすると、その変更は失われます。";
+
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// 上書きの確かめのシート（`docs/spec/files.md` の「上書きの確かめ」）。ボタンは右から `cancel`（既定。Return・Esc）・
+/// `overwrite`・左端に `use_disk`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverwriteConfirmation {
+    pub title: String,
+    pub body: &'static str,
+    pub cancel: &'static str,
+    pub overwrite: &'static str,
+    pub use_disk: &'static str,
+}
+
+/// ファイル名 `file_name` の文書の上書きの確かめ。
+pub fn overwrite_confirmation(file_name: &str) -> OverwriteConfirmation {
+    OverwriteConfirmation {
+        title: format!("“{file_name}” はアプリの外で変更されています"),
+        body: OVERWRITE_BODY,
+        cancel: OVERWRITE_CANCEL,
+        overwrite: OVERWRITE,
+        use_disk: USE_DISK,
+    }
+}
+
+/// 上書きの確かめで押したボタン。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverwriteAnswer {
+    /// 「キャンセル」。何も書かない。
+    Cancel,
+    /// 「上書き保存」。今の本文を書く。
+    Overwrite,
+    /// 「ディスクの内容にする」。文書をファイルの内容にし、書かない。
+    UseDisk,
+}
+
+/// 上書きの確かめ付きの保存（[`Saver::save`]・[`Saver::write_for_close`]）の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    /// 書いた（やめたあとで何もしなかったときも）。
+    Written,
+    /// ファイルが最後に書いた内容とも今の本文とも違うので書かなかった。上書きの確かめを出す。
+    NeedsConfirmation,
+}
 
 /// 文書のウィンドウの題名。未保存のときはファイル名の後ろに [`DIRTY_MARK`] を付ける（例 `a.md ●`）。
 pub fn window_title(name: &str, dirty: bool) -> String {
@@ -208,6 +275,8 @@ pub struct SaveStatus {
     pub missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった（[`NOT_UTF8_MESSAGE`] の帯を出す）。
     pub not_utf8: bool,
+    /// 未保存の間にアプリの外でファイルが変わり、取り込んでいない（[`EXTERNAL_CHANGE_MESSAGE`] の帯を出す）。
+    pub external_change: bool,
 }
 
 /// 保存の状態が変わったことを受け取る。
@@ -226,10 +295,13 @@ pub struct Listeners {
 /// ファイルを読んで確かめた結果（[`Saver::check_file`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checked {
-    /// 最後に書いた内容と同じ（自分が書いたことによる変化を含む）。
+    /// 最後に書いた内容と同じ（自分が書いたことによる変化を含む）か、未保存の間に今の本文と同じ内容に変わったので、
+    /// 文書を変えずにそれを最後に書いた内容にした。
     Unchanged,
-    /// 外部の変更を取り込んだ。
+    /// 外部の変更を取り込んだ（未保存でなかった）。
     Imported,
+    /// 未保存の間に違う内容に変わったので、取り込まずに外部の変更の帯を出した。
+    Asked,
     /// UTF-8 として正しくない内容に変わっていたので取り込まなかった。
     NotUtf8,
     /// ファイルがない。
@@ -269,6 +341,8 @@ struct State {
     missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった。
     not_utf8: bool,
+    /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。
+    disk: Option<String>,
     stopped: bool,
 }
 
@@ -279,7 +353,13 @@ impl State {
             error: self.error.as_ref().map(SaveError::message),
             missing: self.missing,
             not_utf8: self.not_utf8,
+            external_change: self.disk.is_some(),
         }
+    }
+
+    /// 未保存か（`content` は今の本文）。
+    fn unsaved(&self, content: &str) -> bool {
+        content != self.written || self.unsent
     }
 }
 
@@ -299,6 +379,12 @@ impl Saver {
     /// `document` の保存の状態の追跡とファイルの監視を始める。状態が変わったら・外部の変更を取り込んだら
     /// `listeners` で知らせる。
     pub fn start(document: Arc<Document>, listeners: Listeners) -> Self {
+        Self::start_with(document, listeners, true)
+    }
+
+    /// [`Saver::start`] と同じ。ただし `watching` が偽ならファイルを監視しない（ファイルを読んで確かめるのは
+    /// [`Saver::check_file`] を呼んだときだけ。テストで監視の知らせを差し替える）。
+    pub fn start_with(document: Arc<Document>, listeners: Listeners, watching: bool) -> Self {
         let observer = format!("save:{}", NEXT_OBSERVER.fetch_add(1, Ordering::Relaxed));
         let shared = {
             let state = document.lock();
@@ -314,6 +400,7 @@ impl Saver {
                     error: None,
                     missing: false,
                     not_utf8: false,
+                    disk: None,
                     stopped: false,
                 }),
                 writing: Mutex::new(()),
@@ -335,7 +422,7 @@ impl Saver {
                 .expect("文書のロックの中では、ほかのトランザクションはない");
             shared
         };
-        let watcher = {
+        let watcher = watching.then(|| {
             let weak: Weak<Shared> = Arc::downgrade(&shared);
             FileWatcher::start(&shared.document.path(), watch::DEBOUNCE, move || {
                 if let Some(shared) = weak.upgrade() {
@@ -349,11 +436,11 @@ impl Saver {
                 );
             })
             .ok()
-        };
+        });
         Self {
             shared,
             observer,
-            watcher: Mutex::new(watcher),
+            watcher: Mutex::new(watcher.flatten()),
         }
     }
 
@@ -368,18 +455,46 @@ impl Saver {
     }
 
     /// 今の内容を書く（メニューの「保存」・帯の「元の場所に保存」）。変更がないときも書き、ファイルがなくなっていれば
-    /// 作る。
-    pub fn save(&self) -> Result<(), SaveError> {
-        self.shared.save(Mode::Create)
+    /// 作る。書く前に上書きの確かめをし、ファイルが最後に書いた内容とも今の本文とも違えば書かずに
+    /// [`Saved::NeedsConfirmation`] を返す（`ファイルが見つかりません` の帯が出ている間は確かめない）。
+    pub fn save(&self) -> Result<Saved, SaveError> {
+        self.shared.save(Mode::Create, true)
+    }
+
+    /// 上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなっていれば作る。
+    pub fn overwrite(&self) -> Result<(), SaveError> {
+        self.shared.save(Mode::Create, false).map(|_| ())
     }
 
     /// 今の内容を書く（閉じる・終了の確かめの「保存」「すべて保存」）。ファイルがなくなっていれば、作らずに
-    /// [`SaveError::missing`] を返す。
-    pub fn write_for_close(&self) -> Result<(), SaveError> {
+    /// [`SaveError::missing`] を返す。上書きの確かめは [`Saver::save`] と同じ。
+    pub fn write_for_close(&self) -> Result<Saved, SaveError> {
         if self.status().missing {
             return Err(SaveError::missing());
         }
-        self.shared.save(Mode::Existing)
+        self.shared.save(Mode::Existing, true)
+    }
+
+    /// 閉じる・終了の確かめから出した上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなって
+    /// いれば作らない。
+    pub fn overwrite_for_close(&self) -> Result<(), SaveError> {
+        if self.status().missing {
+            return Err(SaveError::missing());
+        }
+        self.shared.save(Mode::Existing, false).map(|_| ())
+    }
+
+    /// 外部の変更の帯・上書きの確かめの「ディスクの内容にする」: 文書を今の本文からディスクの内容への差分で
+    /// ディスクの内容にし、それを最後に書いた内容にする。帯と未保存の印が消える。ファイルには書かない。
+    /// 帯が出ていないとき（その間にファイルが元に戻った、など）は何もしない。
+    pub fn use_disk(&self) {
+        self.shared.resolve(true);
+    }
+
+    /// 外部の変更の帯の「自分の内容を残す」: 文書は変えず、ディスクの内容を最後に書いた内容にして帯を消す。
+    /// 帯が出ていないときは何もしない。
+    pub fn keep_mine(&self) {
+        self.shared.resolve(false);
     }
 
     /// 今の内容を `path`（シンボリックリンクを解決したパス）に書き、文書をそのパスの文書にする（帯の「別の場所に保存」）。
@@ -392,7 +507,8 @@ impl Saver {
         Ok(())
     }
 
-    /// ファイルを読み、最後に書いた内容と比べる。違えば外部の変更として取り込む（ファイルの監視から呼ぶ）。
+    /// ファイルを読み、最後に書いた内容と比べる。違えば、未保存でなければ外部の変更として取り込み、未保存なら外部の
+    /// 変更の帯を出す（ファイルの監視から呼ぶ）。
     pub fn check_file(&self) -> Checked {
         self.shared.check_file()
     }
@@ -496,6 +612,7 @@ impl Shared {
                 state.error = None;
                 state.missing = false;
                 state.not_utf8 = false;
+                state.disk = None;
             }
             Err(e) if e.is_missing() => {
                 let mut state = self.state();
@@ -508,11 +625,18 @@ impl Shared {
         }
     }
 
-    /// 今の内容を書く。
-    fn save(&self, mode: Mode) -> Result<(), SaveError> {
+    /// 今の内容を書く。`check` なら、書く前に上書きの確かめをする。
+    fn save(&self, mode: Mode, check: bool) -> Result<Saved, SaveError> {
         let _writing = self.writing();
         if self.state().stopped {
-            return Ok(());
+            return Ok(Saved::Written);
+        }
+        if check && !self.state().missing {
+            match self.check_before_writing() {
+                Ok(true) => {}
+                Ok(false) => return Ok(Saved::NeedsConfirmation),
+                Err(e) => return Err(e),
+            }
         }
         let (content, bytes) = self.snapshot();
         let path = self.document.path();
@@ -528,7 +652,82 @@ impl Shared {
         };
         self.record(content, &result, None);
         self.publish(false);
-        result
+        result.map(|()| Saved::Written)
+    }
+
+    /// 上書きの確かめ（書き込みのロックの中で呼ぶ）。ファイルを読み、最後に書いた内容か今の本文と同じなら（UTF-8 として
+    /// 正しくないときも）書いてよいとして `true` を返す。違えば外部の変更として扱い（未保存なら帯を出す）、未保存なら
+    /// `false` を返す。未保存でなければ取り込んだあとの本文がファイルと同じになるので、書いてよい。ファイルがない・
+    /// 読めないときは書かずに、その帯を出してエラーを返す。
+    fn check_before_writing(&self) -> Result<bool, SaveError> {
+        let path = self.document.path();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.mark_missing();
+                self.publish(false);
+                return Err(SaveError::missing());
+            }
+            Err(e) => {
+                let error = SaveError::from(e);
+                self.state().error = Some(error.clone());
+                self.publish(false);
+                return Err(error);
+            }
+        };
+        let Some((theirs, _, _)) = decode(bytes) else {
+            return Ok(true);
+        };
+        let checked = self.external(theirs);
+        self.publish(false);
+        match checked {
+            Checked::Asked => Ok(false),
+            Checked::Imported => {
+                self.notify_imported();
+                Ok(true)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    /// 外部の変更の帯への答え。`use_disk` なら文書をディスクの内容にし、そうでなければ文書を変えない。どちらも
+    /// ディスクの内容を最後に書いた内容にして帯を消す。
+    fn resolve(&self, use_disk: bool) {
+        let _writing = self.writing();
+        {
+            let mut document = self.document.lock();
+            let Some(disk) = self.state().disk.take() else {
+                return;
+            };
+            // 入れる変更の通知（`changed`）で比べる相手を先にディスクの内容にし、途中の状態を知らせない。
+            self.state().written = disk.clone();
+            if use_disk {
+                document.reload_external(&disk);
+            } else {
+                document.set_last_written(disk.clone());
+            }
+            let changed = document.content() != disk;
+            let mut state = self.state();
+            state.changed = changed;
+            state.written = disk;
+        }
+        self.publish(false);
+    }
+
+    /// ファイルがなくなったことにする。外部の変更の帯は消す（比べるディスクの内容がない）。
+    fn mark_missing(&self) {
+        let mut state = self.state();
+        if !state.missing {
+            state.error = None;
+        }
+        state.missing = true;
+        state.disk = None;
+    }
+
+    fn notify_imported(&self) {
+        if let Some(imported) = &self.listeners.imported {
+            imported();
+        }
     }
 
     /// 今の内容を `path` に書き、書けたら文書のパスを変える。
@@ -555,11 +754,7 @@ impl Shared {
         let path = self.document.path();
         let checked = match fs::read(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let mut state = self.state();
-                if !state.missing {
-                    state.error = None;
-                }
-                state.missing = true;
+                self.mark_missing();
                 Checked::Missing
             }
             Err(e) => {
@@ -572,39 +767,61 @@ impl Shared {
                     let mut state = self.state();
                     state.missing = false;
                     state.not_utf8 = true;
+                    state.disk = None;
                     Checked::NotUtf8
                 }
-                Some((theirs, _, _)) => {
-                    // 文書のロックの中で取り込み、最後に書いた内容と未保存かをそろえる。取り込みの変更の通知
-                    // （`changed`）も、このロックの中で届く。
-                    let mut document = self.document.lock();
-                    // 取り込みの通知で比べる相手を先に読んだ内容にし、途中の状態（未保存）を知らせない。
-                    self.state().written = theirs.clone();
-                    let imported = document.import_external(&theirs);
-                    let written = document.last_written().to_owned();
-                    let changed = document.content() != written;
-                    let mut state = self.state();
-                    state.written = written;
-                    state.changed = changed;
-                    state.missing = false;
-                    state.not_utf8 = false;
-                    if imported {
-                        Checked::Imported
-                    } else {
-                        Checked::Unchanged
-                    }
-                }
+                Some((theirs, _, _)) => self.external(theirs),
             },
         };
         self.publish(false);
-        if checked == Checked::Imported
-            && let Some(imported) = &self.listeners.imported
-        {
-            imported();
+        if checked == Checked::Imported {
+            self.notify_imported();
         }
         checked
     }
+
+    /// 読んだ UTF-8 の内容 `theirs`（改行は LF）を、読んだ時点の文書が未保存かどうかで扱う（書き込みのロックの中で
+    /// 呼ぶ）。知らせはしない。
+    fn external(&self, theirs: String) -> Checked {
+        // 文書のロックの中で比べて入れ、最後に書いた内容と未保存かをそろえる。入れた変更の通知（`changed`）も、
+        // このロックの中で届く。
+        let mut document = self.document.lock();
+        let content = document.content();
+        {
+            let mut state = self.state();
+            state.missing = false;
+            state.not_utf8 = false;
+            if theirs == state.written {
+                // 帯が出ていれば、ファイルが元に戻ったので消す。未保存の印はそのまま。
+                state.disk = None;
+                return Checked::Unchanged;
+            }
+            if theirs == content {
+                // 未保存の間に今の本文と同じ内容に書かれた（エージェントが同じ変更をファイルにも書いた、など）。
+                document.set_last_written(theirs.clone());
+                state.written = theirs;
+                state.changed = false;
+                state.disk = None;
+                return Checked::Unchanged;
+            }
+            if state.unsaved(&content) {
+                state.disk = Some(theirs);
+                return Checked::Asked;
+            }
+            // 取り込みの通知で比べる相手を先に読んだ内容にし、途中の状態（未保存）を知らせない。
+            state.written = theirs.clone();
+            state.disk = None;
+        }
+        document.import_external(&theirs);
+        let written = document.last_written().to_owned();
+        let changed = document.content() != written;
+        let mut state = self.state();
+        state.written = written;
+        state.changed = changed;
+        Checked::Imported
+    }
 }
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -1003,21 +1220,233 @@ mod tests {
         assert_eq!(document.content(), "ab");
     }
 
+    /// 監視せずに保存を始める（監視の知らせは `check_file` を呼ぶことに差し替える）。
+    fn unwatched(document: &Arc<Document>, listeners: Listeners) -> Saver {
+        Saver::start_with(Arc::clone(document), listeners, false)
+    }
+
+    fn asking() -> SaveStatus {
+        SaveStatus {
+            dirty: true,
+            external_change: true,
+            ..SaveStatus::default()
+        }
+    }
+
     #[test]
-    fn 保存していない変更と外部の変更の両方が残り_未保存のまま_保存でファイルにも入る() {
+    fn 未保存の間に変わったら取り込まずに帯を出し_知らせない() {
         let (_dir, path, document) = open("一\n二\n三\n".as_bytes());
-        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
         append(&document, "四\n");
 
-        fs::write(&path, "一\n二\n変更\n").unwrap();
-        assert_eq!(saver.check_file(), Checked::Imported);
+        fs::write(&path, "一\n二\n外の変更\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
 
-        assert_eq!(document.content(), "一\n二\n変更\n四\n");
-        assert!(saver.status().dirty);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n変更\n");
-        saver.save().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n変更\n四\n");
-        assert!(!saver.status().dirty);
+        assert_eq!(document.content(), "一\n二\n三\n四\n");
+        assert_eq!(document.lock().last_written(), "一\n二\n三\n");
+        assert_eq!(saver.status(), asking());
+        assert_eq!(imports.load(Ordering::SeqCst), 0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n外の変更\n");
+        // 帯が出ている間に打っても帯は残る。最後に書いた内容と同じに戻っても消さない。
+        remove_last_char(&document);
+        remove_last_char(&document);
+        assert_eq!(document.content(), "一\n二\n三\n");
+        assert!(saver.status().external_change);
+    }
+
+    #[test]
+    fn ディスクの内容にすると差分で入れて最後に書いた内容にし_ファイルには書かない() {
+        let (_dir, path, document) = open("一\n二\n三\n".as_bytes());
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
+        append(&document, "四\n");
+        fs::write(&path, "一\n二\n外の変更\n").unwrap();
+        saver.check_file();
+        let old = make_old(&path);
+
+        saver.use_disk();
+
+        assert_eq!(document.content(), "一\n二\n外の変更\n");
+        assert_eq!(document.lock().last_written(), "一\n二\n外の変更\n");
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        assert_eq!(imports.load(Ordering::SeqCst), 0, "知らせは出さない");
+        // 帯が出ていなければ何もしない。
+        append(&document, "x");
+        saver.use_disk();
+        assert_eq!(document.content(), "一\n二\n外の変更\nx");
+    }
+
+    #[test]
+    fn 自分の内容を残すと帯を消して未保存のまま_次の保存は確かめずに書く() {
+        let (_dir, path, document) = open("一\n二\n三\n".as_bytes());
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "四\n");
+        fs::write(&path, "一\n二\n外の変更\n").unwrap();
+        saver.check_file();
+
+        saver.keep_mine();
+
+        assert_eq!(document.content(), "一\n二\n三\n四\n");
+        assert_eq!(document.lock().last_written(), "一\n二\n外の変更\n");
+        assert_eq!(saver.status(), dirty());
+        assert_eq!(saver.save(), Ok(Saved::Written));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n三\n四\n");
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn 帯が出ている間の保存は書かずに確かめ_上書き保存で書いて帯を消す() {
+        let (_dir, path, document) = open("一\n二\n三\n".as_bytes());
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "四\n");
+        fs::write(&path, "一\n二\n外の変更\n").unwrap();
+        saver.check_file();
+
+        assert_eq!(saver.save(), Ok(Saved::NeedsConfirmation));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n外の変更\n");
+        assert_eq!(saver.status(), asking(), "キャンセルなら帯と印はそのまま");
+
+        saver.overwrite().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n三\n四\n");
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn 監視の知らせを読む前の保存も確かめ_帯を出す() {
+        let (_dir, path, document) = open(b"a");
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
+        append(&document, "b");
+        // 監視の知らせはまだ届いていない（check_file を呼ばない）。
+        fs::write(&path, "外").unwrap();
+
+        assert_eq!(saver.save(), Ok(Saved::NeedsConfirmation));
+        assert_eq!(saver.write_for_close(), Ok(Saved::NeedsConfirmation));
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "外");
+        assert_eq!(document.content(), "ab");
+        assert_eq!(saver.status(), asking());
+        assert_eq!(imports.load(Ordering::SeqCst), 0);
+        saver.overwrite_for_close().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+    }
+
+    #[test]
+    fn 未保存でないときに保存の前に変わっていたら取り込んでから書く() {
+        let (_dir, path, document) = open(b"a");
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
+        fs::write(&path, "外").unwrap();
+
+        assert_eq!(saver.save(), Ok(Saved::Written));
+
+        assert_eq!(document.content(), "外");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "外");
+        assert_eq!(imports.load(Ordering::SeqCst), 1);
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn 保存の前に読んだファイルが今の本文と同じなら確かめずに書く() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "b");
+        fs::write(&path, "ab").unwrap();
+
+        assert_eq!(saver.save(), Ok(Saved::Written));
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn 保存の前に読んだらファイルがなければ書かずになくなったことにする() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "b");
+        fs::remove_file(&path).unwrap();
+
+        assert_eq!(saver.save(), Err(SaveError::missing()));
+        assert!(!path.exists());
+        assert!(saver.status().missing);
+        // 帯が出たあとの保存は「元の場所に保存」と同じに作る。
+        assert_eq!(saver.save(), Ok(Saved::Written));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+    }
+
+    #[test]
+    fn 帯が出ている間にファイルが元に戻ったら帯を消し_印は残す() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "b");
+        fs::write(&path, "外").unwrap();
+        saver.check_file();
+
+        fs::write(&path, "a").unwrap();
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+
+        assert_eq!(saver.status(), dirty());
+        assert_eq!(document.content(), "ab");
+        assert_eq!(document.lock().last_written(), "a");
+    }
+
+    #[test]
+    fn 帯が出ている間にまた変わったらディスクの内容を差し替える() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "b");
+        fs::write(&path, "外1").unwrap();
+        saver.check_file();
+        fs::write(&path, "外2").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
+
+        saver.use_disk();
+
+        assert_eq!(document.content(), "外2");
+    }
+
+    #[test]
+    fn 未保存の間に今の本文と同じ内容に変わったら印を消し_帯も知らせも出さない() {
+        let (_dir, path, document) = open(b"a");
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
+        append(&document, "x");
+        fs::write(&path, "ax").unwrap();
+
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(document.lock().last_written(), "ax");
+        assert_eq!(imports.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn 帯が出ている間にファイルがなくなったら帯をなくなった帯にする() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "b");
+        fs::write(&path, "外").unwrap();
+        saver.check_file();
+
+        fs::remove_file(&path).unwrap();
+        saver.check_file();
+
+        let status = saver.status();
+        assert!(status.missing && !status.external_change);
+    }
+
+    #[test]
+    fn 上書きの確かめの文言() {
+        let dialog = overwrite_confirmation("a.md");
+        assert_eq!(dialog.title, "“a.md” はアプリの外で変更されています");
+        assert_eq!(
+            dialog.body,
+            "最後に読み込んでから、別のプログラムがこのファイルを変更しました。上書きすると、その変更は失われます。"
+        );
+        assert_eq!(
+            (dialog.cancel, dialog.overwrite, dialog.use_disk),
+            ("キャンセル", "上書き保存", "ディスクの内容にする")
+        );
     }
 
     #[test]

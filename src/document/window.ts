@@ -38,6 +38,8 @@ export {
   DOCUMENT_FLUSH,
   DOCUMENT_IMPORTED,
   DOCUMENT_SAVE_STATUS,
+  EXTERNAL_CHANGE_BANNER_ID,
+  EXTERNAL_CHANGE_MESSAGE,
   IMPORTED_MESSAGE,
   IMPORTED_NOTICE_MS,
   MISSING_BANNER_ID,
@@ -48,12 +50,14 @@ export {
   SAVE_BANNER_ID,
   SAVE_IN_PLACE_LABEL,
   type SaveStatus,
+  KEEP_MINE_LABEL,
   SYNC_BANNER_ID,
   SHOW_TEXT_LABEL,
   SYNC_TROUBLE_MESSAGE,
   UNCLOSED_QUOTE_BANNER_ID,
   unclosedQuoteMessage,
   type ViewMode,
+  USE_DISK_LABEL,
 } from "./tab";
 export type { FileActions } from "./backend";
 

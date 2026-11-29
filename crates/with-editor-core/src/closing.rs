@@ -3,16 +3,21 @@
 //!
 //! 1 回の閉じる（タブ・ウィンドウ）・終了を [`CloseFlow`] で進める。呼ぶ側は、閉じる対象の今の文書（[`Target`]）を
 //! 渡して [`CloseFlow::next`] で次に出すダイアログを受け取り、押されたボタンを [`CloseFlow::confirmed`]・
-//! [`CloseFlow::cannot_close_answered`] で返す。[`Step::Close`] になったら対象の文書を書かずに閉じ（書くものは
+//! [`CloseFlow::overwrite_answered`]・[`CloseFlow::cannot_close_answered`] で返す。[`Step::Close`] になったら対象の文書を書かずに閉じ（書くものは
 //! 確かめの「保存」で書いてある）、[`Step::Cancelled`] ならやめる。ダイアログを出す・ウィンドウを閉じるのは呼ぶ側
 //! （`src-tauri/src/closing.rs`）。
 //!
 //! 対象を毎回受け取るのは、ダイアログが出ている間にも MCP の編集・外部の変更・開いた文書で、未保存の文書や対象が
 //! 変わるため。押したあとに数え直し、まだ確かめていない文書が未保存なら、その文書だけで確かめ直す。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{save::MISSING_MESSAGE, sync::DocumentWindows};
+use crate::{
+    save::{
+        MISSING_MESSAGE, OverwriteAnswer, OverwriteConfirmation, Saved, overwrite_confirmation,
+    },
+    sync::DocumentWindows,
+};
 
 /// 1 個の文書の確かめのダイアログの、書いてから閉じるボタン。
 pub const SAVE: &str = "保存";
@@ -131,6 +136,11 @@ pub enum Step {
         documents: Vec<String>,
         dialog: Confirmation,
     },
+    /// 文書 `document` のタブを選んでから、上書きの確かめ（`docs/spec/files.md` の「上書きの確かめ」）を出す。
+    Overwrite {
+        document: String,
+        dialog: OverwriteConfirmation,
+    },
     /// 文書 `document` のタブを選んでから、閉じられないときのダイアログを出す。
     CannotClose {
         document: String,
@@ -145,6 +155,7 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Waiting {
     Confirm(Vec<String>),
+    Overwrite(String),
     CannotClose(String),
 }
 
@@ -159,6 +170,8 @@ pub struct CloseFlow {
     discarded: HashSet<String>,
     /// 閉じられない理由（ダイアログの本文）。確かめの「保存」で書けなかった文書と、同期できていない文書。
     problems: HashMap<String, String>,
+    /// 確かめの「保存」で上書きの確かめが要った文書。尋ねる順（左のタブから）。
+    overwrites: VecDeque<String>,
     waiting: Option<Waiting>,
     cancelled: bool,
 }
@@ -187,8 +200,13 @@ impl CloseFlow {
                         dialog: confirmation(&shown),
                     }
                 }
+                Waiting::Overwrite(document) => Self::overwrite(targets, document),
                 Waiting::CannotClose(document) => self.cannot_close(windows, document),
             };
+        }
+        if let Some(document) = self.overwrites.pop_front() {
+            self.waiting = Some(Waiting::Overwrite(document.clone()));
+            return Self::overwrite(targets, document);
         }
         // ファイルが見つからない文書は数えず、閉じられないときのダイアログに回す。
         let unsaved: Vec<Target> = targets
@@ -226,6 +244,17 @@ impl CloseFlow {
         }
     }
 
+    fn overwrite(targets: &[Target], document: String) -> Step {
+        let file_name = targets_of(targets, std::slice::from_ref(&document))
+            .pop()
+            .map(|t| t.file_name)
+            .unwrap_or_default();
+        Step::Overwrite {
+            dialog: overwrite_confirmation(&file_name),
+            document,
+        }
+    }
+
     fn cannot_close(&self, windows: &DocumentWindows, document: String) -> Step {
         let body = match self.problems.get(&document) {
             Some(body) => body.clone(),
@@ -245,7 +274,8 @@ impl CloseFlow {
 
     /// 確かめのダイアログで `answer` が押された。「保存」「すべて保存」なら、ダイアログに出した文書を今の内容で書く
     /// （ファイルがなくなっていれば作らない）。書けなかった文書と同期できていない文書は、閉じられないときのダイアログに
-    /// 回す。「保存しない」なら、同期できていない文書も書かずにそのまま閉じる。
+    /// 回す。上書きの確かめが要った文書は書かずに、上書きの確かめに回す。「保存しない」なら、同期できていない文書も
+    /// 書かずにそのまま閉じる。
     pub fn confirmed(&mut self, windows: &DocumentWindows, answer: Answer) {
         let Some(Waiting::Confirm(documents)) = self.waiting.take() else {
             return;
@@ -257,16 +287,45 @@ impl CloseFlow {
                     if answer == Answer::DontSave {
                         // 変更を捨てると決めたので、同期できていない分が含まれても尋ね直さずに閉じる（SYNC-015）。
                         self.discarded.insert(document.clone());
-                    } else if let Err(e) = windows.write_for_close(&document) {
-                        // 本文は `保存できません: {理由}`（ファイルがなくなっていれば「ファイルが見つかりません」）。
-                        self.problems.insert(document.clone(), e.message());
-                    } else if self.unsynced.contains(&document) {
-                        self.problems
-                            .insert(document.clone(), UNSYNCED_MESSAGE.to_owned());
+                    } else {
+                        match windows.write_for_close(&document) {
+                            Ok(Saved::NeedsConfirmation) => {
+                                self.overwrites.push_back(document.clone());
+                            }
+                            result => self.written(&document, result.map(|_| ())),
+                        }
                     }
                     self.confirmed.insert(document);
                 }
             }
+        }
+    }
+
+    /// 書こうとした結果を受け取る。書けなかった文書と同期できていない文書は、閉じられないときのダイアログに回す。
+    fn written(&mut self, document: &str, result: Result<(), crate::save::SaveError>) {
+        if let Err(e) = result {
+            // 本文は `保存できません: {理由}`（ファイルがなくなっていれば「ファイルが見つかりません」）。
+            self.problems.insert(document.to_owned(), e.message());
+        } else if self.unsynced.contains(document) {
+            self.problems
+                .insert(document.to_owned(), UNSYNCED_MESSAGE.to_owned());
+        }
+    }
+
+    /// 上書きの確かめで `answer` が押された。「上書き保存」なら確かめずに書き（書けなければ閉じられないときのダイアログに
+    /// 回す）、「ディスクの内容にする」なら文書をファイルの内容にして書かずに閉じる対象に残し、「キャンセル」なら
+    /// 閉じる・終了をやめる。
+    pub fn overwrite_answered(&mut self, windows: &DocumentWindows, answer: OverwriteAnswer) {
+        let Some(Waiting::Overwrite(document)) = self.waiting.take() else {
+            return;
+        };
+        match answer {
+            OverwriteAnswer::Overwrite => {
+                let result = windows.overwrite_for_close(&document);
+                self.written(&document, result);
+            }
+            OverwriteAnswer::UseDisk => windows.use_disk(&document),
+            OverwriteAnswer::Cancel => self.cancelled = true,
         }
     }
 
@@ -341,7 +400,8 @@ mod tests {
         fn new(names: &[&str]) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let registry = Registry::new();
-            let windows = DocumentWindows::new();
+            // 監視の知らせは、テストが `check_file` を呼ぶことに差し替える。
+            let windows = DocumentWindows::new().without_watching();
             let paths: Vec<std::path::PathBuf> = names
                 .iter()
                 .map(|name| {
@@ -389,6 +449,84 @@ mod tests {
         fn id(&self, index: usize) -> String {
             self.targets[index].document.clone()
         }
+
+        /// 別のプログラムが `name` を書き換える。
+        fn write_externally(&self, name: &str, content: &str) {
+            fs::write(self.dir.path().join(name), content).unwrap();
+        }
+    }
+
+    /// `a.md`・`b.md`・`c.md` のすべてに打ち、`a.md`・`c.md` を別のプログラムが書き換えた状態で「すべて保存」を押す。
+    fn saving_with_external_changes() -> (Fixture, CloseFlow) {
+        let f = Fixture::new(&["a.md", "b.md", "c.md"]);
+        f.edit(0, "1");
+        f.edit(1, "2");
+        f.edit(2, "3");
+        f.write_externally("a.md", "外a");
+        f.write_externally("c.md", "外c");
+        let mut flow = CloseFlow::new([]);
+        assert!(matches!(
+            flow.next(&f.windows, &f.targets),
+            Step::Confirm { .. }
+        ));
+        flow.confirmed(&f.windows, Answer::Save);
+        (f, flow)
+    }
+
+    #[test]
+    fn 上書きの確かめが要る文書は左から順に尋ね_上書き保存なら書いてから閉じる() {
+        let (f, mut flow) = saving_with_external_changes();
+        assert_eq!(f.read("b.md"), "a2", "確かめの要らない文書は書く");
+
+        let step = flow.next(&f.windows, &f.targets);
+        assert_eq!(
+            step,
+            Step::Overwrite {
+                document: f.id(0),
+                dialog: overwrite_confirmation("a.md"),
+            }
+        );
+        assert_eq!(flow.next(&f.windows, &f.targets), step, "答えるまで同じ");
+        assert_eq!(f.read("a.md"), "外a");
+        flow.overwrite_answered(&f.windows, OverwriteAnswer::Overwrite);
+        let Step::Overwrite { document, .. } = flow.next(&f.windows, &f.targets) else {
+            panic!("c.md を尋ねる");
+        };
+        assert_eq!(document, f.id(2));
+        flow.overwrite_answered(&f.windows, OverwriteAnswer::Overwrite);
+
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
+        assert_eq!((f.read("a.md"), f.read("c.md")), ("a1".into(), "a3".into()));
+    }
+
+    #[test]
+    fn 上書きの確かめでディスクの内容にするなら書かずに閉じる() {
+        let (f, mut flow) = saving_with_external_changes();
+        flow.next(&f.windows, &f.targets);
+        flow.overwrite_answered(&f.windows, OverwriteAnswer::UseDisk);
+        flow.next(&f.windows, &f.targets);
+        flow.overwrite_answered(&f.windows, OverwriteAnswer::UseDisk);
+
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
+        assert_eq!(
+            (f.read("a.md"), f.read("c.md")),
+            ("外a".into(), "外c".into())
+        );
+        assert!(!f.windows.save_status(&f.id(0)).unwrap().dirty);
+        assert_eq!(f.windows.document(&f.id(0)).unwrap().content(), "外a");
+    }
+
+    #[test]
+    fn 上書きの確かめでキャンセルなら閉じずにやめる() {
+        let (f, mut flow) = saving_with_external_changes();
+        flow.next(&f.windows, &f.targets);
+        flow.overwrite_answered(&f.windows, OverwriteAnswer::Cancel);
+
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Cancelled);
+        assert_eq!(f.read("a.md"), "外a");
+        assert_eq!(f.read("c.md"), "外c");
+        let status = f.windows.save_status(&f.id(0)).unwrap();
+        assert!(status.dirty && status.external_change);
     }
 
     #[test]
