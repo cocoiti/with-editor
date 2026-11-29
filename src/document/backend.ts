@@ -10,6 +10,7 @@ export const DOCUMENT_SAVE_IN_PLACE = "document_save_in_place";
 export const DOCUMENT_SAVE_AS = "document_save_as";
 export const DOCUMENT_USE_DISK = "document_use_disk";
 export const DOCUMENT_KEEP_MINE = "document_keep_mine";
+export const DOCUMENT_REOPEN = "document_reopen";
 export const DOCUMENT_WINDOW_TABS = "document_window_tabs";
 export const TAB_SELECT = "tab_select";
 export const TAB_SELECT_NUMBER = "tab_select_number";
@@ -106,17 +107,22 @@ export async function tauriPreviewMenu(mode: "editor" | "split" | "only" | null)
   await invoke(DOCUMENT_PREVIEW_MODE, { mode });
 }
 
-/** 帯のボタン（「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」）で本体に頼むこと。 */
+/**
+ * 帯のボタン（「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」）と、下端の欄の
+ * 文字コードの要素で本体に頼むこと。
+ */
 export interface FileActions {
   saveInPlace(): Promise<void>;
   saveAs(): Promise<void>;
   useDisk(): Promise<void>;
   keepMine(): Promise<void>;
+  /** 文字コードの名前が `encoding` の文字コードで開き直す（確かめ・知らせは本体が出す）。 */
+  reopen(encoding: string): Promise<void>;
 }
 
 /**
  * 文書の帯のボタンを本体に頼む（docs/spec/files.md の「ファイルがなくなったとき」の「元の場所に保存」「別の場所に保存」と、
- * 「未保存の変更があるとき」の「ディスクの内容にする」「自分の内容を残す」）。
+ * 「未保存の変更があるとき」の「ディスクの内容にする」「自分の内容を残す」と、「文字コード」の「開き直す」）。
  */
 export function tauriFileActions(documentId: string): FileActions {
   return {
@@ -131,6 +137,9 @@ export function tauriFileActions(documentId: string): FileActions {
     },
     async keepMine() {
       await invoke(DOCUMENT_KEEP_MINE, { documentId });
+    },
+    async reopen(encoding) {
+      await invoke(DOCUMENT_REOPEN, { documentId, encoding });
     },
   };
 }

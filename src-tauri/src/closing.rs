@@ -420,7 +420,10 @@ fn finish<R: Runtime>(app: &AppHandle<R>, scope: &Scope, close: bool) {
 }
 
 /// `then` を main thread で呼ぶ（ダイアログの答えは main thread 以外から届くことがある）。
-fn on_main<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce(&AppHandle<R>) + Send + 'static) {
+pub(crate) fn on_main<R: Runtime>(
+    app: &AppHandle<R>,
+    then: impl FnOnce(&AppHandle<R>) + Send + 'static,
+) {
     let handle = app.clone();
     if let Err(e) = app.run_on_main_thread(move || then(&handle)) {
         eprintln!("閉じる・終了の続きを始められない: {e}");

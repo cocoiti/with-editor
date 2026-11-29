@@ -102,7 +102,7 @@ function presenceMark(page: Page, name: string): Locator {
 
 /** 下端の欄に並ぶ名前（左から）。 */
 async function presenceNames(page: Page): Promise<string[]> {
-  const text = (await statusBar(page).innerText()).replace(/\s+/g, "");
+  const text = (await statusBar(page).locator(".agent-presence").innerText()).replace(/\s+/g, "");
   return text
     .split("●")
     .map((s) => s.trim())

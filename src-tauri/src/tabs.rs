@@ -20,6 +20,7 @@ use with_editor_core::{
     save::window_title,
     sync::DocumentWindows,
     tabs::Tabs,
+    text::Charset,
 };
 
 use crate::{
@@ -188,6 +189,7 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// 「次のタブを表示」「前のタブを表示」は、前にある文書のウィンドウ `front` にタブが 2 つ以上あるときだけ押せる。
+/// 「文字コードを指定して開き直す」は `front` の選んでいるタブの文書の文字コードに ✓ を付ける。
 /// 「表で表示」「テキストで表示」「プレビューを横に表示」「プレビューだけを表示」は `front` の選んでいるタブの
 /// 出し方に合わせる。「コメントを追加」は `front` の
 /// 選んでいるタブで文字を選んでいるときだけ押せる。
@@ -200,6 +202,18 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     menu::set_preview_mode_items(app, preview);
     let can_comment = front.is_some_and(|label| app.state::<CommentTargets>().get(label));
     menu::set_add_comment_enabled(app, can_comment);
+    menu::set_reopen_items(app, front.and_then(|label| reopenable(app, label)));
+}
+
+/// ウィンドウ `label` の選んでいるタブの文書を開き直せるなら、その文書の文字コード（`ファイルが見つかりません` の帯が
+/// 出ている文書は開き直せない。docs/spec/files.md の「開き直す」の「入口と一覧」）。
+fn reopenable<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<Charset> {
+    let document = app.state::<TabState>().selected(label)?;
+    let status = app.state::<DocumentWindows>().save_status(&document)?;
+    if status.missing {
+        return None;
+    }
+    Charset::from_name(&status.encoding)
 }
 
 /// 文書 `document` のタブを選び、そのウィンドウを最小化から戻して前に出す（閉じられないときのダイアログの前など）。

@@ -5,6 +5,7 @@ import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
 import { agentEdit, session } from "../agent-edits/test-support";
 import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
 import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
+import { DOCUMENT_REOPENED, REOPENED_NOTICE_MS } from "./encoding";
 import { type ContextMenuItem, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { MENU_VIEW_TABLE, MENU_VIEW_TEXT } from "./tab";
 import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT } from "../preview/preview";
@@ -70,6 +71,7 @@ async function setup(
     saveAs: vi.fn(async () => {}),
     useDisk: vi.fn(async () => {}),
     keepMine: vi.fn(async () => {}),
+    reopen: vi.fn(async (_encoding: string) => {}),
   };
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
   const tabs = fakeTabsBackend([tabInfo("doc-1", info.name, info.path)]);
@@ -318,6 +320,67 @@ describe("mountDocumentWindow", () => {
     expect(toast(win)?.hidden).toBe(true);
   });
 
+  it("下端の欄の右端に文書の文字コードを出し、一覧で選んだら本体に開き直しを頼む", async () => {
+    const { menu, win, fileActions } = await setup("本文\n", {
+      name: "a.md",
+      path: "/tmp/a.md",
+      encoding: "UTF-8",
+      bom: true,
+    });
+    const element = win.layout.statusBar.querySelector<HTMLButtonElement>(".encoding-status");
+    expect(element?.textContent).toBe("UTF-8（BOM 付き）");
+    expect(win.layout.statusBar.lastElementChild?.lastElementChild).toBe(element);
+
+    element?.click();
+    document.querySelector<HTMLElement>('[data-encoding="Shift_JIS"]')?.click();
+    expect(fileActions.reopen).toHaveBeenCalledWith("Shift_JIS");
+    expect(win.editor.view.state.doc.toString()).toBe("本文\n");
+
+    // 本体が開き直したら、新しい文字コードを出す。
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      dirty: false,
+      error: null,
+      encoding: "Shift_JIS",
+      bom: false,
+    });
+    expect(element?.textContent).toBe("Shift_JIS");
+  });
+
+  it("ファイルが見つからない間は、文字コードの要素を押せない", async () => {
+    const { menu, win } = await setup("本文\n");
+    const element = win.layout.statusBar.querySelector<HTMLButtonElement>(".encoding-status");
+    expect(element?.textContent).toBe("UTF-8");
+
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      dirty: false,
+      error: null,
+      missing: true,
+      encoding: "UTF-8",
+    });
+    expect(element?.getAttribute("aria-disabled")).toBe("true");
+    element?.click();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      dirty: false,
+      error: null,
+      missing: false,
+      encoding: "UTF-8",
+    });
+    expect(element?.getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("本体が開き直したと知らせたら、表示の名前の知らせを 3 秒出す", async () => {
+    const { menu, timers, win } = await setup("本文\n");
+
+    menu.send(DOCUMENT_REOPENED, { documentId: "doc-1", displayName: "Shift_JIS" });
+
+    expect(toast(win)?.hidden).toBe(false);
+    expect(toast(win)?.textContent).toBe("Shift_JIS で開き直しました");
+    await timers.advance(REOPENED_NOTICE_MS);
+    expect(toast(win)?.hidden).toBe(true);
+  });
+
   it("控えから復元した文書を初めてつないだら、知らせを 3 秒出す", async () => {
     const { timers, win } = await setup("一\n二\n三", {
       name: "a.md",
@@ -340,9 +403,10 @@ describe("mountDocumentWindow", () => {
   it("下端の欄に接続中のエージェントを出し、メニューの「エージェントの編集」で右の欄を出す・隠す", async () => {
     const { menu, win } = await setup("");
 
-    expect(win.layout.statusBar.textContent).toBe(NO_AGENTS_MESSAGE);
+    const presence = () => win.layout.statusBar.querySelector(".agent-presence")?.textContent;
+    expect(presence()).toBe(NO_AGENTS_MESSAGE);
     menu.send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
-    expect(win.layout.statusBar.textContent).toBe("●claude-code");
+    expect(presence()).toBe("●claude-code");
     expect(win.layout.side.hidden).toBe(true);
     menu.send(MENU_AGENT_EDITS);
     expect(win.layout.side.hidden).toBe(false);
@@ -407,6 +471,7 @@ async function setupTabs(
       saveAs: async () => {},
       useDisk: async () => {},
       keepMine: async () => {},
+      reopen: async () => {},
     }),
     agentEdits: () => agentEdits,
     tabs: tabs.backend,
