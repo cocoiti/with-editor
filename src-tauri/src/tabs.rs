@@ -2,7 +2,8 @@
 //!
 //! タブの並びと選んでいるタブは `with_editor_core::tabs::Tabs` が持つ（[`TabState`]）。変えたら [`refresh`] で、
 //! そのウィンドウの画面に [`DOCUMENT_TABS`] を送り、ウィンドウの題名を選んでいるタブの文書のものにし、
-//! 「ウィンドウ」のメニューの「次のタブを表示」「前のタブを表示」を押せるかを決め直す。
+//! ウィンドウの閉じるボタンの点（どれかのタブの文書が未保存か）を出し入れし、「ウィンドウ」のメニューの
+//! 「次のタブを表示」「前のタブを表示」を押せるかを決め直す。
 //!
 //! [`TabState`] のロックは短く持ち、持ったまま文書（`DocumentWindows`）や保存の関数を呼ばない
 //! （保存の状態の知らせは文書のロックの中から来て、ここのロックを取るため）。
@@ -143,6 +144,7 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
         {
             eprintln!("{label} の題名を変えられない: {e}");
         }
+        set_document_edited(app, label, payload.tabs.iter().any(|tab| tab.dirty));
         // 送れないのはウィンドウがまだ読み込み中かないときだけで、画面は読み込んだらコマンドで取り直す。
         let _ = app.emit_to(label, DOCUMENT_TABS, payload);
     }
@@ -173,4 +175,35 @@ pub fn select_and_show<R: Runtime>(app: &AppHandle<R>, document: &str) -> Option
         }
     }
     Some(label)
+}
+
+/// 文書のウィンドウ `label` の閉じるボタンの中に、未保存の印の黒い点を出す（`edited`）・消す（`docs/spec/files.md` の
+/// 「未保存」）。Tauri には API がないので、macOS では `NSWindow` の `setDocumentEdited:` を呼ぶ。main thread でなければ
+/// main thread で呼び直す（ウィンドウはそのときに探し直す）。
+fn set_document_edited<R: Runtime>(app: &AppHandle<R>, label: &str, edited: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSWindow;
+        if MainThreadMarker::new().is_none() {
+            let handle = app.clone();
+            let target = label.to_owned();
+            if let Err(e) =
+                app.run_on_main_thread(move || set_document_edited(&handle, &target, edited))
+            {
+                eprintln!("{label} の閉じるボタンの点を変えられない: {e}");
+            }
+            return;
+        }
+        let Some(window) = app.get_webview_window(label) else {
+            return;
+        };
+        match window.ns_window() {
+            // SAFETY: main thread で、Tauri の `ns_window` が返した生きているウィンドウの `NSWindow` を指す。
+            Ok(ns_window) => unsafe { &*ns_window.cast::<NSWindow>() }.setDocumentEdited(edited),
+            Err(e) => eprintln!("{label} の閉じるボタンの点を変えられない: {e}"),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, label, edited);
 }

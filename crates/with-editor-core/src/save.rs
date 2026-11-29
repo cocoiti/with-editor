@@ -1,9 +1,9 @@
 //! 保存と、アプリの外での変更の取り込み（`docs/spec/files.md` の「改行コード」「保存」「外部の変更」
 //! 「ファイルがなくなったとき」）。
 //!
-//! ファイルに書くのは人間が保存したとき（メニューの「保存」・閉じる・終了の確かめの「保存」「すべて保存」・帯の
-//! 「元の場所に保存」「別の場所に保存」）だけで、呼んだスレッドで書く（[`Saver::save`]・[`Saver::write_for_close`]・
-//! [`Saver::save_as`]）。人間の編集・エージェントの編集・外部の変更の取り込み・時間の経過では書かない
+//! ファイルに書くのは人間が保存したとき（メニューの「保存」「すべて保存」・閉じる・終了の確かめの「保存」「すべて保存」・
+//! 帯の「元の場所に保存」「別の場所に保存」）だけで、呼んだスレッドで書く（[`Saver::save`]・[`Saver::save_unsaved`]・
+//! [`Saver::write_for_close`]・[`Saver::save_as`]）。人間の編集・エージェントの編集・外部の変更の取り込み・時間の経過では書かない
 //! （`docs/adr/2026-11-29-explicit-save-only.md`）。
 //!
 //! 未保存は、文書の本文（LF）と「最後に書いた内容」を比べて決める。正本が変わるたびに比べ直し、取り消しなどで
@@ -22,6 +22,7 @@
 //!
 //! メニューの「保存」と閉じる・終了の確かめの「保存」では、書く前に書き込みと同じロックの中でファイルを読み、
 //! 最後に書いた内容とも今の本文とも違えば書かずに [`Saved::NeedsConfirmation`] を返す（上書きの確かめ）。
+//! メニューの「すべて保存」では、尋ねずに書かずに飛ばし、外部の変更の帯を出す（[`SavedUnsaved::ExternalChange`]）。
 //! 監視の知らせを待っている（[`watch::DEBOUNCE`]）間の変更もここで見つける。
 //!
 //! ロックは「書き込み → 文書（`Document::lock`）→ 保存の状態」の順にだけ取る。正本の変更の通知は文書の
@@ -116,6 +117,21 @@ pub enum Saved {
     Written,
     /// ファイルが最後に書いた内容とも今の本文とも違うので書かなかった。上書きの確かめを出す。
     NeedsConfirmation,
+}
+
+/// 未保存なら書く（[`Saver::save_unsaved`]。メニューの「すべて保存」）の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SavedUnsaved {
+    /// 書いた。
+    Written,
+    /// 未保存でないので書かなかった（ファイルの更新日時を変えない）。
+    NotUnsaved,
+    /// ファイルがない（`ファイルが見つかりません` の帯が出ている・読んだらなかった）ので書かなかった。
+    Missing,
+    /// ファイルが最後に書いた内容とも今の本文とも違うので書かずに、外部の変更の帯を出した。
+    ExternalChange,
+    /// 書けなかった・読めなかった（`保存できません: {理由}` の帯を出した）。
+    Failed(SaveError),
 }
 
 /// 文書のウィンドウの題名。未保存のときはファイル名の後ろに [`DIRTY_MARK`] を付ける（例 `a.md ●`）。
@@ -462,6 +478,14 @@ impl Saver {
         self.shared.save(Mode::Create, true)
     }
 
+    /// 未保存なら今の内容を書く（メニューの「すべて保存」。`docs/spec/files.md` の「すべて保存」）。未保存でなければ
+    /// 書かない。`ファイルが見つかりません` の帯が出ていれば書かずに帯を残し、ファイルがなくなっていても作らない。
+    /// 書く前に上書きの確かめをし、要れば書かずに外部の変更の帯を出す（シートは出さない）。書けなかったときは
+    /// [`Saver::save`] と同じに帯を出す。
+    pub fn save_unsaved(&self) -> SavedUnsaved {
+        self.shared.save_unsaved()
+    }
+
     /// 上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなっていれば作る。
     pub fn overwrite(&self) -> Result<(), SaveError> {
         self.shared.save(Mode::Create, false).map(|_| ())
@@ -629,6 +653,32 @@ impl Shared {
     /// 今の内容を書く。`check` なら、書く前に上書きの確かめをする。
     fn save(&self, mode: Mode, check: bool) -> Result<Saved, SaveError> {
         let _writing = self.writing();
+        self.save_locked(mode, check)
+    }
+
+    /// 未保存なら、上書きの確かめをしてから書く（メニューの「すべて保存」）。ファイルがなくなっていれば作らない。
+    fn save_unsaved(&self) -> SavedUnsaved {
+        let _writing = self.writing();
+        {
+            let state = self.state();
+            let status = state.status();
+            if state.stopped || !status.dirty {
+                return SavedUnsaved::NotUnsaved;
+            }
+            if status.missing {
+                return SavedUnsaved::Missing;
+            }
+        }
+        match self.save_locked(Mode::Existing, true) {
+            Ok(Saved::Written) => SavedUnsaved::Written,
+            Ok(Saved::NeedsConfirmation) => SavedUnsaved::ExternalChange,
+            Err(e) if e.is_missing() => SavedUnsaved::Missing,
+            Err(e) => SavedUnsaved::Failed(e),
+        }
+    }
+
+    /// [`Shared::save`] の中身（書き込みのロックの中で呼ぶ）。
+    fn save_locked(&self, mode: Mode, check: bool) -> Result<Saved, SaveError> {
         if self.state().stopped {
             return Ok(Saved::Written);
         }
@@ -1312,6 +1362,84 @@ mod tests {
         saver.overwrite().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n三\n四\n");
         assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn すべて保存は未保存の文書だけを書く() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        let old = fs::metadata(&path).unwrap().modified().unwrap();
+
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::NotUnsaved);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+
+        append(&document, "b");
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::Written);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+        assert_eq!(saver.status(), SaveStatus::default());
+        let written = fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::NotUnsaved);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
+    }
+
+    #[test]
+    fn すべて保存は外で変わった文書を書かずに外部の変更の帯を出す() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "b");
+        // 監視の知らせを読む前。
+        fs::write(&path, "外").unwrap();
+
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::ExternalChange);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "外");
+        assert_eq!(saver.status(), asking());
+        // 帯が出たあとも同じ。帯は残る。
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::ExternalChange);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "外");
+        assert_eq!(saver.status(), asking());
+        assert_eq!(document.content(), "ab");
+    }
+
+    #[test]
+    fn すべて保存はファイルがなくなった文書を作らず_帯と印を残す() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "b");
+        fs::remove_file(&path).unwrap();
+
+        // 知らせを読む前でも作らない。
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::Missing);
+        assert!(!path.exists());
+        let status = saver.status();
+        assert!(status.missing && status.dirty);
+        // 帯が出たあとも作らない。
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::Missing);
+        assert!(!path.exists());
+        assert!(saver.status().missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn すべて保存で書けなかったら帯と印を残す() {
+        let (_dir, path, document) = open(b"a");
+        let saver = unwatched(&document, Listeners::default());
+        set_mode(&path, 0o444);
+        if writable_anyway(&path) {
+            return;
+        }
+        append(&document, "b");
+
+        let saved = saver.save_unsaved();
+
+        set_mode(&path, 0o644);
+        assert!(matches!(saved, SavedUnsaved::Failed(_)), "{saved:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a");
+        let status = saver.status();
+        assert!(status.dirty);
+        assert_eq!(
+            status.error.as_deref(),
+            Some("保存できません: 書き込みの権限がありません")
+        );
     }
 
     #[test]

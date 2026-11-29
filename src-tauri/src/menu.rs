@@ -6,7 +6,8 @@
 //! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウに [`MENU_UNDO`]・
 //! [`MENU_REDO`] を送る。OS の取り消しは画面の `Y.UndoManager`（人間の編集だけを戻す）を通らないため。画面は
 //! 受け取ったイベントを選んでいるタブの文書に効かせる。「ファイル」の「タブを閉じる」「保存」も選んでいるタブの
-//! 文書に、「ウィンドウを閉じる」はウィンドウのすべてのタブに効く。
+//! 文書に、「ウィンドウを閉じる」はウィンドウのすべてのタブに、「すべて保存」はすべての文書のウィンドウのすべての
+//! タブに効く。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
 
 use tauri::{
@@ -30,6 +31,7 @@ pub mod id {
     pub const CLOSE_TAB: &str = "close-tab";
     pub const CLOSE_WINDOW: &str = "close-window";
     pub const SAVE: &str = "save";
+    pub const SAVE_ALL: &str = "save-all";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
@@ -149,11 +151,13 @@ pub const FILE_ITEMS: [(&str, &str, &str); 2] = [
 ];
 
 /// 「ファイル」の、区切りのあとの文書の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md）。
-/// 前にある文書のウィンドウ（「タブを閉じる」「保存」はその選んでいるタブの文書）に効く。
-pub const DOCUMENT_ITEMS: [(&str, &str, &str); 3] = [
+/// 前にある文書のウィンドウ（「タブを閉じる」「保存」はその選んでいるタブの文書）に効く。「すべて保存」は、
+/// すべての文書のウィンドウのすべてのタブの文書に効く。
+pub const DOCUMENT_ITEMS: [(&str, &str, &str); 4] = [
     ("タブを閉じる", id::CLOSE_TAB, "CmdOrCtrl+W"),
     ("ウィンドウを閉じる", id::CLOSE_WINDOW, "CmdOrCtrl+Shift+W"),
     ("保存", id::SAVE, "CmdOrCtrl+S"),
+    ("すべて保存", id::SAVE_ALL, "CmdOrCtrl+Alt+S"),
 ];
 
 /// 「ウィンドウ」の先頭のタブの項目（名前, ID, ショートカット）。この順に並べる（docs/spec/app.md の「メニュー」）。
@@ -163,7 +167,8 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
     ("前のタブを表示", id::PREVIOUS_TAB, "Ctrl+Shift+Tab"),
 ];
 
-/// 「新規作成」「開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」の順に置く（docs/spec/files.md）。
+/// 「新規作成」「開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」の順に置く
+/// （docs/spec/files.md）。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -286,6 +291,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 crate::closing::save(app, document);
             }
         }
+        id::SAVE_ALL => crate::closing::save_all(app),
         id::NEXT_TAB => step_tab(app, true),
         id::PREVIOUS_TAB => step_tab(app, false),
         other => {
@@ -393,14 +399,15 @@ mod tests {
     }
 
     #[test]
-    fn 開くのあとに区切りとタブを閉じる_ウィンドウを閉じる_保存が並ぶ() {
+    fn 開くのあとに区切りとタブを閉じる_ウィンドウを閉じる_保存_すべて保存が並ぶ() {
         let items: Vec<_> = DOCUMENT_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [
                 ("タブを閉じる", "CmdOrCtrl+W"),
                 ("ウィンドウを閉じる", "CmdOrCtrl+Shift+W"),
-                ("保存", "CmdOrCtrl+S")
+                ("保存", "CmdOrCtrl+S"),
+                ("すべて保存", "CmdOrCtrl+Alt+S")
             ]
         );
     }
@@ -466,6 +473,7 @@ mod tests {
             id::CLOSE_TAB,
             id::CLOSE_WINDOW,
             id::SAVE,
+            id::SAVE_ALL,
             id::SETTINGS,
             id::CONNECTION,
             id::QUIT,

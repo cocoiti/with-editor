@@ -20,7 +20,7 @@
 //! （`DocumentWindows::with_save_status_listener`）から `save::window_title` で作ったもの、タブの `●` は保存の状態の
 //! `dirty` とし、ダイアログの題名・本文・ボタンは本体の値で確かめる。
 //! 画面の側（帯の文言・送り切ってから閉じる・タブの `●`）は `e2e/files.spec.ts`・`e2e/tabs.spec.ts` で、OS の
-//! ダイアログ（シート・ボタンの並び・キー）・ウィンドウの題名・メニュー（FILE-059）は `docs/manual-tests/files.md` の
+//! ダイアログ（シート・ボタンの並び・キー）・ウィンドウの題名・メニュー（FILE-085）は `docs/manual-tests/files.md` の
 //! 手順で確かめる。
 
 use std::{

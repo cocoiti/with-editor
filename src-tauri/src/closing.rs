@@ -13,6 +13,8 @@
 //!
 //! メニューの「保存」と確かめの「保存」「すべて保存」は、書く前に上書きの確かめをし、ファイルがアプリの外で
 //! 変わっていれば、その文書のタブを選んでシートで尋ねる（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
+//! メニューの「すべて保存」は尋ねずに、その文書を飛ばして外部の変更の帯を出す（`docs/spec/files.md` の
+//! 「すべて保存」）。
 
 use std::{
     collections::{HashMap, HashSet},
@@ -30,7 +32,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use with_editor_core::{
     closing::{CannotClose, CloseFlow, Step, Target},
     document::Registry,
-    save::{OverwriteAnswer, Saved, overwrite_confirmation},
+    save::{OverwriteAnswer, Saved, SavedUnsaved, overwrite_confirmation},
     sync::DocumentWindows,
     tabs::tab_names,
 };
@@ -174,6 +176,24 @@ pub fn save<R: Runtime>(app: &AppHandle<R>, document: String) {
             Ok(Saved::Written) => {}
             Ok(Saved::NeedsConfirmation) => ask_overwrite(app, document),
             Err(e) => eprintln!("{document} を保存できない: {e}"),
+        }
+    });
+}
+
+/// メニューの「すべて保存」: すべての文書のウィンドウのすべてのタブの文書を送り切らせてから、未保存の文書を
+/// ウィンドウの前から順に、ウィンドウの中はタブの左から順に書く（`docs/spec/files.md` の「すべて保存」）。
+/// 上書きの確かめが要る文書・ファイルがない文書は書かずに飛ばし、書けなかった文書とあわせて帯で知らせる（シートや
+/// ダイアログは出さない）。タブを選び直さず、ウィンドウを前に出さない。文書のウィンドウがなければ何もしない。
+pub fn save_all<R: Runtime>(app: &AppHandle<R>) {
+    let documents = app.state::<TabState>().lock().documents_front_to_back();
+    if documents.is_empty() {
+        return;
+    }
+    flush_then(app, documents.clone(), move |app, _| {
+        for (document, saved) in app.state::<DocumentWindows>().save_all(&documents) {
+            if let SavedUnsaved::Failed(e) = saved {
+                eprintln!("{document} を保存できない: {e}");
+            }
         }
     });
 }
