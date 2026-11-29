@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -20,12 +20,12 @@
 
 ### 接続
 - 待ち受けるのは 127.0.0.1 だけ。ほかのマシンからは接続できない
-- `/mcp` へのすべてのリクエスト（POST・GET・DELETE）と `/events`（[chat.md](chat.md) の「イベントの流れ」）へのすべてのリクエストを、MCP・イベントの流れとして扱う前に `Host` → `Origin` → `Authorization` の順に検査し、最初に外れたもので応答する。`{ポート}` は、そのとき実際に待ち受けているポート
+- `/mcp` へのすべてのリクエスト（POST・GET・DELETE）と `/events`（[chat.md](chat.md) の「イベントの流れ」）・`/hooks/claude-code/pre-tool-use`（下の「Claude Code のフック」）へのすべてのリクエストを、MCP・イベントの流れ・フックの問い合わせとして扱う前に `Host` → `Origin` → `Authorization` の順に検査し、最初に外れたもので応答する。`{ポート}` は、そのとき実際に待ち受けているポート
   - `Host` ヘッダが `127.0.0.1:{ポート}`・`localhost:{ポート}` のどちらでもない（ない場合を含む）ときは、HTTP 403、本文 `Forbidden: Host`（`text/plain`）を返す。ホスト名の大文字・小文字は区別しない
   - `Origin` ヘッダがあり、それが `http://127.0.0.1:{ポート}`・`http://localhost:{ポート}` のどちらとも完全に一致しないときは、HTTP 403、本文 `Forbidden: Origin`（`text/plain`）を返す（ブラウザのページからの接続を防ぐ）。`Origin: null` や `https://` で始まるものも拒否する。`Origin` がないリクエストは受け付ける
   - `Authorization: Bearer {トークン}`（[app.md](app.md)）が要る。ない・`Bearer ` の形でない・トークンが違うときは、HTTP 401、ヘッダ `WWW-Authenticate: Bearer`、本文 `Unauthorized`（`text/plain`）を返す。トークンの比較にかかる時間は、トークンのどこが違うかに依らない
 - 検査はリクエストのたびに今のトークンで行う。トークンを作り直したら（[app.md](app.md)）、その直後のリクエストから新しいトークンだけを受け付ける
-- `/mcp`・`/events` 以外のパスは、上の検査を通った後に HTTP 404 を返す
+- `/mcp`・`/events`・`/hooks/claude-code/pre-tool-use` 以外のパスは、上の検査を通った後に HTTP 404 を返す
 - 複数のセッションが同時に接続できる
 
 ### セッション
@@ -144,6 +144,31 @@
 - フェンスは、行頭の空白 0〜3 個に続く ```` ``` ```` か `~~~` の 3 文字以上で始まり、同じ文字で同じ長さ以上の並びの行で閉じる。閉じないフェンスは文書の末尾まで続く。フェンスの中の行は見出しにしない
 - 見出しのパスの親は、その前にある、よりレベルの小さい見出しのうち最も近いもの。レベルが飛んでもよい（`# A` の次の `### C` のパスは `A > C`）
 
+### Claude Code のフック
+Claude Code の PreToolUse のフックから、開いている文書をファイルとして書き換えようとしているかを問い合わせる口。止めるかどうかと理由の文は本体が決め、Claude Code のフックの出力の形で返す。設定の手順は [README の「Claude Code のフック」](../../README.md#claude-code-のフック)。
+
+#### 問い合わせ
+- `POST /hooks/claude-code/pre-tool-use`。検査は上の「接続」と同じ順と応答（403 `Forbidden: Host`・`Forbidden: Origin`、401 `Unauthorized`）。POST 以外のメソッドは HTTP 405、ヘッダ `Allow: POST`、本文 `Method Not Allowed`（`text/plain`）
+- 本文は Claude Code の PreToolUse のフックの入力の JSON（`tool_name`・`tool_input`・`cwd` など）そのまま。本文が 1 MiB を超える、または JSON のオブジェクトとして読めないときは HTTP 400、本文 `Bad Request`（`text/plain`）
+- 対象のパス: `tool_name` が `Edit`・`Write`・`MultiEdit` なら `tool_input.file_path`、`NotebookEdit` なら `tool_input.notebook_path`。ほかのツール、パスがない・文字列でない・空のときは止めない
+- 対象のパスが相対パスなら `cwd` に続けたパスにする。`cwd` が絶対パスの文字列でなければ止めない
+- パスの解決と開いている文書との比べ方は、用語の `path` と同じ（シンボリックリンク・`..`）。`ファイルが見つかりません` の帯が出ている文書（[files.md](files.md)）も開いている文書に数える
+- 止めないとき: HTTP 200、本文 `{}`（`application/json`）
+- 止めるとき: HTTP 200、本文 `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "{理由}"}}`（`application/json`）
+- 理由の文（`{path}` は開いている文書のパス〔解決した先〕）:
+  - `{path} は with-editor で開いている文書で、人間が同時に編集しています。Edit・Write などでファイルを書き換えず、MCP の with-editor のツールを使ってください（read_document で読み、replace_text・insert_text・replace_section で編集。表の文書は read_table・set_cells などを使う）。`
+  - 文書が未保存（`list_documents`・`read_document` の `unsaved` と同じ定義）なら、続けて ` アプリに保存していない変更があるため、ディスクのファイルはアプリの内容より古いです。` を足す
+- 問い合わせはセッションを作らない。接続中のエージェントの一覧（[agent-edits.md](agent-edits.md)）に出ず、色を使わず、エージェントの編集の記録も作らない
+
+#### フックのスクリプト
+- リポジトリの `scripts/claude-code/pre-tool-use.sh`（実行できる権限付き）。POSIX sh と macOS に標準で入っている `curl`・`sed` だけを使う
+- 設定ファイルの場所: 環境変数 `WITH_EDITOR_SETTINGS` があればそれ、なければ [app.md](app.md) の「設定ファイル」の場所
+- 設定ファイルから `"port"` の数と `"token"` の 64 文字の 16 進数を取り出す。キーと値の間の空白・改行の有無に依らない。取り出せない（ファイルがない・形が違う）ときは止めない
+- 標準入力をそのまま本文にして、`http://127.0.0.1:{port}/hooks/claude-code/pre-tool-use` に `Content-Type: application/json` で POST する。接続は 1 秒、全体は 2 秒で打ち切る。トークンはコマンドの引数に置かない（`ps` でほかのプロセスから見えないようにする）
+- 応答が HTTP 200 なら、本文を標準出力にそのまま書いて終了コード 0。それ以外（接続できない＝アプリが起動していない、時間切れ、HTTP 401・403・400 など、`curl` がない）は標準出力に何も書かずに終了コード 0（止めない）。終了コード 2 は使わない
+- トークンを標準出力・標準エラーに出さない
+- 開いている文書を覚えない（呼ばれるたびに問い合わせる）
+
 ### エラー
 エラーは `isError: true` のツールの結果で返し、文書は変えず、エージェントの編集の記録も作らない。結果は text の内容だけで、`structuredContent` は付けない。text の内容は `{コード}: {説明と、次にどうすればよいか}` の形にする。
 
@@ -230,3 +255,8 @@
 - **MCP-057**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に、`read_document` の `outputSchema` の最上位に、`unsaved`（`boolean`、必須）があり、2 つのツールの `description` に `unsaved` と、保存は人間が行うことの説明がある
 - **MCP-058**: `/events` に正しいトークンなしで GET したとき HTTP 401・ヘッダ `WWW-Authenticate: Bearer`・本文 `Unauthorized` になる。正しいトークンでも `Origin: https://example.com` を付けたとき HTTP 403・本文 `Forbidden: Origin`、`Host: example.com:{ポート}` を付けたとき HTTP 403・本文 `Forbidden: Host` になる。正しいトークンでの POST は HTTP 405・ヘッダ `Allow: GET`・本文 `Method Not Allowed` になる
 - **MCP-059**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`read_chat_messages`・`post_chat_message` の 14 個が出て、どれにも説明と `outputSchema` が付く。`read_chat_messages` の説明に、そのとき待ち受けているポートの `http://127.0.0.1:{ポート}/events` が入る
+- **MCP-060**: `/Users/u/a.md` を開いているとき、正しいトークンで `POST /hooks/claude-code/pre-tool-use` に `{"tool_name": "Edit", "tool_input": {"file_path": "/Users/u/a.md"}}` を送ると、HTTP 200 で `hookSpecificOutput.hookEventName` が `PreToolUse`、`hookSpecificOutput.permissionDecision` が `deny`、`hookSpecificOutput.permissionDecisionReason` が `/Users/u/a.md は with-editor で開いている文書で` で始まり `replace_text` を含む本文が返る。`tool_name` が `Write`・`MultiEdit` でも同じになり、`NotebookEdit` は `tool_input.notebook_path` で同じになる。開いていない `/Users/u/b.md` を指したとき、`tool_name` が `Read` のときは、本文が `{}` になる
+- **MCP-061**: MCP-060 で、人間が `a.md` に文字を打って保存していないとき、`permissionDecisionReason` が `ディスクのファイルはアプリの内容より古いです。` で終わる。人間が `a.md` で Cmd+S を押して保存を書き終えたあとは、`permissionDecisionReason` に `ディスクのファイルはアプリの内容より古いです。` を含まない
+- **MCP-062**: `/Users/u/link.md` が開いている `/Users/u/a.md` へのシンボリックリンクのとき、`tool_input.file_path` が `/Users/u/link.md` の `Edit` の問い合わせは止められ、`permissionDecisionReason` が `/Users/u/a.md は` で始まる。`cwd` が `/Users/u` で `tool_input.file_path` が `a.md` のときも止められる。`cwd` がなく `file_path` が `a.md` のときは本文が `{}` になる
+- **MCP-063**: `/hooks/claude-code/pre-tool-use` に、トークンなしで POST したとき HTTP 401・本文 `Unauthorized`、正しいトークンで JSON でない本文を POST したとき HTTP 400・本文 `Bad Request`、正しいトークンで GET したとき HTTP 405・ヘッダ `Allow: POST`・本文 `Method Not Allowed` になる。エージェントが接続していない状態で問い合わせを送ったあとも、文書のウィンドウの下端は「エージェントの接続なし」のまま（[agent-edits.md](agent-edits.md) の AGENT-014）
+- **MCP-064**: `WITH_EDITOR_SETTINGS` に今のポートとトークンを書いた設定ファイルを指して `scripts/claude-code/pre-tool-use.sh` を起動し、MCP-060 の `Edit` の入力を標準入力に渡したとき、標準出力に `permissionDecision` が `deny` の JSON が出て終了コード 0 になる。設定ファイルのポートで何も待ち受けていないとき・設定ファイルがないとき・設定ファイルのトークンが違うときは、標準出力が空で終了コード 0 になる

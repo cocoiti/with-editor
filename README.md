@@ -32,6 +32,35 @@ npm run tauri build # アプリをビルドする
 
 Yjs と yrs の更新の互換のテストのデータ（`crates/with-editor-core/tests/fixtures/yjs-compat/`）は、`WITH_EDITOR_UPDATE_FIXTURES=1` を付けて `cargo test -p with-editor-core compat` と `npx vitest run src/document/compat.test.ts` を流すと書き直す。
 
+## Claude Code のフック
+
+Claude Code は MCP の with-editor のツールがあっても、`Edit`・`Write` でディスクのファイルを直接書き換えることがある。PreToolUse のフックに `scripts/claude-code/pre-tool-use.sh` を入れると、アプリで開いている文書への `Edit`・`Write`・`MultiEdit`・`NotebookEdit` を止め、MCP のツール（`read_document`・`replace_text` など）を使うよう理由を返す（`docs/spec/mcp.md` の「Claude Code のフック」）。
+
+- アプリの MCP サーバの登録（接続情報のウィンドウに出る `claude mcp add --transport http with-editor ...` のコマンド）と合わせて使う。フックだけ入れても、Claude Code は止められたあとに使う MCP のツールを持たない
+- 設定はプロジェクトの `.claude/settings.json` か `~/.claude/settings.json`（すべてのプロジェクト）に書く。`/path/to/with-editor` は、このリポジトリを置いた場所の絶対パスに読み替える
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/with-editor/scripts/claude-code/pre-tool-use.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- スクリプトは設定ファイル（`~/Library/Application Support/local.with-editor.app/settings.json`。環境変数 `WITH_EDITOR_SETTINGS` で替えられる）からポートとトークンを読み、本体の `POST /hooks/claude-code/pre-tool-use` に問い合わせる。POSIX sh と `curl`・`sed` だけを使う
+- アプリが起動していない・つながらない・設定ファイルが読めないときは止めない（何も出さずに終了コード 0）。トークンを作り直しても、スクリプトは毎回設定ファイルを読むので設定し直さなくてよい
+
 ## テスト
 
 | コマンド | 中身 |
