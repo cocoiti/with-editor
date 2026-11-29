@@ -123,11 +123,12 @@ pub fn folder_open_file<R: Runtime>(
             return Ok(());
         }
     };
-    if let Err(e) = present_in(&app, Some(window.label()), &opened) {
-        show_notice(
+    match present_in(&app, Some(window.label()), &opened) {
+        Ok(_) => crate::recent::record(&app, &opened.document.path()),
+        Err(e) => show_notice(
             &app,
             &folders::open_error_notice(&std::io::Error::other(e.to_string())),
-        );
+        ),
     }
     Ok(())
 }

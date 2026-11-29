@@ -13,6 +13,7 @@ mod files;
 mod folders;
 mod mcp;
 mod preview;
+mod recent;
 mod recovery;
 mod relaunch;
 mod relocate;

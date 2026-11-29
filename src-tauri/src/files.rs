@@ -7,6 +7,7 @@
 //! dialog のプラグインの権限を与えない（`docs/adr/2026-11-28-file-dialogs-from-rust.md`）。
 //! どの画面にも絞り込みを置かない（どの拡張子も選べる。`docs/adr/2026-11-29-open-any-text-file.md`）。
 //! 名前の決め方・空のファイルを作ること・ダイアログの文は `with_editor_core::files` に置く。
+//! 書けた・作れた・動かせたパスは最近使った項目の先頭に足す（`crate::recent::record`）。
 
 use std::path::PathBuf;
 
@@ -108,7 +109,12 @@ pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
                 .state::<DocumentWindows>()
                 .save_as(&handle.state::<Registry>(), &label, &path);
         match saved {
-            Ok(Saved::Written) => {}
+            // 書けたパスを最近使った項目の先頭に足す（前のパスは残す）。
+            Ok(Saved::Written) => {
+                if let Some(document) = handle.state::<DocumentWindows>().document(&label) {
+                    crate::recent::record(&handle, &document.path());
+                }
+            }
             Ok(Saved::NeedsConfirmation) => {
                 let app = handle.clone();
                 if let Err(e) =
@@ -161,14 +167,15 @@ pub fn duplicate<R: Runtime>(app: &AppHandle<R>, label: String) {
         let presented = handle.run_on_main_thread(move || {
             // 元の文書のタブを選び、そのすぐ右に置く（docs/spec/app.md の「開く先」）。
             let window = app.state::<TabState>().lock().select(&label);
-            if let Err(e) = present_in(&app, window.as_deref(), &opened) {
-                show_notice(
+            match present_in(&app, window.as_deref(), &opened) {
+                Ok(_) => crate::recent::record(&app, &opened.document.path()),
+                Err(e) => show_notice(
                     &app,
                     &Notice {
                         title: CANNOT_CREATE_TITLE,
                         body: format!("作れません: {e}"),
                     },
-                );
+                ),
             }
         });
         if let Err(e) = presented {
@@ -208,7 +215,15 @@ pub fn move_document<R: Runtime>(app: &AppHandle<R>, label: String) {
                         &folder,
                     );
                     let notice = match moved {
-                        Ok(Relocation::Relocated(relocated)) => relocated.notice(),
+                        Ok(Relocation::Relocated(relocated)) => {
+                            // 新しいパスを最近使った項目の先頭に足す（前のパスは残す）。
+                            if let Some(document) =
+                                handle.state::<DocumentWindows>().document(&label)
+                            {
+                                crate::recent::record(&handle, &document.path());
+                            }
+                            relocated.notice()
+                        }
                         Ok(Relocation::Unchanged) => None,
                         Err(e) => Some(e.notice()),
                     };

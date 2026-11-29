@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod merge;
 pub mod outline;
 pub mod preview;
+pub mod recent;
 pub mod recovery;
 pub mod relaunch;
 pub mod relocate;

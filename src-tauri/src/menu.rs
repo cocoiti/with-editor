@@ -11,6 +11,8 @@
 //! タブに効く。チャットのウィンドウが前にあるときの「タブを閉じる」「ウィンドウを閉じる」は、チャットのウィンドウを
 //! 閉じる。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
+//! 「ファイル」の「フォルダを開く…」の次のサブメニュー「最近使った項目を開く」の中身と選ばれたときの処理は
+//! `crate::recent` に置く（`docs/spec/files.md` の「最近使った項目」）。
 //! 「ファイル」の「別名で保存…」「複製…」は、送り切らせてから `crate::files::save_as`・`crate::files::duplicate` に
 //! 渡し、文書のウィンドウが 1 つもないときは押せない（[`set_save_as_items_enabled`]）。その後の「名称変更…」は前にある
 //! 文書のウィンドウに [`MENU_RENAME`] を送って画面に枠を出させ、「移動…」は `crate::files::move_document` に渡す。
@@ -374,10 +376,10 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
     ("前のタブを表示", id::PREVIOUS_TAB, "Ctrl+Shift+Tab"),
 ];
 
-/// 「新規作成」「開く…」「フォルダを開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」
-/// 「別名で保存…」「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」・区切り・「文字コードを指定して開き直す」の
-/// 順に置く（docs/spec/files.md）。「別名で保存…」から「最後に保存した版に戻す」までと開き直すサブメニューは、開いたときは
-/// 押せない。
+/// 「新規作成」「開く…」「フォルダを開く…」「最近使った項目を開く」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」
+/// 「すべて保存」「別名で保存…」「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」・区切り・「文字コードを指定して
+/// 開き直す」の順に置く（docs/spec/files.md）。「別名で保存…」から「最後に保存した版に戻す」までと開き直すサブメニューは、
+/// 開いたときは押せない。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -388,7 +390,8 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
     for entry in FILE_ITEMS {
         menu = menu.item(&item(entry)?);
     }
-    menu = menu.separator();
+    // 開始ウィンドウだけのときも押せる。中身は `crate::recent::update_menu` が入れる。
+    menu = menu.item(&crate::recent::build_menu(app)?).separator();
     for entry in DOCUMENT_ITEMS {
         menu = menu.item(&item(entry)?);
     }
@@ -535,6 +538,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::NEW_FILE => crate::files::new_file(app),
         id::OPEN_FILE => crate::files::open_file(app),
         id::OPEN_FOLDER => crate::folders::open_folder(app),
+        crate::recent::CLEAR_ID => crate::recent::clear(app),
         id::SIDEBAR => crate::folders::toggle_sidebar(app),
         id::UNDO => send_to_front_editable(app, MENU_UNDO),
         id::REDO => send_to_front_editable(app, MENU_REDO),
@@ -625,6 +629,11 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 && let Some(document) = front_document(app)
             {
                 crate::reopen::request(app, document, charset);
+            }
+        }
+        other if crate::recent::item_choice(other).is_some() => {
+            if let Some(path) = crate::recent::item_choice(other) {
+                crate::recent::open(app, &path);
             }
         }
         id::NEXT_TAB => step_tab(app, true),
@@ -1153,6 +1162,8 @@ mod tests {
             id::NEXT_TAB,
             id::PREVIOUS_TAB,
             id::CHAT,
+            crate::recent::MENU_ID,
+            crate::recent::CLEAR_ID,
         ];
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len());
