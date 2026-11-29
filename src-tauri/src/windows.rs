@@ -329,6 +329,23 @@ pub fn is_document_label(label: &str) -> bool {
     label.starts_with(DOCUMENT_LABEL_PREFIX)
 }
 
+/// 知らせのダイアログをシートで出すウィンドウ（文書のウィンドウ・フォルダのウィンドウ・開始ウィンドウ）か
+/// （`docs/spec/files.md` の「知らせのダイアログ」の「出す先」）。設定・MCP の接続情報・チャットのウィンドウには出さない。
+pub fn holds_sheets(label: &str) -> bool {
+    label == AppWindow::Start.label() || is_document_label(label)
+}
+
+/// メニュー（キーを含む）から始めた操作の、操作を始めたウィンドウ: 前にある（フォーカスのある）ウィンドウが
+/// [`holds_sheets`] ならそのラベル。そうでない・前にウィンドウがないときは `None`（アプリのダイアログで出す）。
+/// 選ぶ画面を出す前に呼ぶ（画面を出すとフォーカスが動く）。
+pub fn front_sheet_window<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    app.webview_windows()
+        .into_iter()
+        .find(|(_, window)| window.is_focused().unwrap_or(false))
+        .map(|(label, _)| label)
+        .filter(|label| holds_sheets(label))
+}
+
 /// Dock のアイコンを押したときに開始ウィンドウを出し直すか。開いているウィンドウのラベルを受け取り、
 /// 開始ウィンドウも文書のウィンドウもないときだけ真を返す（設定・接続情報・チャットのウィンドウは数えない）。
 pub fn should_reopen_start<'a>(mut labels: impl Iterator<Item = &'a str>) -> bool {
@@ -352,6 +369,15 @@ mod tests {
         let labels: Vec<_> = ALL.iter().map(|w| w.label()).collect();
         assert_eq!(labels, ["main", "settings", "connection", "chat"]);
         assert!(labels.iter().all(|l| !is_document_label(l)));
+    }
+
+    #[test]
+    fn 知らせのシートは文書のウィンドウと開始ウィンドウにだけ出す() {
+        assert!(holds_sheets(AppWindow::Start.label()));
+        assert!(holds_sheets(&format!("{DOCUMENT_LABEL_PREFIX}1")));
+        for window in [AppWindow::Settings, AppWindow::Connection, AppWindow::Chat] {
+            assert!(!holds_sheets(window.label()));
+        }
     }
 
     #[test]

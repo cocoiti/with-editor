@@ -1003,10 +1003,7 @@ mod tests {
         let notice = flow.untitled_answered(f.save_untitled(&untitled, "a.md"));
         assert_eq!(
             notice,
-            Some(Notice {
-                title: "保存できません",
-                body: "すでに開いている文書です".into(),
-            })
+            Some(Notice::new("保存できません", "すでに開いている文書です"))
         );
         assert_eq!(flow.next(&f.windows, &f.targets), Step::Cancelled);
         assert_eq!(f.read("a.md"), "a");

@@ -1,7 +1,13 @@
 //! 閉じる・終了の確かめのダイアログ（`docs/spec/files.md` の「確かめのダイアログ」）と、保存の前の上書きの確かめの
 //! シート（「上書きの確かめ」。`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）と、起動のときの
 //! 復元のダイアログ（「復元」）と、文字コードを指定して開き直すときの確かめ・開き直せないときのシート（「開き直す」）と、
-//! 最後に保存した版に戻すときの確かめ・戻せないときのシート（「最後に保存した版に戻す」。シートの形は開き直すときと同じ）。
+//! 最後に保存した版に戻すときの確かめ・戻せないときのシート（「最後に保存した版に戻す」。シートの形は開き直すときと同じ）と、
+//! 開けない・保存できない・閉じられないことの知らせ（「知らせのダイアログ」）。
+//!
+//! どれも、操作を始めたウィンドウ（文書のウィンドウ・開始ウィンドウ）があればそのシート（`beginSheetModalForWindow:`。
+//! そのウィンドウだけを止める）で出し、ないときはアプリのモーダルで出す（「知らせのダイアログ」の「出す先」。
+//! `docs/adr/2026-11-30-error-alerts-as-sheets.md`）。同じウィンドウにシートが出ているときは、AppKit が重ねずに
+//! 今のシートを閉じてから次のシートを出す。
 //!
 //! 文言・ボタンの並び（右から「保存」・「キャンセル」・左端に「保存しない」）・キー（Return・Esc・Cmd+D）・
 //! ウィンドウのシートを決めて出すため、macOS では本体から `NSAlert` を直接出す。tauri-plugin-dialog（rfd）の
@@ -10,7 +16,7 @@
 
 use tauri::{AppHandle, Runtime};
 use with_editor_core::{
-    closing::{Answer, Confirmation},
+    closing::{Answer, CannotClose, Confirmation},
     recovery::RecoveryPrompt,
     reopen::{ReopenConfirmation, ReopenFailure},
     save::{OverwriteAnswer, OverwriteConfirmation},
@@ -65,13 +71,22 @@ pub fn notify_reopen_failure<R: Runtime>(
     parent: Option<&str>,
     failure: &ReopenFailure,
 ) {
+    notify(app, parent, &failure.title, &failure.body, || {});
+}
+
+/// 題名 `title`・本文 `body`・ボタン「OK」（Return・Esc）の警告を、ウィンドウ `parent`（文書のウィンドウ・開始ウィンドウの
+/// ラベル）のシートで出し、「OK」で閉じたら `then` を呼ぶ（main thread で）。`parent` がない・見つからないときは
+/// アプリのモーダルで出す（`docs/spec/files.md` の「知らせのダイアログ」の「出す先」）。main thread で呼ぶ。
+pub fn notify<R: Runtime>(
+    app: &AppHandle<R>,
+    parent: Option<&str>,
+    title: &str,
+    body: &str,
+    then: impl FnOnce() + Send + 'static,
+) {
     #[cfg(target_os = "macos")]
     {
-        use tauri::Manager;
-        let window = parent
-            .and_then(|label| app.get_webview_window(label))
-            .and_then(|window| window.ns_window().ok());
-        macos::show_notice(window, &failure.title, &failure.body);
+        macos::show_notice(ns_window(app, parent), title, body, then);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -79,15 +94,61 @@ pub fn notify_reopen_failure<R: Runtime>(
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
         let mut message = app
             .dialog()
-            .message(failure.body.clone())
-            .title(failure.title.clone())
+            .message(body.to_owned())
+            .title(title.to_owned())
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::Ok);
+            .buttons(MessageDialogButtons::OkCustom("OK".into()));
         if let Some(window) = parent.and_then(|label| app.get_webview_window(label)) {
             message = message.parent(&window);
         }
-        message.show(|_| {});
+        message.show(move |_| then());
     }
+}
+
+/// 閉じられないときのダイアログ（題名 `閉じられません`。`docs/spec/files.md` の「閉じる」）を、ウィンドウ `parent`（その
+/// 文書のウィンドウ）のシートで出し、「保存せずに閉じる」なら `answer(true)`、「キャンセル」なら `answer(false)` を渡す。
+/// ボタンは右に「保存せずに閉じる」（Return）、その左に「キャンセル」（Esc）。`parent` が見つからないときはアプリの
+/// モーダルで出す。main thread で呼ぶ。
+pub fn ask_close_without_saving<R: Runtime>(
+    app: &AppHandle<R>,
+    parent: Option<&str>,
+    dialog: &CannotClose,
+    answer: impl FnOnce(bool) + Send + 'static,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        macos::show_cannot_close(ns_window(app, parent), dialog, answer);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri::Manager;
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let mut message = app
+            .dialog()
+            .message(dialog.body.clone())
+            .title(dialog.title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                dialog.discard.into(),
+                dialog.cancel.into(),
+            ));
+        if let Some(window) = parent.and_then(|label| app.get_webview_window(label)) {
+            message = message.parent(&window);
+        }
+        message.show(answer);
+    }
+}
+
+/// ウィンドウ `parent` の `NSWindow`。ない・見つからないときは `None`（アプリのモーダルで出す）。
+#[cfg(target_os = "macos")]
+fn ns_window<R: Runtime>(
+    app: &AppHandle<R>,
+    parent: Option<&str>,
+) -> Option<*mut std::ffi::c_void> {
+    use tauri::Manager;
+    parent
+        .and_then(|label| app.get_webview_window(label))
+        .and_then(|window| window.ns_window().ok())
 }
 
 /// 復元のダイアログをアプリのモーダルで出し、「復元」なら `answer(true)`、「破棄」なら `answer(false)` を渡す。
@@ -234,7 +295,7 @@ mod macos {
     };
     use objc2_foundation::NSString;
     use with_editor_core::{
-        closing::{Answer, Confirmation},
+        closing::{Answer, CannotClose, Confirmation},
         recovery::RecoveryPrompt,
         reopen::ReopenConfirmation,
         save::{OverwriteAnswer, OverwriteConfirmation},
@@ -427,10 +488,17 @@ mod macos {
         present(&alert, window, &handler);
     }
 
-    /// 題名 `title`・本文 `body`・ボタン「OK」（Return）の知らせを `window` のシートで出す。main thread で呼ぶ。
-    pub fn show_notice(window: Option<*mut c_void>, title: &str, body: &str) {
+    /// 題名 `title`・本文 `body`・ボタン「OK」（Return・Esc）の知らせを `window` のシートで出し、閉じたら `then` を呼ぶ。
+    /// なければアプリのモーダルで出す。main thread で呼ぶ。
+    pub fn show_notice(
+        window: Option<*mut c_void>,
+        title: &str,
+        body: &str,
+        then: impl FnOnce() + 'static,
+    ) {
         let Some(mtm) = MainThreadMarker::new() else {
             eprintln!("知らせのシートは main thread で出す: {title}");
+            then();
             return;
         };
         let alert = NSAlert::new(mtm);
@@ -439,10 +507,48 @@ mod macos {
         alert.setInformativeText(&NSString::from_str(body));
         let ok = alert.addButtonWithTitle(&NSString::from_str("OK"));
         ok.setKeyEquivalent(&NSString::from_str("\r"));
+        // ボタンが 1 つなので、Esc でも閉じる（押すと閉じ、ほかには何も変わらない）。
+        let monitor = escape_presses(mtm, &alert, ok);
         // 答えるまでアラートを持ち続け、答えたら放す。
-        let pending = RefCell::new(Some(Retained::clone(&alert)));
+        let pending = RefCell::new(Some((then, Retained::clone(&alert), monitor)));
         let handler = RcBlock::new(move |_: NSModalResponse| {
-            pending.borrow_mut().take();
+            if let Some((then, _alert, monitor)) = pending.borrow_mut().take() {
+                if let Some(monitor) = monitor {
+                    // SAFETY: `addLocalMonitorForEventsMatchingMask_handler` が返したもの。
+                    unsafe { NSEvent::removeMonitor(&monitor) };
+                }
+                then();
+            }
+        });
+        present(&alert, window, &handler);
+    }
+
+    /// 閉じられないときのダイアログを `window` のシートで出す。ボタンは右に「保存せずに閉じる」（Return）、その左に
+    /// 「キャンセル」（Esc）。なければアプリのモーダルで出す。main thread で呼ぶ。
+    pub fn show_cannot_close(
+        window: Option<*mut c_void>,
+        dialog: &CannotClose,
+        answer: impl FnOnce(bool) + 'static,
+    ) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("閉じられないときのダイアログは main thread で出す");
+            answer(false);
+            return;
+        };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(dialog.title));
+        alert.setInformativeText(&NSString::from_str(&dialog.body));
+        // 足した順に右から並ぶ。1 つ目が既定のボタン。
+        let discard = alert.addButtonWithTitle(&NSString::from_str(dialog.discard));
+        discard.setKeyEquivalent(&NSString::from_str("\r"));
+        let cancel = alert.addButtonWithTitle(&NSString::from_str(dialog.cancel));
+        cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+        let pending = RefCell::new(Some((answer, Retained::clone(&alert))));
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            if let Some((answer, _alert)) = pending.borrow_mut().take() {
+                answer(response == NSAlertFirstButtonReturn);
+            }
         });
         present(&alert, window, &handler);
     }

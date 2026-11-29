@@ -28,7 +28,6 @@ use std::{
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use with_editor_core::{
     closing::{CannotClose, CloseFlow, SaveAllFlow, SaveAllStep, Step, Target},
     document::Registry,
@@ -212,12 +211,16 @@ fn continue_save_all<R: Runtime>(app: &AppHandle<R>, mut flow: SaveAllFlow) {
     let SaveAllStep::SaveUntitled { document } = flow.next(&app.state::<DocumentWindows>()) else {
         return;
     };
+    let target = document.clone();
     crate::files::ask_first_save(app, document, move |app, saved| {
         match flow.untitled_answered(saved) {
-            // 書けなかったときのダイアログを閉じてから、次の文書に進む。
-            Some(notice) => crate::files::show_notice_then(app, &notice, move |app| {
-                continue_save_all(app, flow);
-            }),
+            // 書けなかったときのダイアログを、その文書のウィンドウのシートで出して閉じてから、次の文書に進む。
+            Some(notice) => {
+                let parent = crate::files::owner_window(app, &target);
+                crate::files::show_notice_then(app, parent.as_deref(), &notice, move |app| {
+                    continue_save_all(app, flow);
+                });
+            }
             None => continue_save_all(app, flow),
         }
     });
@@ -403,12 +406,22 @@ fn drive<R: Runtime>(app: &AppHandle<R>, mut flow: CloseFlow, scope: Scope) {
             });
         }
         Step::SaveUntitled { document } => {
+            let target = document.clone();
             crate::files::ask_first_save(app, document, move |app, saved| {
                 match flow.untitled_answered(saved) {
-                    // 名前が使えなかったときのダイアログを閉じてから、閉じる・終了をやめる。
-                    Some(notice) => crate::files::show_notice_then(app, &notice, move |app| {
-                        drive(app, flow, scope);
-                    }),
+                    // 名前が使えなかったときのダイアログを、その文書のウィンドウのシートで出して閉じてから、
+                    // 閉じる・終了をやめる。
+                    Some(notice) => {
+                        let parent = crate::files::owner_window(app, &target);
+                        crate::files::show_notice_then(
+                            app,
+                            parent.as_deref(),
+                            &notice,
+                            move |app| {
+                                drive(app, flow, scope);
+                            },
+                        );
+                    }
                     None => drive(app, flow, scope),
                 }
             });
@@ -483,7 +496,8 @@ fn show_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// 文書 `document` のタブを選んでそのウィンドウを前に出し、閉じられないときのダイアログ（題名 `閉じられません`・
-/// ボタン「保存せずに閉じる」「キャンセル」）を出す。「保存せずに閉じる」なら `answer(true)`。
+/// ボタン「保存せずに閉じる」「キャンセル」）を、そのウィンドウのシートで出す（ほかのウィンドウは止めない）。
+/// 「保存せずに閉じる」なら `answer(true)`。
 fn ask_close_without_saving<R: Runtime>(
     app: &AppHandle<R>,
     document: &str,
@@ -491,19 +505,7 @@ fn ask_close_without_saving<R: Runtime>(
     answer: impl FnOnce(bool) + Send + 'static,
 ) {
     let label = tabs::select_and_show(app, document);
-    let mut message = app
-        .dialog()
-        .message(dialog.body.clone())
-        .title(dialog.title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            dialog.discard.into(),
-            dialog.cancel.into(),
-        ));
-    if let Some(window) = label.and_then(|label| app.get_webview_window(&label)) {
-        message = message.parent(&window);
-    }
-    message.show(answer);
+    crate::alert::ask_close_without_saving(app, label.as_deref(), dialog, answer);
 }
 
 /// 書かずに文書 `document` のタブを閉じる。最後のタブならウィンドウも閉じ、そうでなければ残りのタブを画面に送る。

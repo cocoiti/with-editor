@@ -14,22 +14,16 @@ use std::{
 
 use crate::{
     document::{Document, OpenError, Registry},
-    files::{CANNOT_OPEN_TITLE, Notice},
+    files::{self, Notice},
     folders,
     sync::{DocumentWindows, OpenedWindow},
 };
 
 /// 2 つ以上を一度に開き、開けたものが 1 つ以上あり、開けなかったものもあるときのダイアログの題名。
-pub const SOME_CANNOT_OPEN_TITLE: &str = "一部のファイルを開けません";
+pub const SOME_CANNOT_OPEN_TITLE: &str = "一部の書類を開けませんでした。";
 
 /// 2 つ以上を一度に開き、1 つも開けなかったときのダイアログの題名。
-pub const NONE_OPENED_TITLE: &str = "ファイルを開けません";
-
-/// まとめたダイアログの、バイナリのファイルの理由。
-pub const NOT_TEXT_REASON: &str = "テキストのファイルではありません";
-
-/// まとめたダイアログの、文字コードを判別できないファイルの理由。
-pub const UNDETERMINED_REASON: &str = "文字コードを判別できません";
+pub const NONE_OPENED_TITLE: &str = "書類を開けませんでした。";
 
 /// まとめたダイアログの本文に出す、開けなかったものの数の上限。超えた分は最後の行 `ほか {k} 個` にまとめる。
 pub const LISTED_FAILURES: usize = 10;
@@ -51,32 +45,27 @@ pub trait Presenter {
 pub struct Failure {
     /// 渡されたパスのファイル名（フォルダならフォルダの名前）。
     pub name: String,
-    /// まとめたダイアログの 1 行の理由。
+    /// 開けない理由（`docs/spec/files.md` の「開けないときの文」。まとめたダイアログの 1 行にも使う）。
     pub reason: String,
     /// 渡されたものが 1 つだけのときのダイアログ（「開く」と同じ）。
     pub notice: Notice,
 }
 
 impl Failure {
-    fn new(path: &Path, reason: String, notice: Notice) -> Self {
+    fn new(path: &Path, notice: Notice) -> Self {
         Self {
             name: folders::folder_name(path),
-            reason,
+            reason: notice.body.clone(),
             notice,
         }
     }
 
     fn of_open(path: &Path, error: &OpenError) -> Self {
-        let reason = match error {
-            OpenError::Binary { .. } => NOT_TEXT_REASON.to_owned(),
-            OpenError::Undetermined { .. } => UNDETERMINED_REASON.to_owned(),
-            OpenError::Io { source, .. } => source.to_string(),
-        };
-        Self::new(path, reason, error.notice())
+        Self::new(path, error.notice())
     }
 
     fn of_folder(path: &Path, error: &io::Error) -> Self {
-        Self::new(path, error.to_string(), folders::open_error_notice(error))
+        Self::new(path, folders::open_error_notice(path, error))
     }
 }
 
@@ -112,26 +101,24 @@ impl OpenedPaths {
 }
 
 /// 2 つ以上を一度に開いて `failures` を開けなかったときのダイアログ（`docs/spec/files.md` の「複数を開くとき」）。
-/// `any_opened` は開けたものが 1 つ以上あるか。本文は 1 行に 1 つずつ `{ファイル名}: {理由}`、
+/// `any_opened` は開けたものが 1 つ以上あるか。本文は 1 行に 1 つずつ `“{ファイル名}”: {理由}`、
 /// [`LISTED_FAILURES`] 個を超えた分は最後の行 `ほか {k} 個`。
 pub fn many_notice(failures: &[Failure], any_opened: bool) -> Notice {
     let mut lines: Vec<String> = failures
         .iter()
         .take(LISTED_FAILURES)
-        .map(|failure| format!("{}: {}", failure.name, failure.reason))
+        .map(|failure| format!("“{}”: {}", failure.name, failure.reason))
         .collect();
     let rest = failures.len().saturating_sub(LISTED_FAILURES);
     if rest > 0 {
         lines.push(format!("ほか {rest} 個"));
     }
-    Notice {
-        title: if any_opened {
-            SOME_CANNOT_OPEN_TITLE
-        } else {
-            NONE_OPENED_TITLE
-        },
-        body: lines.join("\n"),
-    }
+    let title = if any_opened {
+        SOME_CANNOT_OPEN_TITLE
+    } else {
+        NONE_OPENED_TITLE
+    };
+    Notice::new(title, lines.join("\n"))
 }
 
 /// `paths` を渡された順に開く（`docs/spec/files.md` の「ほかの開く手段」「複数を開くとき」）。
@@ -176,14 +163,9 @@ pub fn open_paths(
                 result.last = Some(opened.label.clone());
                 result.documents.push(opened.document);
             }
-            Err(e) => result.failures.push(Failure::new(
-                path,
-                e.clone(),
-                Notice {
-                    title: CANNOT_OPEN_TITLE,
-                    body: format!("開けません: {e}"),
-                },
-            )),
+            Err(e) => result
+                .failures
+                .push(Failure::new(path, files::cannot_open_notice(path, e))),
         }
     }
     result
@@ -232,16 +214,13 @@ impl LaunchRequests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::{NOT_TEXT_REASON, UNDETERMINED_REASON};
 
     fn failure(name: &str, reason: &str) -> Failure {
-        Failure {
-            name: name.to_owned(),
-            reason: reason.to_owned(),
-            notice: Notice {
-                title: CANNOT_OPEN_TITLE,
-                body: format!("開けません: {reason}"),
-            },
-        }
+        Failure::new(
+            Path::new("/d").join(name).as_path(),
+            files::cannot_open_notice(&Path::new("/d").join(name), reason),
+        )
     }
 
     #[test]
@@ -253,17 +232,17 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(notice.title, SOME_CANNOT_OPEN_TITLE);
+        assert_eq!(notice.title, "一部の書類を開けませんでした。");
         assert_eq!(
             notice.body,
-            "x.png: テキストのファイルではありません\ny.txt: 文字コードを判別できません"
+            "“x.png”: テキストのファイルではありません。\n“y.txt”: 文字コードを判別できません。"
         );
     }
 
     #[test]
-    fn 一つも開けなければファイルを開けませんの題名にする() {
+    fn 一つも開けなければ書類を開けませんでしたの題名にする() {
         let notice = many_notice(&[failure("a.png", NOT_TEXT_REASON)], false);
-        assert_eq!(notice.title, NONE_OPENED_TITLE);
+        assert_eq!(notice.title, "書類を開けませんでした。");
     }
 
     #[test]
@@ -274,8 +253,8 @@ mod tests {
         let notice = many_notice(&failures, false);
         let lines: Vec<&str> = notice.body.lines().collect();
         assert_eq!(lines.len(), 11);
-        assert_eq!(lines[0], "1.png: テキストのファイルではありません");
-        assert_eq!(lines[9], "10.png: テキストのファイルではありません");
+        assert_eq!(lines[0], "“1.png”: テキストのファイルではありません。");
+        assert_eq!(lines[9], "“10.png”: テキストのファイルではありません。");
         assert_eq!(lines[10], "ほか 2 個");
 
         let ten: Vec<Failure> = failures.into_iter().take(10).collect();
@@ -290,7 +269,14 @@ mod tests {
             requested: 1,
             ..OpenedPaths::default()
         };
-        assert_eq!(opened.notice(), Some(only.notice));
+        assert_eq!(
+            opened.notice(),
+            Some(Notice::new(
+                "書類“a.png”を開けませんでした。",
+                "テキストのファイルではありません。"
+            ))
+        );
+        assert_eq!(only.reason, NOT_TEXT_REASON);
         assert_eq!(OpenedPaths::default().notice(), None);
     }
 

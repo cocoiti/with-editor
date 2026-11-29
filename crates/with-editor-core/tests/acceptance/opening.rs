@@ -12,7 +12,8 @@
 //! 確かめる。
 //!
 //! OS のファイルを選ぶ画面での複数選択の操作・Finder・Dock・`open -a`・ドロップの操作と、ウィンドウの出入り・開始
-//! ウィンドウ・書類の種類の登録（FILE-211〜FILE-213・APP-085〜APP-087・FOLDER-030 のアプリの側）は
+//! ウィンドウ・書類の種類の登録（FILE-211〜FILE-213・APP-086・APP-087・APP-116・FOLDER-030 のアプリの側）と、ダイアログを
+//! シートで出すかアプリのダイアログで出すか（FILE-256・FILE-257・APP-116）は
 //! `docs/manual-tests/files.md` の手順で、ドロップの枠（FILE-215）は `src/document/layout.test.ts`・`src/app.test.ts` で確かめる。
 
 use std::{
@@ -22,7 +23,6 @@ use std::{
 
 use serde_json::{Value, json};
 use with_editor_core::{
-    files::CANNOT_OPEN_TITLE,
     opening::{self, LaunchRequests, OpenedPaths, Presenter},
     recent::{RecentFile, RecentItems},
     sync::{DocumentWindows, OpenedWindow},
@@ -207,7 +207,7 @@ async fn file_208_open_paths_keep_their_tab_and_the_rest_go_to_the_last_focused_
 }
 
 #[tokio::test]
-async fn file_209_a_file_and_a_png_open_the_file_and_show_one_dialog() -> anyhow::Result<()> {
+async fn file_253_a_file_and_a_png_open_the_file_and_show_one_dialog() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let c = server.write("c.md", "c")?;
     let d = png(&server, "d.png")?;
@@ -219,21 +219,21 @@ async fn file_209_a_file_and_a_png_open_the_file_and_show_one_dialog() -> anyhow
 
     assert_eq!(document_names(&client).await?, ["c.md"]);
     let notice = opened.notice().expect("ダイアログが出る");
-    assert_eq!(notice.title, "一部のファイルを開けません");
-    assert_eq!(notice.body, "d.png: テキストのファイルではありません");
+    assert_eq!(notice.title, "一部の書類を開けませんでした。");
+    assert_eq!(notice.body, "“d.png”: テキストのファイルではありません。");
 
     // `d.png` だけなら「開く」と同じダイアログ。
     let only = open(&windows, &server, &mut tabs, &[d], None);
 
     let notice = only.notice().expect("ダイアログが出る");
-    assert_eq!(notice.title, CANNOT_OPEN_TITLE);
-    assert_eq!(notice.body, "テキストのファイルではないため開けません");
+    assert_eq!(notice.title, "書類“d.png”を開けませんでした。");
+    assert_eq!(notice.body, "テキストのファイルではありません。");
     client.cancel().await?;
     server.stop().await
 }
 
 #[tokio::test]
-async fn file_210_failures_are_listed_in_order_and_more_than_ten_end_with_the_rest_count()
+async fn file_254_failures_are_listed_in_order_and_more_than_ten_end_with_the_rest_count()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let x = png(&server, "x.png")?;
@@ -246,12 +246,12 @@ async fn file_210_failures_are_listed_in_order_and_more_than_ten_end_with_the_re
 
     assert_eq!(opened.documents.len(), 1);
     let notice = opened.notice().expect("ダイアログが出る");
-    assert_eq!(notice.title, "一部のファイルを開けません");
+    assert_eq!(notice.title, "一部の書類を開けませんでした。");
     assert_eq!(
         notice.body.lines().collect::<Vec<_>>(),
         [
-            "x.png: テキストのファイルではありません",
-            "y.png: テキストのファイルではありません",
+            "“x.png”: テキストのファイルではありません。",
+            "“y.png”: テキストのファイルではありません。",
         ]
     );
 
@@ -263,13 +263,13 @@ async fn file_210_failures_are_listed_in_order_and_more_than_ten_end_with_the_re
     let opened = open(&windows, &server, &mut only_images, &images, None);
 
     let notice = opened.notice().expect("ダイアログが出る");
-    assert_eq!(notice.title, "ファイルを開けません");
+    assert_eq!(notice.title, "書類を開けませんでした。");
     let lines: Vec<&str> = notice.body.lines().collect();
     assert_eq!(lines.len(), 11);
     for (i, line) in lines.iter().take(10).enumerate() {
         assert_eq!(
             *line,
-            format!("{:02}.png: テキストのファイルではありません", i + 1)
+            format!("“{:02}.png”: テキストのファイルではありません。", i + 1)
         );
     }
     assert_eq!(lines[10], "ほか 2 個");
@@ -363,7 +363,7 @@ async fn file_216_files_opened_at_once_are_added_to_recent_items_in_order() -> a
 }
 
 #[tokio::test]
-async fn app_085_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves_no_window()
+async fn app_116_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves_no_window()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "a")?;
@@ -381,17 +381,17 @@ async fn app_085_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves
     assert!(opened.notice().is_none());
     assert_eq!(document_names(&client).await?, ["a.md"]);
 
-    // `a.png` だけを渡されたときは `開けません` のダイアログが出て、文書のウィンドウは 1 つもない（開始ウィンドウを出す）。
+    // `a.png` だけを渡されたときは `書類“a.png”を開けませんでした。` のダイアログが出て、文書のウィンドウは 1 つもない
+    // （開始ウィンドウを出す）。
     let other = DocumentWindows::new();
     let mut none = Tabs::new();
     let launch = LaunchRequests::default();
     assert_eq!(launch.request(vec![image]), None);
     let opened = open(&other, &server, &mut none, &launch.finish(), None);
 
-    assert_eq!(
-        opened.notice().expect("ダイアログが出る").title,
-        "開けません"
-    );
+    let notice = opened.notice().expect("ダイアログが出る");
+    assert_eq!(notice.title, "書類“a.png”を開けませんでした。");
+    assert_eq!(notice.body, "テキストのファイルではありません。");
     assert!(none.is_empty());
     client.cancel().await?;
     server.stop().await
@@ -484,5 +484,127 @@ async fn folder_030_a_dropped_folder_opens_its_own_folder_window_once() -> anyho
     open(&windows, &server, &mut tabs, &[notes], None);
 
     assert_eq!(tabs.windows().len(), 2);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_256_a_png_requested_by_macos_is_not_opened_with_or_without_a_document_window()
+-> anyhow::Result<()> {
+    // 開始ウィンドウだけ（文書のウィンドウがない）のときに macOS から `a.png` を頼まれる。シートかアプリのダイアログか
+    // は `docs/manual-tests/files.md` の手順で確かめ、ここではダイアログの文と、タブもウィンドウもできないことを見る。
+    let server = TestServer::start().await?;
+    let image = png(&server, "a.png")?;
+    let a = server.write("a.md", "a")?;
+    let windows = DocumentWindows::new();
+    let mut tabs = Tabs::new();
+    let client = server.connect().await?;
+
+    let opened = open(
+        &windows,
+        &server,
+        &mut tabs,
+        std::slice::from_ref(&image),
+        None,
+    );
+
+    let notice = opened.notice().expect("ダイアログが出る");
+    assert_eq!(notice.title, "書類“a.png”を開けませんでした。");
+    assert_eq!(notice.body, "テキストのファイルではありません。");
+    assert!(tabs.is_empty());
+    assert!(document_names(&client).await?.is_empty());
+
+    // `a.md` の文書のウィンドウがあるときも同じ文で、タブは増えない。
+    let w = open_in_new_window(&windows, &server, &mut tabs, &a)?;
+    let opened = open(&windows, &server, &mut tabs, &[image], None);
+
+    let notice = opened.notice().expect("ダイアログが出る");
+    assert_eq!(notice.title, "書類“a.png”を開けませんでした。");
+    assert_eq!(notice.body, "テキストのファイルではありません。");
+    assert_eq!(tab_names(&windows, &tabs, &w), ["a.md"]);
+    assert_eq!(document_names(&client).await?, ["a.md"]);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_257_a_png_dropped_on_the_back_window_names_the_file_and_adds_no_tab()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "a")?;
+    let b = server.write("b.md", "b")?;
+    let x = png(&server, "x.png")?;
+    let windows = DocumentWindows::new();
+    let mut tabs = Tabs::new();
+    let wb = open_in_new_window(&windows, &server, &mut tabs, &b)?;
+    let wa = open_in_new_window(&windows, &server, &mut tabs, &a)?;
+    assert_eq!(tabs.last_focused(), Some(wa.as_str()), "a.md が前");
+
+    // `b.md` のウィンドウにドロップする。
+    let opened = open(&windows, &server, &mut tabs, &[x], Some(&wb));
+
+    let notice = opened.notice().expect("ダイアログが出る");
+    assert_eq!(notice.title, "書類“x.png”を開けませんでした。");
+    assert_eq!(notice.body, "テキストのファイルではありません。");
+    assert_eq!(tab_names(&windows, &tabs, &wb), ["b.md"]);
+    assert_eq!(tab_names(&windows, &tabs, &wa), ["a.md"]);
+    server.stop().await
+}
+
+/// まとめたダイアログの本文は `“{ファイル名}”: {理由}` で、理由は 1 つだけのときのダイアログの本文と同じ文になる
+/// （`docs/spec/files.md` の「複数を開くとき」と「開けないときの文」の規則。FILE-253・FILE-254 の文言の組み立て）。
+#[cfg(unix)]
+#[tokio::test]
+async fn opening_several_lists_each_reason_with_the_same_words_as_a_single_dialog()
+-> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "a")?;
+    let gone = server.dir().join("gone.md");
+    let odd = server.dir().join("odd.txt");
+    fs::write(&odd, b"\xff\xfe\x41")?;
+    let nul = server.dir().join("n.txt");
+    fs::write(&nul, b"abc\0def\n")?;
+    let noread = server.write("noread.md", "x")?;
+    fs::set_permissions(&noread, fs::Permissions::from_mode(0o000))?;
+    let readable = fs::read(&noread).is_ok();
+    let windows = DocumentWindows::new();
+    let mut tabs = Tabs::new();
+
+    let mut paths = vec![gone.clone(), a, odd.clone(), nul.clone()];
+    if !readable {
+        paths.push(noread.clone());
+    }
+    let opened = open(&windows, &server, &mut tabs, &paths, None);
+    fs::set_permissions(&noread, fs::Permissions::from_mode(0o644))?;
+
+    let notice = opened.notice().expect("ダイアログが出る");
+    assert_eq!(notice.title, "一部の書類を開けませんでした。");
+    let mut expected = vec![
+        "“gone.md”: ファイルが見つかりません。",
+        "“odd.txt”: 文字コードを判別できません。",
+        "“n.txt”: テキストのファイルではありません。",
+    ];
+    if !readable {
+        expected.push("“noread.md”: 読み込む権限がありません。");
+    }
+    assert_eq!(notice.body.lines().collect::<Vec<_>>(), expected);
+
+    // 1 つずつ渡したときは、題名が `書類“{ファイル名}”を開けませんでした。`、本文がその理由になる。
+    for (path, name, reason) in [
+        (&gone, "gone.md", "ファイルが見つかりません。"),
+        (&odd, "odd.txt", "文字コードを判別できません。"),
+        (&nul, "n.txt", "テキストのファイルではありません。"),
+    ] {
+        let one = open(
+            &windows,
+            &server,
+            &mut tabs,
+            std::slice::from_ref(path),
+            None,
+        );
+        let notice = one.notice().expect("ダイアログが出る");
+        assert_eq!(notice.title, format!("書類“{name}”を開けませんでした。"));
+        assert_eq!(notice.body, reason);
+    }
     server.stop().await
 }

@@ -771,9 +771,13 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::QUIT => crate::closing::request_quit(app),
         // 「終了してウィンドウを保持」「終了してすべてのウィンドウを閉じる」（docs/spec/app.md の「開き直すかどうか」）。
         id::QUIT_ALTERNATE => crate::relaunch::quit_alternate(app),
-        id::NEW_FILE => crate::files::new_file(app),
-        id::OPEN_FILE => crate::files::open_file(app),
-        id::OPEN_FOLDER => crate::folders::open_folder(app),
+        // 開けない・作れないことは、選んだときに前にあったウィンドウのシートで知らせる（docs/spec/files.md の
+        // 「知らせのダイアログ」の「出す先」）。
+        id::NEW_FILE => crate::files::new_file(app, crate::windows::front_sheet_window(app)),
+        id::OPEN_FILE => crate::files::open_file(app, crate::windows::front_sheet_window(app)),
+        id::OPEN_FOLDER => {
+            crate::folders::open_folder(app, crate::windows::front_sheet_window(app));
+        }
         crate::recent::CLEAR_ID => crate::recent::clear(app),
         id::SIDEBAR => crate::folders::toggle_sidebar(app),
         id::UNDO => send_to_front_editable(app, MENU_UNDO),
@@ -874,7 +878,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         }
         other if crate::recent::item_choice(other).is_some() => {
             if let Some(path) = crate::recent::item_choice(other) {
-                crate::recent::open(app, &path);
+                crate::recent::open(app, &path, crate::windows::front_sheet_window(app));
             }
         }
         id::NEXT_TAB => step_tab(app, true),

@@ -62,8 +62,8 @@ impl RevertError {
                 format!("{} として正しくない部分があります。", charset.name())
             }
             Self::NotText => NOT_TEXT_BODY.to_owned(),
-            // 理由は「開く」の `開けません: {理由}` と同じ文（`crate::files`）。
-            Self::Unreadable(source) => source.to_string(),
+            // 理由は「開く」の開けない理由と同じ文（`crate::files::unreadable_reason`）。
+            Self::Unreadable(source) => crate::files::unreadable_reason(source),
             Self::Missing | Self::Closed => return None,
         };
         Some(ReopenFailure {
@@ -125,10 +125,7 @@ mod tests {
         let denied = io::Error::from(io::ErrorKind::PermissionDenied);
         let failure = RevertError::Unreadable(denied).failure("a.md").unwrap();
         assert_eq!(failure.title, title);
-        assert_eq!(
-            failure.body,
-            io::Error::from(io::ErrorKind::PermissionDenied).to_string()
-        );
+        assert_eq!(failure.body, "読み込む権限がありません。");
         assert_eq!(RevertError::Missing.failure("a.md"), None);
         assert_eq!(RevertError::Closed.failure("a.md"), None);
     }

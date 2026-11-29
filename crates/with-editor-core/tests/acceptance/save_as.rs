@@ -168,7 +168,7 @@ async fn file_155_choosing_an_open_document_shows_a_dialog_and_changes_nothing()
     assert_eq!(
         error.notice(),
         Some(Notice {
-            title: "保存できません",
+            title: "保存できません".into(),
             body: "すでに開いている文書です".into(),
         })
     );
@@ -187,7 +187,7 @@ async fn file_155_choosing_an_open_document_shows_a_dialog_and_changes_nothing()
     assert_eq!(
         error.notice(),
         Notice {
-            title: "作れません",
+            title: "作れません".into(),
             body: "すでに開いている文書です".into(),
         }
     );
@@ -361,7 +361,7 @@ async fn file_161_unwritable_folder_shows_the_banner_or_the_dialog_and_changes_n
     assert_eq!(
         error.notice(),
         Notice {
-            title: "作れません",
+            title: "作れません".into(),
             body: "作れません: 書き込みの権限がありません".into(),
         }
     );
@@ -429,7 +429,7 @@ async fn file_164_replacing_an_unopened_file_and_an_existing_md_for_a_name_witho
     assert_eq!(
         error.notice(),
         Some(Notice {
-            title: "保存できません",
+            title: "保存できません".into(),
             body: "memo.md は既にあります".into(),
         })
     );
@@ -490,5 +490,37 @@ async fn file_166_save_as_with_the_external_change_banner_writes_without_asking(
     assert!(!status.external_change);
     assert!(!status.dirty);
     assert_eq!(read(&a), theirs);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_258_save_as_an_open_document_from_another_window_cannot_save() -> anyhow::Result<()> {
+    // `a.md`・`b.md` を別々の文書のウィンドウに開き、`a.md` で「別名で保存…」に `b.md` を決める。シートで出ることは
+    // `docs/manual-tests/files.md` の手順で確かめ、ここではダイアログの文と、何も変わらないことを見る。
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "a\n")?;
+    let b = server.write("b.md", "b\n")?;
+    let windows = DocumentWindows::new().without_watching();
+    let mut tabs = Tabs::new();
+    let wa = FakeWindow::open(&windows, &server, &a)?;
+    let wb = FakeWindow::open(&windows, &server, &b)?;
+    tabs.place_in_new_window(&wa.label);
+    tabs.place_in_new_window(&wb.label);
+    assert_eq!(tabs.windows().len(), 2);
+
+    let error = windows
+        .save_as(&server.registry, &wa.label, &b)
+        .unwrap_err();
+
+    assert_eq!(
+        error.notice(),
+        Some(Notice::new("保存できません", "すでに開いている文書です"))
+    );
+    assert_eq!(read(&b), "b\n");
+    assert_eq!(windows.document(&wb.label).unwrap().content(), "b\n");
+    assert_eq!(
+        windows.document(&wa.label).unwrap().path().unwrap(),
+        fs::canonicalize(&a)?
+    );
     server.stop().await
 }

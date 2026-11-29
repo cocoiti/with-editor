@@ -370,7 +370,7 @@ async fn file_178_move_to_a_folder_with_the_same_name_shows_a_dialog() -> anyhow
     assert_eq!(
         error.notice(),
         Notice {
-            title: "移動できません",
+            title: "移動できません".into(),
             body: "y に “a.md” がすでにあります".into(),
         }
     );
@@ -419,7 +419,7 @@ async fn file_179_move_to_an_unwritable_folder_or_the_same_folder_changes_nothin
     assert_eq!(
         error.notice(),
         Notice {
-            title: "移動できません",
+            title: "移動できません".into(),
             body: "移動できません: 書き込みの権限がありません".into(),
         }
     );

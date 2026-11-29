@@ -381,7 +381,7 @@ async fn file_192_revert_of_an_unreadable_file_shows_the_cannot_revert_sheet_wit
         fs::set_permissions(&a, fs::Permissions::from_mode(0o644))?;
         return server.stop().await;
     }
-    // 「開く」の `開けません: {理由}` の理由（同じく読めないファイルを開いたとき）。
+    // 「開く」の開けない理由（同じく読めないファイルを開いたとき）。
     let other = server.write("other.md", "x")?;
     fs::set_permissions(&other, fs::Permissions::from_mode(0o000))?;
     let open_notice = windows.open(&server.registry, &other).unwrap_err().notice();
@@ -394,12 +394,8 @@ async fn file_192_revert_of_an_unreadable_file_shows_the_cannot_revert_sheet_wit
     assert!(matches!(error, RevertError::Unreadable(_)), "{error:?}");
     let sheet = error.failure("a.md").expect("シートが出る");
     assert_eq!(sheet.title, cannot_revert_title("a.md"));
-    let reason = open_notice
-        .body
-        .strip_prefix("開けません: ")
-        .expect("開けません: {理由}");
-    assert!(!sheet.body.is_empty());
-    assert_eq!(sheet.body, reason, "理由は「開く」と同じ文");
+    assert_eq!(sheet.body, "読み込む権限がありません。");
+    assert_eq!(sheet.body, open_notice.body, "理由は「開く」と同じ文");
     assert_eq!(read_content(&client, &a).await?, "1\t一\n2\t追記");
     assert!(dirty(&windows, &window.label), "● が残る");
     client.cancel().await?;

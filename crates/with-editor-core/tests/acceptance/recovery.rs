@@ -621,7 +621,7 @@ async fn restore_reads_a_backup_without_encoding_as_utf8_and_guesses_an_existing
 }
 
 #[tokio::test]
-async fn file_131_a_json_backup_is_restored_and_a_binary_file_is_not_opened_and_kept()
+async fn file_251_a_json_backup_is_restored_and_a_binary_file_is_not_opened_and_kept()
 -> anyhow::Result<()> {
     let data = Data::new()?;
     let app = App::launch(&data).await?;
@@ -655,10 +655,10 @@ async fn file_131_a_json_backup_is_restored_and_a_binary_file_is_not_opened_and_
     assert!(opened.is_empty(), "a.md は開かない");
     assert_eq!(
         notices,
-        [Notice {
-            title: "開けません",
-            body: "テキストのファイルではないため開けません".into(),
-        }]
+        [Notice::new(
+            "書類“a.md”を開けませんでした。",
+            "テキストのファイルではありません。"
+        )]
     );
     assert!(data.backup_of(&a).is_some(), "控えは残る");
     app.quit(Answer::Save).await
@@ -987,7 +987,7 @@ async fn app_066_clean_quit_removes_backups_and_the_next_launch_does_not_ask() -
 }
 
 /// 復元した文書を開けないとき（ファイルがフォルダになっていた）も、その控えを残してほかの控えを開き続ける
-/// （FILE-131 と同じ扱いの、読めないとき）。
+/// （FILE-251 と同じ扱いの、読めないとき）。
 #[tokio::test]
 async fn restore_skips_a_path_that_became_a_folder_and_opens_the_rest() -> anyhow::Result<()> {
     let data = Data::new()?;
@@ -1003,7 +1003,7 @@ async fn restore_skips_a_path_that_became_a_folder_and_opens_the_rest() -> anyho
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].document.path().unwrap(), a);
     assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].title, "開けません");
+    assert_eq!(notices[0].title, "書類“b.md”を開けませんでした。");
     assert!(data.backup_of(&b).is_some());
     app.backups.dir().discard_all()?;
     app.quit(Answer::DontSave).await
