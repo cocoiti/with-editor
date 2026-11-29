@@ -29,6 +29,6 @@ related: [docs/spec/files.md, docs/spec/app.md, docs/spec/folders.md, src-tauri/
 - `NSDocument`・`NSDocumentController` に乗る: 最近使った項目の[自前の一覧](2026-11-29-recent-items-own-list.md)やタブの扱いと二重になる。Tauri の `RunEvent::Opened` で受ける
 
 ## 影響
-- `FILE-211`〜`FILE-213`・`APP-084`〜`APP-086`・`FOLDER-030`。登録は Linux の CI で確かめられないので、`docs/manual-tests/files.md` で `.app` を作って `Info.plist` と Finder・Dock・`open -a` を確かめる
+- `FILE-211`〜`FILE-213`・`APP-085`〜`APP-087`・`FOLDER-030`。登録は Linux の CI で確かめられないので、`docs/manual-tests/files.md` で `.app` を作って `Info.plist` と Finder・Dock・`open -a` を確かめる
 - 開く順・開く先・まとめたダイアログは `crates/with-editor-core/src/opening.rs`、ウィンドウとドロップは `src-tauri/src/opening.rs`
 - 種類を足すとき（`public.folder` のほかのパッケージなど）は `fileAssociations` に足し、Alternate のままにする

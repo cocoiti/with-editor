@@ -12,7 +12,7 @@
 //! 確かめる。
 //!
 //! OS のファイルを選ぶ画面での複数選択の操作・Finder・Dock・`open -a`・ドロップの操作と、ウィンドウの出入り・開始
-//! ウィンドウ・書類の種類の登録（FILE-211〜FILE-213・APP-084〜APP-086・FOLDER-030 のアプリの側）は
+//! ウィンドウ・書類の種類の登録（FILE-211〜FILE-213・APP-085〜APP-087・FOLDER-030 のアプリの側）は
 //! `docs/manual-tests/files.md` の手順で、ドロップの枠（FILE-215）は `src/document/layout.test.ts`・`src/app.test.ts` で確かめる。
 
 use std::{
@@ -363,7 +363,7 @@ async fn file_216_files_opened_at_once_are_added_to_recent_items_in_order() -> a
 }
 
 #[tokio::test]
-async fn app_084_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves_no_window()
+async fn app_085_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves_no_window()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "a")?;
@@ -398,7 +398,7 @@ async fn app_084_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves
 }
 
 #[tokio::test]
-async fn app_085_file_given_at_launch_goes_after_the_reopened_window() -> anyhow::Result<()> {
+async fn app_086_file_given_at_launch_goes_after_the_reopened_window() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let x = server.write("x.md", "x")?;
     let a = server.write("a.md", "a")?;
@@ -432,7 +432,7 @@ async fn app_085_file_given_at_launch_goes_after_the_reopened_window() -> anyhow
 }
 
 #[tokio::test]
-async fn app_086_file_given_at_launch_goes_after_the_restored_backup() -> anyhow::Result<()> {
+async fn app_087_file_given_at_launch_goes_after_the_restored_backup() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let b = server.write("b.md", "b")?;
     let a = server.write("a.md", "a")?;
