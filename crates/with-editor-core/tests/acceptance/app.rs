@@ -582,6 +582,55 @@ async fn app_120_confirmed_regeneration_reaches_every_window_and_cuts_connection
     Ok(())
 }
 
+/// APP-120 の確かめの中身: 題名・本文・ボタン（「キャンセル」と「作り直す」）。シートの出し方とボタンの並び・既定は
+/// `docs/manual-tests/app.md` で確かめる。
+#[test]
+fn app_120_confirmation_has_the_title_body_and_buttons() {
+    let confirmation = with_editor_core::settings::regenerate_confirmation();
+    assert_eq!(confirmation.title, "トークンを作り直しますか？");
+    assert_eq!(
+        confirmation.body,
+        "接続中のエージェントはすべて切断され、イベントの流れ（SSE）の接続も切れます。エージェントには新しいトークンで登録し直す必要があります。この操作は取り消せません。"
+    );
+    assert_eq!(confirmation.cancel, "キャンセル");
+    assert_eq!(confirmation.reopen, "作り直す");
+}
+
+/// APP-120・APP-121 の「キャンセル」（Return・Esc も既定の「キャンセル」）: 本体の作り直しを呼ばないので、トークン・
+/// 設定ファイル・それまでのセッション・`/events` の接続はそのまま。`/events` が切れていなかったことは、そのあと
+/// 「作り直す」を選んだときに切れることで確かめる（実時間で待たない）。
+#[tokio::test]
+async fn app_120_121_cancelled_confirmation_keeps_token_sessions_and_events() -> anyhow::Result<()>
+{
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let client = connect(port, TOKEN, "a").await?;
+    structured(&call(&client, "list_documents", json!({})).await?);
+    let mut events = EventStream::open_at(addr(port), TOKEN, &[]).await?;
+    assert_eq!(events.status, 200);
+
+    // 「キャンセル」（Return・Esc）を選んだ: 作り直さない。
+    assert_eq!(app.info().token, TOKEN);
+    assert_eq!(app.settings_json()["token"], TOKEN);
+    structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(app.controller.mcp().sessions().list().len(), 1);
+    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+
+    // もう一度押して「作り直す」を選ぶと、ここまで続いていた /events の接続が切れる。
+    let new = app.controller.regenerate_token().await?;
+    assert_ne!(new, TOKEN);
+    assert!(
+        events
+            .closed_within(std::time::Duration::from_secs(5))
+            .await,
+        "キャンセルのあとも続いていた /events の接続が、作り直しで切れる"
+    );
+    assert!(call(&client, "list_documents", json!({})).await.is_err());
+    app.stop().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn app_025_changed_port_is_sent_to_every_window() -> anyhow::Result<()> {
     let old = free_port();

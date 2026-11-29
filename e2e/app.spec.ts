@@ -53,6 +53,8 @@ class FakeBackend {
   regenerateAnswer = true;
   /** トークンを作り直す前の確かめを出した回数。 */
   confirmations = 0;
+  /** 設定ファイルを書けないときの理由（`null` なら書ける）。書けないときも作り直しはメモリの値を変える。 */
+  saveError: string | null = null;
 
   /** `failure` を渡すと、MCP サーバを起動できなかった状態（理由は `failure`）で始める。 */
   constructor(private failure: string | null = null) {}
@@ -73,7 +75,7 @@ class FakeBackend {
         this.failure === null
           ? `待ち受け中（127.0.0.1:${this.port}）`
           : `MCP サーバを起動できません: ${this.failure}`,
-      saveError: null,
+      saveError: this.saveError,
     };
   }
 
@@ -294,6 +296,28 @@ test("APP-007: 「トークンを作り直す」を押して確かめで「作�
   await expect(valueOf(start, "Claude Code に登録するコマンド")).toHaveText(
     commandOf(39217, newToken),
   );
+});
+
+test("APP-013: 設定ファイルを書けないときも 設定を保存できません が出て、確かめで「作り直す」を選ぶと新しいトークンになり、設定を保存できません が出たまま", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  backend.saveError = "設定を保存できません: Permission denied (os error 13)";
+  const start = await backend.open(context, "main");
+  const settings = await backend.open(context, "settings");
+  await expect(start.getByRole("status")).toHaveText("待ち受け中（127.0.0.1:39217）");
+  await expect(start.getByText(/^設定を保存できません: .+/)).toBeVisible();
+  await expect(valueOf(start, "トークン")).toHaveText(INITIAL_TOKEN);
+
+  backend.regenerateAnswer = true;
+  await settings.getByRole("button", { name: "トークンを作り直す" }).click();
+
+  await expect.poll(() => backend.confirmations).toBe(1);
+  const newToken = backend.info().token;
+  expect(newToken).not.toBe(INITIAL_TOKEN);
+  await expect(settingsToken(settings)).toHaveText(newToken);
+  await expect(valueOf(start, "トークン")).toHaveText(newToken);
+  await expect(start.getByText(/^設定を保存できません: .+/)).toBeVisible();
 });
 
 test("APP-020: 開始ウィンドウの題名が with-editor で、接続情報の 3 行が省略されずコピーのボタン付きで出て、その下に状態が出る", async ({
