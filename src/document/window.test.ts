@@ -1302,3 +1302,121 @@ describe("右の欄の切り替えとコメント", () => {
     expect(commentTarget).toHaveBeenLastCalledWith(false);
   });
 });
+
+describe("フォルダのウィンドウ", () => {
+  /** `notes` のフォルダのウィンドウ。タブは 0 個。 */
+  async function setupFolder() {
+    const menu = fakeListen();
+    const backends = new Map([
+      ["doc-1", fakeSyncBackend("一\n", { name: "a.md", path: "/x/notes/a.md" })],
+    ]);
+    const tabs = fakeTabsBackend([], null, { path: "/x/notes", name: "notes" });
+    const viewMenu = vi.fn(async (_mode: string | null) => {});
+    const previewMenu = vi.fn(async (_mode: string | null) => {});
+    const commentTarget = vi.fn(async (_enabled: boolean) => {});
+    const folders = {
+      list: vi.fn(async (path: string) =>
+        path === "/x/notes"
+          ? [
+              { name: "sub", kind: "folder" as const },
+              { name: "a.md", kind: "file" as const },
+            ]
+          : [],
+      ),
+      watch: vi.fn(async (_paths: string[]) => {}),
+      openFile: vi.fn(async (_path: string) => {}),
+    };
+    const root = document.createElement("div");
+    document.body.append(root);
+    const win = await mountDocumentWindow(root, {
+      transport: (id) => backends.get(id)!.transport,
+      listen: menu.listen,
+      flushed: vi.fn(async () => {}),
+      fileActions: () => ({
+        saveInPlace: async () => {},
+        saveAs: async () => {},
+        useDisk: async () => {},
+        keepMine: async () => {},
+        reopen: async () => {},
+      }),
+      agentEdits: () => ({ connect: vi.fn(async () => ({ sessions: [], edits: [] })) }),
+      comments: () => fakeCommentsBackend(() => win.doc.getText("content")).backend,
+      commentTarget,
+      tabs: tabs.backend,
+      viewMenu,
+      previewMenu,
+      folders,
+    });
+    windows.push(win);
+    tabs.onChange((state) => void win.applyTabs(state));
+    await win.synced;
+    return { menu, tabs, root, win, folders, viewMenu, previewMenu, commentTarget };
+  }
+
+  it("タブが 0 個なら左端にサイドバーを置き、エディタの場所に案内を出して下端の欄を空にする（FOLDER-001・FOLDER-014）", async () => {
+    const { root, win, viewMenu, previewMenu } = await setupFolder();
+
+    expect(win.sidebar).not.toBeNull();
+    expect(win.layout.element.dataset.folder).toBe("true");
+    expect(win.layout.element.firstElementChild).toBe(win.sidebar!.element);
+    expect(win.layout.element.dataset.empty).toBe("true");
+    expect(root.querySelector(".document-empty-message")!.textContent).toBe(
+      "サイドバーからファイルを選んでください",
+    );
+    expect(root.querySelector(".cm-content")).toBeNull();
+    expect(win.layout.statusBar.textContent).toBe("");
+    expect(root.querySelectorAll('.document-tab-bar [role="tab"]')).toHaveLength(0);
+    expect(
+      [...root.querySelectorAll('[role="treeitem"] .folder-row-name')].map((el) => el.textContent),
+    ).toEqual(["sub", "a.md"]);
+    expect(viewMenu).toHaveBeenLastCalledWith(null);
+    expect(previewMenu).toHaveBeenLastCalledWith(null);
+  });
+
+  it("タブが開くとエディタを出して今の文書の行を強調し、全部閉じると案内に戻る（FOLDER-002・FOLDER-006）", async () => {
+    const { tabs, root, win } = await setupFolder();
+
+    tabs.change({ tabs: [tabInfo("doc-1", "a.md", "/x/notes/a.md")], selected: "doc-1" });
+    await flush();
+    await flush();
+    expect(win.layout.element.dataset.empty).toBeUndefined();
+    expect(root.querySelector(".document-empty-message")).toBeNull();
+    expect(root.querySelector(".cm-content")!.textContent).toBe("一");
+    const a = [...root.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(
+      (el) => el.dataset.path === "/x/notes/a.md",
+    )!;
+    expect(a.getAttribute("aria-selected")).toBe("true");
+
+    tabs.change({ tabs: [], selected: null });
+    await flush();
+    expect(win.layout.element.dataset.empty).toBe("true");
+    expect(root.querySelector(".cm-content")).toBeNull();
+    expect(root.querySelector(".document-empty-message")).not.toBeNull();
+    expect(
+      [...root.querySelectorAll('[role="treeitem"]')].some(
+        (el) => el.getAttribute("aria-selected") === "true",
+      ),
+    ).toBe(false);
+  });
+
+  it("本体の知らせでサイドバーを隠す・出し、変わったフォルダを読み直す（FOLDER-007・FOLDER-004）", async () => {
+    const { menu, win, folders } = await setupFolder();
+
+    menu.send("folder-sidebar", { visible: false });
+    expect(win.sidebar!.element.hidden).toBe(true);
+    menu.send("folder-sidebar", { visible: true });
+    expect(win.sidebar!.element.hidden).toBe(false);
+
+    folders.list.mockClear();
+    menu.send("folder-changed", { paths: ["/x/notes"] });
+    await flush();
+    expect(folders.list).toHaveBeenCalledWith("/x/notes");
+  });
+
+  it("フォルダのウィンドウでない文書のウィンドウにはサイドバーを置かない（FOLDER-012）", async () => {
+    const { win } = await setup("一");
+    expect(win.sidebar).toBeNull();
+    expect(win.layout.element.dataset.folder).toBeUndefined();
+    expect(win.layout.element.querySelector(".folder-sidebar")).toBeNull();
+  });
+});

@@ -5,6 +5,7 @@ mod alert;
 mod closing;
 mod commands;
 mod files;
+mod folders;
 mod menu;
 mod recovery;
 mod reopen;
@@ -57,6 +58,10 @@ pub fn run() {
             commands::document::open_document_window,
             commands::files::open_file_dialog,
             commands::files::new_file_dialog,
+            commands::folders::open_folder_dialog,
+            commands::folders::folder_list,
+            commands::folders::folder_watch,
+            commands::folders::folder_open_file,
             commands::document::document_sync_connect,
             commands::document::document_sync,
             commands::document::document_flushed,
@@ -119,7 +124,7 @@ pub fn run() {
                     api.prevent_close();
                     closing::request_close_window(app, label.to_owned());
                 }
-                // 文書のウィンドウを閉じたら、残っているタブの文書の同期の窓口を外し、登録簿から書かずに閉じる
+                // 文書のウィンドウ（フォルダのウィンドウを含む）を閉じたら、残っているタブの文書の同期の窓口を外し、登録簿から書かずに閉じる
                 // （ファイルに書くのは人間が保存したときだけ）。文書のウィンドウがすべて閉じたら開始ウィンドウを出す
                 // （終了するときを除く）。
                 WindowEvent::Destroyed => {
@@ -136,6 +141,9 @@ pub fn run() {
                     app.state::<tabs::PreviewModes>().remove(label);
                     app.state::<commands::comments::CommentTargets>()
                         .remove(label);
+                    // フォルダのウィンドウを閉じたら、そのフォルダの監視をやめ、サイドバーの状態を忘れる。
+                    app.state::<folders::FolderWatches>().remove(label);
+                    app.state::<folders::SidebarHidden>().remove(label);
                     let no_windows = app.state::<TabState>().lock().is_empty();
                     if no_windows
                         && !app.state::<Exiting>().0.load(Ordering::SeqCst)
@@ -185,6 +193,8 @@ pub fn run() {
             app.manage(tabs::ViewModes::default());
             app.manage(tabs::PreviewModes::default());
             app.manage(commands::comments::CommentTargets::default());
+            app.manage(folders::FolderWatches::default());
+            app.manage(folders::SidebarHidden::default());
             app.manage(windows::ChatPlacement::default());
             app.manage(commands::chat::ChatDraft::default());
             app.manage(closing::Flushes::default());

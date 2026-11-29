@@ -10,6 +10,7 @@ mod chat;
 mod comments;
 mod external;
 mod files;
+mod folders;
 mod mcp;
 mod preview;
 mod recovery;

@@ -111,9 +111,10 @@ export function tabInfo(documentId: string, name = "a.md", path = `/tmp/${name}`
  */
 export function fakeTabsBackend(
   tabs: TabInfo[] = [tabInfo("doc-1")],
-  selected = tabs[0].documentId,
+  selected: string | null = tabs[0]?.documentId ?? null,
+  folder: TabsState["folder"] = null,
 ) {
-  let state: TabsState = { revision: 1, tabs, selected };
+  let state: TabsState = { revision: 1, tabs, selected, folder };
   const calls: unknown[][] = [];
   let onChange: (state: TabsState) => void = () => {};
   const change = (next: Partial<TabsState>) => {

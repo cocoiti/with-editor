@@ -38,6 +38,8 @@ use crate::{
 pub mod id {
     pub const NEW_FILE: &str = "new-file";
     pub const OPEN_FILE: &str = "open-file";
+    pub const OPEN_FOLDER: &str = "open-folder";
+    pub const SIDEBAR: &str = "sidebar";
     pub const CLOSE_TAB: &str = "close-tab";
     pub const CLOSE_WINDOW: &str = "close-window";
     pub const SAVE: &str = "save";
@@ -218,11 +220,27 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu
         .build()
 }
 
-/// 「ファイル」の先頭の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md）。
-pub const FILE_ITEMS: [(&str, &str, &str); 2] = [
+/// 「ファイル」の先頭の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md・docs/spec/folders.md）。
+pub const FILE_ITEMS: [(&str, &str, &str); 3] = [
     ("新規作成", id::NEW_FILE, "CmdOrCtrl+N"),
     ("開く…", id::OPEN_FILE, "CmdOrCtrl+O"),
+    ("フォルダを開く…", id::OPEN_FOLDER, "CmdOrCtrl+Shift+O"),
 ];
+
+/// 「表示」の先頭の、サイドバーを隠す・出す項目の名前（出しているとき, 隠しているとき）とショートカット
+/// （docs/spec/folders.md の「出す・隠す・幅」。macOS の HIG の標準）。
+pub const SIDEBAR_LABELS: (&str, &str) = ("サイドバーを隠す", "サイドバーを表示");
+pub const SIDEBAR_ACCELERATOR: &str = "Ctrl+Cmd+S";
+
+/// 前にあるウィンドウのサイドバーの状態 `visible`（フォルダのウィンドウでなければ `None`）での、サイドバーの項目の
+/// （名前, 押せるか）。
+pub fn sidebar_item_state(visible: Option<bool>) -> (&'static str, bool) {
+    match visible {
+        Some(true) => (SIDEBAR_LABELS.0, true),
+        Some(false) => (SIDEBAR_LABELS.1, true),
+        None => (SIDEBAR_LABELS.1, false),
+    }
+}
 
 /// 「ファイル」の、区切りのあとの文書の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md）。
 /// 前にある文書のウィンドウ（「タブを閉じる」「保存」はその選んでいるタブの文書）に効く。「すべて保存」は、
@@ -257,7 +275,7 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
     ("前のタブを表示", id::PREVIOUS_TAB, "Ctrl+Shift+Tab"),
 ];
 
-/// 「新規作成」「開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」・区切り・
+/// 「新規作成」「開く…」「フォルダを開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」・区切り・
 /// 「文字コードを指定して開き直す」の順に置く（docs/spec/files.md）。開き直すサブメニューは、開いたときは押せない。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
@@ -315,13 +333,22 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         .build()
 }
 
-/// 先頭に「表で表示」「テキストで表示」、区切りのあとに「プレビューを横に表示」「プレビューだけを表示」、区切りの
+/// 先頭に「サイドバーを隠す」（[`set_sidebar_item`]。開いたときは「サイドバーを表示」で押せない）、区切りのあとに
+/// 「表で表示」「テキストで表示」、区切りのあとに「プレビューを横に表示」「プレビューだけを表示」、区切りの
 /// あとに文書の表示の項目（docs/spec/agent-edits.md の「エージェントの編集」など）、区切りのあとに「チャット」を
 /// 置く。表の出し方の項目は、前にある文書のウィンドウの選んでいるタブが表の文書のときだけ押せる
 /// （[`set_view_mode_items`]）。プレビューの項目は、Markdown の文書のときだけ押せる（[`set_preview_mode_items`]）。
 /// 開いたときはどちらも押せない。
 fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
-    let mut menu = SubmenuBuilder::new(app, name);
+    let (text, enabled) = sidebar_item_state(None);
+    let mut menu = SubmenuBuilder::new(app, name)
+        .item(
+            &MenuItemBuilder::with_id(id::SIDEBAR, text)
+                .accelerator(SIDEBAR_ACCELERATOR)
+                .enabled(enabled)
+                .build(app)?,
+        )
+        .separator();
     for (text, item_id) in VIEW_MODE_ITEMS {
         menu = menu.item(
             &CheckMenuItemBuilder::with_id(item_id, text)
@@ -391,6 +418,8 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::QUIT => crate::closing::request_quit(app),
         id::NEW_FILE => crate::files::new_file(app),
         id::OPEN_FILE => crate::files::open_file(app),
+        id::OPEN_FOLDER => crate::folders::open_folder(app),
+        id::SIDEBAR => crate::folders::toggle_sidebar(app),
         id::UNDO => send_to_front_editable(app, MENU_UNDO),
         id::REDO => send_to_front_editable(app, MENU_REDO),
         id::AGENT_EDITS => send_to_front_document(app, MENU_AGENT_EDITS),
@@ -422,6 +451,9 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::CLOSE_TAB => {
             if let Some(document) = front_document(app) {
                 crate::closing::request_close_tab(app, document);
+            } else if let Some(label) = front_document_label(app) {
+                // タブが 0 個のフォルダのウィンドウは、ウィンドウを閉じる（docs/spec/folders.md）。
+                crate::closing::request_close_window(app, label);
             }
         }
         id::CLOSE_WINDOW => {
@@ -489,6 +521,47 @@ pub fn set_tab_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
         for (_, item_id, _) in TAB_ITEMS {
+            if let Some(item) = submenu.get(item_id)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+    }
+}
+
+/// 「表示」の「サイドバーを隠す」「サイドバーを表示」を、前にあるウィンドウのサイドバーの状態 `visible`（フォルダの
+/// ウィンドウでなければ `None`）に合わせる。
+pub fn set_sidebar_item<R: Runtime>(app: &AppHandle<R>, visible: Option<bool>) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    let (text, enabled) = sidebar_item_state(visible);
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if let Some(item) = submenu.get(id::SIDEBAR)
+            && let Some(item) = item.as_menuitem()
+            && let Err(e) = item.set_text(text).and_then(|()| item.set_enabled(enabled))
+        {
+            eprintln!("{} を切り替えられない: {e}", id::SIDEBAR);
+        }
+    }
+}
+
+/// 「表示」の「エージェントの編集」「コメント」を押せるようにする・押せなくする（タブが 0 個のフォルダのウィンドウが
+/// 前にあるときは押せない）。
+pub fn set_document_view_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        for (_, item_id, _) in VIEW_ITEMS {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -644,12 +717,24 @@ mod tests {
     }
 
     #[test]
-    fn ファイルの先頭は新規作成と開く() {
+    fn ファイルの先頭は新規作成と開くとフォルダを開く() {
         let items: Vec<_> = FILE_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
-            [("新規作成", "CmdOrCtrl+N"), ("開く…", "CmdOrCtrl+O")]
+            [
+                ("新規作成", "CmdOrCtrl+N"),
+                ("開く…", "CmdOrCtrl+O"),
+                ("フォルダを開く…", "CmdOrCtrl+Shift+O")
+            ]
         );
+    }
+
+    #[test]
+    fn サイドバーの項目はフォルダのウィンドウのときだけ押せ_隠しているときは表示にする() {
+        assert_eq!(SIDEBAR_ACCELERATOR, "Ctrl+Cmd+S");
+        assert_eq!(sidebar_item_state(Some(true)), ("サイドバーを隠す", true));
+        assert_eq!(sidebar_item_state(Some(false)), ("サイドバーを表示", true));
+        assert_eq!(sidebar_item_state(None), ("サイドバーを表示", false));
     }
 
     #[test]
@@ -806,6 +891,8 @@ mod tests {
         let ids = [
             id::NEW_FILE,
             id::OPEN_FILE,
+            id::OPEN_FOLDER,
+            id::SIDEBAR,
             id::CLOSE_TAB,
             id::CLOSE_WINDOW,
             id::SAVE,

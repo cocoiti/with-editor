@@ -36,14 +36,24 @@ export interface TabInfo {
   dirty: boolean;
 }
 
+/** フォルダのウィンドウの開いたフォルダ（本体の `FolderInfo`。docs/spec/folders.md）。 */
+export interface FolderInfo {
+  /** シンボリックリンクを解いた先の絶対パス。 */
+  path: string;
+  /** フォルダの名前。 */
+  name: string;
+}
+
 /** 文書のウィンドウのタブ（本体の `TabsPayload`。イベント `document-tabs` の中身）。 */
 export interface TabsState {
   /** 本体が変えるたびに増やす番号。古い知らせを捨てるのに使う。 */
   revision: number;
   /** タブ。左から順。 */
   tabs: TabInfo[];
-  /** 選んでいるタブの文書の ID。 */
-  selected: string;
+  /** 選んでいるタブの文書の ID。タブが 0 個のフォルダのウィンドウなら `null`。 */
+  selected: string | null;
+  /** フォルダのウィンドウなら、開いたフォルダ。ほかの文書のウィンドウでは `null`（省くこともある）。 */
+  folder?: FolderInfo | null;
 }
 
 /** タブの操作を本体に頼む。並びと選んでいるタブは本体が持ち、変えたらイベント `document-tabs` で届く。 */

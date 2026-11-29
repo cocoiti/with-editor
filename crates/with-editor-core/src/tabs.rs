@@ -1,12 +1,15 @@
 //! 文書のウィンドウのタブ（`docs/spec/app.md` の「タブ」）の並びと、どのタブを選んでいるか。
 //!
 //! 1 つの文書のウィンドウ（ラベル `window-{連番}`）は、文書（ID `doc-{連番}`。[`crate::sync::DocumentWindows`]）の
-//! タブを左から順に持ち、いつも 1 つを選んでいる。文書は 1 つのタブでだけ開く。新しく開く文書は、最後に前面に
-//! あった文書のウィンドウの、選んでいるタブのすぐ右に入れる。
+//! タブを左から順に持ち、タブがあればいつも 1 つを選んでいる。文書は 1 つのタブでだけ開く。新しく開く文書は、最後に
+//! 前面にあった文書のウィンドウの、選んでいるタブのすぐ右に入れる。
+//!
+//! フォルダのウィンドウ（`docs/spec/folders.md`）も文書のウィンドウの 1 つで、開いたフォルダを持ち、タブが 0 個でも
+//! なくならない。
 //!
 //! Tauri には依存しない。ウィンドウを作る・壊す・題名を変える・画面に知らせるのは `src-tauri/src/tabs.rs`。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 同じ名前のタブの区別に、名前の後ろに足すフォルダの名前の区切り（`src/document/tab-bar.ts` と同じ）。
 pub const FOLDER_SEPARATOR: &str = " — ";
@@ -19,12 +22,15 @@ pub fn is_window_label(label: &str) -> bool {
     label.starts_with(WINDOW_LABEL_PREFIX)
 }
 
-/// 1 つの文書のウィンドウのタブ。タブは 1 つ以上ある。
+/// 1 つの文書のウィンドウのタブ。フォルダのウィンドウでなければ、タブは 1 つ以上ある。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabWindow {
     label: String,
     tabs: Vec<String>,
+    /// 選んでいるタブの位置。タブが 0 個（フォルダのウィンドウだけ）なら使わない。
     selected: usize,
+    /// フォルダのウィンドウなら、開いたフォルダ（シンボリックリンクを解いた先の絶対パス）。
+    folder: Option<PathBuf>,
 }
 
 impl TabWindow {
@@ -38,9 +44,14 @@ impl TabWindow {
         &self.tabs
     }
 
-    /// 選んでいるタブの文書の ID。
-    pub fn selected(&self) -> &str {
-        &self.tabs[self.selected]
+    /// 選んでいるタブの文書の ID。タブが 0 個のフォルダのウィンドウなら `None`。
+    pub fn selected(&self) -> Option<&str> {
+        self.tabs.get(self.selected).map(String::as_str)
+    }
+
+    /// フォルダのウィンドウなら、開いたフォルダ。
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
     }
 
     fn position(&self, document: &str) -> Option<usize> {
@@ -70,12 +81,30 @@ impl Placement {
     }
 }
 
+/// [`Tabs::open_folder`] でフォルダのウィンドウをどうしたか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderPlacement {
+    /// 同じフォルダのウィンドウがすでにあった。
+    Existing { window: String },
+    /// 新しいフォルダのウィンドウを作った（まだ OS のウィンドウはない）。
+    NewWindow { window: String },
+}
+
+impl FolderPlacement {
+    /// フォルダのウィンドウのラベル。
+    pub fn window(&self) -> &str {
+        match self {
+            Self::Existing { window } | Self::NewWindow { window } => window,
+        }
+    }
+}
+
 /// [`Tabs::close`] でタブを閉じた結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closed {
     /// タブがあったウィンドウのラベル。
     pub window: String,
-    /// 最後のタブだったので、ウィンドウもなくなった。
+    /// 最後のタブだったので、ウィンドウもなくなった（フォルダのウィンドウはなくならない）。
     pub window_closed: bool,
 }
 
@@ -84,7 +113,9 @@ pub struct Closed {
 pub struct SelectedDocuments {
     /// 文書のウィンドウごとの、選んでいるタブの文書。ウィンドウを作った順。
     pub active: Vec<String>,
-    /// 最後に前面にあった文書のウィンドウの、選んでいるタブの文書。文書のウィンドウがなければ `None`。
+    /// 最後に前面にあった文書のウィンドウの、選んでいるタブの文書。それがタブ 0 個のフォルダのウィンドウなら、
+    /// タブのある文書のウィンドウのうちいちばん最近に前面になったもの（`docs/spec/folders.md`）。タブが 1 つも
+    /// なければ `None`。
     pub focused: Option<String>,
 }
 
@@ -188,12 +219,20 @@ impl Tabs {
             active: self
                 .windows
                 .iter()
-                .map(|w| w.selected().to_owned())
+                .filter_map(|w| w.selected().map(str::to_owned))
                 .collect(),
             focused: self
-                .last_focused()
-                .and_then(|label| self.window(label))
-                .map(|w| w.selected().to_owned()),
+                .focus
+                .iter()
+                .rev()
+                .filter_map(|label| self.window(label))
+                .chain(
+                    self.windows
+                        .iter()
+                        .rev()
+                        .filter(|w| !self.focus.contains(&w.label)),
+                )
+                .find_map(|w| w.selected().map(str::to_owned)),
         }
     }
 
@@ -231,7 +270,11 @@ impl Tabs {
         if let Some(label) = target
             && let Some(window) = self.window_mut(&label)
         {
-            let at = window.selected + 1;
+            let at = if window.tabs.is_empty() {
+                0
+            } else {
+                window.selected + 1
+            };
             window.tabs.insert(at, document.to_owned());
             window.selected = at;
             return Placement::Added { window: label };
@@ -247,16 +290,48 @@ impl Tabs {
             label: label.clone(),
             tabs: vec![document.to_owned()],
             selected: 0,
+            folder: None,
         });
         self.focus.push(label.clone());
         Placement::NewWindow { window: label }
     }
 
+    /// フォルダ `folder`（シンボリックリンクを解いた先の絶対パス）を開いているフォルダのウィンドウのラベル。
+    pub fn folder_window(&self, folder: &Path) -> Option<&str> {
+        self.windows
+            .iter()
+            .find(|w| w.folder.as_deref() == Some(folder))
+            .map(|w| w.label.as_str())
+    }
+
+    /// フォルダ `folder`（シンボリックリンクを解いた先の絶対パス）をフォルダのウィンドウで開く
+    /// （`docs/spec/folders.md` の「フォルダを開く」）。同じフォルダのウィンドウがあればそれを返す。なければ、タブが
+    /// 0 個の新しいフォルダのウィンドウ（ラベル `window-{連番}`）を作り、前に出したことにする。
+    pub fn open_folder(&mut self, folder: &Path) -> FolderPlacement {
+        if let Some(window) = self.folder_window(folder) {
+            return FolderPlacement::Existing {
+                window: window.to_owned(),
+            };
+        }
+        self.changed();
+        self.next += 1;
+        let label = format!("{WINDOW_LABEL_PREFIX}{}", self.next);
+        self.windows.push(TabWindow {
+            label: label.clone(),
+            tabs: Vec::new(),
+            selected: 0,
+            folder: Some(folder.to_owned()),
+        });
+        self.focus.push(label.clone());
+        FolderPlacement::NewWindow { window: label }
+    }
+
     /// 文書 `document` のタブを 1 つだけ持つ新しい文書のウィンドウ（ラベル `window-{連番}`）を作り、前に出す。
     /// すでにタブがあれば、[`Tabs::place`] と同じくそのタブを選ぶ。
     ///
-    /// 今のアプリの操作では 2 つ目の文書のウィンドウはできない（開く先は最後に前面にあった文書のウィンドウ）。
-    /// 複数の文書のウィンドウでの振る舞いを確かめる受け入れテストが、2 つ目のウィンドウを作るのに使う。
+    /// アプリの操作で 2 つ目の文書のウィンドウができるのはフォルダを開いたときだけ（[`Tabs::open_folder`]）。
+    /// 複数の文書のウィンドウでの振る舞いを確かめる受け入れテストが、フォルダのウィンドウでない 2 つ目のウィンドウを
+    /// 作るのに使う。
     pub fn place_in_new_window(&mut self, document: &str) -> Placement {
         if let Some(window) = self.window_of(document).map(str::to_owned) {
             self.select(document);
@@ -288,7 +363,7 @@ impl Tabs {
             return false;
         };
         let at = match number {
-            9 => window.tabs.len() - 1,
+            9 if !window.tabs.is_empty() => window.tabs.len() - 1,
             1..=8 if number <= window.tabs.len() => number - 1,
             _ => return false,
         };
@@ -323,7 +398,8 @@ impl Tabs {
     }
 
     /// 文書 `document` のタブを閉じる。選んでいるタブなら、その右のタブを、右になければ左のタブを選ぶ。選んでいない
-    /// タブなら、選んでいるタブを変えない。最後のタブならウィンドウもなくす。タブがなければ `None`。
+    /// タブなら、選んでいるタブを変えない。最後のタブならウィンドウもなくす（フォルダのウィンドウは、タブが 0 個の
+    /// まま残す）。タブがなければ `None`。
     pub fn close(&mut self, document: &str) -> Option<Closed> {
         let index = self
             .windows
@@ -334,6 +410,13 @@ impl Tabs {
         let label = window.label.clone();
         let at = window.position(document)?;
         window.tabs.remove(at);
+        if window.tabs.is_empty() && window.folder.is_some() {
+            window.selected = 0;
+            return Some(Closed {
+                window: label,
+                window_closed: false,
+            });
+        }
         if window.tabs.is_empty() {
             self.windows.remove(index);
             self.focus.retain(|l| l != &label);
@@ -449,6 +532,7 @@ mod tests {
             label: "window-9".into(),
             tabs: strings(&["doc-3"]),
             selected: 0,
+            folder: None,
         });
         tabs.focused("window-9");
         assert_eq!(tabs.documents(), strings(&["doc-1", "doc-2", "doc-3"]));
@@ -465,7 +549,10 @@ mod tests {
 
     fn tabs_of(tabs: &Tabs, label: &str) -> (Vec<String>, String) {
         let window = tabs.window(label).unwrap();
-        (window.tabs().to_vec(), window.selected().to_owned())
+        (
+            window.tabs().to_vec(),
+            window.selected().unwrap().to_owned(),
+        )
     }
 
     fn strings(items: &[&str]) -> Vec<String> {
@@ -488,6 +575,7 @@ mod tests {
             label: "window-9".into(),
             tabs: strings(&["doc-2"]),
             selected: 0,
+            folder: None,
         });
         tabs.focused("window-9");
         assert_eq!(
@@ -582,6 +670,7 @@ mod tests {
             label: "window-9".into(),
             tabs: strings(&["doc-2"]),
             selected: 0,
+            folder: None,
         });
         tabs.focused("window-9");
         tabs.focused("window-1");
@@ -647,14 +736,14 @@ mod tests {
         let mut tabs = opened(&["a", "b", "c"]);
         tabs.select("a");
         assert!(tabs.step("window-1", true));
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "b");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("b"));
         tabs.step("window-1", true);
         tabs.step("window-1", true);
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "a");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("a"));
         tabs.step("window-1", false);
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "c");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("c"));
         tabs.step("window-1", false);
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "b");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("b"));
         assert!(tabs.can_step("window-1"));
     }
 
@@ -670,12 +759,12 @@ mod tests {
     fn 番号のタブを選び_9_はいちばん右_ない番号は何もしない() {
         let mut tabs = opened(&["a", "b", "c"]);
         assert!(tabs.select_number("window-1", 1));
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "a");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("a"));
         assert!(tabs.select_number("window-1", 9));
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "c");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("c"));
         assert!(!tabs.select_number("window-1", 5));
         assert!(!tabs.select_number("window-1", 0));
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "c");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("c"));
         assert!(!tabs.select_number("window-1", 3), "選び直さない");
     }
 
@@ -729,11 +818,13 @@ mod tests {
             label: "window-8".into(),
             tabs: strings(&["b"]),
             selected: 0,
+            folder: None,
         });
         tabs.windows.push(TabWindow {
             label: "window-9".into(),
             tabs: strings(&["c"]),
             selected: 0,
+            folder: None,
         });
         tabs.remove_window("window-1");
         assert_eq!(tabs.last_focused(), Some("window-9"));
@@ -750,7 +841,7 @@ mod tests {
             }
         );
         assert_eq!(tabs.windows().len(), 1);
-        assert_eq!(tabs.window("window-1").unwrap().selected(), "a");
+        assert_eq!(tabs.window("window-1").unwrap().selected(), Some("a"));
     }
 
     #[test]
@@ -761,5 +852,89 @@ mod tests {
         assert_eq!(tabs.revision(), before, "選び直していなければ変えない");
         tabs.select("a");
         assert!(tabs.revision() > before);
+    }
+
+    #[test]
+    fn フォルダのウィンドウはタブが_0_個で開き_同じフォルダは_1_つだけ() {
+        let mut tabs = Tabs::new();
+        let notes = Path::new("/x/notes");
+        let placed = tabs.open_folder(notes);
+        assert_eq!(
+            placed,
+            FolderPlacement::NewWindow {
+                window: "window-1".into()
+            }
+        );
+        let window = tabs.window("window-1").unwrap();
+        assert!(window.tabs().is_empty());
+        assert_eq!(window.selected(), None);
+        assert_eq!(window.folder(), Some(notes));
+        assert!(!tabs.is_empty());
+        assert_eq!(tabs.last_focused(), Some("window-1"));
+        assert_eq!(
+            tabs.open_folder(notes),
+            FolderPlacement::Existing {
+                window: "window-1".into()
+            }
+        );
+        assert_eq!(tabs.windows().len(), 1);
+        assert_eq!(tabs.folder_window(notes), Some("window-1"));
+        assert_eq!(tabs.folder_window(Path::new("/x/other")), None);
+    }
+
+    #[test]
+    fn フォルダのウィンドウは最後のタブを閉じても残り_次に開く文書のタブはそこに入る() {
+        let mut tabs = Tabs::new();
+        tabs.open_folder(Path::new("/x/notes"));
+        assert_eq!(
+            tabs.place("a"),
+            Placement::Added {
+                window: "window-1".into()
+            }
+        );
+        tabs.place("b");
+        assert_eq!(
+            tabs_of(&tabs, "window-1"),
+            (strings(&["a", "b"]), "b".into())
+        );
+        tabs.close("a");
+        let closed = tabs.close("b").unwrap();
+        assert!(!closed.window_closed);
+        let window = tabs.window("window-1").unwrap();
+        assert!(window.tabs().is_empty());
+        assert_eq!(window.selected(), None);
+        assert!(!tabs.can_step("window-1"));
+        assert!(!tabs.step("window-1", true));
+        assert!(!tabs.select_number("window-1", 9));
+        assert_eq!(tabs.place("c").window(), "window-1");
+        assert_eq!(tabs_of(&tabs, "window-1"), (strings(&["c"]), "c".into()));
+        assert_eq!(tabs.remove_window("window-1"), strings(&["c"]));
+        assert!(tabs.is_empty());
+    }
+
+    #[test]
+    fn タブが_0_個のフォルダのウィンドウが前でも人が選んでいる文書はタブのあるウィンドウのもの() {
+        let mut tabs = opened(&["a"]);
+        let folder = tabs.open_folder(Path::new("/x/notes")).window().to_owned();
+        tabs.focused("window-1");
+        tabs.focused(&folder);
+        assert_eq!(tabs.last_focused(), Some(folder.as_str()));
+        assert_eq!(
+            tabs.selected_documents(),
+            SelectedDocuments {
+                active: strings(&["a"]),
+                focused: Some("a".into()),
+            }
+        );
+        // 開く先はタブが 0 個のフォルダのウィンドウのまま。
+        assert_eq!(tabs.place("b").window(), folder);
+        assert_eq!(tabs.selected_documents().focused.as_deref(), Some("b"));
+        // ほかの文書のウィンドウのタブにある文書は、そのタブを選ぶ。
+        assert_eq!(
+            tabs.place_in(Some(&folder), "a"),
+            Placement::Selected {
+                window: "window-1".into()
+            }
+        );
     }
 }

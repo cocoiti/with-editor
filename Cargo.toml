@@ -16,6 +16,7 @@ chardetng = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 encoding_rs = "0.8"
 futures = "0.3"
+libc = "0.2"
 getrandom = "0.4"
 notify = "8"
 proptest = { version = "1", default-features = false, features = ["std"] }

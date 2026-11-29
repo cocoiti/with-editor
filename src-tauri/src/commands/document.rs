@@ -128,7 +128,12 @@ pub(crate) fn present_in<R: Runtime>(
             window.set_focus()?;
             window
         }
-        None => match windows::build_document_window(app, &label, &opened.document.name()) {
+        None => match windows::build_document_window(
+            app,
+            &label,
+            &opened.document.name(),
+            windows::DOCUMENT_WINDOW_SIZE,
+        ) {
             Ok(window) => window,
             Err(e) => {
                 // ウィンドウを出せなかった文書は開いたままにしない。

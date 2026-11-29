@@ -131,7 +131,7 @@ async fn app_043_same_name_in_different_folders_opens_two_tabs_in_one_window_tit
     assert_eq!(first_window.window(), second_window.window());
     let window = tabs.window(first_window.window()).unwrap();
     assert_eq!(window.tabs(), [first.label.clone(), second.label.clone()]);
-    assert_eq!(window.selected(), second.label);
+    assert_eq!(window.selected().unwrap(), second.label);
     assert_eq!(first.document.name(), "a.md");
     assert_eq!(second.document.name(), "a.md");
     assert_eq!(window_title(&second.document.name(), false), "a.md");

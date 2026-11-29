@@ -210,21 +210,24 @@ pub struct Area {
     pub height: f64,
 }
 
-/// ラベル `label`、題名 `title`（ファイル名）の文書のウィンドウを作る。前に開いた文書のウィンドウがあれば
-/// そこから右下にずらして出し（[`next_document_position`]）、なければ画面の中央に出す。
+/// ラベル `label`、題名 `title`（ファイル名）、大きさ `size`（幅, 高さ。文書のウィンドウは [`DOCUMENT_WINDOW_SIZE`]、
+/// フォルダのウィンドウは `with_editor_core::folders::FOLDER_WINDOW_SIZE`）の文書のウィンドウを作る。前に開いた
+/// 文書のウィンドウ（フォルダのウィンドウを含む）があればそこから右下にずらして出し（[`next_document_position`]）、
+/// なければ画面の中央に出す。
 pub fn build_document_window<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
     title: &str,
+    size: (f64, f64),
 ) -> tauri::Result<WebviewWindow<R>> {
     debug_assert!(is_document_label(label));
-    let (width, height) = DOCUMENT_WINDOW_SIZE;
+    let (width, height) = size;
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(title)
         .inner_size(width, height);
     let builder = match previous_document_position(app, label) {
         Some(((x, y), area)) => {
-            let (x, y) = next_document_position((x, y), area);
+            let (x, y) = next_document_position((x, y), area, size);
             builder.position(x, y)
         }
         None => builder.center(),
@@ -265,10 +268,14 @@ pub fn latest_document_label<'a>(labels: impl Iterator<Item = &'a str>) -> Optio
         .map(|(_, label)| label)
 }
 
-/// 前の文書のウィンドウの左上が `previous` のとき、新しい文書のウィンドウの左上。右下に
+/// 前の文書のウィンドウの左上が `previous` のとき、大きさ `size` の新しい文書のウィンドウの左上。右下に
 /// [`DOCUMENT_WINDOW_OFFSET`] ずらす。ずらすと画面の使える範囲 `area` からはみ出すときは、範囲の左上から
 /// ずらした位置に戻す（前のウィンドウと同じ位置には重ねない）。
-pub fn next_document_position(previous: (f64, f64), area: Option<Area>) -> (f64, f64) {
+pub fn next_document_position(
+    previous: (f64, f64),
+    area: Option<Area>,
+    size: (f64, f64),
+) -> (f64, f64) {
     let (x, y) = (
         previous.0 + DOCUMENT_WINDOW_OFFSET,
         previous.1 + DOCUMENT_WINDOW_OFFSET,
@@ -276,7 +283,7 @@ pub fn next_document_position(previous: (f64, f64), area: Option<Area>) -> (f64,
     let Some(area) = area else {
         return (x, y);
     };
-    let (width, height) = DOCUMENT_WINDOW_SIZE;
+    let (width, height) = size;
     let fits_x = x + width <= area.x + area.width;
     let fits_y = y + height <= area.y + area.height;
     if fits_x && fits_y {
@@ -296,7 +303,7 @@ pub fn next_document_position(previous: (f64, f64), area: Option<Area>) -> (f64,
     }
 }
 
-/// 開始ウィンドウを閉じる（文書のウィンドウを開いたとき。`docs/spec/files.md` の「メニューと開始ウィンドウ」）。
+/// 開始ウィンドウを閉じる（文書のウィンドウ・フォルダのウィンドウを開いたとき。`docs/spec/files.md` の「メニューと開始ウィンドウ」）。
 pub fn close_start_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(AppWindow::Start.label())
         && let Err(e) = window.close()
@@ -419,17 +426,35 @@ mod tests {
     };
 
     #[test]
+    fn フォルダのウィンドウは大きさで画面に収まるかを決める() {
+        let folder = with_editor_core::folders::FOLDER_WINDOW_SIZE;
+        assert_eq!(folder, (1200.0, 800.0));
+        // 960×720 なら収まるが 1200×800 では下にはみ出す位置。
+        assert_eq!(
+            next_document_position((100.0, 120.0), Some(SCREEN), DOCUMENT_WINDOW_SIZE),
+            (124.0, 144.0)
+        );
+        assert_eq!(
+            next_document_position((100.0, 120.0), Some(SCREEN), folder),
+            (24.0, 49.0)
+        );
+    }
+
+    #[test]
     fn 新しい文書のウィンドウは前のウィンドウから右下にずらす() {
         assert_eq!(
-            next_document_position((100.0, 80.0), Some(SCREEN)),
+            next_document_position((100.0, 80.0), Some(SCREEN), DOCUMENT_WINDOW_SIZE),
             (124.0, 104.0)
         );
-        assert_eq!(next_document_position((100.0, 80.0), None), (124.0, 104.0));
+        assert_eq!(
+            next_document_position((100.0, 80.0), None, DOCUMENT_WINDOW_SIZE),
+            (124.0, 104.0)
+        );
     }
 
     #[test]
     fn はみ出すときは画面の左上に戻し_前と同じ位置には重ねない() {
-        let (x, y) = next_document_position((500.0, 200.0), Some(SCREEN));
+        let (x, y) = next_document_position((500.0, 200.0), Some(SCREEN), DOCUMENT_WINDOW_SIZE);
         assert_eq!((x, y), (24.0, 49.0));
         assert_ne!((x, y), (500.0, 200.0));
         // 戻した位置が前と同じなら、さらにずらす（画面が文書のウィンドウより小さいとき）。
@@ -440,7 +465,7 @@ mod tests {
             height: 700.0,
         };
         assert_eq!(
-            next_document_position((24.0, 24.0), Some(small)),
+            next_document_position((24.0, 24.0), Some(small), DOCUMENT_WINDOW_SIZE),
             (48.0, 48.0)
         );
     }
