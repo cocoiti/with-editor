@@ -15,6 +15,7 @@ pub mod folders;
 pub mod lines;
 pub mod mcp;
 pub mod merge;
+pub mod opening;
 pub mod outline;
 pub mod preview;
 pub mod recent;

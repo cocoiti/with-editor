@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::tabs::TabState;
+use crate::{file_drop, tabs::TabState};
 
 /// 1 つだけ開くウィンドウ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,22 +65,26 @@ impl AppWindow {
             return Ok(window);
         }
         let (width, height) = self.size();
-        let builder =
+        let builder = file_drop::disable(
             WebviewWindowBuilder::new(app, self.label(), WebviewUrl::App("index.html".into()))
                 .title(self.title())
-                .inner_size(width, height);
-        if self != Self::Chat {
-            return builder.build();
-        }
-        let (min_width, min_height) = CHAT_WINDOW_MIN_SIZE;
-        let builder = builder.min_inner_size(min_width, min_height);
-        let builder = match chat_placement(app) {
-            Some(area) => builder
-                .position(area.x, area.y)
-                .inner_size(area.width, area.height),
-            None => builder.center(),
+                .inner_size(width, height),
+        );
+        let builder = if self == Self::Chat {
+            let (min_width, min_height) = CHAT_WINDOW_MIN_SIZE;
+            let builder = builder.min_inner_size(min_width, min_height);
+            match chat_placement(app) {
+                Some(area) => builder
+                    .position(area.x, area.y)
+                    .inner_size(area.width, area.height),
+                None => builder.center(),
+            }
+        } else {
+            builder
         };
-        builder.build()
+        let window = builder.build()?;
+        file_drop::watch(&window);
+        Ok(window)
     }
 }
 
@@ -222,9 +226,11 @@ pub fn build_document_window<R: Runtime>(
 ) -> tauri::Result<WebviewWindow<R>> {
     debug_assert!(is_document_label(label));
     let (width, height) = size;
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title(title)
-        .inner_size(width, height);
+    let builder = file_drop::disable(
+        WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+            .title(title)
+            .inner_size(width, height),
+    );
     let builder = match previous_document_position(app, label) {
         Some(((x, y), area)) => {
             let (x, y) = next_document_position((x, y), area, size);
@@ -233,6 +239,7 @@ pub fn build_document_window<R: Runtime>(
         None => builder.center(),
     };
     let window = builder.build()?;
+    file_drop::watch(&window);
     // ウィンドウの記録に書く位置と大きさ（docs/spec/app.md の「ウィンドウの記録」）。
     if let Some(state) = app.try_state::<crate::relaunch::SessionState>() {
         state.remember_frame(&window);

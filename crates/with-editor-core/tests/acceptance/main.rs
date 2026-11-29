@@ -12,6 +12,7 @@ mod external;
 mod files;
 mod folders;
 mod mcp;
+mod opening;
 mod preview;
 mod recent;
 mod recovery;

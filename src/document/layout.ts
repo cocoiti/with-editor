@@ -87,6 +87,12 @@ export interface DocumentLayout {
   toggleSide(mode: SideMode): void;
   /** 右の欄を出す・隠す・切り替えるたびに `listener` を呼ぶ（ウィンドウの記録に書く）。 */
   onSideChange(listener: () => void): void;
+  /**
+   * ファイルをドラッグしてウィンドウの上に入れている間（`active`）、エディタの場所（タブの列の下から下端の欄の上まで。
+   * サイドバーと右の欄を除き、プレビューの欄を含む）の内側にドロップの枠を出す。偽なら消す（docs/spec/files.md の
+   * 「ドロップの印」）。
+   */
+  setDropTarget(active: boolean): void;
 }
 
 const part = (className: string) => {
@@ -149,7 +155,10 @@ export function createDocumentLayout(): DocumentLayout {
   const sideContent = part("document-side-body");
   side.append(switcher, sideContent);
   side.hidden = true;
-  element.append(tabBar, side, statusBar);
+  // ドロップの枠。エディタの場所に重ね、押す・ドラッグを邪魔しない（style.css の .document-drop-frame）。
+  const dropFrame = part("document-drop-frame");
+  dropFrame.setAttribute("aria-hidden", "true");
+  element.append(tabBar, side, statusBar, dropFrame);
   let current: TabParts | null = null;
   let mode: SideMode = "agent-edits";
   const sideListeners: (() => void)[] = [];
@@ -268,6 +277,10 @@ export function createDocumentLayout(): DocumentLayout {
     },
     onSideChange(listener) {
       sideListeners.push(listener);
+    },
+    setDropTarget(active) {
+      if (active) element.dataset.dropTarget = "true";
+      else delete element.dataset.dropTarget;
     },
   };
 }

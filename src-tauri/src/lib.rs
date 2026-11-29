@@ -4,10 +4,12 @@
 mod alert;
 mod closing;
 mod commands;
+mod file_drop;
 mod files;
 mod folder_panel;
 mod folders;
 mod menu;
+mod opening;
 mod print;
 mod recent;
 mod recovery;
@@ -28,6 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use with_editor_core::{
     clock::SystemClock,
     document::Registry,
+    opening::LaunchRequests,
     recovery::{Backups, RecoveryDir},
     save::SaveStatus,
     server::McpServerController,
@@ -54,6 +57,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // プレビューの http・https・mailto のリンクを既定のアプリで開く（scope は capabilities/document.json で絞る）。
         .plugin(tauri_plugin_opener::init())
+        // macOS から開くように頼まれたファイルは、setup より前に届くことがある（起動のときの Finder・`open -a`）。
+        // 起動の順を済ませるまで控える（docs/spec/app.md の「起動と終了」）。
+        .manage(LaunchRequests::default())
         .menu(menu::build)
         .on_menu_event(menu::handle_menu_event)
         .invoke_handler(tauri::generate_handler![
@@ -127,6 +133,8 @@ pub fn run() {
             {
                 app.state::<windows::ChatPlacement>().remember(window);
             }
+            // Finder などからのファイルのドロップは Tauri の受け口（WindowEvent::DragDrop）を切り、crate::file_drop で
+            // 受ける（文字のドラッグを WebView に渡すため。docs/spec/files.md の「ほかの開く手段」）。
             if !is_document_label(label) {
                 return;
             }
@@ -227,16 +235,20 @@ pub fn run() {
             terminate::install(app.handle());
             // ウィンドウを残す設定と前回の終わり方で、前回のウィンドウを開き直すかを決める（docs/spec/app.md の
             // 「起動と終了」）。開き直すときは、控えがあればウィンドウを開く前に復元を尋ねる。開き直さないときは、
-            // 開始ウィンドウを出したあとに尋ねる。
+            // 開始ウィンドウを出したあとに尋ねる（ファイル・フォルダを渡されて起動したときは開始ウィンドウを出さない）。
+            // どちらも済ませてから、起動の途中に届いた開く頼みを開く（opening::finish_launch）。
             let handle = app.handle().clone();
             match relaunch::start(app.handle(), &data_dir) {
                 Some(record) => app
                     .handle()
                     .run_on_main_thread(move || relaunch::reopen_on_launch(&handle, record))?,
                 None => {
-                    AppWindow::Start.show(app.handle())?;
-                    app.handle()
-                        .run_on_main_thread(move || recovery::offer(&handle))?;
+                    if !app.state::<LaunchRequests>().has_pending() {
+                        AppWindow::Start.show(app.handle())?;
+                    }
+                    app.handle().run_on_main_thread(move || {
+                        recovery::offer(&handle, opening::finish_launch);
+                    })?;
                 }
             }
             #[cfg(debug_assertions)]
@@ -275,6 +287,10 @@ pub fn run() {
                     tauri::async_runtime::block_on(controller.shutdown());
                 }
             }
+            // Finder の「このアプリケーションで開く」・ダブルクリック・`open -a`・Dock のアイコンへのドロップ
+            // （docs/spec/files.md の「ほかの開く手段」）。
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => opening::opened(app, &urls),
             // Dock のアイコンを押したとき、出ているウィンドウがなければ開始ウィンドウを出す。
             #[cfg(target_os = "macos")]
             // has_visible_windows は設定や接続情報のウィンドウが出ていても true になるため見ない。

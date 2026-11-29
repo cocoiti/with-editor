@@ -24,20 +24,26 @@ use with_editor_core::{
 };
 
 use crate::{
-    commands::document::{create_document_window_at, open_document_window_at, present_in},
+    commands::document::{create_document_window_at, present_in},
     tabs::TabState,
 };
 
-/// ファイルを選ぶ画面を出し、選んだファイル（1 つだけ）を新しいタブで開く。取り消したら何もしない。
+/// ファイルを選ぶ画面を出し、選んだファイル（Cmd・Shift で複数を選べる）を新しいタブで開く。2 つ以上なら画面が返す
+/// 順に開く（`crate::opening`。`docs/spec/files.md` の「複数を開くとき」）。取り消したら何もしない。
 pub fn open_file<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
-    app.dialog().file().pick_file(move |chosen| {
-        let Some(path) = chosen.and_then(local_path) else {
+    app.dialog().file().pick_files(move |chosen| {
+        let paths: Vec<PathBuf> = chosen
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(local_path)
+            .collect();
+        if paths.is_empty() {
             return;
-        };
-        if let Err(notice) = open_document_window_at(&handle, &path) {
-            show_notice(&handle, &notice);
         }
+        crate::closing::on_main(&handle, move |app| {
+            crate::opening::open_paths(app, &paths, None, |_| {});
+        });
     });
 }
 
@@ -251,10 +257,20 @@ fn local_path(chosen: FilePath) -> Option<PathBuf> {
 
 /// 開けない・作れないことを OS の警告のダイアログで知らせる。ボタンは「OK」の 1 つ。
 pub fn show_notice<R: Runtime>(app: &AppHandle<R>, notice: &Notice) {
+    show_notice_then(app, notice, |_| {});
+}
+
+/// [`show_notice`] と同じだが、「OK」を押してダイアログを閉じたあとに main thread で `then` を呼ぶ。
+pub fn show_notice_then<R: Runtime>(
+    app: &AppHandle<R>,
+    notice: &Notice,
+    then: impl FnOnce(&AppHandle<R>) + Send + 'static,
+) {
+    let handle = app.clone();
     app.dialog()
         .message(notice.body.clone())
         .title(notice.title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCustom("OK".into()))
-        .show(|_| {});
+        .show(move |_| crate::closing::on_main(&handle, then));
 }

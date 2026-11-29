@@ -14,6 +14,7 @@ describe("createDocumentLayout", () => {
       parts.editor,
       layout.side,
       layout.statusBar,
+      layout.element.querySelector(".document-drop-frame"),
     ]);
     expect(Array.from(layout.side.children)).toEqual([layout.switcher, layout.sideContent]);
     expect(Array.from(layout.sideContent.children)).toEqual([parts.side, parts.comments]);
@@ -43,12 +44,28 @@ describe("createDocumentLayout", () => {
       b.editor,
       layout.side,
       layout.statusBar,
+      layout.element.querySelector(".document-drop-frame"),
     ]);
     expect(layout.side.hidden).toBe(false);
     expect(Array.from(layout.sideContent.children)).toEqual([b.side, b.comments]);
     // 外したタブの帯は、そのタブに残る。
     layout.showTab(a);
     expect(a.banners.textContent).toBe("保存できません");
+  });
+});
+
+describe("ドロップの枠", () => {
+  it("ファイルをドラッグして入れている間だけ印を付け、出したら消す（FILE-215）", () => {
+    const layout = createDocumentLayout();
+    const frame = layout.element.querySelector<HTMLElement>(".document-drop-frame");
+    expect(frame?.getAttribute("aria-hidden")).toBe("true");
+    expect(layout.element.dataset.dropTarget).toBeUndefined();
+
+    layout.setDropTarget(true);
+    expect(layout.element.dataset.dropTarget).toBe("true");
+
+    layout.setDropTarget(false);
+    expect(layout.element.dataset.dropTarget).toBeUndefined();
   });
 });
 
