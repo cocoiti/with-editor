@@ -508,7 +508,8 @@ impl Saver {
         self.shared.save_unsaved()
     }
 
-    /// 上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなっていれば作る。
+    /// 上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなっていれば作る。書けなかったときは、
+    /// シートを出す前に帯が出ていなかったら、シートのために読んだ内容を [`Saver::cancel_overwrite`] と同じに扱う。
     pub fn overwrite(&self) -> Result<(), SaveError> {
         self.shared.save(Mode::Create, None).map(|_| ())
     }
@@ -523,7 +524,7 @@ impl Saver {
     }
 
     /// 閉じる・終了の確かめから出した上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなって
-    /// いれば作らない。
+    /// いれば作らない。書けなかったときは [`Saver::overwrite`] と同じ。
     pub fn overwrite_for_close(&self) -> Result<(), SaveError> {
         if self.status().missing {
             return Err(SaveError::missing());
@@ -734,8 +735,33 @@ impl Shared {
             Mode::Create => create_file(&path, &bytes),
         };
         self.record(content, &result, None);
+        // シートの「上書き保存」で書けなかったら、シートのために読んだ内容を「キャンセル」と同じに扱う。
+        let checked = match &result {
+            Err(e) if check.is_none() => self.settle_sheet(e.is_missing()),
+            _ => None,
+        };
         self.publish(false);
+        if checked == Some(Checked::Imported) {
+            self.notify_imported();
+        }
         result.map(|()| Saved::Written)
+    }
+
+    /// シートで尋ねていて帯が出ていなかったら、シートの答え（「キャンセル」・書けなかった「上書き保存」）のあとに、
+    /// シートのために読んだ内容を監視で知ったときと同じに扱う（書き込みのロックの中で呼ぶ。知らせはしない）。
+    /// `missing` ならファイルがなくなったので読んだ内容は捨てる。尋ねていなければ `None`。
+    fn settle_sheet(&self, missing: bool) -> Option<Checked> {
+        let disk = {
+            let mut state = self.state();
+            if !std::mem::take(&mut state.confirming) {
+                return None;
+            }
+            state.disk.take()
+        }?;
+        if missing {
+            return None;
+        }
+        Some(self.external(disk, Reading::Watch))
     }
 
     /// 上書きの確かめ（書き込みのロックの中で呼ぶ）。ファイルを読み、最後に書いた内容か今の本文と同じなら（UTF-8 として
@@ -812,17 +838,12 @@ impl Shared {
     /// 上書きの確かめのシートの「キャンセル」（[`Saver::cancel_overwrite`]）。
     fn cancel_overwrite(&self) {
         let _writing = self.writing();
-        let disk = {
-            let mut state = self.state();
-            if state.stopped || !std::mem::take(&mut state.confirming) {
-                return;
-            }
-            state.disk.take()
-        };
-        let Some(disk) = disk else {
+        if self.state().stopped {
+            return;
+        }
+        let Some(checked) = self.settle_sheet(false) else {
             return;
         };
-        let checked = self.external(disk, Reading::Watch);
         self.publish(false);
         if checked == Checked::Imported {
             self.notify_imported();
@@ -1683,6 +1704,85 @@ mod tests {
 
         assert_eq!(saver.status(), asking());
         assert_eq!(document.content(), "一人間\n二\n三\n四\n五\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn シートの上書き保存で書けなかったら読んだ内容を監視で知ったときと同じに扱う() {
+        let denied = || SaveStatus {
+            dirty: true,
+            error: Some("保存できません: 書き込みの権限がありません".into()),
+            ..SaveStatus::default()
+        };
+
+        // 重ならなければ取り込んで知らせ、書けなかった帯は残す（メニューの「保存」のシート）。
+        let (_dir, path, document) = five_typed(1);
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
+        fs::write(&path, "一\n二\n三\n外\n五\n").unwrap();
+        assert_eq!(saver.save(), Ok(Saved::NeedsConfirmation));
+        set_mode(&path, 0o444);
+        if writable_anyway(&path) {
+            eprintln!("root で動いているので飛ばす");
+            return;
+        }
+
+        assert!(saver.overwrite().is_err());
+
+        assert_eq!(document.content(), "一人間\n二\n三\n外\n五\n");
+        assert_eq!(saver.status(), denied());
+        assert_eq!(imports.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n三\n外\n五\n");
+        // もう尋ねていないので、次の監視の知らせで重ならない変更は取り込む。
+        set_mode(&path, 0o644);
+        fs::write(&path, "一\n二\n三\n外\n外\n").unwrap();
+        set_mode(&path, 0o444);
+        assert_eq!(saver.check_file(), Checked::Imported);
+        assert_eq!(document.content(), "一人間\n二\n三\n外\n外\n");
+
+        // 重なれば帯を出す（閉じる・終了の確かめから出したシート）。
+        let (_dir, path, document) = five_typed(1);
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, "外\n二\n三\n四\n五\n").unwrap();
+        assert_eq!(saver.write_for_close(), Ok(Saved::NeedsConfirmation));
+        set_mode(&path, 0o444);
+
+        assert!(saver.overwrite_for_close().is_err());
+
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                external_change: true,
+                ..denied()
+            }
+        );
+        assert_eq!(document.content(), "一人間\n二\n三\n四\n五\n");
+        saver.use_disk();
+        assert_eq!(document.content(), "外\n二\n三\n四\n五\n");
+    }
+
+    #[test]
+    fn シートの上書き保存でファイルがなくなっていたら読んだ内容を捨てる() {
+        let (_dir, path, document) = five_typed(1);
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, "外\n二\n三\n四\n五\n").unwrap();
+        assert_eq!(saver.write_for_close(), Ok(Saved::NeedsConfirmation));
+        fs::remove_file(&path).unwrap();
+
+        assert_eq!(saver.overwrite_for_close(), Err(SaveError::missing()));
+
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                dirty: true,
+                missing: true,
+                ..SaveStatus::default()
+            }
+        );
+        // ファイルが戻ったら、監視の知らせで確かめ直す。
+        fs::write(&path, "一\n二\n三\n外\n五\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Imported);
+        assert_eq!(document.content(), "一人間\n二\n三\n外\n五\n");
     }
 
     #[test]
