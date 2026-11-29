@@ -73,13 +73,15 @@ impl LaunchedApp {
             .open(data_dir.join("settings.json"))?;
         settings.write_all(json!({"port": port, "token": TOKEN}).to_string().as_bytes())?;
         let log = home.path().join("with-editor.log");
+        // stdout と stderr に同じ記述子を複製して渡す（オフセットを共有し、互いの出力を上書きしない）。
+        let output = fs::File::create(&log)?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_with-editor"));
         command
             .env("HOME", home.path())
             .env_remove("WITH_EDITOR_OPEN")
             .stdin(Stdio::null())
-            .stdout(fs::File::create(&log)?)
-            .stderr(fs::File::create(&log)?);
+            .stdout(output.try_clone()?)
+            .stderr(output);
         if let Some(open) = open {
             command.env("WITH_EDITOR_OPEN", open);
         }
