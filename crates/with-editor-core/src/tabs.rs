@@ -210,13 +210,22 @@ impl Tabs {
     /// なければ、最後に前面にあった文書のウィンドウの、選んでいるタブのすぐ右に入れる。文書のウィンドウが
     /// なければ、新しいウィンドウ（ラベル `window-{連番}`）を作る。
     pub fn place(&mut self, document: &str) -> Placement {
+        let target = self.last_focused().map(str::to_owned);
+        self.place_in(target.as_deref(), document)
+    }
+
+    /// [`Tabs::place`] と同じだが、新しいタブを入れる先を文書のウィンドウ `label` にする（プレビューのリンクを
+    /// 押したウィンドウ。`docs/spec/preview.md` の「リンク」）。`label` がない・知らないウィンドウなら
+    /// [`Tabs::place`] と同じく最後に前面にあった文書のウィンドウに入れる。
+    pub fn place_in(&mut self, label: Option<&str>, document: &str) -> Placement {
         if let Some(window) = self.window_of(document).map(str::to_owned) {
             self.select(document);
             return Placement::Selected { window };
         }
         self.changed();
-        let target = self
-            .last_focused()
+        let target = label
+            .filter(|label| self.window(label).is_some())
+            .or_else(|| self.last_focused())
             .map(str::to_owned)
             .or_else(|| self.windows.last().map(|w| w.label.clone()));
         if let Some(label) = target
@@ -470,6 +479,41 @@ mod tests {
             tabs.place(document);
         }
         tabs
+    }
+
+    #[test]
+    fn 入れる先のウィンドウを決めて開くと前面のウィンドウでなくそのウィンドウに入れる() {
+        let mut tabs = opened(&["doc-1"]);
+        tabs.windows.push(TabWindow {
+            label: "window-9".into(),
+            tabs: strings(&["doc-2"]),
+            selected: 0,
+        });
+        tabs.focused("window-9");
+        assert_eq!(
+            tabs.place_in(Some("window-1"), "doc-3"),
+            Placement::Added {
+                window: "window-1".into()
+            }
+        );
+        assert_eq!(
+            tabs.window("window-1").unwrap().tabs(),
+            strings(&["doc-1", "doc-3"])
+        );
+        // すでにタブのある文書は、そのタブを選ぶ。
+        assert_eq!(
+            tabs.place_in(Some("window-1"), "doc-2"),
+            Placement::Selected {
+                window: "window-9".into()
+            }
+        );
+        // 知らないウィンドウなら、最後に前面にあったウィンドウに入れる。
+        assert_eq!(
+            tabs.place_in(Some("window-404"), "doc-4"),
+            Placement::Added {
+                window: "window-9".into()
+            }
+        );
     }
 
     #[test]

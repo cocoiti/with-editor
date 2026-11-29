@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
-import { emitEvent } from "./support/mock-ipc";
+import { emitEvent, type IpcHandlers } from "./support/mock-ipc";
 
 // Markdown のプレビュー（docs/spec/preview.md）の画面の側の受け入れテスト。
 // 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `window-1`）、本体（タブの並び・文書ごとの正本と同期）は
@@ -47,9 +47,10 @@ async function openTabs(
   files: FakeFile[],
   selected?: number,
   before?: (page: Page) => Promise<void>,
+  extra: IpcHandlers = {},
 ): Promise<FakeTabs> {
   const fake = new FakeTabs(files, selected);
-  await fake.attach(page);
+  await fake.attach(page, extra);
   if (before) await before(page);
   await page.goto("/");
   await expect(page.getByRole("tablist").first()).toBeVisible();
@@ -336,13 +337,19 @@ test("PREVIEW-008: #目的 のリンクを押すと 目的 の見出しが欄の
     { length: 200 },
     (_, i) => `これは本文の${i + 1}行目で、見出しまでの距離を作るための文です。`,
   ).join("\n");
-  await openTabs(page, [
-    {
-      name: "a.md",
-      // 見出しのあとにも本文を置き、見出しを欄の上端までスクロールできるようにする。
-      content: `[目的へ](#目的) と [外へ](https://example.com)\n\n${body}\n\n## 目的\n\n${body}\n`,
-    },
-  ]);
+  await openTabs(
+    page,
+    [
+      {
+        name: "a.md",
+        // 見出しのあとにも本文を置き、見出しを欄の上端までスクロールできるようにする。
+        content: `[目的へ](#目的) と [外へ](https://example.com)\n\n${body}\n\n## 目的\n\n${body}\n`,
+      },
+    ],
+    undefined,
+    undefined,
+    { [OPEN_URL]: () => null },
+  );
   await splitMenu(page);
   await expect(preview(page).locator("h2")).toHaveText("目的");
   const url = page.url();
@@ -550,41 +557,6 @@ test("PREVIEW-015: 1,000,001 文字の a.md では描かずに知らせを出し
   await page.clock.resume();
   // エディタでの編集は正本にも届いている。
   await expect.poll(() => fake.content(fake.ids()[0]).length, { timeout: 0 }).toBe(999_999);
-});
-
-test("PREVIEW-016: 画像は破線の枠の中の 画像: 図の説明 になり img も外へのリクエストもない。javascript: のリンクはリンクにならず文字のまま出る", async ({
-  page,
-  baseURL,
-}) => {
-  const urls = recordRequests(page);
-  await openTabs(page, [
-    {
-      name: "a.md",
-      content: "![図の説明](https://example.com/a.png)\n\n[危ない](javascript:alert(1))\n",
-    },
-  ]);
-  await splitMenu(page);
-  const placeholder = preview(page).getByText("画像: 図の説明", { exact: true });
-  await expect(placeholder).toBeVisible();
-  expect(
-    await placeholder.evaluate((el) => {
-      for (
-        let e: Element | null = el;
-        e && e.getAttribute("role") !== "region";
-        e = e.parentElement
-      ) {
-        if (getComputedStyle(e).borderTopStyle === "dashed") return true;
-      }
-      return false;
-    }),
-  ).toBe(true);
-  await expect(preview(page).locator("img")).toHaveCount(0);
-
-  await expect(preview(page)).toContainText("[危ない](javascript:alert(1))");
-  await expect(preview(page).getByRole("link")).toHaveCount(0);
-  await expect(preview(page).locator("a")).toHaveCount(0);
-  expect(outside(urls, baseURL!)).toEqual([]);
-  expect(urls.filter((u) => u.includes("a.png"))).toEqual([]);
 });
 
 test("PREVIEW-017: プレビューを出していない a.md のタブでは、プレビューの 2 つの項目のどちらにもチェックがない（押せる）", async ({
@@ -856,4 +828,372 @@ test("PREVIEW-004: 図のある a.md にエージェントが insert_text の at
   await page.clock.runFor(500);
   await expect(preview(page).locator("h2")).toHaveText("追加");
   await expect(diagrams(page)).toHaveCount(1);
+});
+
+// リンクと画像（docs/spec/preview.md の「リンクと画像」）。本体の側（パスの解き方・画像の拡張子と大きさの確かめ・
+// 中身を読まないこと・タブで開くこと）は crates/with-editor-core/tests/acceptance/preview.rs で確かめ、ここでは
+// 画面の側を確かめる。本体は次のコマンドで模す。
+// - 手元の画像: `preview_image`（`documentId`・書いたままの行き先 `target`）。読めたら画像のバイト列、出せないときは
+//   理由の名前（`notFound`・`unsupported`・`tooLarge`・`unreadable`）で失敗する
+// - ファイルへのパスのリンク: `preview_open_link`（`documentId`・`target`）。結果は `{ kind: "opened" }`・
+//   `{ kind: "notFound" }`・`{ kind: "notOpenable", name }`・`{ kind: "dialog" }`
+// - 既定のアプリで開く: opener のプラグインの `plugin:opener|open_url`（`url`）
+// WKWebView での見え方・CSP・既定のブラウザで開くことは docs/manual-tests/preview.md の PREVIEW-025・PREVIEW-029。
+
+const OPEN_URL = "plugin:opener|open_url";
+const PREVIEW_IMAGE = "preview_image";
+const PREVIEW_OPEN_LINK = "preview_open_link";
+/** 100×50 の PNG。 */
+const PNG_100X50 =
+  "iVBORw0KGgoAAAANSUhEUgAAAGQAAAAyCAIAAAAlV+npAAAAX0lEQVR42u3QAQ0AAAgDoJcxmfEtYYUHYCMBmT1KUSBLlixZsmQpkCVLlixZshTIkiVLlixZCmTJkiVLliwFsmTJkiVLlgJZsmTJkiVLgSxZsmTJkqVAlixZsmTJUtB7aT1Pvd9LpfwAAAAASUVORK5CYII=";
+
+/** 本体の `preview_image` を模す。`answers` は書いたままの行き先から、PNG（base64）か失敗の理由の名前へ。 */
+function previewImage(answers: Record<string, { png: string } | { error: string }>) {
+  return new Function(`return (args) => {
+    const answers = ${JSON.stringify(answers)};
+    const a = answers[args.target];
+    if (a === undefined) throw "notFound";
+    if (a.error !== undefined) throw a.error;
+    const binary = atob(a.png);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+  }`)() as (args: unknown) => unknown;
+}
+
+/** 画面が呼んだコマンド `cmd` の引数の一覧。 */
+async function ipcArgs(page: Page, cmd: string): Promise<Record<string, unknown>[]> {
+  return page.evaluate(
+    (cmd) =>
+      (window as unknown as { __IPC_CALLS__: { cmd: string; args: unknown }[] }).__IPC_CALLS__
+        .filter((c) => c.cmd === cmd)
+        .map((c) => (c.args ?? {}) as Record<string, unknown>),
+    cmd,
+  );
+}
+
+/** `text` を含む要素から上にたどり、破線の枠の要素の見えている文字を返す（枠がなければ null）。 */
+async function dashedFrameText(page: Page, text: string): Promise<string | null> {
+  return preview(page)
+    .getByText(text, { exact: true })
+    .evaluate((el) => {
+      for (
+        let e: Element | null = el;
+        e && e.getAttribute("role") !== "region";
+        e = e.parentElement
+      ) {
+        if (getComputedStyle(e).borderTopStyle === "dashed") return (e as HTMLElement).innerText;
+      }
+      return null;
+    });
+}
+
+function toast(page: Page, text: string): Locator {
+  return page.getByText(text, { exact: true });
+}
+
+/** 知らせ `locator` がウィンドウの右下（右半分・下半分）にあることを確かめる。 */
+async function expectBottomRight(page: Page, locator: Locator): Promise<void> {
+  const viewport = page.viewportSize()!;
+  const box = (await locator.boundingBox())!;
+  expect(box.x).toBeGreaterThan(viewport.width / 2);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  expect(box.y).toBeGreaterThan(viewport.height / 2);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+}
+
+test("PREVIEW-025: 文書のフォルダからの相対パスの画像（%20 を含むもの）が 100×50 で、代替の文字 図・図2 で出て、外へのリクエストはない", async ({
+  page,
+  baseURL,
+}) => {
+  const urls = recordRequests(page);
+  await openTabs(
+    page,
+    [
+      {
+        name: "a.md",
+        path: "/Users/u/x/a.md",
+        content: "![図](img/b.png)\n\n![図2](img%20c/b.png)\n",
+      },
+    ],
+    undefined,
+    undefined,
+    {
+      [PREVIEW_IMAGE]: previewImage({
+        "img/b.png": { png: PNG_100X50 },
+        "img%20c/b.png": { png: PNG_100X50 },
+      }),
+    },
+  );
+  await splitMenu(page);
+
+  for (const alt of ["図", "図2"]) {
+    const img = preview(page).getByRole("img", { name: alt, exact: true });
+    await expect(img).toBeVisible();
+    await expect(img).toHaveAttribute("alt", alt);
+    await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(100);
+    const box = (await img.boundingBox())!;
+    expect(Math.round(box.width)).toBe(100);
+    expect(Math.round(box.height)).toBe(50);
+  }
+  await expect(preview(page).locator("img")).toHaveCount(2);
+  expect(outside(urls, baseURL!).filter((u) => !u.startsWith("blob:"))).toEqual([]);
+  // 画面は画像のファイルを直に読まない。
+  expect(urls.filter((u) => u.includes("b.png"))).toEqual([]);
+});
+
+test("PREVIEW-026: ない画像は 画像が見つかりません の枠、画像の拡張子でない ../.ssh/id_rsa は この種類の画像は出せません の枠になる", async ({
+  page,
+}) => {
+  await openTabs(
+    page,
+    [
+      {
+        name: "a.md",
+        path: "/Users/u/x/a.md",
+        content: "![図](none.png)\n\n![鍵](../.ssh/id_rsa)\n",
+      },
+    ],
+    undefined,
+    undefined,
+    {
+      [PREVIEW_IMAGE]: previewImage({
+        "none.png": { error: "notFound" },
+        "../.ssh/id_rsa": { error: "unsupported" },
+      }),
+    },
+  );
+  await splitMenu(page);
+
+  const notFound = "画像が見つかりません: none.png";
+  const unsupported = "この種類の画像は出せません: ../.ssh/id_rsa";
+  await expect(preview(page).getByText(notFound, { exact: true })).toBeVisible();
+  await expect(preview(page).getByText(unsupported, { exact: true })).toBeVisible();
+  const first = await dashedFrameText(page, notFound);
+  expect(
+    first
+      ?.split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== ""),
+  ).toEqual(["図", notFound]);
+  const second = await dashedFrameText(page, unsupported);
+  expect(
+    second
+      ?.split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== ""),
+  ).toEqual(["鍵", unsupported]);
+  await expect(preview(page).locator("img")).toHaveCount(0);
+});
+
+test("PREVIEW-027: 外部の画像は読み込まず、img の要素もなく、破線の枠に 外 と 外部の画像は読み込みません: {URL} が出る", async ({
+  page,
+  baseURL,
+}) => {
+  const urls = recordRequests(page);
+  await openTabs(
+    page,
+    [{ name: "a.md", content: "![外](https://example.com/a.png)\n" }],
+    undefined,
+    undefined,
+    { [PREVIEW_IMAGE]: previewImage({}) },
+  );
+  await splitMenu(page);
+
+  const message = "外部の画像は読み込みません: https://example.com/a.png";
+  await expect(preview(page).getByText(message, { exact: true })).toBeVisible();
+  const frame = await dashedFrameText(page, message);
+  expect(
+    frame
+      ?.split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== ""),
+  ).toEqual(["外", message]);
+  await expect(preview(page).locator("img")).toHaveCount(0);
+  expect(outside(urls, baseURL!)).toEqual([]);
+  expect(urls.filter((u) => u.includes("a.png"))).toEqual([]);
+  // 本体にも読ませない。
+  expect(
+    (await ipcArgs(page, PREVIEW_IMAGE)).filter((a) => String(a.target).includes("example.com")),
+  ).toEqual([]);
+});
+
+test("PREVIEW-028: 21 MB の big.png は 画像が大きすぎます（20 MB まで）: big.png の枠になる", async ({
+  page,
+}) => {
+  await openTabs(
+    page,
+    [{ name: "a.md", path: "/Users/u/x/a.md", content: "![大](big.png)\n" }],
+    undefined,
+    undefined,
+    { [PREVIEW_IMAGE]: previewImage({ "big.png": { error: "tooLarge" } }) },
+  );
+  await splitMenu(page);
+
+  const message = "画像が大きすぎます（20 MB まで）: big.png";
+  await expect(preview(page).getByText(message, { exact: true })).toBeVisible();
+  const frame = await dashedFrameText(page, message);
+  expect(
+    frame
+      ?.split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== ""),
+  ).toEqual(["大", message]);
+  await expect(preview(page).locator("img")).toHaveCount(0);
+});
+
+test("PREVIEW-029: https のリンクを押すと、確かめずに既定のアプリで https://example.com を 1 回だけ開き、ページの URL は変わらない", async ({
+  page,
+}) => {
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    void d.dismiss();
+  });
+  await openTabs(
+    page,
+    [{ name: "a.md", content: "[外へ](https://example.com)\n" }],
+    undefined,
+    undefined,
+    { [OPEN_URL]: () => null },
+  );
+  await splitMenu(page);
+  const url = page.url();
+
+  await preview(page).getByRole("link", { name: "外へ", exact: true }).click();
+
+  await expect.poll(async () => (await ipcArgs(page, OPEN_URL)).length).toBe(1);
+  expect((await ipcArgs(page, OPEN_URL))[0].url).toBe("https://example.com");
+  expect(dialogs).toEqual([]);
+  expect(page.url()).toBe(url);
+  expect(page.context().pages()).toHaveLength(1);
+  // 確かめの問いの画面（ダイアログの役割の要素）も出ない。
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  expect(await ipcArgs(page, OPEN_URL)).toHaveLength(1);
+});
+
+test("PREVIEW-030: b.md#目的 のリンクを押すと同じウィンドウに b.md のタブができて選ばれ、a.md に戻ってもう一度押すとタブは増えずに b.md が選ばれる", async ({
+  page,
+}) => {
+  let fake: FakeTabs | null = null;
+  const opened = new Map<string, string>();
+  // 本体の `preview_open_link`: 解いた先の b.md を、押したウィンドウに Cmd+O と同じくタブで開く
+  // （すでに開いていれば選ぶ）。
+  await page.exposeFunction("__previewOpenLink", async (target: string) => {
+    const path = `/Users/u/${target.split("#")[0]}`;
+    const known = opened.get(path);
+    if (known) await fake!.select(known);
+    else opened.set(path, await fake!.open({ name: "b.md", path, content: "# b\n\n## 目的\n" }));
+    return { kind: "opened" };
+  });
+  fake = await openTabs(
+    page,
+    [{ name: "a.md", content: "[次](b.md#目的)\n" }],
+    undefined,
+    undefined,
+    {
+      [PREVIEW_OPEN_LINK]: (args) =>
+        (
+          window as unknown as { __previewOpenLink: (t: string) => Promise<unknown> }
+        ).__previewOpenLink(String((args as { target: string }).target)),
+      [OPEN_URL]: () => null,
+    },
+  );
+  const tabBar = page.locator(".document-tab-bar").getByRole("tab");
+  await splitMenu(page);
+  const url = page.url();
+
+  await preview(page).getByRole("link", { name: "次", exact: true }).click();
+
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  await expect(tabBar).toHaveCount(2);
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-selected", "false");
+  // `list_documents` が返す順（本体のタブの並び）。
+  expect(fake.ids().map((id) => fake!.doc(id).name)).toEqual(["a.md", "b.md"]);
+  const calls = await ipcArgs(page, PREVIEW_OPEN_LINK);
+  expect(calls).toHaveLength(1);
+  expect(String(calls[0].target)).toContain("b.md");
+  expect(await ipcArgs(page, OPEN_URL)).toEqual([]);
+  expect(page.url()).toBe(url);
+
+  await tab(page, "a.md").click();
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-selected", "true");
+  await expect(preview(page)).toBeVisible();
+  await preview(page).getByRole("link", { name: "次", exact: true }).click();
+
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  await expect(tabBar).toHaveCount(2);
+  expect(fake.ids().map((id) => fake!.doc(id).name)).toEqual(["a.md", "b.md"]);
+  expect(await ipcArgs(page, PREVIEW_OPEN_LINK)).toHaveLength(2);
+  expect(page.url()).toBe(url);
+});
+
+test("PREVIEW-031: ないファイルのリンクは右下に見つかりませんの知らせが出て 3 秒で消える。バイナリのファイルのリンクは開けない種類の知らせだけでタブも既定のアプリも開かない", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const fake = await openTabs(
+    page,
+    [{ name: "a.md", content: "[無い](none.md)\n\n[絵](b.png)\n" }],
+    undefined,
+    undefined,
+    {
+      [PREVIEW_OPEN_LINK]: (args) => {
+        const target = String((args as { target: string }).target);
+        if (target === "b.png") return { kind: "notOpenable", name: "b.png" };
+        return { kind: "notFound" };
+      },
+      [OPEN_URL]: () => null,
+    },
+  );
+  await splitMenu(page);
+  await expect(preview(page).getByRole("link", { name: "無い", exact: true })).toBeVisible();
+  await page.clock.pauseAt(Date.now() + 60_000);
+  const url = page.url();
+
+  await preview(page).getByRole("link", { name: "無い", exact: true }).click();
+  const notFound = toast(page, "リンク先のファイルが見つかりません: none.md");
+  await expect(notFound).toBeVisible();
+  await expectBottomRight(page, notFound);
+  await page.clock.runFor(2_900);
+  await expect(notFound).toBeVisible();
+  await page.clock.runFor(200);
+  await expect(notFound).toBeHidden();
+
+  await preview(page).getByRole("link", { name: "絵", exact: true }).click();
+  const binary = toast(page, "このアプリで開けない種類のファイルです: b.png");
+  await expect(binary).toBeVisible();
+  await expectBottomRight(page, binary);
+  await page.clock.runFor(3_100);
+  await expect(binary).toBeHidden();
+
+  await expect(page.locator(".document-tab-bar").getByRole("tab")).toHaveCount(1);
+  expect(fake.ids()).toHaveLength(1);
+  expect(await ipcArgs(page, OPEN_URL)).toEqual([]);
+  expect(page.url()).toBe(url);
+});
+
+test("PREVIEW-032: ftp: のリンクは この種類のリンクは開けません: ftp: になり既定のアプリで開かない。javascript: のリンクはリンクにならず文字のまま出る", async ({
+  page,
+}) => {
+  await openTabs(
+    page,
+    [{ name: "a.md", content: "[x](ftp://example.com)\n\n[y](javascript:alert(1))\n" }],
+    undefined,
+    undefined,
+    { [OPEN_URL]: () => null, [PREVIEW_OPEN_LINK]: () => ({ kind: "notFound" }) },
+  );
+  await splitMenu(page);
+  const url = page.url();
+
+  await expect(preview(page)).toContainText("[y](javascript:alert(1))");
+  await expect(preview(page).getByRole("link")).toHaveCount(1);
+  await expect(preview(page).locator("a")).toHaveCount(1);
+
+  await preview(page).getByRole("link", { name: "x", exact: true }).click();
+  await expect(toast(page, "この種類のリンクは開けません: ftp:")).toBeVisible();
+  expect(await ipcArgs(page, OPEN_URL)).toEqual([]);
+  expect(await ipcArgs(page, PREVIEW_OPEN_LINK)).toEqual([]);
+  expect(page.url()).toBe(url);
 });

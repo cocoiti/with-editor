@@ -8,6 +8,7 @@ import { type CommentsUi, createCommentsUi } from "../comments/comments";
 import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
 import { isMarkdownFileName } from "../editor/markdown";
+import type { PreviewBackend } from "../preview/backend";
 import {
   createPreview,
   MENU_PREVIEW_ONLY,
@@ -137,6 +138,8 @@ export interface DocumentTabOptions {
   onCommentTargetChange?(): void;
   /** 表の行の番号・列の見出しのメニューを出す。選ばれた項目はイベント `table-context-menu` で届く。 */
   contextMenu?: ShowContextMenu;
+  /** プレビューのリンクと手元の画像のために本体とやりとりする。 */
+  previewBackend?: PreviewBackend;
   /** 知らせを出す（外部の変更の取り込みは選んでいるタブのときだけ、復元は本体が知らせたときに呼ぶ）。 */
   notify(message: string, ms: number): void;
   /** このタブを選んでいるか。 */
@@ -206,6 +209,7 @@ export async function mountDocumentTab({
   revealComments,
   onCommentTargetChange,
   contextMenu,
+  previewBackend,
   notify,
   isSelected,
   onViewModeChange,
@@ -380,6 +384,10 @@ export async function mountDocumentTab({
     editor: editor.view.dom,
     ytext,
     setTimer,
+    backend: previewBackend,
+    notify: (message, ms) => {
+      if (isSelected()) notify(message, ms);
+    },
   });
   let markdown = isMarkdownFileName(info.name);
   previewHidesEditor = () => preview.mode === "only";

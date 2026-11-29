@@ -1326,12 +1326,26 @@ html:has(#app[data-kind="chat"]) body,
   vertical-align: middle;
 }
 
+/* 画像の枠（読み込んでいる間・出せないとき。docs/spec/preview.md の「画像」）。1 行目に代替の文字、2 行目に理由。 */
 .preview-image {
   display: inline-block;
+  max-width: 100%;
   padding: 8px;
   border: 1px dashed rgba(127, 127, 127, 0.5);
   font-size: 13px;
   opacity: 0.6;
+  overflow-wrap: anywhere;
+}
+
+.preview-image-alt,
+.preview-image-reason {
+  display: block;
+}
+
+/* 出した画像は欄の内容の幅までに縮め、縦横の比を保つ。 */
+.preview-img {
+  max-width: 100%;
+  height: auto;
 }
 
 /* プレビューの図（docs/spec/preview.md の「図」）。内容の幅の中で中央に寄せ、大きい図は縮めて入れる。 */

@@ -12,6 +12,10 @@ import {
   elementIndexForLine,
   EMPTY_MESSAGE,
   headingSlug,
+  IMAGE_ALT_CLASS,
+  IMAGE_FRAME_CLASS,
+  IMAGE_PATH_ATTRIBUTE,
+  IMAGE_REASON_CLASS,
   lineAt,
   lineStarts,
   mapOffset,
@@ -82,14 +86,64 @@ describe("renderPreview", () => {
     ]);
   });
 
-  it("画像は読み込まず枠に置き換え、javascript: のリンクはリンクにしない（PREVIEW-016）", () => {
-    const el = rendered(
-      "![図の説明](https://example.com/a.png)\n\n[危ない](javascript:alert(1))\n",
-    );
+  it("手元の画像は読み込むまで 画像: {代替の文字} の枠にし、行き先は書いたままの文字で持つ（PREVIEW-025）", () => {
+    const el = rendered('![図](img/b.png)\n\n![図2](img%20c/b.png "題")\n');
+    const frames = Array.from(el.querySelectorAll<HTMLElement>(`.${IMAGE_FRAME_CLASS}`));
+    expect(frames.map((f) => f.textContent)).toEqual(["画像: 図", "画像: 図2"]);
+    expect(frames.map((f) => f.getAttribute(IMAGE_PATH_ATTRIBUTE))).toEqual([
+      "img/b.png",
+      "img%20c/b.png",
+    ]);
+    expect(frames[1].dataset.alt).toBe("図2");
+    expect(frames[1].dataset.title).toBe("題");
     expect(el.querySelector("img")).toBeNull();
-    expect(el.querySelector(".preview-image")?.textContent).toBe("画像: 図の説明");
+  });
+
+  it("外部の画像は読み込まず、代替の文字と理由の枠にする（PREVIEW-027）", () => {
+    const el = rendered("![外](https://example.com/a.png)\n\n[危ない](javascript:alert(1))\n");
+    expect(el.querySelector("img")).toBeNull();
+    const frame = el.querySelector(`.${IMAGE_FRAME_CLASS}`)!;
+    expect(frame.querySelector(`.${IMAGE_ALT_CLASS}`)?.textContent).toBe("外");
+    expect(frame.querySelector(`.${IMAGE_REASON_CLASS}`)?.textContent).toBe(
+      "外部の画像は読み込みません: https://example.com/a.png",
+    );
+    expect(frame.hasAttribute(IMAGE_PATH_ATTRIBUTE)).toBe(false);
     expect(el.querySelector("a")).toBeNull();
     expect(el.textContent).toContain("[危ない](javascript:alert(1))");
+  });
+
+  it("代替の文字が空なら枠の 1 行目を出さず、ほかのスキームの画像は出せない種類にする", () => {
+    const el = rendered("![](ftp://example.com/a.png)\n");
+    const frame = el.querySelector(`.${IMAGE_FRAME_CLASS}`)!;
+    expect(frame.querySelector(`.${IMAGE_ALT_CLASS}`)).toBeNull();
+    expect(frame.textContent).toBe("この種類の画像は出せません: ftp://example.com/a.png");
+  });
+
+  it("100 文字を超える行き先は 100 文字目までに … を付けて出す", () => {
+    const url = `https://example.com/${"あ".repeat(100)}.png`;
+    const el = rendered(`![a](${url})\n`);
+    expect(el.querySelector(`.${IMAGE_REASON_CLASS}`)?.textContent).toBe(
+      `外部の画像は読み込みません: ${Array.from(url).slice(0, 100).join("")}…`,
+    );
+  });
+
+  it("data: の画像は img で出し、代替の文字とタイトルを付ける", () => {
+    const el = rendered(
+      '![点](data:image/png;base64,AAAA "題")\n\n![x](data:image/svg+xml,<svg>)\n',
+    );
+    const img = el.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+    expect(img.alt).toBe("点");
+    expect(img.title).toBe("題");
+    expect(el.querySelectorAll("img")).toHaveLength(1);
+  });
+
+  it("リンクのツールチップは書いたままの行き先にする", () => {
+    const el = rendered("[次](b.md#目的) [空白](<my file.md>)\n");
+    const [next, spaced] = Array.from(el.querySelectorAll("a"));
+    expect(next.title).toBe("b.md#目的");
+    expect(next.getAttribute("href")).toBe("b.md#目的");
+    expect(spaced.title).toBe("my file.md");
   });
 
   it("vbscript:・file:・画像でない data: もリンクにせず、data:image/png はリンクにする", () => {

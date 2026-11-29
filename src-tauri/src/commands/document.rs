@@ -105,7 +105,20 @@ pub(crate) fn present<R: Runtime>(
     app: &AppHandle<R>,
     opened: &OpenedWindow,
 ) -> tauri::Result<WebviewWindow<R>> {
-    let placement = app.state::<TabState>().lock().place(&opened.label);
+    present_in(app, None, opened)
+}
+
+/// [`present`] と同じだが、新しいタブを入れる先を文書のウィンドウ `target` にする（`None` なら最後に前面にあった
+/// 文書のウィンドウ）。
+pub(crate) fn present_in<R: Runtime>(
+    app: &AppHandle<R>,
+    target: Option<&str>,
+    opened: &OpenedWindow,
+) -> tauri::Result<WebviewWindow<R>> {
+    let placement = app
+        .state::<TabState>()
+        .lock()
+        .place_in(target, &opened.label);
     let label = placement.window().to_owned();
     let window = match app.get_webview_window(&label) {
         Some(window) => {
@@ -131,7 +144,10 @@ pub(crate) fn present<R: Runtime>(
 }
 
 /// 文書 `document` が、呼んだウィンドウ `window` のタブの文書か。そうでなければ断る理由を返す。
-fn check_tab<R: Runtime>(window: &WebviewWindow<R>, document: &str) -> Result<(), String> {
+pub(crate) fn check_tab<R: Runtime>(
+    window: &WebviewWindow<R>,
+    document: &str,
+) -> Result<(), String> {
     let owner = window.state::<TabState>().window_of(document);
     if owner.as_deref() == Some(window.label()) {
         Ok(())

@@ -7,5 +7,6 @@ pub mod chat;
 pub mod comments;
 pub mod document;
 pub mod files;
+pub mod preview;
 pub mod table;
 pub mod tabs;
