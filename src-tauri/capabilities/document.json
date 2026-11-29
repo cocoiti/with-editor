@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "document",
+  "description": "文書（window-{連番}）のウィンドウのプレビューのリンクを既定のアプリで開く権限。開けるのは http・https・mailto の URL だけ（docs/adr/2026-11-29-preview-local-images-via-backend.md）",
+  "windows": ["window-*"],
+  "permissions": [
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }, { "url": "mailto:*" }]
+    }
+  ]
+}

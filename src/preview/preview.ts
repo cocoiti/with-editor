@@ -1,8 +1,18 @@
 import type * as Y from "yjs";
 import { DARK_SCHEME_QUERY } from "../editor/theme";
+import type { PreviewBackend } from "./backend";
 import { createMermaidRenderer } from "./diagrams/mermaid";
 import type { DiagramRenderer, DiagramTheme } from "./diagrams/types";
 import { createDiagramPainter } from "./diagrams/view";
+import { createImageLoader, type ImageLoaderOptions } from "./images";
+import {
+  cannotOpenLinkMessage,
+  classifyLink,
+  LINK_NOTICE_MS,
+  linkNotFoundMessage,
+  notOpenableMessage,
+  unsupportedSchemeMessage,
+} from "./links";
 import {
   createMarkdownRenderer,
   elementIndexForLine,
@@ -65,6 +75,12 @@ export interface PreviewOptions {
   diagramRenderers?: readonly DiagramRenderer[];
   /** 外観の問い合わせ（単体テストで差し替える）。 */
   colorScheme?: ColorSchemeQuery | null;
+  /** リンクと手元の画像のために本体とやりとりする。なければリンクは見出しへのものだけが働き、手元の画像は読めない。 */
+  backend?: PreviewBackend | null;
+  /** リンクを押したときの知らせ（ウィンドウの右下）を出す。 */
+  notify?: (message: string, ms: number) => void;
+  /** 画像の Blob の URL の作り方と大きさの測り方（単体テストで差し替える）。 */
+  imageOptions?: Omit<ImageLoaderOptions, "read">;
 }
 
 export interface Preview {
@@ -102,9 +118,17 @@ export function createPreview({
   setTimer,
   diagramRenderers = defaultDiagramRenderers(),
   colorScheme = defaultColorScheme(),
+  backend = null,
+  notify = () => {},
+  imageOptions,
 }: PreviewOptions): Preview {
   const md = createMarkdownRenderer(diagramRenderers.flatMap((r) => r.languages));
   const painter = createDiagramPainter(diagramRenderers);
+  const images = createImageLoader({
+    ...imageOptions,
+    read: (path) =>
+      backend ? backend.readImage(path) : Promise.resolve({ ok: false, problem: "unreadable" }),
+  });
   const theme = (): DiagramTheme => (colorScheme?.matches ? "dark" : "default");
   const separator = document.createElement("div");
   separator.className = "preview-separator";
@@ -197,6 +221,7 @@ export function createPreview({
       const shown = painter.take(content);
       content.innerHTML = result.html;
       painter.paint(content, result.diagrams, theme(), shown, keepAnchor);
+      images.paint(content, keepAnchor);
       content.hidden = false;
       message.hidden = true;
       message.textContent = "";
@@ -204,6 +229,7 @@ export function createPreview({
       if (anchor) restoreAnchor(anchor);
     } else {
       content.replaceChildren();
+      images.paint(content);
       content.hidden = true;
       message.hidden = false;
       message.textContent = result.message;
@@ -276,25 +302,51 @@ export function createPreview({
     setPercent(percent + (event.key === "ArrowRight" ? KEY_STEP_PERCENT : -KEY_STEP_PERCENT));
   });
 
-  // リンクを押してもページを移らない。見出しへのリンクだけ、その見出しを欄の上端までスクロールする。
+  /** 見出し `id` を欄の上端までスクロールする。当たる見出しがなければ何もしない。 */
+  const scrollToHeading = (id: string) => {
+    const heading = Array.from(content.querySelectorAll<HTMLElement>("[id]")).find(
+      (el) => el.id === id,
+    );
+    if (!heading) return;
+    pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  };
+  const tell = (text: string) => notify(text, LINK_NOTICE_MS);
+  /** ファイルへのパスのリンクを、このウィンドウのタブで開いてもらう（docs/spec/preview.md の「リンク」）。 */
+  const openFile = async (path: string) => {
+    if (!backend) return;
+    const outcome = await backend.openFile(path);
+    if (outcome.kind === "notFound") tell(linkNotFoundMessage(path));
+    else if (outcome.kind === "notOpenable") tell(notOpenableMessage(outcome.name));
+  };
+  // リンクを押してもページを移らない（既定の動きをいつも止める）。見出しへのリンクは欄の中をスクロールし、
+  // http・https・mailto は既定のアプリで、ファイルへのパスはタブで開く（docs/spec/preview.md の「リンク」）。
   const onLink = (event: MouseEvent) => {
     const target = event.target instanceof Element ? event.target.closest("a") : null;
     if (!target || !pane.contains(target)) return;
     event.preventDefault();
     if (event.type !== "click") return;
     const href = target.getAttribute("href") ?? "";
-    if (!href.startsWith("#")) return;
-    let id: string;
-    try {
-      id = decodeURIComponent(href.slice(1));
-    } catch {
-      id = href.slice(1);
+    const link = classifyLink(href);
+    switch (link.kind) {
+      case "heading":
+        scrollToHeading(link.id);
+        return;
+      case "external":
+        if (!backend) return;
+        backend.openUrl(link.url).catch((error: unknown) => {
+          console.error("リンクを既定のアプリで開けません", error);
+          tell(cannotOpenLinkMessage(href));
+        });
+        return;
+      case "file":
+        openFile(link.path).catch((error: unknown) =>
+          console.error("リンク先のファイルを開けません", error),
+        );
+        return;
+      case "unsupported":
+        tell(unsupportedSchemeMessage(link.scheme));
+        return;
     }
-    const heading = Array.from(content.querySelectorAll<HTMLElement>("[id]")).find(
-      (el) => el.id === id,
-    );
-    if (!heading) return;
-    pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top;
   };
   pane.addEventListener("click", onLink);
   pane.addEventListener("auxclick", onLink);
@@ -325,7 +377,10 @@ export function createPreview({
         scheduler.cancel();
         return;
       }
-      if (!wasVisible) painter.retry();
+      if (!wasVisible) {
+        painter.retry();
+        images.reset();
+      }
       draw();
     },
     setPercent,
@@ -333,6 +388,7 @@ export function createPreview({
       active = true;
       if (!visible()) return;
       painter.retry();
+      images.reset();
       draw();
     },
     deactivate() {
@@ -344,6 +400,7 @@ export function createPreview({
       scheduler.cancel();
       ytext.unobserve(observer);
       colorScheme?.removeEventListener("change", onColorScheme);
+      images.reset();
       separator.remove();
       pane.remove();
     },

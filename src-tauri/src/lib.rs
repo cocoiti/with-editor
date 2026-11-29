@@ -46,6 +46,8 @@ struct Exiting(AtomicBool);
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // プレビューの http・https・mailto のリンクを既定のアプリで開く（scope は capabilities/document.json で絞る）。
+        .plugin(tauri_plugin_opener::init())
         .menu(menu::build)
         .on_menu_event(menu::handle_menu_event)
         .invoke_handler(tauri::generate_handler![
@@ -72,6 +74,8 @@ pub fn run() {
             commands::tabs::tab_close,
             commands::tabs::document_view_mode,
             commands::tabs::document_preview_mode,
+            commands::preview::preview_image,
+            commands::preview::preview_open_link,
             commands::table::table_context_menu,
             commands::chat::chat_send,
             commands::chat::chat_messages,

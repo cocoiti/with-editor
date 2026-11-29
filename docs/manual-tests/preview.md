@@ -46,7 +46,7 @@ SPEC: [docs/spec/preview.md](../spec/preview.md)。アプリの WebView（WKWebV
 
 準備
 - 中身が ```` ```mermaid\ngraph TD\n  A-->B\n``` ```` と、その下に ```` ```mermaid\nsequenceDiagram\n  A->>B: こんにちは\n``` ```` を含む `a.md` を作る
-- `src-tauri/tauri.conf.json` の `app.security.csp` が `default-src 'self'; style-src 'self' 'unsafe-inline'` のままであることを確かめる
+- `src-tauri/tauri.conf.json` の `app.security.csp` が `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` であることを確かめる（`script-src` を足していない・`img-src` に `http:`・`https:` がない）
 - Mac の Wi-Fi を切る（オフラインにする）
 - `npm run tauri build` で作ったアプリ（`src-tauri/target/release/bundle/macos/`）を `WITH_EDITOR_OPEN=<a.md の絶対パス>` を付けて起動する（開発サーバーではなく、同梱した画面で確かめる）
 
@@ -80,6 +80,43 @@ SPEC: [docs/spec/preview.md](../spec/preview.md)。アプリの WebView（WKWebV
 - 手順 2 で、プレビューを開き直さずに図が描き直され、箱の塗りが暗い色、文字と矢印が明るい色になり、暗い背景で読める。描き直す間に図が消えたり、コードのままのブロックになったりしない
 - 手順 3 で、1 秒以内に `A` と `C` の箱の図に変わり、ダークの色のまま
 - 手順 4 で、開き直さずにライトの色に戻る
+
+## PREVIEW-025: WKWebView で、CSP を広げずに文書のフォルダの PNG・SVG の画像が出て、外へ通信しない
+
+準備
+- フォルダ `x` に、中身が `![絵](img/b.png "題")\n\n![図](img%20c/c.svg)\n\n![外](https://example.com/a.png)\n` の `a.md` を作る
+- `x/img/b.png`（100×50 の PNG）と、`x/img c/c.svg`（`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="#2563eb"/><script>alert(1)</script></svg>`）を置く
+- `src-tauri/tauri.conf.json` の `app.security.csp` が `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` であることを確かめる
+- Mac の Wi-Fi を切る（オフラインにする）
+- `npm run tauri build` で作ったアプリを `WITH_EDITOR_OPEN=<a.md の絶対パス>` を付けて起動する（開発サーバーではなく、同梱した画面で確かめる）
+
+操作
+1. メニューの「表示」の「プレビューを横に表示」（Cmd+Shift+V）を選ぶ
+2. 3 つの画像の位置を見る。`絵` の画像にポインタを置く
+3. プレビューの欄を狭くし（境目を右へドラッグ）、画像を見る
+4. 「Safari」の「開発」メニューから Web インスペクタを開き（使えないビルドなら開発のビルド `npm run tauri dev` で）、「コンソール」と「ネットワーク」を見る。「要素」で 2 つの画像の `img` の `src` を見る
+
+期待する結果
+- 手順 2 で、1 つ目の位置に 100×50 の PNG が、2 つ目の位置に青い長方形の SVG が出る。`alert` のダイアログは出ない。`絵` にポインタを置くとツールチップ `題` が出る。3 つ目は破線の枠に `外` と `外部の画像は読み込みません: https://example.com/a.png` が出る
+- 手順 3 で、欄より広い画像は欄の幅まで縮み、縦横の比は変わらない
+- 手順 4 で、コンソールに CSP の違反（`Refused to …`）のエラーがない。ネットワークに `example.com` などの外へのリクエストがない。`img` の `src` は `blob:` で始まる（`file:` や `asset:` ではない）
+- Wi-Fi を戻す
+
+## PREVIEW-029: https のリンクが確かめなしに既定のブラウザで開き、文書のウィンドウは移らない
+
+準備
+- 中身が `[外へ](https://example.com)\n\n[手紙](mailto:a@example.com)\n\n[x](ftp://example.com)\n` の `a.md` を作る
+- `WITH_EDITOR_OPEN=<a.md の絶対パス> npm run tauri dev` で起動する
+
+操作
+1. メニューの「表示」の「プレビューを横に表示」を選び、`外へ` にポインタを置いてから押す
+2. with-editor に戻り、`手紙` を押す
+3. with-editor に戻り、`x` を押す
+
+期待する結果
+- 手順 1 で、ツールチップ `https://example.com` が出る。押すと確かめの問いは出ずに、macOS の既定のブラウザ（「システム設定」の「デスクトップと Dock」の「デフォルトの Web ブラウザ」）で `https://example.com` が 1 つだけ開く。文書のウィンドウのプレビューはそのままで、別のページに移らない
+- 手順 2 で、既定のメールのアプリで宛先 `a@example.com` の新しいメールが開く
+- 手順 3 で、どのアプリも開かず、ウィンドウの右下に `この種類のリンクは開けません: ftp:` が出て 3 秒で消える
 
 ## WKWebView での見え方: 境目・スクロール・文字の選択とコピー
 

@@ -8,6 +8,7 @@ import {
 } from "./diagrams/language";
 import type { DiagramRenderer, DiagramResult, DiagramTheme } from "./diagrams/types";
 import { DIAGRAM_ERROR, DIAGRAM_READY } from "./diagrams/view";
+import type { LinkOutcome, PreviewBackend } from "./backend";
 import {
   type ColorSchemeQuery,
   createPreview,
@@ -15,12 +16,13 @@ import {
   nextPreviewMode,
   type Preview,
   PREVIEW_LABEL,
+  type PreviewOptions,
   SEPARATOR_LABEL,
 } from "./preview";
 import { DIAGRAM_CLASS, EMPTY_MESSAGE, SOURCE_LINE_ATTRIBUTE, TOO_LARGE_MESSAGE } from "./render";
 import { RENDER_DEBOUNCE_MS } from "./schedule";
 
-function setup(content: string) {
+function setup(content: string, extra: Partial<PreviewOptions> = {}) {
   const doc = new Y.Doc();
   const ytext = doc.getText("content");
   ytext.insert(0, content);
@@ -29,10 +31,57 @@ function setup(content: string) {
   host.append(editor);
   document.body.append(host);
   const timers = fakeTimers();
-  const preview = createPreview({ host, editor, ytext, setTimer: timers.setTimer });
+  const preview = createPreview({ host, editor, ytext, setTimer: timers.setTimer, ...extra });
   preview.activate();
   return { doc, ytext, host, editor, timers, preview };
 }
+
+/** 模したプレビューの本体。開いた URL・ファイルと読んだ画像を覚える。 */
+function fakePreviewBackend(outcomes: Record<string, LinkOutcome> = {}) {
+  const opened: string[] = [];
+  const files: string[] = [];
+  const images: string[] = [];
+  let failUrl = false;
+  const backend: PreviewBackend = {
+    readImage: (path) => {
+      images.push(path);
+      return Promise.resolve({ ok: true, bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47) });
+    },
+    openFile: (path) => {
+      files.push(path);
+      return Promise.resolve(outcomes[path] ?? { kind: "opened" });
+    },
+    openUrl: (url) => {
+      opened.push(url);
+      return failUrl ? Promise.reject(new Error("既定のアプリがありません")) : Promise.resolve();
+    },
+  };
+  return {
+    backend,
+    opened,
+    files,
+    images,
+    failOpenUrl() {
+      failUrl = true;
+    },
+  };
+}
+
+/** リンクを押し、既定の動きを止めたか。 */
+function click(a: Element): boolean {
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+  a.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+const imageOptions = {
+  createObjectURL: (() => {
+    let next = 0;
+    return () => `blob:test/${++next}`;
+  })(),
+  revokeObjectURL: () => {},
+  measure: () => Promise.resolve({ width: 100, height: 50 }),
+};
 
 const message = (preview: ReturnType<typeof setup>["preview"]) =>
   preview.pane.querySelector<HTMLElement>(".preview-message")!;
@@ -187,6 +236,111 @@ describe("createPreview", () => {
     expect(click(outer)).toBe(true);
     expect(scrollTop).toBe(2000);
     expect(outer.getAttribute("title")).toBe("https://example.com");
+  });
+
+  it("https のリンクは確かめずに既定のアプリで 1 回だけ開き、ページを移らない（PREVIEW-029）", async () => {
+    const fake = fakePreviewBackend();
+    const { preview } = setup("[外へ](https://example.com) [手紙](mailto:a@example.com)\n", {
+      backend: fake.backend,
+    });
+    preview.setMode("split");
+    const [web, mail] = Array.from(preview.pane.querySelectorAll("a"));
+    expect(click(web)).toBe(true);
+    expect(click(mail)).toBe(true);
+    await flush();
+    expect(fake.opened).toEqual(["https://example.com", "mailto:a@example.com"]);
+    expect(fake.files).toEqual([]);
+  });
+
+  it("既定のアプリで開けなければ リンクを開けません を知らせる", async () => {
+    const fake = fakePreviewBackend();
+    fake.failOpenUrl();
+    const notify = vi.fn();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { preview } = setup("[外へ](https://example.com)\n", { backend: fake.backend, notify });
+    preview.setMode("split");
+    click(preview.pane.querySelector("a")!);
+    await flush();
+    expect(notify).toHaveBeenCalledWith("リンクを開けません: https://example.com", 3000);
+    error.mockRestore();
+  });
+
+  it("ファイルへのパスのリンクは書いたままの行き先を本体に渡してタブで開いてもらう（PREVIEW-030）", async () => {
+    const fake = fakePreviewBackend();
+    const notify = vi.fn();
+    const { preview } = setup("[次](b.md#目的)\n", { backend: fake.backend, notify });
+    preview.setMode("split");
+    const link = preview.pane.querySelector("a")!;
+    expect(click(link)).toBe(true);
+    expect(click(link)).toBe(true);
+    await flush();
+    expect(fake.files).toEqual(["b.md#目的", "b.md#目的"]);
+    expect(fake.opened).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("ないファイルとバイナリのファイルへのリンクは 3 秒の知らせを出すだけにする（PREVIEW-031）", async () => {
+    const fake = fakePreviewBackend({
+      "none.md": { kind: "notFound" },
+      "b.png": { kind: "notOpenable", name: "b.png" },
+    });
+    const notify = vi.fn();
+    const { preview } = setup("[無い](none.md)\n\n[絵](b.png)\n", {
+      backend: fake.backend,
+      notify,
+    });
+    preview.setMode("split");
+    const [none, picture] = Array.from(preview.pane.querySelectorAll("a"));
+    click(none);
+    await flush();
+    click(picture);
+    await flush();
+    expect(notify.mock.calls).toEqual([
+      ["リンク先のファイルが見つかりません: none.md", 3000],
+      ["このアプリで開けない種類のファイルです: b.png", 3000],
+    ]);
+    expect(fake.opened).toEqual([]);
+  });
+
+  it("ftp: のリンクは開けない種類と知らせ、javascript: のリンクはリンクにしない（PREVIEW-032）", async () => {
+    const fake = fakePreviewBackend();
+    const notify = vi.fn();
+    const { preview } = setup("[x](ftp://example.com)\n\n[y](javascript:alert(1))\n", {
+      backend: fake.backend,
+      notify,
+    });
+    preview.setMode("split");
+    const links = Array.from(preview.pane.querySelectorAll("a"));
+    expect(links).toHaveLength(1);
+    expect(click(links[0])).toBe(true);
+    await flush();
+    expect(notify).toHaveBeenCalledWith("この種類のリンクは開けません: ftp:", 3000);
+    expect(fake.opened).toEqual([]);
+    expect(fake.files).toEqual([]);
+    expect(preview.pane.textContent).toContain("[y](javascript:alert(1))");
+  });
+
+  it("手元の画像は描き直しでは読み直さず、プレビューを出し直したときに読み直す（PREVIEW-025）", async () => {
+    const fake = fakePreviewBackend();
+    const { ytext, timers, preview } = setup("![図](img/b.png)\n", {
+      backend: fake.backend,
+      imageOptions,
+    });
+    preview.setMode("split");
+    await flush();
+    expect(preview.pane.querySelector("img")?.alt).toBe("図");
+    ytext.insert(ytext.length, "\n段落\n");
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(preview.pane.querySelector("img")?.alt).toBe("図");
+    expect(fake.images).toEqual(["img/b.png"]);
+    preview.setMode("editor");
+    preview.setMode("split");
+    await flush();
+    expect(fake.images).toEqual(["img/b.png", "img/b.png"]);
+    preview.deactivate();
+    preview.activate();
+    await flush();
+    expect(fake.images).toHaveLength(3);
   });
 
   it("描き直す前に上端にあった要素を、前に入った変更に合わせて上端に戻す（PREVIEW-013）", async () => {

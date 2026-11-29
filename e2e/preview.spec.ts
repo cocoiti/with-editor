@@ -552,41 +552,6 @@ test("PREVIEW-015: 1,000,001 文字の a.md では描かずに知らせを出し
   await expect.poll(() => fake.content(fake.ids()[0]).length, { timeout: 0 }).toBe(999_999);
 });
 
-test("PREVIEW-016: 画像は破線の枠の中の 画像: 図の説明 になり img も外へのリクエストもない。javascript: のリンクはリンクにならず文字のまま出る", async ({
-  page,
-  baseURL,
-}) => {
-  const urls = recordRequests(page);
-  await openTabs(page, [
-    {
-      name: "a.md",
-      content: "![図の説明](https://example.com/a.png)\n\n[危ない](javascript:alert(1))\n",
-    },
-  ]);
-  await splitMenu(page);
-  const placeholder = preview(page).getByText("画像: 図の説明", { exact: true });
-  await expect(placeholder).toBeVisible();
-  expect(
-    await placeholder.evaluate((el) => {
-      for (
-        let e: Element | null = el;
-        e && e.getAttribute("role") !== "region";
-        e = e.parentElement
-      ) {
-        if (getComputedStyle(e).borderTopStyle === "dashed") return true;
-      }
-      return false;
-    }),
-  ).toBe(true);
-  await expect(preview(page).locator("img")).toHaveCount(0);
-
-  await expect(preview(page)).toContainText("[危ない](javascript:alert(1))");
-  await expect(preview(page).getByRole("link")).toHaveCount(0);
-  await expect(preview(page).locator("a")).toHaveCount(0);
-  expect(outside(urls, baseURL!)).toEqual([]);
-  expect(urls.filter((u) => u.includes("a.png"))).toEqual([]);
-});
-
 test("PREVIEW-017: プレビューを出していない a.md のタブでは、プレビューの 2 つの項目のどちらにもチェックがない（押せる）", async ({
   page,
 }) => {

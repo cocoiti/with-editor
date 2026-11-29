@@ -31,6 +31,7 @@ import {
   tauriPreviewMenu,
   tauriViewMenu,
 } from "./backend";
+import { type PreviewBackend, tauriPreviewBackend } from "../preview/backend";
 import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT, type PreviewMode } from "../preview/preview";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU, tauriContextMenu } from "../table/context-menu";
 import { createDocumentLayout, type DocumentLayout, type SideMode, type TabParts } from "./layout";
@@ -131,6 +132,8 @@ export interface DocumentWindowOptions {
   previewMenu?: (mode: PreviewMode | null) => Promise<void>;
   /** 表の行の番号・列の見出しのメニューを出す。単体テストでは模したものを渡す。 */
   contextMenu?: ShowContextMenu;
+  /** プレビューのリンクと手元の画像のために本体とやりとりする。単体テストでは模したものを渡す。 */
+  previewBackend?: (documentId: string) => PreviewBackend;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -269,6 +272,7 @@ export async function mountDocumentWindow(
     viewMenu = tauriViewMenu,
     previewMenu = tauriPreviewMenu,
     contextMenu = tauriContextMenu,
+    previewBackend = tauriPreviewBackend,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
@@ -330,6 +334,7 @@ export async function mountDocumentWindow(
         if (shown?.documentId === documentId) reportCommentTarget();
       },
       contextMenu,
+      previewBackend: previewBackend(documentId),
       notify: (message, ms) => toast.show(message, ms),
       isSelected: () => shown?.documentId === documentId,
       onViewModeChange: () => {

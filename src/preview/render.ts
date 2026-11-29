@@ -7,6 +7,7 @@ import {
   TOO_MANY_DIAGRAMS_MESSAGE,
   UNSUPPORTED_DIAGRAM_LANGUAGES,
 } from "./diagrams/language";
+import { classifyImage, imageProblemMessage } from "./links";
 
 /** 描かずに止める文書の長さ（UTF-16 の単位。docs/spec/preview.md の「描き方」）。これを超えたら止める。 */
 export const MAX_PREVIEW_LENGTH = 1_000_000;
@@ -35,8 +36,18 @@ interface RenderEnv {
   diagrams?: DiagramBlock[];
 }
 
-/** 画像の代わりの枠の文字。 */
+/** 手元の画像を読み込んでいる間の枠の文字。 */
 export const imageLabel = (alt: string) => `画像: ${alt}`;
+
+/** 画像の枠（読み込んでいる間・出せないとき）の要素の class。 */
+export const IMAGE_FRAME_CLASS = "preview-image";
+/** 出せない画像の枠の 1 行目（代替の文字）と 2 行目（理由）の要素の class。 */
+export const IMAGE_ALT_CLASS = "preview-image-alt";
+export const IMAGE_REASON_CLASS = "preview-image-reason";
+/** 出した画像の要素の class。 */
+export const IMAGE_CLASS = "preview-img";
+/** 読み込む手元の画像の枠に付ける、書いたままの行き先の属性。 */
+export const IMAGE_PATH_ATTRIBUTE = "data-image-path";
 
 /**
  * 見出しの文字から GitHub と同じ規則で id の元を作る: 小文字にし、Unicode の文字・数字・空白・`-`・`_` 以外を除き、
@@ -146,20 +157,38 @@ function decorate(md: MarkdownIt): void {
     `<input type="checkbox" class="task-list-item-checkbox" disabled${
       (tokens[idx].meta as { checked: boolean }).checked ? " checked" : ""
     }> `;
-  // 画像は読み込まず、代替の文字の枠にする（docs/spec/preview.md の「リンクと画像」）。
+  // 画像は `data:` の画像だけをその場で出し、手元の画像は本体から読むまで枠を出しておく（src/preview/images.ts）。
+  // 外部の画像は読み込まない（docs/spec/preview.md の「画像」）。
   md.renderer.rules.image = (tokens, idx, options, env, self) => {
-    const alt = self.renderInlineAsText(tokens[idx].children ?? [], options, env);
-    return `<span class="preview-image">${escape(imageLabel(alt))}</span>`;
+    const token = tokens[idx];
+    const alt = self.renderInlineAsText(token.children ?? [], options, env);
+    const src = token.attrGet("src") ?? "";
+    const title = token.attrGet("title");
+    const target = classifyImage(src);
+    if (target.kind === "data") {
+      const titleAttr = title ? ` title="${escape(title)}"` : "";
+      return `<img class="${IMAGE_CLASS}" src="${escape(target.src)}" alt="${escape(alt)}"${titleAttr}>`;
+    }
+    if (target.kind === "local") {
+      const titleAttr = title ? ` data-title="${escape(title)}"` : "";
+      return `<span class="${IMAGE_FRAME_CLASS}" ${IMAGE_PATH_ATTRIBUTE}="${escape(target.path)}" data-alt="${escape(alt)}"${titleAttr}>${escape(imageLabel(alt))}</span>`;
+    }
+    return imageFrameHtml(alt, imageProblemMessage(target.problem, src), escape);
   };
-  // リンクにポインタを置くと、リンク先の文字をツールチップで出す。
+  // リンクにポインタを置くと、リンク先の文字（書いたままの文字）をツールチップで出す。
   const linkOpen =
     md.renderer.rules.link_open ??
     ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
   md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
-    const href = tokens[idx].attrGet("href") ?? "";
-    tokens[idx].attrSet("title", md.normalizeLinkText(href));
+    tokens[idx].attrSet("title", tokens[idx].attrGet("href") ?? "");
     return linkOpen(tokens, idx, options, env, self);
   };
+}
+
+/** 出せない画像の枠。1 行目に代替の文字（空なら出さない）、2 行目に理由を出す。 */
+function imageFrameHtml(alt: string, reason: string, escape: (text: string) => string): string {
+  const altLine = alt ? `<span class="${IMAGE_ALT_CLASS}">${escape(alt)}</span>` : "";
+  return `<span class="${IMAGE_FRAME_CLASS}">${altLine}<span class="${IMAGE_REASON_CLASS}">${escape(reason)}</span></span>`;
 }
 
 /**
@@ -174,6 +203,9 @@ export function createMarkdownRenderer(diagramLanguages: readonly string[] = [])
     typographer: false,
     breaks: false,
   });
+  // リンク・画像の行き先は書いたままの文字で持つ（ツールチップ・枠の文に出し、本体に渡して解く）。
+  // markdown-it の既定の validateLink（javascript:・vbscript:・file:・画像でない data: を断る）はそのまま使う。
+  md.normalizeLink = (url) => url;
   decorate(md);
   diagramFences(md, diagramLanguages);
   return md;
