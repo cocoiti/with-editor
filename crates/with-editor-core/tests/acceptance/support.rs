@@ -299,6 +299,13 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// 相手（本体）に RST を送って接続を捨てる（`curl -N` が落ちたときに当たる）。本体はこの接続への次の書き込みで失敗する。
+    pub fn reset(self) -> anyhow::Result<()> {
+        self.stream.set_zero_linger()?;
+        drop(self);
+        Ok(())
+    }
+
     /// 名前（大文字・小文字を区別しない）が `name` のヘッダの値。
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers

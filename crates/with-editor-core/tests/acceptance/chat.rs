@@ -642,3 +642,45 @@ async fn chat_015_events_connection_is_not_a_session_and_has_no_idle_timeout() -
     drop(client);
     server.stop().await
 }
+
+#[tokio::test]
+async fn chat_016_event_written_to_a_dead_connection_is_not_received() -> anyhow::Result<()> {
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    let app = App::new();
+    let client = server.connect().await?;
+    let stream = open_events(&server, &[]).await?;
+    assert_eq!(server.mcp.chat().connection_count(), 1);
+
+    stream.reset()?;
+    // RST が本体に届くのを待つ。本体は書き込みでしか切れたことを知らないので、接続はまだ残っている。
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(server.mcp.chat().connection_count(), 1);
+    let sent = app.send(&server, "見て").unwrap();
+    assert!(
+        eventually(Duration::from_secs(5), || server
+            .mcp
+            .chat()
+            .connection_count()
+            == 0)
+        .await,
+        "書けなかった接続は外れる"
+    );
+    let history = server.mcp.chat().messages();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].received_at, None, "書けなかったので受け取り済みでない");
+
+    let mut again = open_events(&server, &[]).await?;
+    let event = again.event(WITHIN).await?;
+    assert_eq!(event.event.as_deref(), Some("chat.message"));
+    assert_eq!(event.json()["message"]["messageId"], json!(sent.message_id));
+    assert!(
+        eventually(WITHIN, || server.mcp.chat().messages()[0]
+            .received_at
+            .is_some())
+        .await
+    );
+    assert_eq!(read_chat(&client, json!({})).await?["messages"], json!([]));
+    client.cancel().await?;
+    server.stop().await
+}
