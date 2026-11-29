@@ -35,6 +35,9 @@ pub enum EditTool {
     DeleteRows,
     InsertColumns,
     DeleteColumns,
+    /// アプリの外でのファイルの変更の取り込み（`docs/spec/agent-edits.md` の「アプリの外の編集」）。ツールではないが、
+    /// 記録の形をほかのエージェントの編集とそろえるためにここに置く。
+    ExternalChange,
 }
 
 impl EditTool {
@@ -48,9 +51,13 @@ impl EditTool {
             Self::DeleteRows => "delete_rows",
             Self::InsertColumns => "insert_columns",
             Self::DeleteColumns => "delete_columns",
+            Self::ExternalChange => "ファイルの変更",
         }
     }
 }
+
+/// アプリの外の編集のエージェントの名前（`docs/spec/agent-edits.md` の「アプリの外の編集」）。
+pub const EXTERNAL_AGENT_NAME: &str = "アプリの外";
 
 /// 編集した側（呼び出したセッション）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,10 +68,20 @@ pub struct Editor {
     pub name: String,
 }
 
+impl Editor {
+    /// アプリの外の編集の側。セッションは持たない。
+    pub fn external() -> Self {
+        Self {
+            session_id: None,
+            name: EXTERNAL_AGENT_NAME.to_owned(),
+        }
+    }
+}
+
 /// 1 回の成功した編集の記録。
 #[derive(Debug, Clone)]
 pub struct AgentEdit {
-    /// `edit-{番号}`。
+    /// `edit-{番号}`（アプリの外の編集は `ext-{番号}`）。
     pub id: String,
     /// 文書のパス（登録簿のパス）。
     pub path: PathBuf,
@@ -101,6 +118,7 @@ impl AgentEdit {
             agent_name: self.editor.name.clone(),
             at: rfc3339(self.at),
             tool: self.tool.as_str(),
+            external: self.tool == EditTool::ExternalChange,
             deleted_text: self.deleted.clone(),
             inserted_text: self.inserted.clone(),
             start: base64(&self.start.encode_v1()),
@@ -120,6 +138,8 @@ pub struct AgentEditPayload {
     /// 編集を入れた時刻（RFC 3339・UTC）。画面がローカルの時刻に直す。
     pub at: String,
     pub tool: &'static str,
+    /// アプリの外の編集か（灰色で強調し、色の割り当てに数えず、カーソルを出さない）。
+    pub external: bool,
     pub deleted_text: String,
     pub inserted_text: String,
     /// 範囲の始まり（Yjs の `RelativePosition` の符号化を base64 にしたもの）。
@@ -202,15 +222,40 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// アプリを起動してからの成功した編集の通し番号。文書をまたいで 1 から振る。複製しても同じ番号の列を指す。
-#[derive(Debug, Clone, Default)]
+/// MCP の編集（`edit-{番号}`）とアプリの外の編集（`ext-{番号}`）は別に数える。
+#[derive(Debug, Clone)]
 pub struct EditIds {
+    prefix: &'static str,
     last: Arc<AtomicU64>,
 }
 
+impl Default for EditIds {
+    /// MCP の編集の番号（`edit-{番号}`）。
+    fn default() -> Self {
+        Self::with_prefix("edit")
+    }
+}
+
 impl EditIds {
+    /// アプリの外の編集の番号（`ext-{番号}`）。
+    pub fn external() -> Self {
+        Self::with_prefix("ext")
+    }
+
+    fn with_prefix(prefix: &'static str) -> Self {
+        Self {
+            prefix,
+            last: Arc::default(),
+        }
+    }
+
     /// 次の `editId`。成功が決まった編集にだけ取る（エラーの呼び出しで番号を飛ばさない）。
     pub fn next(&self) -> String {
-        format!("edit-{}", self.last.fetch_add(1, Ordering::Relaxed) + 1)
+        format!(
+            "{}-{}",
+            self.prefix,
+            self.last.fetch_add(1, Ordering::Relaxed) + 1
+        )
     }
 }
 
@@ -226,6 +271,17 @@ mod tests {
         assert_eq!(ids.next(), "edit-1");
         assert_eq!(clone.next(), "edit-2");
         assert_eq!(ids.next(), "edit-3");
+    }
+
+    #[test]
+    fn external_edit_ids_are_counted_separately() {
+        let ids = EditIds::default();
+        let external = EditIds::external();
+
+        assert_eq!(ids.next(), "edit-1");
+        assert_eq!(external.next(), "ext-1");
+        assert_eq!(external.clone().next(), "ext-2");
+        assert_eq!(ids.next(), "edit-2");
     }
 
     #[test]
@@ -277,5 +333,6 @@ mod tests {
         assert_eq!(EditTool::DeleteRows.as_str(), "delete_rows");
         assert_eq!(EditTool::InsertColumns.as_str(), "insert_columns");
         assert_eq!(EditTool::DeleteColumns.as_str(), "delete_columns");
+        assert_eq!(EditTool::ExternalChange.as_str(), "ファイルの変更");
     }
 }

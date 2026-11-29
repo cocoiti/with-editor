@@ -10,6 +10,9 @@ export const AGENT_COLORS = [
   "#65a30d",
 ] as const;
 
+/** アプリの外の編集の色（docs/spec/agent-edits.md の「アプリの外の編集」）。並びの割り当てには数えない。 */
+export const EXTERNAL_COLOR = "#4b5563";
+
 /** 強調の背景の不透明度。 */
 export const HIGHLIGHT_ALPHA = 0.18;
 

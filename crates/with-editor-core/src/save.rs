@@ -863,7 +863,7 @@ impl Shared {
             state.written = theirs.clone();
             state.disk = None;
         }
-        document.import_external(&theirs);
+        document.import_external(&self.document.path(), &theirs);
         let written = document.last_written().to_owned();
         let changed = document.content() != written;
         let mut state = self.state();
@@ -1250,7 +1250,14 @@ mod tests {
         assert!(wait_until(|| document.content() == "一\n変更済み\n"));
         assert!(wait_until(|| imports.load(Ordering::SeqCst) == 1));
         assert_eq!(document.lock().last_written(), "一\n変更済み\n");
-        assert!(document.lock().agent_edits().is_empty());
+        {
+            let state = document.lock();
+            let [edit] = state.agent_edits() else {
+                panic!("アプリの外の編集が 1 件");
+            };
+            assert_eq!(edit.editor, crate::agent_edits::Editor::external());
+            assert_eq!(edit.inserted, "変更済み");
+        }
         assert_eq!(saver.status(), SaveStatus::default());
         assert_eq!(rx.try_iter().count(), 0, "途中で未保存の印を出さない");
     }

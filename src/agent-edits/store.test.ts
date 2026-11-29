@@ -178,6 +178,45 @@ describe("createAgentEditsStore の編集", () => {
   });
 });
 
+describe("createAgentEditsStore のアプリの外の編集", () => {
+  const external = {
+    sessionId: null,
+    agentName: "アプリの外",
+    tool: "ファイルの変更",
+    external: true,
+  };
+
+  it("灰色で強調し、カーソルも接続中のエージェントも出さない（AGENT-032）", () => {
+    const { text, store } = docs("一\n二\n三\n");
+    store.load({ sessions: [], edits: [] });
+
+    store.editAdded(agentEdit(text, 2, 1, "変更済み", external));
+
+    expect(store.edits()[0]).toMatchObject({
+      agentName: "アプリの外",
+      tool: "ファイルの変更",
+      external: true,
+      color: "#4b5563",
+      status: "未確認",
+    });
+    expect(store.highlighted()).toHaveLength(1);
+    expect(store.cursors()).toEqual([]);
+    expect(store.connected()).toEqual([]);
+  });
+
+  it("色の並びの割り当てに数えない（AGENT-037）", () => {
+    const { text, store } = docs("一\n");
+    store.load({ sessions: [], edits: [] });
+    store.editAdded(agentEdit(text, 0, 1, "外", external));
+
+    store.sessionStarted(session("a", "A"));
+    store.editAdded(agentEdit(text, 0, 0, "前", { sessionId: "a", agentName: "A" }));
+
+    expect(names(store)).toEqual([["A", "#2563eb"]]);
+    expect(store.edits().map((e) => e.color)).toEqual(["#2563eb", "#4b5563"]);
+  });
+});
+
 describe("createAgentEditsStore の状態", () => {
   it("範囲のテキストが入れたテキストと違えば変更済み、同じに戻れば元の状態に戻る（AGENT-007）", () => {
     const { text, store, windowText } = docs("前古い文後");

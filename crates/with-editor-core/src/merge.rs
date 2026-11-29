@@ -187,6 +187,66 @@ fn diff(old: &[char], new: &[char]) -> Vec<DiffOp> {
     )
 }
 
+/// 1 回の取り込みのまとまりがこの数を超えたら、取り込みの全体を 1 つのまとまりにする
+/// （`docs/spec/agent-edits.md` の「アプリの外の編集」の「まとまり」）。
+pub const MAX_HUNKS: usize = 20;
+
+/// 1 回の取り込みの書き換えのまとまり（アプリの外の編集の 1 件）。位置は `ours` の文字の単位。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hunk {
+    /// まとまりの始まり（最初の書き換えの始まり）。
+    pub start: usize,
+    /// まとまりの終わり（最後の書き換えの終わり）。`ours[start..end]` が消したテキスト。
+    pub end: usize,
+    /// 書き換えたあとの `start..end` のテキスト（間の変えていないテキストを含む）。入れたテキスト。
+    pub insert: String,
+}
+
+/// `splices`（[`rebase`] の順）を、`ours` の上で前から順に見て、間の変えていないテキストの改行が 1 つ以下なら
+/// 同じまとまりにし、2 つ以上なら分ける。まとまりが [`MAX_HUNKS`] を超えたら全体を 1 つにする。前から順に返す。
+pub fn hunks(ours: &str, splices: &[Splice]) -> Vec<Hunk> {
+    let ours: Vec<char> = ours.chars().collect();
+    let mut ascending: Vec<&Splice> = splices.iter().collect();
+    // 前から。同じ位置では入れるものを先にする（当てたあとの本文で、入れた文字が消した文字の位置に来る）。
+    ascending.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then_with(|| (a.delete != 0).cmp(&(b.delete != 0)))
+    });
+    let gather = |group: &[&Splice]| {
+        let start = group[0].start;
+        let mut cursor = start;
+        let mut insert = String::new();
+        for splice in group {
+            insert.extend(&ours[cursor..splice.start]);
+            insert.push_str(&splice.insert);
+            cursor = splice.start + splice.delete;
+        }
+        Hunk {
+            start,
+            end: cursor,
+            insert,
+        }
+    };
+    let mut groups: Vec<&[&Splice]> = Vec::new();
+    let mut from = 0;
+    for i in 1..ascending.len() {
+        let previous = ascending[i - 1];
+        let gap = &ours[previous.start + previous.delete..ascending[i].start];
+        if gap.iter().filter(|&&c| c == '\n').count() >= 2 {
+            groups.push(&ascending[from..i]);
+            from = i;
+        }
+    }
+    if from < ascending.len() {
+        groups.push(&ascending[from..]);
+    }
+    if groups.len() > MAX_HUNKS {
+        return vec![gather(&ascending)];
+    }
+    groups.into_iter().map(gather).collect()
+}
+
 /// `text` に `splices`（[`rebase`] の順）を当てる（単体テスト用。文書には `Y.Text` の操作で当てる）。
 #[cfg(test)]
 fn apply(text: &str, splices: &[Splice]) -> String {
@@ -314,6 +374,112 @@ mod tests {
         let many = changes("abcdef", "aBcdeF");
         let starts: Vec<_> = many.iter().map(|s| s.start).collect();
         assert_eq!(starts, [5, 1]);
+    }
+
+    fn lines(n: usize) -> String {
+        (1..=n).map(|i| format!("行{i}\n")).collect()
+    }
+
+    /// `n` 行の本文のうち `changed` の行（1 から）を書き換えた内容。
+    fn rewritten(n: usize, changed: impl Fn(usize) -> bool) -> String {
+        (1..=n)
+            .map(|i| {
+                if changed(i) {
+                    format!("変更{i}\n")
+                } else {
+                    format!("行{i}\n")
+                }
+            })
+            .collect()
+    }
+
+    fn hunks_of(base: &str, theirs: &str) -> Vec<Hunk> {
+        hunks(base, &rebase(base, base, theirs))
+    }
+
+    #[test]
+    fn まとまりは消したテキストと入れたテキストを持つ() {
+        let base = "一\n二\n三\n";
+
+        assert_eq!(
+            hunks_of(base, "一\n変更済み\n三\n"),
+            [Hunk {
+                start: 2,
+                end: 3,
+                insert: "変更済み".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn 間に変わらない行があれば別のまとまりになる() {
+        let base = lines(10);
+        let theirs = rewritten(10, |i| i == 2 || i == 8);
+
+        let found = hunks_of(&base, &theirs);
+
+        assert_eq!(found.len(), 2);
+        let chars: Vec<char> = base.chars().collect();
+        let deleted = |h: &Hunk| chars[h.start..h.end].iter().collect::<String>();
+        assert_eq!(deleted(&found[0]), "行");
+        assert_eq!(found[0].insert, "変更");
+        assert!(found[0].start < found[1].start, "前から順");
+        // 当てると新しい内容になる。
+        let mut out = String::new();
+        let mut cursor = 0;
+        for h in &found {
+            out.extend(&chars[cursor..h.start]);
+            out.push_str(&h.insert);
+            cursor = h.end;
+        }
+        out.extend(&chars[cursor..]);
+        assert_eq!(out, theirs);
+    }
+
+    #[test]
+    fn 同じ行と隣の行の書き換えは_1_つにまとまる() {
+        let found = hunks_of("赤い犬と白い猫\n", "青い犬と黒い猫\n");
+        assert_eq!(
+            found,
+            [Hunk {
+                start: 0,
+                end: 5,
+                insert: "青い犬と黒".into(),
+            }]
+        );
+        assert_eq!(hunks_of(&lines(3), &rewritten(3, |i| i >= 2)).len(), 1);
+        assert_eq!(
+            hunks_of(&lines(4), &rewritten(4, |i| i == 1 || i == 4)).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn まとまりが_20_を超えたら全体を_1_つにする() {
+        let base = lines(50);
+
+        let odd = hunks_of(&base, &rewritten(50, |i| i % 2 == 1));
+        let twenty = hunks_of(&base, &rewritten(50, |i| i % 2 == 1 && i <= 39));
+
+        assert_eq!(odd.len(), 1);
+        assert_eq!(twenty.len(), 20);
+    }
+
+    #[test]
+    fn 同じ位置の消すものと入れるものは_1_つのまとまりになる() {
+        let base = "abc";
+        let ours = "abXc";
+        let splices = rebase(base, ours, "aZc");
+
+        assert_eq!(
+            hunks(ours, &splices),
+            [Hunk {
+                start: 1,
+                end: 2,
+                insert: "Z".into(),
+            }]
+        );
+        assert!(hunks("a", &[]).is_empty());
     }
 
     #[test]

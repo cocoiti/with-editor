@@ -466,6 +466,41 @@ async fn file_073_recreated_file_is_imported_and_later_edits_wait_for_cmd_s() ->
 }
 
 #[tokio::test]
+async fn file_091_recreated_file_diff_is_an_external_agent_edit() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n二\n")?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    tokio::time::sleep(WATCH_STARTS).await;
+    fs::remove_file(&a)?;
+    assert!(wait_missing(&observed).await);
+
+    fs::write(&a, "一\n作り直した\n")?;
+
+    assert!(
+        eventually(WITHIN, || {
+            window.process(&windows).unwrap();
+            window.content() == "一\n作り直した\n"
+        })
+        .await
+    );
+    {
+        let document = server.registry.find(&a).unwrap();
+        let state = document.lock();
+        let [edit] = state.agent_edits() else {
+            panic!("アプリの外の編集が 1 件: {:?}", state.agent_edits());
+        };
+        assert_eq!(edit.editor.name, "アプリの外");
+        assert_eq!(edit.editor.session_id, None);
+        assert_eq!(edit.tool.as_str(), "ファイルの変更");
+        assert_eq!(edit.inserted, "作り直した");
+        assert!(edit.id.starts_with("ext-"));
+    }
+    server.stop().await
+}
+
+#[tokio::test]
 async fn file_052_closing_while_missing_asks_and_closes_without_creating() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
@@ -634,6 +669,19 @@ async fn file_076_use_disk_makes_the_document_the_file_and_clears_banner_and_mar
     assert_eq!(read(&asking.path), THEIRS);
     assert_eq!(fs::metadata(&asking.path)?.modified()?, modified);
     assert_eq!(asking.observed.imports(), 0);
+    asking.server.stop().await
+}
+
+#[tokio::test]
+async fn file_092_use_disk_does_not_add_agent_edits() -> anyhow::Result<()> {
+    let asking = Asking::start().await?;
+    let document = asking.server.registry.find(&asking.path).unwrap();
+    let before = document.lock().agent_edits().len();
+
+    asking.windows.use_disk(asking.label());
+
+    assert_eq!(asking.content(), THEIRS);
+    assert_eq!(document.lock().agent_edits().len(), before);
     asking.server.stop().await
 }
 

@@ -1,6 +1,6 @@
 import { fromBase64 } from "lib0/buffer";
 import * as Y from "yjs";
-import { type ColorAssigner, createColorAssigner } from "./colors";
+import { type ColorAssigner, createColorAssigner, EXTERNAL_COLOR } from "./colors";
 
 /** 本体が送る、エージェントの編集の記録（`with_editor_core::agent_edits::AgentEditPayload`）。 */
 export interface AgentEditPayload {
@@ -11,6 +11,8 @@ export interface AgentEditPayload {
   /** 編集を入れた時刻（RFC 3339）。 */
   at: string;
   tool: string;
+  /** アプリの外の編集か（docs/spec/agent-edits.md の「アプリの外の編集」）。省略は `false`。 */
+  external?: boolean;
   deletedText: string;
   insertedText: string;
   /** 範囲の始まり・終わり（Yjs の `RelativePosition` の符号化を base64 にしたもの）。 */
@@ -48,6 +50,8 @@ export interface AgentEdit {
   readonly agentName: string;
   readonly at: Date;
   readonly tool: string;
+  /** アプリの外の編集か。色は {@link EXTERNAL_COLOR} で、カーソルを出さない。 */
+  readonly external: boolean;
   readonly deletedText: string;
   readonly insertedText: string;
   /** エージェントの色。 */
@@ -180,15 +184,20 @@ export function createAgentEditsStore(
   const add = (payload: AgentEditPayload) => {
     if (editIds.has(payload.editId)) return false;
     editIds.add(payload.editId);
+    const external = payload.external === true;
     const edit: AgentEdit = {
       editId: payload.editId,
       sessionId: payload.sessionId,
       agentName: payload.agentName,
       at: new Date(payload.at),
       tool: payload.tool,
+      external,
       deletedText: payload.deletedText,
       insertedText: payload.insertedText,
-      color: colors.colorFor(colorKey(payload.sessionId, payload.agentName)),
+      // アプリの外の編集は色の並びの割り当てに数えない。
+      color: external
+        ? EXTERNAL_COLOR
+        : colors.colorFor(colorKey(payload.sessionId, payload.agentName)),
       order: edits.length,
       start: decodePosition(payload.start),
       end: decodePosition(payload.end),
@@ -197,7 +206,9 @@ export function createAgentEditsStore(
       reverted: false,
     };
     edits.push(edit);
-    if (edit.sessionId !== null && !ended.has(edit.sessionId)) lastEdit.set(edit.sessionId, edit);
+    if (!external && edit.sessionId !== null && !ended.has(edit.sessionId)) {
+      lastEdit.set(edit.sessionId, edit);
+    }
     return true;
   };
   const apply = (event: Pending) => {

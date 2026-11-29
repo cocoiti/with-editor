@@ -38,4 +38,14 @@ describe("tooltipTitle", () => {
       }),
     ).toBe("claude-code · 09:05 · insert_text");
   });
+
+  it("アプリの外の編集はツール名に ファイルの変更 を出す（AGENT-036）", () => {
+    expect(
+      tooltipTitle({
+        agentName: "アプリの外",
+        at: new Date(2026, 10, 28, 9, 5),
+        tool: "ファイルの変更",
+      }),
+    ).toBe("アプリの外 · 09:05 · ファイルの変更");
+  });
 });
