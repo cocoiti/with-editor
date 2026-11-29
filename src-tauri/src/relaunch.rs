@@ -3,37 +3,37 @@
 //!
 //! 記録の形・開き直すかどうか・書く時点は `with_editor_core::relaunch` に置く
 //! （`docs/adr/2026-11-29-restore-windows-on-relaunch.md`）。ここは、macOS の「ウィンドウを残す設定」
-//! （`NSQuitAlwaysKeepsWindows`）を読み、ウィンドウの位置と画面が知らせる表示の状態（[`SessionState`]）から記録を作り、
-//! 起動のときにウィンドウを開き直して、画面に戻す表示の状態を渡す（`commands::relaunch`）。
+//! （`NSQuitAlwaysKeepsWindows`）を読み、ウィンドウの位置と画面が知らせる表示の状態（[`SessionState`]）を覚え、
+//! 起動のときにウィンドウを作って、画面に戻す表示の状態を渡す（`commands::relaunch`）。記録の組み立て
+//! （`relaunch::snapshot`）と、開き直すタブの文書を開いて控えと突き合わせること（`relaunch::plan_reopen`）は core に置く。
 //!
 //! 位置と大きさは、チャットのウィンドウ（`windows::ChatPlacement`）と同じく、ウィンドウの左上の位置（外側）と中身の
 //! 大きさ（論理ピクセル）にする。開くときに `inner_size` で渡す大きさ（文書のウィンドウの 960×720 など）と同じ量。
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+pub use with_editor_core::relaunch::{TabScreen, WindowRestore};
 use with_editor_core::{
     clock::SystemClock,
-    document::{self, Registry},
-    folders::{self as core_folders, FOLDER_WINDOW_SIZE, folder_name},
+    document::Registry,
+    folders::folder_name,
     recovery::Backup,
     relaunch::{
-        self, Frame, QuitChoice, RightPane, SessionFile, SessionRecord, SessionWriter, TabRecord,
-        TabView, WindowRecord,
+        self, Frame, PlannedWindow, QuitChoice, RightPane, SessionFile, SessionRecord,
+        SessionWriter, WindowScreen,
     },
     sync::DocumentWindows,
     tabs::TabWindow,
-    text::Charset,
 };
 
 use crate::{
     tabs::{self, TabState},
-    windows::{self, AppWindow, DOCUMENT_WINDOW_SIZE},
+    windows::{self, AppWindow},
 };
 
 /// macOS の「ウィンドウを残す設定」が「残す」か（`NSQuitAlwaysKeepsWindows` が `true`）。値がない・macOS でないときは
@@ -49,57 +49,6 @@ pub fn keep_windows_setting() -> bool {
     false
 }
 
-/// 画面が知らせる、1 つのタブの表示の状態（`window_session_state` の中身の一部）。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TabScreen {
-    pub cursor_line: u64,
-    pub cursor_column: u64,
-    pub top_line: u64,
-    pub view: TabView,
-}
-
-impl Default for TabScreen {
-    fn default() -> Self {
-        Self {
-            cursor_line: 1,
-            cursor_column: 1,
-            top_line: 1,
-            view: TabView::Editor,
-        }
-    }
-}
-
-/// 画面が知らせる、1 つの文書のウィンドウの表示の状態。
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct WindowScreen {
-    pub tabs: HashMap<String, TabScreen>,
-    pub right_pane: Option<RightPane>,
-    /// フォルダのウィンドウのサイドバーの幅（px）。
-    pub sidebar_width: Option<f64>,
-}
-
-/// 開き直したウィンドウの画面に戻す表示の状態（`window_restore_state` の戻り値）。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WindowRestore {
-    pub tabs: Vec<TabRestore>,
-    pub right_pane: Option<RightPane>,
-    pub sidebar_width: Option<f64>,
-    pub expanded: Vec<String>,
-}
-
-/// 開き直したタブの画面に戻す表示の状態。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TabRestore {
-    pub document_id: String,
-    pub cursor_line: u64,
-    pub cursor_column: u64,
-    pub top_line: u64,
-    pub view: TabView,
-}
-
 /// 文書のウィンドウごとの、記録に書く位置と表示の状態。ウィンドウを閉じたら忘れる。
 #[derive(Default)]
 pub struct SessionState {
@@ -109,11 +58,9 @@ pub struct SessionState {
 
 #[derive(Default)]
 struct Inner {
-    /// ウィンドウの左上の位置と中身の大きさ（最小化・フルスクリーンの間は、その前のもの）。
-    frames: HashMap<String, Frame>,
+    /// ウィンドウの位置と大きさ（最小化・フルスクリーンの間は、その前のもの）・画面が知らせた表示の状態・見えている
+    /// 開いたフォルダ（`folder_watch`）。
     screens: HashMap<String, WindowScreen>,
-    /// フォルダのウィンドウの、見えている開いたフォルダ（`folder_watch`）。
-    expanded: HashMap<String, Vec<String>>,
     /// 開き直したウィンドウの画面にまだ渡していない表示の状態。
     pending: HashMap<String, WindowRestore>,
     /// 終了のしかた（メニューの Option+Cmd+Q の項目で変わる。終了をやめたら戻す）。
@@ -144,15 +91,31 @@ impl SessionState {
         }
     }
 
-    /// 画面が知らせたウィンドウ `label` の表示の状態。
-    pub fn set_screen(&self, label: &str, screen: WindowScreen) {
-        self.state().screens.insert(label.to_owned(), screen);
+    /// 画面が知らせたウィンドウ `label` の表示の状態（タブごとの表示の状態・右の欄・サイドバーの幅）。
+    pub fn set_screen(
+        &self,
+        label: &str,
+        tabs: HashMap<String, TabScreen>,
+        right_pane: Option<RightPane>,
+        sidebar_width: Option<f64>,
+    ) {
+        {
+            let mut inner = self.state();
+            let screen = inner.screens.entry(label.to_owned()).or_default();
+            screen.tabs = tabs;
+            screen.right_pane = right_pane;
+            screen.sidebar_width = sidebar_width;
+        }
         self.touch();
     }
 
     /// フォルダのウィンドウ `label` の見えている開いたフォルダ。
     pub fn set_expanded(&self, label: &str, expanded: Vec<String>) {
-        self.state().expanded.insert(label.to_owned(), expanded);
+        self.state()
+            .screens
+            .entry(label.to_owned())
+            .or_default()
+            .expanded = expanded;
         self.touch();
     }
 
@@ -167,7 +130,11 @@ impl SessionState {
             return;
         }
         if let Some(frame) = frame_of(window) {
-            self.state().frames.insert(window.label().to_owned(), frame);
+            self.state()
+                .screens
+                .entry(window.label().to_owned())
+                .or_default()
+                .frame = Some(frame);
             self.touch();
         }
     }
@@ -175,9 +142,7 @@ impl SessionState {
     /// 閉じたウィンドウ `label` を忘れる。
     pub fn remove(&self, label: &str) {
         let mut inner = self.state();
-        inner.frames.remove(label);
         inner.screens.remove(label);
-        inner.expanded.remove(label);
         inner.pending.remove(label);
         drop(inner);
         self.touch();
@@ -240,7 +205,7 @@ pub fn finish<R: Runtime>(app: &AppHandle<R>) {
     writer.finish(keep);
 }
 
-/// 今の文書のウィンドウとタブから記録を作る（`keepWindows` は `false`）。
+/// 今の文書のウィンドウとタブから記録を作る（`keepWindows` は `false`。組み立ては `relaunch::snapshot`）。
 fn snapshot<R: Runtime>(app: &AppHandle<R>) -> SessionRecord {
     let windows: Vec<TabWindow> = app
         .state::<TabState>()
@@ -249,89 +214,16 @@ fn snapshot<R: Runtime>(app: &AppHandle<R>) -> SessionRecord {
         .into_iter()
         .cloned()
         .collect();
-    let document_windows = app.state::<DocumentWindows>();
     let state = app.state::<SessionState>();
-    let records = windows
-        .into_iter()
-        .filter_map(|window| {
-            let label = window.label();
-            let selected = window.selected();
-            let folder = window.folder();
-            let (frame, screen, expanded) = {
-                let inner = state.state();
-                (
-                    inner.frames.get(label).copied(),
-                    inner.screens.get(label).cloned().unwrap_or_default(),
-                    inner.expanded.get(label).cloned().unwrap_or_default(),
-                )
-            };
-            let mut tabs = Vec::new();
-            let mut selected_index = None;
-            for id in window.tabs() {
-                let Some(document) = document_windows.document(id) else {
-                    continue;
-                };
-                let path = document.path();
-                let Some(path) = path.to_str() else {
-                    eprintln!("{} はパスが UTF-8 でないので記録しない", path.display());
-                    continue;
-                };
-                let encoding = document_windows
-                    .save_status(id)
-                    .map(|status| status.encoding)
-                    .unwrap_or_else(|| Charset::UTF_8.name().to_owned());
-                let shown = screen.tabs.get(id).copied().unwrap_or_default();
-                if selected == Some(id.as_str()) {
-                    selected_index = Some(tabs.len());
-                }
-                tabs.push(TabRecord {
-                    path: path.to_owned(),
-                    encoding,
-                    cursor_line: shown.cursor_line,
-                    cursor_column: shown.cursor_column,
-                    top_line: shown.top_line,
-                    view: shown.view,
-                });
-            }
-            let folder = match folder {
-                Some(folder) => Some(relaunch::FolderRecord {
-                    path: folder.to_str()?.to_owned(),
-                    sidebar_width: screen.sidebar_width.unwrap_or(DEFAULT_SIDEBAR_WIDTH),
-                    expanded,
-                }),
-                None => None,
-            };
-            if tabs.is_empty() && folder.is_none() {
-                return None;
-            }
-            let default_size = if folder.is_some() {
-                FOLDER_WINDOW_SIZE
-            } else {
-                DOCUMENT_WINDOW_SIZE
-            };
-            Some(WindowRecord {
-                frame: frame.unwrap_or(Frame {
-                    x: 0.0,
-                    y: 0.0,
-                    width: default_size.0,
-                    height: default_size.1,
-                }),
-                selected: selected_index.or((!tabs.is_empty()).then_some(0)),
-                tabs,
-                right_pane: screen.right_pane,
-                folder,
-            })
-        })
-        .collect();
-    SessionRecord {
-        version: relaunch::VERSION,
-        keep_windows: false,
-        windows: records,
-    }
+    relaunch::snapshot(&windows, &app.state::<DocumentWindows>(), |label| {
+        state
+            .state()
+            .screens
+            .get(label)
+            .cloned()
+            .unwrap_or_default()
+    })
 }
-
-/// サイドバーの幅の既定（px。`src/folders/sidebar.ts` の `SIDEBAR_DEFAULT_WIDTH`）。
-const DEFAULT_SIDEBAR_WIDTH: f64 = 240.0;
 
 /// 起動のときに前回のウィンドウを開き直す（`docs/spec/app.md` の「起動と終了」の 2）。読める控えがあれば、ウィンドウを
 /// 開く前に復元のダイアログを出し、押したあとに開き直してから「復元」なら控えの文書を入れる。開いたウィンドウが
@@ -380,90 +272,23 @@ fn finish_launch<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// 開き直す 1 つのウィンドウ（開けたタブの文書を開いたあと）。
-struct Planned {
-    record: WindowRecord,
-    /// 開けたタブの文書の ID と、そのタブの記録。
-    tabs: Vec<(String, TabRecord)>,
-    selected: usize,
-    folder: Option<PathBuf>,
-}
-
-/// 記録 `record` のウィンドウを開き直す（`docs/spec/app.md` の「開き直す」）。文書は前面のウィンドウから、タブは
-/// 左から開き（文書の ID はこの順に振る）、ウィンドウは奥から作り、最後に前面のウィンドウを前に出す。`backups` の
-/// 控えのうち、開き直すタブで開いているパス（ファイルがあるもの）の控えは、そのタブの文書に入れる
-/// （`docs/spec/files.md` の「復元」）。控えを入れた文書の、控えのパスから文書の ID への対応を返す。
+/// 記録 `record` のウィンドウを開き直す（`docs/spec/app.md` の「開き直す」）。タブの文書を開いて控え `backups` と
+/// 突き合わせるのは `relaunch::plan_reopen`。ウィンドウは奥から作り、最後に前面のウィンドウを前に出す。控えを入れた
+/// 文書の、控えのパスから文書の ID への対応を返す。
 fn reopen<R: Runtime>(
     app: &AppHandle<R>,
     record: &SessionRecord,
     backups: &[Backup],
 ) -> HashMap<PathBuf, String> {
-    let document_windows = app.state::<DocumentWindows>();
-    let registry = app.state::<Registry>();
-    let mut backup_of: HashMap<PathBuf, &Backup> = backups
-        .iter()
-        .map(|backup| (document::resolve(&backup.document_path()), backup))
-        .collect();
-    let mut in_place = HashMap::new();
-    let mut folders_seen = HashSet::new();
-    let mut planned = Vec::new();
-    for window in &record.windows {
-        let folder = window.folder.as_ref().and_then(|folder| {
-            match core_folders::resolve(Path::new(&folder.path)) {
-                // 同じフォルダのフォルダのウィンドウが 2 つ以上あれば、前面に近い方だけをフォルダのウィンドウにする。
-                Ok(resolved) if folders_seen.insert(resolved.clone()) => Some(resolved),
-                Ok(_) => None,
-                Err(e) => {
-                    eprintln!("開き直すフォルダ {} を開けない: {e}", folder.path);
-                    None
-                }
-            }
-        });
-        let mut kept = Vec::new();
-        let mut tabs = Vec::new();
-        for tab in &window.tabs {
-            let path = Path::new(&tab.path);
-            let resolved = document::resolve(path);
-            let opened = match backup_of.get(&resolved).copied() {
-                Some(backup) if path.is_file() => {
-                    backup_of.remove(&resolved);
-                    document_windows
-                        .restore(&registry, backup)
-                        .inspect(|opened| {
-                            in_place.insert(backup.document_path(), opened.label.clone());
-                        })
-                }
-                _ => document_windows.open_preferring(
-                    &registry,
-                    path,
-                    Charset::from_name(&tab.encoding),
-                ),
-            };
-            match opened {
-                // 同じパスのタブが記録に 2 つ以上あれば、前面に近い方だけを開く。
-                Ok(opened) if opened.new => {
-                    kept.push(true);
-                    tabs.push((opened.label, tab.clone()));
-                }
-                Ok(_) => kept.push(false),
-                Err(e) => {
-                    // 開けないタブはダイアログを出さずに飛ばす（docs/spec/app.md の「開き直す」）。
-                    eprintln!("開き直すタブ {} を開けない: {e}", tab.path);
-                    kept.push(false);
-                }
-            }
-        }
-        let selected = relaunch::selected_after_skips(window.selected, &kept).unwrap_or(0);
-        planned.push(Planned {
-            record: window.clone(),
-            tabs,
-            selected,
-            folder,
-        });
-    }
+    let plan = relaunch::plan_reopen(
+        &app.state::<DocumentWindows>(),
+        &app.state::<Registry>(),
+        record,
+        backups,
+    );
     let mut front = None;
-    for plan in planned.into_iter().rev() {
-        if let Some(label) = build(app, plan) {
+    for window in plan.windows.into_iter().rev() {
+        if let Some(label) = build(app, window) {
             front = Some(label);
         }
     }
@@ -472,34 +297,23 @@ fn reopen<R: Runtime>(
     {
         eprintln!("開き直したウィンドウを前に出せない: {e}");
     }
-    in_place
+    plan.in_place
 }
 
 /// 開き直す 1 つのウィンドウを作る。タブもフォルダもなければ作らない。作ったウィンドウのラベルを返す。
-fn build<R: Runtime>(app: &AppHandle<R>, plan: Planned) -> Option<String> {
-    let Planned {
-        record,
-        tabs,
-        selected,
-        folder,
-    } = plan;
-    let ids: Vec<String> = tabs.iter().map(|(id, _)| id.clone()).collect();
-    let label =
-        app.state::<TabState>()
-            .lock()
-            .restore_window(ids.clone(), selected, folder.clone())?;
-    let default_size = if folder.is_some() {
-        FOLDER_WINDOW_SIZE
-    } else {
-        DOCUMENT_WINDOW_SIZE
-    };
+fn build<R: Runtime>(app: &AppHandle<R>, plan: PlannedWindow) -> Option<String> {
+    let label = app.state::<TabState>().lock().restore_window(
+        plan.documents(),
+        plan.selected,
+        plan.folder.clone(),
+    )?;
     let frame = relaunch::fit_frame(
-        record.frame,
+        plan.record.frame,
         &work_areas(app),
         primary_work_area(app),
-        default_size,
+        plan.default_size(),
     );
-    let title = match (&folder, tabs.get(selected)) {
+    let title = match (&plan.folder, plan.tabs.get(plan.selected)) {
         (_, Some((id, _))) => app
             .state::<DocumentWindows>()
             .document(id)
@@ -508,35 +322,11 @@ fn build<R: Runtime>(app: &AppHandle<R>, plan: Planned) -> Option<String> {
         (Some(folder), None) => folder_name(folder),
         (None, None) => String::new(),
     };
-    let restore = WindowRestore {
-        tabs: tabs
-            .iter()
-            .map(|(id, tab)| TabRestore {
-                document_id: id.clone(),
-                cursor_line: tab.cursor_line,
-                cursor_column: tab.cursor_column,
-                top_line: tab.top_line,
-                view: tab.view,
-            })
-            .collect(),
-        right_pane: record.right_pane,
-        sidebar_width: record
-            .folder
-            .as_ref()
-            .filter(|_| folder.is_some())
-            .map(|f| relaunch::clamp_sidebar_width(f.sidebar_width)),
-        expanded: record
-            .folder
-            .as_ref()
-            .filter(|_| folder.is_some())
-            .map(|f| f.expanded.clone())
-            .unwrap_or_default(),
-    };
     {
         let state = app.state::<SessionState>();
         let mut inner = state.state();
-        inner.pending.insert(label.clone(), restore);
-        inner.frames.insert(label.clone(), frame);
+        inner.pending.insert(label.clone(), plan.restore());
+        inner.screens.insert(label.clone(), plan.screen(frame));
     }
     match build_window(app, &label, &title, frame) {
         Ok(_) => {

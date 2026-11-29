@@ -196,7 +196,7 @@ pub fn centered(area: Area, (width, height): (f64, f64)) -> (f64, f64) {
 pub const DOCUMENT_LABEL_PREFIX: &str = with_editor_core::tabs::WINDOW_LABEL_PREFIX;
 
 /// 文書のウィンドウの大きさ（幅, 高さ）の初め。
-pub const DOCUMENT_WINDOW_SIZE: (f64, f64) = (960.0, 720.0);
+pub use with_editor_core::relaunch::DOCUMENT_WINDOW_SIZE;
 
 /// 新しい文書のウィンドウを、前に開いた文書のウィンドウからずらす量（右・下とも。論理ピクセル）。
 pub const DOCUMENT_WINDOW_OFFSET: f64 = 24.0;

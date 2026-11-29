@@ -14,7 +14,7 @@
 //! 正しい終了のときは [`Backups::finish`] で、この起動で開いた文書の控えをすべて消し、それ以後は書かない。
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -30,7 +30,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     clock::{self, Clock},
     closing::LISTED_NAMES,
-    document::{Document, LineEnding},
+    document::{Document, LineEnding, OpenError, Registry},
+    sync::{DocumentWindows, OpenedWindow},
     text::Charset,
 };
 
@@ -633,6 +634,52 @@ fn write_now(document: &Weak<Document>, shared: &Shared, paths: &mut Vec<PathBuf
     for old in paths.iter().filter(|p| **p != path) {
         shared.remove(old);
     }
+}
+
+/// 「復元」で控えを開いた結果（[`restore_backups`]）。
+#[derive(Debug, Default)]
+pub struct RestoredBackups {
+    /// いちばん新しい控えの文書の ID（選ぶタブ）。1 つも開けなければ `None`。
+    pub newest: Option<String>,
+    /// 新しく開いた文書（タブに置き、画面に出す）。控えの並び（新しい順）。
+    pub opened: Vec<OpenedWindow>,
+    /// 開けなかった控えと、そのわけ（`開けません` のダイアログで知らせる。控えは残す）。
+    pub failed: Vec<(Backup, OpenError)>,
+}
+
+/// 「復元」: 控え `found`（新しい順）を 1 つずつ開く（`docs/spec/files.md` の「復元」）。`in_place`（控えのパスから
+/// 文書の ID）の控えは、起動のときに開き直したタブの文書にすでに入れたもの（`crate::relaunch::plan_reopen`）として
+/// 開かない。いちばん新しい控えの文書を、復元の知らせを出す文書にする（[`DocumentWindows::mark_restored`]）。
+pub fn restore_backups(
+    documents: &DocumentWindows,
+    registry: &Registry,
+    found: &[Backup],
+    in_place: &HashMap<PathBuf, String>,
+) -> RestoredBackups {
+    let mut restored = RestoredBackups::default();
+    for backup in found {
+        let label = match in_place.get(&backup.document_path()) {
+            Some(label) => label.clone(),
+            None => match documents.restore(registry, backup) {
+                Ok(window) => {
+                    let label = window.label.clone();
+                    restored.opened.push(window);
+                    label
+                }
+                Err(e) => {
+                    restored.failed.push((backup.clone(), e));
+                    continue;
+                }
+            },
+        };
+        if restored.newest.is_none() {
+            restored.newest = Some(label);
+        }
+    }
+    if let Some(newest) = &restored.newest {
+        documents.mark_restored(newest);
+    }
+    restored
 }
 
 #[cfg(test)]

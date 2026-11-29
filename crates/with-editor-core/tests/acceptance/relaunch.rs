@@ -5,11 +5,13 @@
 //!
 //! - 「ウィンドウを残す設定」: 起動・終了のときに渡す真偽値（「残す」なら `true`。`NSQuitAlwaysKeepsWindows`）
 //! - 「起動する」: アプリのデータのフォルダ（一時フォルダ。起動し直しても同じ）の `session.json` を
-//!   `relaunch::startup` で読み、開き直すなら記録の前面のウィンドウから順・タブは左から順に
-//!   `DocumentWindows::open_preferring` で開き（文書の ID はこの順で振られる）、記録の奥のウィンドウから順に
-//!   `Tabs::restore_window` でウィンドウを作る（最後に作った先頭のウィンドウが前面）。開けないタブは飛ばし、選ぶタブは
-//!   `relaunch::selected_after_skips`、位置と大きさは `relaunch::fit_frame`、サイドバーの幅は
-//!   `relaunch::clamp_sidebar_width` で決める。ウィンドウが 1 つもできなければ開始ウィンドウを出したとする
+//!   `relaunch::startup` で読み、開き直すなら本番（`src-tauri/src/relaunch.rs`）と同じく `relaunch::plan_reopen` で
+//!   タブの文書を開き（控えとの突き合わせ・文書の ID の振り順・開けないタブを飛ばすこと・選ぶタブもこの関数）、記録の
+//!   奥のウィンドウから順に `Tabs::restore_window` でウィンドウを作る（最後に作った先頭のウィンドウが前面）。位置と
+//!   大きさは `relaunch::fit_frame` で決める。ウィンドウが 1 つもできなければ開始ウィンドウを出したとする
+//! - 「復元」: 開き直す起動では、開き直したあとに `recovery::restore_backups` でほかの控えを開き、最後に前面にあった
+//!   文書のウィンドウのタブに置く（本番の `src-tauri/src/recovery.rs` の `restore_rest` と同じ順）
+//! - 書く時点の記録: 本番と同じ `relaunch::snapshot` で、前面からのウィンドウと、画面が知らせた位置と表示の状態から作る
 //! - 「書く時点の出来事」（開く・閉じる・選ぶ・動かす・カーソル・表示の状態）: `SessionWriter::touch`。「2 秒待つ」は
 //!   差し替えた時計（[`ManualClock`]）を進めることにする（実時間では待たない）
 //! - 「Cmd+Q」「Option+Cmd+Q」: 終了の確かめを [`Closer`] で進め、`relaunch::reopen_after_quit` で決めた値で
@@ -23,7 +25,7 @@
 //! 確かめる。
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -34,11 +36,11 @@ use std::{
 use serde_json::{Value, json};
 use with_editor_core::{
     clock::ManualClock,
-    closing::{Answer, Step},
-    recovery::{Backups, RecoveryDir},
+    closing::{Answer, CloseFlow, Step},
+    recovery::{self, Backup, Backups, RecoveryDir},
     relaunch::{
-        self, FolderRecord, Frame, QuitChoice, RightPane, SessionFile, SessionRecord,
-        SessionWriter, TabRecord, TabView, WindowRecord,
+        self, Frame, QuitChoice, RightPane, SessionFile, SessionRecord, SessionWriter, TabRestore,
+        TabScreen, TabView, WindowScreen,
     },
     sync::DocumentWindows,
     tabs::Tabs,
@@ -47,7 +49,7 @@ use with_editor_core::{
 
 use crate::support::{
     Client, Closer, FakeWindow, SharedTabs, TestServer, call, eventually, path_str, structured,
-    watch_selection,
+    targets, watch_selection,
 };
 
 /// 書き手・控えのスレッドが書く・消すまで待つ長さ（実時間。時計は差し替えているので、これは処理が届くまでの余裕）。
@@ -63,10 +65,6 @@ const PRIMARY: Frame = Frame {
     width: 1920.0,
     height: 1080.0,
 };
-
-/// 文書のウィンドウ・フォルダのウィンドウの既定の大きさ。
-const DOCUMENT_SIZE: (f64, f64) = (960.0, 720.0);
-const FOLDER_SIZE: (f64, f64) = (1200.0, 800.0);
 
 /// アプリのデータのフォルダ（起動し直しても同じ）と、文書を置くフォルダ。
 struct Data {
@@ -121,47 +119,14 @@ impl Data {
     }
 }
 
-/// 画面が知らせる 1 つのタブの表示の状態。
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct TabScreen {
-    cursor_line: u64,
-    cursor_column: u64,
-    top_line: u64,
-    view: TabView,
-}
+/// ウィンドウのラベルから、そのウィンドウの位置と表示の状態（OS のウィンドウと画面が本体に知らせたもの）。
+type Screen = HashMap<String, WindowScreen>;
 
-impl Default for TabScreen {
-    fn default() -> Self {
-        Self {
-            cursor_line: 1,
-            cursor_column: 1,
-            top_line: 1,
-            view: TabView::Editor,
-        }
-    }
-}
-
-/// 文書のウィンドウの表示の状態（画面と OS のウィンドウが本体に知らせたもの）。
-#[derive(Debug, Default)]
-struct Screen {
-    /// ウィンドウのラベルから位置と大きさ。
-    frames: HashMap<String, Frame>,
-    /// 文書の ID からタブの表示の状態。
-    tabs: HashMap<String, TabScreen>,
-    /// ウィンドウのラベルから右の欄。
-    right: HashMap<String, Option<RightPane>>,
-    /// ウィンドウのラベルからサイドバーの幅。
-    sidebar: HashMap<String, f64>,
-    /// ウィンドウのラベルから開いた行のフォルダ。
-    expanded: HashMap<String, Vec<String>>,
-    /// 文書の ID から、最後に見たパスと文字コードの名前（終了の確かめで文書を閉じたあとにも記録を書けるように）。
-    documents: HashMap<String, (String, String)>,
-}
-
-/// 開き直したウィンドウの画面に渡す表示の状態。
+/// 開き直したウィンドウに渡した位置と、画面に渡した表示の状態。
 #[derive(Debug, Clone, PartialEq)]
 struct Restored {
     frame: Frame,
+    tabs: Vec<TabRestore>,
     right_pane: Option<RightPane>,
     sidebar_width: Option<f64>,
     expanded: Vec<String>,
@@ -178,7 +143,7 @@ struct App {
     screen: Arc<Mutex<Screen>>,
     writer: SessionWriter,
     fakes: HashMap<String, FakeWindow>,
-    /// 開き直したウィンドウのラベルから、画面に渡した表示の状態。
+    /// 開き直したウィンドウのラベルから、渡した位置と表示の状態。
     restored: HashMap<String, Restored>,
     /// 起動のときに開き直すと決めて、復元のダイアログの答えを待っている記録。
     pending: Option<SessionRecord>,
@@ -206,12 +171,20 @@ impl App {
             .with_backups(backups.clone());
         let tabs: SharedTabs = Arc::new(Mutex::new(Tabs::new()));
         watch_selection(&server, &tabs, &windows);
-        let screen = Arc::new(Mutex::new(Screen::default()));
+        let screen = Arc::new(Mutex::new(Screen::new()));
         let file = SessionFile::in_data_dir(app_data);
         let record = relaunch::startup(&file, keep);
         let snapshot: relaunch::Snapshot = Arc::new({
             let (tabs, screen, windows) = (tabs.clone(), screen.clone(), windows.clone());
-            move || Some(snapshot(&tabs, &screen, &windows))
+            move || {
+                let tabs = tabs.lock().unwrap();
+                let screen = screen.lock().unwrap();
+                Some(relaunch::snapshot(
+                    tabs.windows_front_to_back(),
+                    &windows,
+                    |label| screen.get(label).cloned().unwrap_or_default(),
+                ))
+            }
         });
         let writer = SessionWriter::start(file, Arc::new(clock.clone()), snapshot)?;
         let mut app = Self {
@@ -234,7 +207,9 @@ impl App {
             None => app.start_window = true,
             // 開き直すとき、控えがあれば、ウィンドウを開く前に復元のダイアログを出す。
             Some(record) if !offered.is_empty() => app.pending = Some(record),
-            Some(record) => app.reopen(&record)?,
+            Some(record) => {
+                app.reopen(&record, &[])?;
+            }
         }
         Ok(app)
     }
@@ -244,119 +219,68 @@ impl App {
         !self.backups.dir().scan().is_empty()
     }
 
-    /// 復元のダイアログで「復元」（`true`）か「破棄」（`false`）を押す。そのあとに前回のウィンドウを開き直す。
+    /// 復元のダイアログで「復元」（`true`）か「破棄」（`false`）を押す（`src-tauri/src/relaunch.rs` の
+    /// `reopen_on_launch` と同じ順）。開き直す起動なら、そのあとに前回のウィンドウを開き直し（「復元」なら、開き直す
+    /// タブのパスの控えはそのタブの文書を控えから開く）、ほかの控えを開く。
     fn answer_recovery(&mut self, restore: bool) -> anyhow::Result<()> {
-        if restore {
-            for backup in self.backups.dir().scan() {
-                self.windows.restore(&self.server.registry, &backup)?;
-            }
+        let found = if restore {
+            self.backups.dir().scan()
         } else {
             self.backups.dir().discard_all()?;
-        }
-        if let Some(record) = self.pending.take() {
-            self.reopen(&record)?;
+            Vec::new()
+        };
+        let in_place = match self.pending.take() {
+            Some(record) => self.reopen(&record, &found)?,
+            None => HashMap::new(),
+        };
+        if restore {
+            self.restore_rest(&found, &in_place);
         }
         Ok(())
     }
 
-    /// 記録 `record` のウィンドウを開き直す。
-    fn reopen(&mut self, record: &SessionRecord) -> anyhow::Result<()> {
-        struct Planned {
-            documents: Vec<String>,
-            selected: Option<usize>,
-            folder: Option<PathBuf>,
-            window: WindowRecord,
-        }
-        let mut seen_paths = HashSet::new();
-        let mut seen_folders = HashSet::new();
-        let mut planned = Vec::new();
-        for window in &record.windows {
-            let folder = window
-                .folder
-                .as_ref()
-                .map(|f| PathBuf::from(&f.path))
-                .filter(|p| p.is_dir() && seen_folders.insert(p.clone()));
-            let mut kept = Vec::new();
-            let mut documents = Vec::new();
-            for tab in &window.tabs {
-                if !seen_paths.insert(tab.path.clone()) {
-                    kept.push(false);
-                    continue;
-                }
-                match self.windows.open_preferring(
-                    &self.server.registry,
-                    &tab.path,
-                    Charset::from_name(&tab.encoding),
-                ) {
-                    Ok(opened) => {
-                        let fake =
-                            FakeWindow::open(&self.windows, &self.server, Path::new(&tab.path))?;
-                        self.screen.lock().unwrap().tabs.insert(
-                            opened.label.clone(),
-                            TabScreen {
-                                cursor_line: tab.cursor_line,
-                                cursor_column: tab.cursor_column,
-                                top_line: tab.top_line,
-                                view: tab.view,
-                            },
-                        );
-                        documents.push(opened.label.clone());
-                        self.fakes.insert(opened.label, fake);
-                        kept.push(true);
-                    }
-                    // 開けないタブはダイアログを出さずに飛ばす。
-                    Err(_) => kept.push(false),
-                }
+    /// 記録 `record` のウィンドウを開き直す（`src-tauri/src/relaunch.rs` の `reopen` と同じく
+    /// `relaunch::plan_reopen` で文書を開き、奥のウィンドウから作る）。控えを入れた文書の対応を返す。
+    fn reopen(
+        &mut self,
+        record: &SessionRecord,
+        backups: &[Backup],
+    ) -> anyhow::Result<HashMap<PathBuf, String>> {
+        let plan = relaunch::plan_reopen(&self.windows, &self.server.registry, record, backups);
+        for window in &plan.windows {
+            for (id, _) in &window.tabs {
+                let path = self.windows.document(id).expect("開いた文書がある").path();
+                let fake = FakeWindow::open(&self.windows, &self.server, &path)?;
+                assert_eq!(&fake.label, id, "開いた文書の画面がつながる");
+                self.fakes.insert(id.clone(), fake);
             }
-            let selected = relaunch::selected_after_skips(window.selected, &kept);
-            planned.push(Planned {
-                documents,
-                selected,
-                folder,
-                window: window.clone(),
-            });
         }
-        for plan in planned.into_iter().rev() {
-            let is_folder = plan.folder.is_some();
+        for window in plan.windows.iter().rev() {
             let label = self.tabs.lock().unwrap().restore_window(
-                plan.documents,
-                plan.selected.unwrap_or(0),
-                plan.folder,
+                window.documents(),
+                window.selected,
+                window.folder.clone(),
             );
             let Some(label) = label else { continue };
-            let size = if is_folder {
-                FOLDER_SIZE
-            } else {
-                DOCUMENT_SIZE
-            };
-            let frame = relaunch::fit_frame(plan.window.frame, &[PRIMARY], Some(PRIMARY), size);
-            let (sidebar_width, expanded) = match (&plan.window.folder, is_folder) {
-                (Some(f), true) => (
-                    Some(relaunch::clamp_sidebar_width(f.sidebar_width)),
-                    f.expanded
-                        .iter()
-                        .filter(|p| Path::new(p).is_dir())
-                        .cloned()
-                        .collect(),
-                ),
-                _ => (None, Vec::new()),
-            };
-            {
-                let mut screen = self.screen.lock().unwrap();
-                screen.frames.insert(label.clone(), frame);
-                screen.right.insert(label.clone(), plan.window.right_pane);
-                if let Some(width) = sidebar_width {
-                    screen.sidebar.insert(label.clone(), width);
-                }
-                screen.expanded.insert(label.clone(), expanded.clone());
-            }
+            let frame = relaunch::fit_frame(
+                window.record.frame,
+                &[PRIMARY],
+                Some(PRIMARY),
+                window.default_size(),
+            );
+            let restore = window.restore();
+            self.screen
+                .lock()
+                .unwrap()
+                .insert(label.clone(), window.screen(frame));
             self.restored.insert(
                 label,
                 Restored {
                     frame,
-                    right_pane: plan.window.right_pane,
-                    sidebar_width,
-                    expanded,
+                    tabs: restore.tabs,
+                    right_pane: restore.right_pane,
+                    sidebar_width: restore.sidebar_width,
+                    expanded: restore.expanded,
                 },
             );
         }
@@ -365,7 +289,26 @@ impl App {
         } else {
             self.writer.touch();
         }
-        Ok(())
+        Ok(plan.in_place)
+    }
+
+    /// 「復元」の残り: `in_place` 以外の控えを、最後に前面にあった文書のウィンドウに新しいタブで開き、いちばん新しい
+    /// 控えの文書のタブを選ぶ（`src-tauri/src/recovery.rs` の `restore_rest`）。
+    fn restore_rest(&mut self, found: &[Backup], in_place: &HashMap<PathBuf, String>) {
+        let restored =
+            recovery::restore_backups(&self.windows, &self.server.registry, found, in_place);
+        let mut tabs = self.tabs.lock().unwrap();
+        for window in &restored.opened {
+            tabs.place(&window.label);
+        }
+        if let Some(newest) = &restored.newest {
+            tabs.select(newest);
+        }
+        if !tabs.windows().is_empty() {
+            self.start_window = false;
+        }
+        drop(tabs);
+        self.writer.touch();
     }
 
     /// `path` を開く（Cmd+O）。最後に前面にあった文書のウィンドウのタブに置く。文書の ID を返す。
@@ -399,11 +342,6 @@ impl App {
             .open_folder(folder)
             .window()
             .to_owned();
-        self.screen
-            .lock()
-            .unwrap()
-            .sidebar
-            .insert(label.clone(), 240.0);
         self.start_window = false;
         self.writer.touch();
         label
@@ -435,48 +373,58 @@ impl App {
             .to_owned()
     }
 
+    /// OS のウィンドウ・画面がウィンドウ `label` の位置と表示の状態を知らせる。
+    fn update_screen(&self, label: &str, update: impl FnOnce(&mut WindowScreen)) {
+        update(
+            self.screen
+                .lock()
+                .unwrap()
+                .entry(label.to_owned())
+                .or_default(),
+        );
+        self.writer.touch();
+    }
+
     /// ウィンドウ `label` を `frame` に動かす・大きさを変える。
     fn move_window(&self, label: &str, frame: Frame) {
-        self.screen
-            .lock()
-            .unwrap()
-            .frames
-            .insert(label.to_owned(), frame);
-        self.writer.touch();
+        self.update_screen(label, |s| s.frame = Some(frame));
     }
 
     /// 画面がタブ `document` の表示の状態を知らせる。
     fn set_tab_screen(&self, document: &str, tab: TabScreen) {
-        self.screen
-            .lock()
-            .unwrap()
-            .tabs
-            .insert(document.to_owned(), tab);
-        self.writer.touch();
+        let label = self.window_of(document);
+        self.update_screen(&label, |s| {
+            s.tabs.insert(document.to_owned(), tab);
+        });
     }
 
     /// 画面がウィンドウ `label` の右の欄を知らせる。
     fn set_right_pane(&self, label: &str, pane: Option<RightPane>) {
-        self.screen
-            .lock()
-            .unwrap()
-            .right
-            .insert(label.to_owned(), pane);
-        self.writer.touch();
+        self.update_screen(label, |s| s.right_pane = pane);
     }
 
     /// 画面がフォルダのウィンドウ `label` のサイドバーの幅と開いた行を知らせる。
     fn set_sidebar(&self, label: &str, width: f64, expanded: Vec<String>) {
-        let mut screen = self.screen.lock().unwrap();
-        screen.sidebar.insert(label.to_owned(), width);
-        screen.expanded.insert(label.to_owned(), expanded);
-        drop(screen);
-        self.writer.touch();
+        self.update_screen(label, |s| {
+            s.sidebar_width = Some(width);
+            s.expanded = expanded;
+        });
     }
 
     /// 開き直したタブ `document` の画面に渡した表示の状態。
     fn tab_screen(&self, document: &str) -> TabScreen {
-        self.screen.lock().unwrap().tabs[document]
+        let label = self.window_of(document);
+        let tab = self.restored[&label]
+            .tabs
+            .iter()
+            .find(|t| t.document_id == document)
+            .expect("開き直したタブ");
+        TabScreen {
+            cursor_line: tab.cursor_line,
+            cursor_column: tab.cursor_column,
+            top_line: tab.top_line,
+            view: tab.view,
+        }
     }
 
     /// 文書のウィンドウ（前面から順）の、タブの文書のファイル名と選んでいるタブの位置。
@@ -537,35 +485,25 @@ impl App {
     }
 
     /// 正しい終了（`choice`）。終了の確かめでは「保存しない」を押す。`keep` は終了の時点のウィンドウを残す設定。
+    /// 確かめが済んだら、文書を閉じる前に記録を書くか消す（`src-tauri/src/terminate.rs` の `finish` と同じ順）。
     async fn quit(self, choice: QuitChoice, keep: bool) -> anyhow::Result<()> {
-        self.remember_documents();
         let labels = self.windows.labels();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let mut closer = Closer::new(&self.windows, &self.server.registry, &labels);
+        let mut flow = CloseFlow::new([]);
         loop {
-            match closer.next() {
-                Step::Confirm { .. } => closer.confirm(Answer::DontSave),
+            match flow.next(&self.windows, &targets(&self.windows, &labels)) {
+                Step::Confirm { .. } => flow.confirmed(&self.windows, Answer::DontSave),
                 Step::Close => break,
                 other => panic!("終わる: {other:?}"),
             }
         }
         self.writer
             .finish(relaunch::reopen_after_quit(choice, keep));
+        for label in &labels {
+            self.windows.close(&self.server.registry, label);
+        }
         self.backups.finish();
         self.server.stop().await
-    }
-
-    /// 開いている文書のパスと文字コードを覚える。
-    fn remember_documents(&self) {
-        let mut screen = self.screen.lock().unwrap();
-        for id in self.windows.labels() {
-            if let Some(document) = self.windows.document(&id) {
-                let encoding = document.lock().charset().name().to_owned();
-                screen
-                    .documents
-                    .insert(id, (path_str(&document.path()), encoding));
-            }
-        }
     }
 
     /// プロセスを強制終了する: 文書・控え・記録の書き手を閉じずに、そのまま捨てる。
@@ -574,74 +512,6 @@ impl App {
         std::mem::forget(self.writer);
         std::mem::forget(self.backups);
         self.server.stop().await
-    }
-}
-
-/// 今のウィンドウとタブから記録を作る（書く時点の記録）。
-fn snapshot(
-    tabs: &SharedTabs,
-    screen: &Arc<Mutex<Screen>>,
-    windows: &DocumentWindows,
-) -> SessionRecord {
-    let tabs = tabs.lock().unwrap();
-    let screen = screen.lock().unwrap();
-    let records = tabs
-        .windows_front_to_back()
-        .into_iter()
-        .map(|w| {
-            let tab_records: Vec<TabRecord> = w
-                .tabs()
-                .iter()
-                .filter_map(|id| {
-                    let (path, encoding) = match windows.document(id) {
-                        Some(document) => (
-                            path_str(&document.path()),
-                            document.lock().charset().name().to_owned(),
-                        ),
-                        None => screen.documents.get(id)?.clone(),
-                    };
-                    let tab = screen.tabs.get(id).copied().unwrap_or_default();
-                    Some(TabRecord {
-                        path,
-                        encoding,
-                        cursor_line: tab.cursor_line,
-                        cursor_column: tab.cursor_column,
-                        top_line: tab.top_line,
-                        view: tab.view,
-                    })
-                })
-                .collect();
-            let selected = w
-                .selected()
-                .and_then(|s| w.tabs().iter().position(|t| t == s));
-            let size = if w.folder().is_some() {
-                FOLDER_SIZE
-            } else {
-                DOCUMENT_SIZE
-            };
-            let frame = screen.frames.get(w.label()).copied().unwrap_or(Frame {
-                x: 40.0,
-                y: 40.0,
-                width: size.0,
-                height: size.1,
-            });
-            WindowRecord {
-                frame,
-                tabs: tab_records,
-                selected,
-                right_pane: screen.right.get(w.label()).copied().flatten(),
-                folder: w.folder().map(|f| FolderRecord {
-                    path: path_str(f),
-                    sidebar_width: screen.sidebar.get(w.label()).copied().unwrap_or(240.0),
-                    expanded: screen.expanded.get(w.label()).cloned().unwrap_or_default(),
-                }),
-            }
-        })
-        .collect();
-    SessionRecord {
-        version: relaunch::VERSION,
-        keep_windows: false,
-        windows: records,
     }
 }
 
@@ -1205,7 +1075,17 @@ async fn file_168_recovery_is_asked_before_reopening_and_restore_goes_into_the_r
     app.answer_recovery(true)?;
     assert_eq!(app.layout(), vec![(names(&["a.md", "b.md"]), Some(0))]);
     let front = app.front();
-    let doc_a = app.tabs.lock().unwrap().window(&front).unwrap().tabs()[0].clone();
+    let reopened = app
+        .tabs
+        .lock()
+        .unwrap()
+        .window(&front)
+        .unwrap()
+        .tabs()
+        .to_vec();
+    // 文書の ID の並びも開き直した順のまま（控えから開いた `a.md` があとから振られない）。
+    assert_eq!(reopened, app.windows.labels(), "タブの並びが ID の振った順");
+    let doc_a = reopened[0].clone();
     assert_eq!(
         app.windows.document(&doc_a).unwrap().content(),
         "一\n二\n三"

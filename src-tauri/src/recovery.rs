@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use with_editor_core::{
     document::Registry,
     recovery::{self, Backup},
-    sync::{DocumentWindows, OpenedWindow},
+    sync::DocumentWindows,
 };
 
 use crate::{commands::document::present, files::show_notice, tabs};
@@ -50,35 +50,27 @@ fn restore_all<R: Runtime>(app: &AppHandle<R>, found: &[Backup]) {
 
 /// [`restore_all`] と同じだが、`in_place`（控えのパスから文書の ID）の控えは、起動のときに開き直したタブの文書に
 /// すでに入れたものとして開かない（`crate::relaunch::reopen_on_launch`）。ほかの控えは最後に前面にあった文書の
-/// ウィンドウに新しいタブで開き、いちばん新しい控えの文書のタブを選んでそのウィンドウを前に出す。
+/// ウィンドウに新しいタブで開き、いちばん新しい控えの文書のタブを選んでそのウィンドウを前に出す。どれを開くかは
+/// `recovery::restore_backups` が決める。
 pub fn restore_rest<R: Runtime>(
     app: &AppHandle<R>,
     found: &[Backup],
     in_place: &HashMap<PathBuf, String>,
 ) {
-    let document_windows = app.state::<DocumentWindows>();
-    let registry = app.state::<Registry>();
-    let mut labels = Vec::new();
-    let mut opened: Vec<OpenedWindow> = Vec::new();
-    for backup in found {
-        if let Some(label) = in_place.get(&backup.document_path()) {
-            labels.push(label.clone());
-            continue;
-        }
-        match document_windows.restore(&registry, backup) {
-            Ok(window) => {
-                labels.push(window.label.clone());
-                opened.push(window);
-            }
-            Err(e) => show_notice(app, &e.notice()),
-        }
+    let restored = recovery::restore_backups(
+        &app.state::<DocumentWindows>(),
+        &app.state::<Registry>(),
+        found,
+        in_place,
+    );
+    for (_, e) in &restored.failed {
+        show_notice(app, &e.notice());
     }
-    let Some(newest) = labels.first().cloned() else {
+    let Some(newest) = restored.newest else {
         return;
     };
-    // 知らせは、選ぶタブの画面が初めてつないだときに出す。
-    document_windows.mark_restored(&newest);
-    for window in &opened {
+    // 知らせは、選ぶタブの画面が初めてつないだときに出す（`recovery::restore_backups` が印を付ける）。
+    for window in &restored.opened {
         if let Err(e) = present(app, window) {
             eprintln!("{} を出せない: {e}", window.document.path().display());
         }

@@ -9,7 +9,7 @@ use tauri::{Manager, Runtime, WebviewWindow};
 use with_editor_core::relaunch::RightPane;
 
 use crate::{
-    relaunch::{SessionState, TabScreen, WindowRestore, WindowScreen},
+    relaunch::{SessionState, TabScreen, WindowRestore},
     tabs::TabState,
 };
 
@@ -43,14 +43,9 @@ pub fn window_session_state<R: Runtime>(
         .filter(|tab| owned.contains(&tab.document_id))
         .map(|tab| (tab.document_id, tab.screen))
         .collect();
-    window.state::<SessionState>().set_screen(
-        label,
-        WindowScreen {
-            tabs,
-            right_pane,
-            sidebar_width,
-        },
-    );
+    window
+        .state::<SessionState>()
+        .set_screen(label, tabs, right_pane, sidebar_width);
     Ok(())
 }
 
