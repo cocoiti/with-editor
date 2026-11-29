@@ -75,6 +75,7 @@ import { nextPane, type Pane, paneShortcut } from "./panes";
 import { openRenameDialog, type RenameDialog } from "./rename-dialog";
 import { createPrintRoot, MENU_PRINT, tauriPrintWindow } from "./print";
 import { createToast } from "./toast";
+import { createNoticeLog, type NoticeLog } from "./notice-log";
 
 export {
   CONTENT,
@@ -194,6 +195,10 @@ export interface DocumentWindowOptions {
   requestFrame?: (callback: () => void) => unknown;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
+  /** 単体テストで今の時刻（知らせの一覧の行の時刻）を差し替える。 */
+  now?: () => Date;
+  /** 単体テストで視差効果を減らす設定（知らせのフェード）を差し替える。 */
+  reducedMotion?: () => boolean;
 }
 
 /**
@@ -235,6 +240,8 @@ export interface DocumentWindow {
   readonly printRoot: HTMLElement;
   /** 見えない読み上げの要素（docs/spec/agent-edits.md の「読み上げ」）。 */
   readonly liveRegion: HTMLElement;
+  /** 知らせの一覧（docs/spec/app.md の「知らせ」の「知らせの一覧」）。 */
+  readonly noticeLog: NoticeLog;
   /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
   applyTabs(state: TabsState): Promise<void>;
   destroy(): void;
@@ -364,14 +371,19 @@ export async function mountDocumentWindow(
     print = tauriPrintWindow,
     requestFrame = (callback) => window.requestAnimationFrame(callback),
     setTimer,
+    now,
+    reducedMotion,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
   // 起動のときに開き直したウィンドウなら、戻す表示の状態（docs/spec/app.md の「開き直す」）。
   const restoring = session.restore().catch(() => null);
   const layout: DocumentLayout = createDocumentLayout();
   root.append(layout.element);
-  const toast = createToast(setTimer);
+  const toast = createToast({ setTimer, reducedMotion });
   layout.element.append(toast.element);
+  // 知らせの一覧は、ウィンドウで実際に出した知らせだけを覚える（docs/spec/app.md の「知らせ」）。
+  const noticeLog = createNoticeLog({ now });
+  layout.setNoticeButton(noticeLog.button);
   // 読み上げの要素（docs/spec/agent-edits.md の「読み上げ」）。ウィンドウに 1 つ置き、すべてのタブが使う。
   const live: LiveRegion = createLiveRegion();
   layout.element.append(live.element);
@@ -486,7 +498,15 @@ export async function mountDocumentWindow(
       },
       contextMenu,
       previewBackend: previewBackend(documentId),
-      notify: (message, ms) => toast.show(message, ms),
+      notify: (message, ms) => {
+        toast.show(message, ms);
+        // タブが 2 つ以上あるときは、どの文書の知らせかを行の頭に書く。
+        const name =
+          order.length >= 2
+            ? (order.find((info) => info.documentId === documentId)?.name ?? null)
+            : null;
+        noticeLog.add(message, name);
+      },
       isSelected: () => shown?.documentId === documentId,
       // 選んでいないタブの文書に記録が増えたら、そのタブに印を出す（docs/spec/agent-edits.md の「選んでいないタブの印」）。
       // ウィンドウが前面にあるかに依らず、本体が選んでいるタブには出さない。
@@ -534,7 +554,8 @@ export async function mountDocumentWindow(
     shown?.deactivate();
     layout.showTab(tab.parts);
     shown = tab;
-    tab.activate();
+    // タブを切り替えても知らせの一覧の枠は閉じない（docs/spec/app.md の「知らせ」）。
+    noticeLog.hold(() => tab.activate());
     reportViewMode(tab);
     reportCommentTarget();
     reportAgentEditTarget();
@@ -657,19 +678,27 @@ export async function mountDocumentWindow(
         layout.side,
         layout.switcher.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'),
       );
-    if (tab) add("status", layout.statusBar, tab.encoding.element);
+    // 文字コードの要素がないとき（タブが 0 個のフォルダのウィンドウ）は、知らせの一覧のボタン。
+    add("status", layout.statusBar, tab ? tab.encoding.element : noticeLog.button);
     return list;
   };
-  /** シート・ダイアログを出しているか（その間は F6 が効かない）。 */
+  /** シート・ダイアログを出しているか（その間は F6 が効かない）。知らせの一覧の枠は数えない。 */
   const dialogShown = () =>
-    renameDialog !== null || document.querySelector('dialog[open], [role="dialog"]') !== null;
+    renameDialog !== null ||
+    document.querySelector('dialog[open], [role="dialog"]:not(.notice-log-panel)') !== null;
 
   const onPaneKey = (event: KeyboardEvent) => {
     const forward = paneShortcut(event);
     if (forward === null || dialogShown()) return;
     event.preventDefault();
     event.stopPropagation();
-    nextPane(panes(), document.activeElement, forward)?.focus();
+    // 知らせの一覧の枠を出しているときは、閉じてから、下端の欄から数えて次・前の欄に移す。
+    let from = document.activeElement;
+    if (noticeLog.panel) {
+      noticeLog.close();
+      from = noticeLog.button;
+    }
+    nextPane(panes(), from, forward)?.focus();
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -842,10 +871,12 @@ export async function mountDocumentWindow(
     },
     printRoot: printRoot.element,
     liveRegion: live.element,
+    noticeLog,
     applyTabs: enqueue,
     destroy() {
       destroyed = true;
       renameDialog?.close();
+      noticeLog.destroy();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keydown", onPaneKey, true);
       unlisten.forEach((stop) => stop());

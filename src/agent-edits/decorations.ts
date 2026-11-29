@@ -11,7 +11,7 @@ import {
 } from "@codemirror/view";
 import type * as Y from "yjs";
 import { createEditActions, type EditActionHandlers } from "./actions";
-import { HIGHLIGHT_ALPHA, withAlpha } from "./colors";
+import { highlightColor } from "./colors";
 import { rowLabel, tooltipTitle } from "./format";
 import type { AgentEdit, AgentEditsStore } from "./store";
 
@@ -128,7 +128,7 @@ export function agentEditsExtension(
       Decoration.mark({
         class: "agent-edit-highlight",
         attributes: {
-          style: `background-color: ${withAlpha(edit.color, HIGHLIGHT_ALPHA)}`,
+          style: `background-color: ${highlightColor(edit.color)}`,
           "data-edit-id": edit.editId,
         },
       }).range(from, to),

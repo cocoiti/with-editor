@@ -36,6 +36,7 @@ import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
 import { MENU_RENAME } from "./backend";
 import { DROP_TARGET } from "../app/backend";
 import { MENU_PRINT } from "./print";
+import { NOTICE_FADE_MS } from "./toast";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
 import {
   DOCUMENT_FLUSH,
@@ -223,13 +224,14 @@ describe("mountDocumentWindow", () => {
     expect(backend.text()).toBe("打った本文\n");
   });
 
-  it("保存できないときは帯を出し、書けたら消す", async () => {
+  it("保存できないときは帯（role=alert）を出し、書けたら消す（APP-106）", async () => {
     const { menu, win } = await setup("本文\n");
     const message = "保存できません: 書き込みの権限がありません";
 
     menu.send(DOCUMENT_SAVE_STATUS, { dirty: true, error: message });
     expect(saveBanner(win)?.textContent).toBe(message);
     expect(saveBanner(win)?.dataset.kind).toBe("error");
+    expect(saveBanner(win)?.getAttribute("role")).toBe("alert");
 
     menu.send(DOCUMENT_SAVE_STATUS, { dirty: true, error: message });
     expect(win.layout.banners.childElementCount).toBe(1);
@@ -363,6 +365,7 @@ describe("mountDocumentWindow", () => {
     expect(win.layout.banners.contains(toast(win))).toBe(false);
     expect(win.layout.banners.childElementCount).toBe(0);
     await timers.advance(IMPORTED_NOTICE_MS);
+    await timers.advance(NOTICE_FADE_MS);
     expect(toast(win)?.hidden).toBe(true);
   });
 
@@ -392,11 +395,12 @@ describe("mountDocumentWindow", () => {
     expect(element?.textContent).toBe("Shift_JIS");
   });
 
-  it("下端の欄に左から接続中のエージェント・行と列・改行コード・文字コードを出し、カーソルが動いたら出し直す（APP-089）", async () => {
+  it("下端の欄に左から接続中のエージェント・知らせの一覧のボタン・行と列・改行コード・文字コードを出し、カーソルが動いたら出し直す（APP-089・APP-101）", async () => {
     const { win, view } = await setup("一\n二三\n");
     const bar = win.layout.statusBar.firstElementChild!;
     expect([...bar.children].map((c) => c.className)).toEqual([
       "agent-presence",
+      "notice-log-button",
       "cursor-status",
       "line-ending-status",
       "encoding-status",
@@ -495,6 +499,7 @@ describe("mountDocumentWindow", () => {
     expect(toast(win)?.hidden).toBe(false);
     expect(toast(win)?.textContent).toBe("Shift_JIS で開き直しました");
     await timers.advance(REOPENED_NOTICE_MS);
+    await timers.advance(NOTICE_FADE_MS);
     expect(toast(win)?.hidden).toBe(true);
   });
 
@@ -508,6 +513,7 @@ describe("mountDocumentWindow", () => {
     expect(toast(win)?.hidden).toBe(false);
     expect(toast(win)?.textContent).toBe(RESTORED_MESSAGE);
     await timers.advance(RESTORED_NOTICE_MS);
+    await timers.advance(NOTICE_FADE_MS);
     expect(toast(win)?.hidden).toBe(true);
   });
 
@@ -772,6 +778,7 @@ describe("タブ", () => {
     expect(toast(win)?.textContent).toBe("ファイルの名前または場所が変わりました: b.md");
     expect(win.layout.banners.childElementCount).toBe(0);
     await timers.advance(FOLLOWED_NOTICE_MS);
+    await timers.advance(NOTICE_FADE_MS);
     expect(toast(win)?.hidden).toBe(true);
   });
 
@@ -1072,7 +1079,9 @@ describe("表の文書", () => {
     await flush();
     menu.send(AGENT_EDIT_ADDED, { ...edit, documentId: "doc-1" });
     expect(cell(win, "A2")?.textContent).toBe("みかん");
-    expect(cell(win, "A2")?.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
+    expect(cell(win, "A2")?.style.backgroundColor).toBe(
+      "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))",
+    );
     win.selected.table!.select({ row: 0, column: 1 });
     expect(selectedCell(win)).toBe("B1");
     win.layout.side.querySelector<HTMLElement>(".agent-edits-row")!.click();
@@ -1722,7 +1731,7 @@ describe("フォルダのウィンドウ", () => {
     return { menu, tabs, root, win, folders, viewMenu, previewMenu, commentTarget };
   }
 
-  it("タブが 0 個なら左端にサイドバーを置き、エディタの場所に案内を出して下端の欄を空にする（FOLDER-001・FOLDER-014）", async () => {
+  it("タブが 0 個なら左端にサイドバーを置き、エディタの場所に案内を出して下端の欄には知らせの一覧のボタンだけを出す（FOLDER-001・FOLDER-014・APP-102）", async () => {
     const { root, win, viewMenu, previewMenu } = await setupFolder();
 
     expect(win.sidebar).not.toBeNull();
@@ -1733,13 +1742,35 @@ describe("フォルダのウィンドウ", () => {
       "サイドバーからファイルを選んでください",
     );
     expect(root.querySelector(".cm-content")).toBeNull();
-    expect(win.layout.statusBar.textContent).toBe("");
+    expect([...win.layout.statusBar.children]).toEqual([win.noticeLog.button]);
+    expect(win.layout.statusBar.textContent).toBe("知らせ");
     expect(root.querySelectorAll('.document-tab-bar [role="tab"]')).toHaveLength(0);
     expect(
       [...root.querySelectorAll('[role="treeitem"] .folder-row-name')].map((el) => el.textContent),
     ).toEqual(["sub", "a.md"]);
     expect(viewMenu).toHaveBeenLastCalledWith(null);
     expect(previewMenu).toHaveBeenLastCalledWith(null);
+  });
+
+  it("タブが 0 個でも知らせの一覧のボタンを置き、押すと空の一覧の枠を出す（APP-102）", async () => {
+    const { win } = await setupFolder();
+    const button = win.noticeLog.button;
+    expect(win.layout.statusBar.contains(button)).toBe(true);
+    expect(button.textContent).toBe("知らせ");
+
+    button.click();
+    const panel = document.querySelector<HTMLElement>('[role="dialog"][aria-label="知らせの一覧"]');
+    expect(panel?.textContent).toBe("知らせはありません");
+    expect(document.activeElement).toBe(panel);
+    panel!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(win.noticeLog.panel).toBeNull();
+    expect(document.activeElement).toBe(button);
+
+    button.click();
+    win.layout.element
+      .querySelector(".document-empty")!
+      .dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(win.noticeLog.panel).toBeNull();
   });
 
   it("タブが開くとエディタを出して今の文書の行を強調し、全部閉じると案内に戻る（FOLDER-002・FOLDER-006）", async () => {
@@ -2046,5 +2077,93 @@ describe("エージェントの編集のキーボードと読み上げ", () => {
     expect(document.activeElement?.textContent).toMatch(/^名称未設定/);
     press({ key: "F6" });
     expect(view.hasFocus).toBe(true);
+  });
+});
+
+describe("知らせの一覧", () => {
+  const clock = () => () => new Date(2026, 10, 30, 9, 5);
+  const rows = (win: DocumentWindow) =>
+    [...(win.noticeLog.panel?.querySelectorAll('[role="listitem"]') ?? [])].map(
+      (row) => row.textContent,
+    );
+  const press = (init: KeyboardEventInit) =>
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+    );
+
+  it("出した知らせの数をボタンに出し、押すと新しい順の一覧を出す（APP-101）", async () => {
+    const { menu, timers, win } = await setupTabs({ "doc-1": "一\n" }, ["a.md"], undefined, {
+      now: clock(),
+      reducedMotion: () => true,
+    });
+    const button = win.noticeLog.button;
+    expect(button.previousElementSibling?.className).toBe("agent-presence");
+    expect(button.nextElementSibling?.textContent).toBe("行 1、列 1");
+
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
+    await timers.advance(IMPORTED_NOTICE_MS);
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
+    expect(button.textContent).toBe("知らせ（2）");
+
+    button.click();
+    expect(rows(win)).toEqual([`09:05 ${IMPORTED_MESSAGE}`, `09:05 ${IMPORTED_MESSAGE}`]);
+    expect(button.textContent).toBe("知らせ");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
+    expect(rows(win)).toHaveLength(3);
+    expect(button.textContent).toBe("知らせ");
+  });
+
+  it("タブが 2 つ以上なら行の頭にファイル名を書き、出さなかった知らせは入れない（APP-103）", async () => {
+    const { menu, win } = await setupTabs(undefined, undefined, undefined, { now: clock() });
+
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-2" });
+    expect(win.noticeLog.button.textContent).toBe("知らせ（1）");
+
+    win.noticeLog.button.click();
+    expect(rows(win)).toEqual([`09:05 a.md: ${IMPORTED_MESSAGE}`]);
+  });
+
+  it("タブを切り替えても枠は閉じず、中身も変えない", async () => {
+    const { menu, win, select } = await setupTabs(undefined, undefined, undefined, {
+      now: clock(),
+    });
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
+    win.noticeLog.button.click();
+
+    await select("doc-2");
+    expect(win.noticeLog.panel).not.toBeNull();
+    expect(rows(win)).toEqual([`09:05 a.md: ${IMPORTED_MESSAGE}`]);
+    expect(win.layout.statusBar.contains(win.noticeLog.button)).toBe(true);
+  });
+
+  it("新しいウィンドウの一覧は空（APP-105）", async () => {
+    const first = await setupTabs({ "doc-1": "一\n" }, ["a.md"]);
+    first.menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
+    first.win.destroy();
+    windows.splice(windows.indexOf(first.win), 1);
+
+    const { win } = await setupTabs({ "doc-1": "一\n" }, ["a.md"]);
+    expect(win.noticeLog.button.textContent).toBe("知らせ");
+    win.noticeLog.button.click();
+    expect(win.noticeLog.panel?.textContent).toBe("知らせはありません");
+  });
+
+  it("枠を出しているときの F6 は、枠を閉じてから下端の欄の次の欄に移る", async () => {
+    const { win } = await setupTabs({ "doc-1": "一\n" }, ["a.md"]);
+    win.noticeLog.button.click();
+    expect(document.activeElement).toBe(win.noticeLog.panel);
+
+    press({ key: "F6" });
+    expect(win.noticeLog.panel).toBeNull();
+    expect(document.activeElement?.getAttribute("role")).toBe("tab");
+    expect(document.activeElement?.textContent).toMatch(/^a\.md/);
+
+    win.noticeLog.button.click();
+    press({ key: "F6", shiftKey: true });
+    expect(win.noticeLog.panel).toBeNull();
+    expect(document.activeElement?.classList.contains("cm-content")).toBe(true);
   });
 });

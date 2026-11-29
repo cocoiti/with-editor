@@ -72,6 +72,11 @@ export interface DocumentLayout {
    * 帯の欄は高さを取らず、右の欄と下端の欄の中身は出さない。
    */
   showEmpty(): void;
+  /**
+   * 下端の欄に知らせの一覧のボタン（docs/spec/app.md の「知らせ」の「知らせの一覧」。ウィンドウのもの）を置く。
+   * タブの部品を入れているときは接続中のエージェントと行と列の要素の間に、タブが 0 個のときは下端の欄の右端に置く。
+   */
+  setNoticeButton(element: HTMLElement): void;
   /** フォルダのウィンドウ: ウィンドウの左端（上端から下端の欄の上まで）にサイドバー `element` を置く。 */
   setSidebar(element: HTMLElement): void;
   /** 右の欄を出す・隠す。出すときは、隠す前に出していた方を出す。 */
@@ -130,7 +135,8 @@ export function createTabParts(): TabParts {
         banner = document.createElement("div");
         banner.className = "banner";
         banner.dataset.banner = id;
-        banner.setAttribute("role", "status");
+        // 帯は消えずに残る知らせなので、出たとき・文が変わったときに読み上げさせる（docs/spec/app.md の「ウィンドウ」）。
+        banner.setAttribute("role", "alert");
         banners.append(banner);
       }
       banner.dataset.kind = kind;
@@ -161,6 +167,17 @@ export function createDocumentLayout(): DocumentLayout {
   element.append(tabBar, side, statusBar, dropFrame);
   let current: TabParts | null = null;
   let mode: SideMode = "agent-edits";
+  let noticeButton: HTMLElement | null = null;
+  /** 知らせの一覧のボタンを、今の下端の欄の中身に合わせて置き直す。 */
+  const placeNoticeButton = () => {
+    if (!noticeButton) return;
+    if (current) {
+      const cursor = current.statusBar.querySelector(".cursor-status");
+      if (cursor && cursor.parentElement === current.statusBar)
+        current.statusBar.insertBefore(noticeButton, cursor);
+      else current.statusBar.append(noticeButton);
+    } else statusBar.replaceChildren(noticeButton);
+  };
   const sideListeners: (() => void)[] = [];
   const sideChanged = () => sideListeners.forEach((listener) => listener());
   const empty = part("document-editor document-empty");
@@ -235,6 +252,7 @@ export function createDocumentLayout(): DocumentLayout {
       sideContent.replaceChildren(parts.side, parts.comments);
       statusBar.replaceChildren(parts.statusBar);
       current = parts;
+      placeNoticeButton();
       applyMode();
     },
     showEmpty() {
@@ -245,8 +263,13 @@ export function createDocumentLayout(): DocumentLayout {
       current = null;
       sideContent.replaceChildren();
       statusBar.replaceChildren();
+      placeNoticeButton();
       tabBar.after(empty);
       element.dataset.empty = "true";
+    },
+    setNoticeButton(button) {
+      noticeButton = button;
+      placeNoticeButton();
     },
     setSidebar(sidebar) {
       element.dataset.folder = "true";

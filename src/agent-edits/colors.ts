@@ -17,6 +17,12 @@ export const EXTERNAL_COLOR = "#4b5563";
 export const HIGHLIGHT_ALPHA = 0.18;
 
 /**
+ * 強調の背景の不透明度を、style.css の `--agent-highlight-alpha`（コントラストを上げる設定では 0.35。docs/spec/app.md の
+ * 「アクセシビリティの設定」）から取る値。設定を変えたら、描き直さずに CSS だけで切り替わる。
+ */
+export const HIGHLIGHT_ALPHA_VAR = `var(--agent-highlight-alpha, ${HIGHLIGHT_ALPHA})`;
+
+/**
  * 文書（ウィンドウ）ごとの色の割り当て。初めて色を求められた順に、並びの 1 色目から割り当てる。
  * 9 番目は 1 色目に戻る。一度割り当てた色は変えず、終わったセッションの色も使い直さない。
  */
@@ -39,8 +45,13 @@ export function createColorAssigner(colors: readonly string[] = AGENT_COLORS): C
   };
 }
 
-/** `#rrggbb` を不透明度 `alpha` の `rgba(r, g, b, alpha)` にする。 */
-export function withAlpha(hex: string, alpha: number): string {
+/** `#rrggbb` を不透明度 `alpha`（数か CSS の値）の `rgba(r, g, b, alpha)` にする。 */
+export function withAlpha(hex: string, alpha: number | string): string {
   const n = Number.parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+/** エージェントの色 `hex` の強調の背景（不透明度は {@link HIGHLIGHT_ALPHA_VAR}）。 */
+export function highlightColor(hex: string): string {
+  return withAlpha(hex, HIGHLIGHT_ALPHA_VAR);
 }

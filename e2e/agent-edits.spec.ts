@@ -604,6 +604,33 @@ test("AGENT-017: AGENT-001 の強調の背景がエージェントの色を不�
   expect(await aroundCursor(page, "claude-code")).toEqual({ before: "追加の文", after: "" });
 });
 
+test("AGENT-054: コントラストを上げる設定で AGENT-001 の編集が入ったとき、強調の背景が不透明度 0.35、カーソルの線が幅 3px になり、設定を外すと開き直さずに 0.18・2px に戻る", async ({
+  page,
+}) => {
+  await page.emulateMedia({ contrast: "more" });
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+
+  const line = cursorLine(page, "claude-code");
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.35));
+  await expect(line).toBeVisible();
+  await expect.poll(async () => (await line.boundingBox())!.width).toBe(3);
+  expect(await css(line, "background-color")).toBe(rgb(BLUE));
+
+  // 設定を外す（開き直さない）。
+  await page.emulateMedia({ contrast: "no-preference" });
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect.poll(async () => (await line.boundingBox())!.width).toBe(2);
+});
+
 for (const { timezoneId, at } of [
   { timezoneId: "Asia/Tokyo", at: "2026-11-28T00:05:00.000Z" },
   { timezoneId: "UTC", at: "2026-11-28T09:05:00.000Z" },

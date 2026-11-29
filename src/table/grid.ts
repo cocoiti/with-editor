@@ -1,5 +1,5 @@
 import type * as Y from "yjs";
-import { HIGHLIGHT_ALPHA, withAlpha } from "../agent-edits/colors";
+import { highlightColor } from "../agent-edits/colors";
 import { createTooltipContent } from "../agent-edits/decorations";
 import type { AgentCursor, AgentEdit, AgentEditsStore } from "../agent-edits/store";
 import { cursorCell, type EditSpan, editsOnCell } from "./agent-cells";
@@ -265,7 +265,7 @@ export function createTableView({
 
   /** セルの背景を編集の色にする。複数の編集がかかるときは新しい編集の色を上に重ねる。 */
   const paintHighlight = (cell: HTMLElement, edits: readonly EditSpan<AgentEdit>[]) => {
-    const colors = edits.map(({ edit }) => withAlpha(edit.color, HIGHLIGHT_ALPHA));
+    const colors = edits.map(({ edit }) => highlightColor(edit.color));
     cell.style.backgroundColor = colors[0];
     // 背景の画像は先に書いたものが上に来る。
     const layers = colors

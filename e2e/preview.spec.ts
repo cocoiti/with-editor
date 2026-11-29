@@ -1159,14 +1159,14 @@ test("PREVIEW-031: ないファイルのリンクは右下に見つかりませ�
   await expectBottomRight(page, notFound);
   await page.clock.runFor(2_900);
   await expect(notFound).toBeVisible();
-  await page.clock.runFor(200);
+  await page.clock.runFor(300);
   await expect(notFound).toBeHidden();
 
   await preview(page).getByRole("link", { name: "絵", exact: true }).click();
   const binary = toast(page, "このアプリで開けない種類のファイルです: b.png");
   await expect(binary).toBeVisible();
   await expectBottomRight(page, binary);
-  await page.clock.runFor(3_100);
+  await page.clock.runFor(3_300);
   await expect(binary).toBeHidden();
 
   await expect(page.locator(".document-tab-bar").getByRole("tab")).toHaveCount(1);
