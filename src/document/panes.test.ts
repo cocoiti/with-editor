@@ -21,7 +21,7 @@ describe("paneShortcut", () => {
 });
 
 describe("nextPane", () => {
-  it("次・前の欄に移り、端では反対の端に回る（APP-097）", () => {
+  it("次・前の欄に移り、端では反対の端に回る（APP-098）", () => {
     const list = panes(["tabs", "banners", "editor", "side", "status"]);
     const inside = (name: string) =>
       list.find((p) => p.name === name)!.container.querySelector("button");

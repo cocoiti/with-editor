@@ -2002,7 +2002,7 @@ describe("エージェントの編集のキーボードと読み上げ", () => {
     expect(other.hasFocus).toBe(true);
   });
 
-  it("F6・Shift+F6 で欄を配置の順に移り、Tab はエディタに残る（APP-097）", async () => {
+  it("F6・Shift+F6 で欄を配置の順に移り、Tab はエディタに残る（APP-098）", async () => {
     const { win, menu, view } = await setup("ab\n");
     const bannerButton = document.createElement("button");
     bannerButton.textContent = "帯のボタン";

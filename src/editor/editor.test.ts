@@ -276,7 +276,7 @@ describe("Tab", () => {
       new KeyboardEvent("keydown", { key: "Tab", code: "Tab", bubbles: true, cancelable: true }),
     );
 
-  it("カーソルの位置にタブの文字を入れ、選択はタブの文字に置き換える。フォーカスはエディタに残る（EDIT-034）", () => {
+  it("カーソルの位置にタブの文字を入れ、選択はタブの文字に置き換える。フォーカスはエディタに残る（EDIT-035）", () => {
     const { view, ytext } = setup("ab\n");
     view.focus();
     view.dispatch({ selection: { anchor: 1 } });

@@ -142,7 +142,7 @@ WKWebView と VoiceOver で、見えない読み上げの要素（`aria-live="po
 - 手順 5: フォーカスがエディタに戻り、右の欄は出たまま
 - 手順 6: 浮かぶ枠を、行と同じ「claude-code、{HH:MM}、replace_text、{状態}」の名前のまとまり（グループ）として読み、中の「確認済みにする」「取り消す」をボタンとして読む
 
-## APP-097・APP-098: F6 で欄を移ったときの読み上げ
+## APP-098・APP-099: F6 で欄を移ったときの読み上げ
 
 準備
 - `/tmp/with-editor-agent.md` を開き、右の欄を出し（Cmd+Shift+E）、VoiceOver を入れてエディタにフォーカスを置く

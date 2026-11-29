@@ -4,7 +4,7 @@ import { FakeFolder, file, folder } from "./support/fake-folder";
 import { FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
 
-// 欄を移る（F6）（docs/spec/app.md の「欄を移る（F6）」。APP-097〜APP-099）の、文書のウィンドウの側の受け入れテスト。
+// 欄を移る（F6）（docs/spec/app.md の「欄を移る（F6）」。APP-098〜APP-100）の、文書のウィンドウの側の受け入れテスト。
 // 画面を Vite で起動する。ファイルだけの文書のウィンドウは e2e/fixtures/document-window.html（本体は
 // e2e/support/fake-canonical.ts）、フォルダのウィンドウは本番と同じ `/`（本体は e2e/support/fake-folder.ts）で模す。
 // 帯は本体が知らせる `document-save-status` の `missing`（ファイルが見つかりません）、右の欄はメニューの
@@ -79,7 +79,7 @@ function saveStatus(status: Record<string, unknown>): Record<string, unknown> {
 
 /**
  * タブ `a.md` が 1 つで、帯（ファイルが見つかりません）が 1 つあり、右の欄を出している文書のウィンドウを開き、
- * エディタにフォーカスを置く（APP-097 の前提）。
+ * エディタにフォーカスを置く（APP-098 の前提）。
  */
 async function openWindowWithPanes(page: Page): Promise<FakeCanonical> {
   const canonical = new FakeCanonical("一\n二\n");
@@ -102,7 +102,7 @@ async function openWindowWithPanes(page: Page): Promise<FakeCanonical> {
   return canonical;
 }
 
-test("APP-097: タブ・帯・右の欄のあるウィンドウで、エディタから F6 で 右の欄の tab → 文字コード → a.md のタブ → 帯のボタン → エディタ と移り、Shift+F6 で逆に移る。エディタの Tab はタブの文字を入れる", async ({
+test("APP-098: タブ・帯・右の欄のあるウィンドウで、エディタから F6 で 右の欄の tab → 文字コード → a.md のタブ → 帯のボタン → エディタ と移り、Shift+F6 で逆に移る。エディタの Tab はタブの文字を入れる", async ({
   page,
 }) => {
   const canonical = await openWindowWithPanes(page);
@@ -141,7 +141,7 @@ test("APP-097: タブ・帯・右の欄のあるウィンドウで、エディ�
   expect(await editorFocused(page)).toBe(true);
 });
 
-test("APP-098: サイドバーとプレビューを出したフォルダのウィンドウで、エディタから F6 で プレビュー → 文字コード → サイドバーの行 → a.md のタブ → エディタ と移る。サイドバーを隠すと 文字コード の次は a.md のタブ", async ({
+test("APP-099: サイドバーとプレビューを出したフォルダのウィンドウで、エディタから F6 で プレビュー → 文字コード → サイドバーの行 → a.md のタブ → エディタ と移る。サイドバーを隠すと 文字コード の次は a.md のタブ", async ({
   page,
 }) => {
   const root = "/Users/u/notes";
@@ -189,7 +189,7 @@ test("APP-098: サイドバーとプレビューを出したフォルダのウ�
   await expect(documentTab(page, "a.md")).toBeFocused();
 });
 
-test("APP-099: F6 で a.md のタブに移ると幅 2px の #2563eb の outline が出て、エディタに戻ったときはエディタに outline は出ない", async ({
+test("APP-100: F6 で a.md のタブに移ると幅 2px の #2563eb の outline が出て、エディタに戻ったときはエディタに outline は出ない", async ({
   page,
 }) => {
   await openWindowWithPanes(page);
