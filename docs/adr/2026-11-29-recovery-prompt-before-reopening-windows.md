@@ -24,5 +24,5 @@ related: [docs/spec/files.md, docs/spec/app.md, crates/with-editor-core/src/reco
 - 開き直す起動では復元を尋ねずに控えを入れる: 「破棄」を選ぶ機会がなくなり、元の ADR が人間の承認を得た「尋ねる」に反する
 
 ## 影響
-- `FILE-104`〜`FILE-118`・`FILE-168`・`APP-066`。`src-tauri/src/relaunch.rs` の `reopen_on_launch` と `src-tauri/src/recovery.rs` の `restore_rest`
+- `FILE-104`〜`FILE-118`・`FILE-185`・`APP-066`。`src-tauri/src/relaunch.rs` の `reopen_on_launch` と `src-tauri/src/recovery.rs` の `restore_rest`
 - [元の ADR](2026-11-29-crash-recovery-backup.md)は、この ADR に置き換える

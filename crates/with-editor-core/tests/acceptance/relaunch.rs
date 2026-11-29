@@ -1,5 +1,5 @@
 //! 受け入れテスト: `docs/spec/app.md` の「ウィンドウの復元」（終了のときのウィンドウとタブを次の起動で開き直す）と、
-//! それにかかわる `files.md`（FILE-168）・`folders.md`（FOLDER-029）の本体の側。
+//! それにかかわる `files.md`（FILE-185）・`folders.md`（FOLDER-029）の本体の側。
 //!
 //! 読み替えは次のとおり（`recovery.rs`・`tabs.rs` と同じ流儀）。
 //!
@@ -1022,7 +1022,7 @@ async fn app_083_an_encoding_chosen_by_reopening_is_kept_after_relaunch() -> any
     app.quit(QuitChoice::Default, true).await
 }
 
-/// FILE-168 の操作: 「残す」で `a.md`（`一\n二\n`）・`b.md` を開き、`a.md` の末尾に `三` と打って 2 秒待ち、強制終了する。
+/// FILE-185 の操作: 「残す」で `a.md`（`一\n二\n`）・`b.md` を開き、`a.md` の末尾に `三` と打って 2 秒待ち、強制終了する。
 async fn crash_with_unsaved_a(data: &Data) -> anyhow::Result<(PathBuf, PathBuf)> {
     let a = data.write("a.md", "一\n二\n")?;
     let b = data.write("b.md", "四\n")?;
@@ -1061,7 +1061,7 @@ async fn crash_with_unsaved_a(data: &Data) -> anyhow::Result<(PathBuf, PathBuf)>
 }
 
 #[tokio::test]
-async fn file_168_recovery_is_asked_before_reopening_and_restore_goes_into_the_reopened_tab()
+async fn file_185_recovery_is_asked_before_reopening_and_restore_goes_into_the_reopened_tab()
 -> anyhow::Result<()> {
     let data = Data::new()?;
     crash_with_unsaved_a(&data).await?;
@@ -1098,7 +1098,7 @@ async fn file_168_recovery_is_asked_before_reopening_and_restore_goes_into_the_r
 }
 
 #[tokio::test]
-async fn file_168_discard_reopens_the_same_windows_without_the_change() -> anyhow::Result<()> {
+async fn file_185_discard_reopens_the_same_windows_without_the_change() -> anyhow::Result<()> {
     let data = Data::new()?;
     crash_with_unsaved_a(&data).await?;
     let mut app = App::launch(&data, true).await?;

@@ -1383,6 +1383,39 @@ mod tests {
     }
 
     #[test]
+    fn 名称変更と移動のあとの記録は新しいパスで書く() {
+        let files = Files::new();
+        let a = files.write("a.md", "一\n");
+        let sub = files.root().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let documents = DocumentWindows::new().without_watching();
+        let registry = Registry::new();
+        let doc = documents.open(&registry, &a).unwrap().label;
+        let mut tabs = crate::tabs::Tabs::new();
+        tabs.restore_window(vec![doc.clone()], 0, None).unwrap();
+        let paths = |documents: &DocumentWindows| -> Vec<PathBuf> {
+            snapshot(tabs.windows_front_to_back(), documents, |_| {
+                WindowScreen::default()
+            })
+            .windows
+            .iter()
+            .flat_map(|w| w.tabs.iter().map(|t| PathBuf::from(&t.path)))
+            .collect()
+        };
+
+        documents.rename(&registry, &doc, "b.md").unwrap();
+        assert_eq!(
+            paths(&documents),
+            vec![crate::document::resolve(&files.root().join("b.md"))]
+        );
+        documents.move_to(&registry, &doc, &sub).unwrap();
+        assert_eq!(
+            paths(&documents),
+            vec![crate::document::resolve(&sub.join("b.md"))]
+        );
+    }
+
+    #[test]
     fn 記録は前面のウィンドウから_文書のあるタブだけを_画面が知らせた状態で書く() {
         let files = Files::new();
         let a = files.write("a.md", "一\n");

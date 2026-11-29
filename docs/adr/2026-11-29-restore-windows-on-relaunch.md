@@ -25,7 +25,7 @@ related: [docs/spec/app.md, docs/spec/files.md, docs/spec/folders.md, docs/spec/
 - 未保存の本文・CRDT の状態・編集の記録・コメントも記録に入れる: [控え](2026-11-29-recovery-prompt-before-reopening-windows.md)が却下した「正しい終了でも持ち越す」と同じく、「保存しない」と決めた変更が戻り、ファイルとの二重管理になる（[ローカルのファイルが正本](2026-11-28-local-file-canonical.md)・[明示的な保存](2026-11-29-explicit-save-only.md)の決定と食い違う）
 
 ## 影響
-- `APP-009`・`APP-072`〜`APP-083`・`FILE-168`・`FOLDER-029`。`crates/with-editor-core/src/relaunch.rs`（形・開き直すか・書く時点）、`src-tauri/src/relaunch.rs`（設定の読み取り・ウィンドウの作り直し）、`src-tauri/src/menu.rs`（代わりの項目は muda に API がないので `NSMenuItem` を名前で探して `setAlternate:` を呼ぶ）
+- `APP-009`・`APP-072`〜`APP-083`・`FILE-185`・`FOLDER-029`。`crates/with-editor-core/src/relaunch.rs`（形・開き直すか・書く時点）、`src-tauri/src/relaunch.rs`（設定の読み取り・ウィンドウの作り直し）、`src-tauri/src/menu.rs`（代わりの項目は muda に API がないので `NSMenuItem` を名前で探して `setAlternate:` を呼ぶ）
 - 記録の位置と大きさは、チャットのウィンドウと同じく外側の左上の位置と中身の大きさ（論理ピクセル）
 - [ローカルのファイルが正本](2026-11-28-local-file-canonical.md)の「CRDT の状態とエージェントの編集の記録は閉じたら残さない」と、それを引き継いだ[明示的な保存](2026-11-29-explicit-save-only.md)は文書の内容についての決定で、パス・位置・表示の状態だけを残すこの ADR とは食い違わない。どちらも置き換えない（APP-009 に当たる ADR はなかった）
 - 形を変えるときは `version` を上げる。今の起動は `version` が 1 でない記録を消して開き直さない
