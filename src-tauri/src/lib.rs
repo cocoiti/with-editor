@@ -4,6 +4,7 @@
 mod alert;
 mod closing;
 mod commands;
+mod file_drop;
 mod files;
 mod folder_panel;
 mod folders;
@@ -132,12 +133,8 @@ pub fn run() {
             {
                 app.state::<windows::ChatPlacement>().remember(window);
             }
-            // Finder などからのファイルのドロップ（文書のウィンドウと開始ウィンドウだけが受ける。docs/spec/files.md の
-            // 「ほかの開く手段」）。
-            if let WindowEvent::DragDrop(drag) = event {
-                opening::drag_drop(app, label, drag);
-                return;
-            }
+            // Finder などからのファイルのドロップは Tauri の受け口（WindowEvent::DragDrop）を切り、crate::file_drop で
+            // 受ける（文字のドラッグを WebView に渡すため。docs/spec/files.md の「ほかの開く手段」）。
             if !is_document_label(label) {
                 return;
             }

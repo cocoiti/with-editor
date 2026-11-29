@@ -3,7 +3,7 @@
 //!
 //! 「開く…」で選んだファイル（複数を選べる。`crate::files::open_file`）、macOS から開くように頼まれたファイル・フォルダ
 //! （Finder の「このアプリケーションで開く」・ダブルクリック・`open -a`・Dock のアイコンへのドロップ。`RunEvent::Opened`）、
-//! 文書のウィンドウと開始ウィンドウにドロップしたファイル・フォルダ（`WindowEvent::DragDrop`）を、どれも
+//! 文書のウィンドウと開始ウィンドウにドロップしたファイル・フォルダ（`crate::file_drop`）を、どれも
 //! [`open_paths`] で開く。開く順・開く先・まとめたダイアログは `with_editor_core::opening` に置く。
 //!
 //! 起動の途中に届いた頼みは `LaunchRequests` に控え、復元のダイアログ・前回のウィンドウの開き直し・控えの文書を
@@ -18,7 +18,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, DragDropEvent, Emitter, Manager, Runtime, Url};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Url};
 use with_editor_core::{
     document::Registry,
     files::Notice,
@@ -28,6 +28,7 @@ use with_editor_core::{
 
 use crate::{
     commands::document::{present_in, present_in_new_window},
+    file_drop::FileDrag,
     files::show_notice_then,
     tabs::{self, TabState},
     windows::{self, AppWindow},
@@ -148,31 +149,36 @@ pub fn finish_launch<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
+/// ファイルのドロップを受けるウィンドウか。文書のウィンドウ（フォルダのウィンドウを含む）と開始ウィンドウだけが受ける
+/// （`docs/spec/files.md` の「ほかの開く手段」）。
+pub fn accepts_drop(label: &str) -> bool {
+    label == AppWindow::Start.label() || windows::is_document_label(label)
+}
+
 /// ウィンドウ `label` へのファイルのドラッグとドロップ（`docs/spec/files.md` の「ほかの開く手段」「ドロップの印」）。
-/// 文書のウィンドウ（フォルダのウィンドウを含む）と開始ウィンドウだけが受け、ほかのウィンドウへのものは無視する。
-/// 文字のドラッグ（ファイルを含まない）は枠を出さず、開かない。main thread で呼ぶ。
-pub fn drag_drop<R: Runtime>(app: &AppHandle<R>, label: &str, event: &DragDropEvent) {
-    let start = label == AppWindow::Start.label();
-    if !start && !windows::is_document_label(label) {
+/// 受けないウィンドウ（[`accepts_drop`] でないもの）へのものは無視する。文字のドラッグ（ファイルを含まない）はここに
+/// 来ない（`crate::file_drop` が WebView に渡す）。main thread で呼ぶ。
+pub fn drag_drop<R: Runtime>(app: &AppHandle<R>, label: &str, drag: FileDrag) {
+    if !accepts_drop(label) {
         return;
     }
     let frame = |active: bool| {
         // 送れないのはウィンドウがないときだけ。
         let _ = app.emit_to(label, DROP_TARGET, DropTarget { active });
     };
-    match event {
-        DragDropEvent::Enter { paths, .. } if !paths.is_empty() => frame(true),
-        DragDropEvent::Leave => frame(false),
-        DragDropEvent::Drop { paths, .. } => {
+    match drag {
+        FileDrag::Enter => frame(true),
+        FileDrag::Leave => frame(false),
+        FileDrag::Drop(paths) => {
             frame(false);
             if paths.is_empty() {
                 return;
             }
             // 開始ウィンドウへのドロップは「開く…」と同じ開く先、文書のウィンドウへのドロップはそのウィンドウ。
+            let start = label == AppWindow::Start.label();
             let target = (!start).then_some(label);
-            open_paths(app, paths, target, |_| {});
+            open_paths(app, &paths, target, |_| {});
         }
-        _ => {}
     }
 }
 

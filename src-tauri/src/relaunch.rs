@@ -350,12 +350,17 @@ fn build_window<R: Runtime>(
     title: &str,
     frame: Frame,
 ) -> tauri::Result<WebviewWindow<R>> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title(title)
-        .inner_size(frame.width, frame.height)
-        .position(frame.x, frame.y)
-        .build()
-        .inspect(|window| app.state::<SessionState>().remember_frame(window))
+    crate::file_drop::disable(
+        WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+            .title(title)
+            .inner_size(frame.width, frame.height)
+            .position(frame.x, frame.y),
+    )
+    .build()
+    .inspect(|window| {
+        crate::file_drop::watch(window);
+        app.state::<SessionState>().remember_frame(window);
+    })
 }
 
 /// すべての画面の見える範囲（メニューバーと Dock を除いた範囲。論理ピクセル）。

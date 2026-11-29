@@ -109,6 +109,8 @@ test("FILE-215: エディタで選んだ文字をほかの行にドラッグす�
   expect(to).not.toBeNull();
 
   // エディタの中の文字のドラッグ（WebView の中の HTML のドラッグのイベント）を、選んだ文字から 3 行目の末尾へ送る。
+  // このテストは DOM に DragEvent を直に送るので、macOS のドラッグの層（AppKit から WebView にドラッグを渡すか。
+  // src-tauri/src/file_drop.rs）は確かめない。そこは docs/manual-tests/files.md の FILE-215 の手順 5 で確かめる。
   await page.evaluate(
     ({ from, to }) => {
       const start = document.elementFromPoint(from.x, from.y)!;
