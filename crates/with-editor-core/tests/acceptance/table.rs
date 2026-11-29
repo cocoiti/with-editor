@@ -10,6 +10,9 @@ use std::{fs, path::Path};
 
 use serde_json::{Value, json};
 use with_editor_core::sync::DocumentWindows;
+use yrs::{
+    GetString, ReadTxn, StateVector, Text, Transact, sync::SyncMessage, updates::encoder::Encode,
+};
 
 use crate::support::{Client, FakeWindow, TestServer, call, error_text, path_str, structured};
 
@@ -276,6 +279,57 @@ async fn table_010_save_as_md_makes_it_a_text_document() -> anyhow::Result<()> {
     assert_eq!(list[0]["kind"], "text");
     let error = read_table_error(&client, &md, json!({})).await?;
     assert!(error.starts_with("UNSUPPORTED_DOCUMENT: "), "{error}");
+    client.cancel().await?;
+    server.stop().await
+}
+
+/// 画面の表で B2 の `3` を `5` にして確定したときに画面が送る変更（そのセルのテキストの範囲の置き換え 1 回）を、
+/// ウィンドウから人間の編集として正本に送る。
+fn replace_cell_in_window(
+    window: &FakeWindow,
+    windows: &DocumentWindows,
+    old: &str,
+    new: &str,
+) -> anyhow::Result<()> {
+    let content = window.text.get_string(&window.doc.transact());
+    let byte = content.find(old).expect("置き換えるテキストがない");
+    let start = content[..byte].encode_utf16().count() as u32;
+    let len = old.encode_utf16().count() as u32;
+    let before: StateVector = window.doc.transact().state_vector();
+    {
+        let mut txn = window.doc.transact_mut();
+        window.text.remove_range(&mut txn, start, len);
+        window.text.insert(&mut txn, start, new);
+    }
+    let update = window.doc.transact().encode_diff_v1(&before);
+    window.send(windows, &SyncMessage::Update(update).encode_v1())
+}
+
+#[tokio::test]
+async fn table_012_cell_edit_from_window_reaches_read_document_and_file() -> anyhow::Result<()> {
+    // 画面の側（B2 に 5 と打って Enter で B3 が選ばれ、正本が 名前,数\nりんご,5\n になる）は e2e/table.spec.ts で
+    // 確かめる。ここでは、画面が送ったセルの置き換えを本体が受けて、read_document とファイルに入ることを確かめる。
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    replace_cell_in_window(&window, &windows, "3", "5")?;
+
+    // read_document の content は `{行番号}\t{行}` を `\n` でつないだ形（末尾の改行は付かない。docs/spec/mcp.md）。
+    let read = call(&client, "read_document", json!({"path": path_str(&a)})).await?;
+    assert_ne!(read.is_error, Some(true), "{}", error_text(&read));
+    assert_eq!(
+        structured(&read),
+        json!({"path": path_str(&a), "lineCount": 2, "content": "1\t名前,数\n2\tりんご,5"})
+    );
+    let expected = "名前,数\nりんご,5\n";
+    assert!(
+        eventually(WITHIN, || fs::read_to_string(&a).unwrap() == expected).await,
+        "{:?}",
+        fs::read_to_string(&a)?
+    );
     client.cancel().await?;
     server.stop().await
 }

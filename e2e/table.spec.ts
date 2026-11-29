@@ -1,16 +1,120 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { type FakeFile, FakeTabs } from "./support/fake-tabs";
+import { emitEvent } from "./support/mock-ipc";
 
 // 表の文書（docs/spec/table.md）の画面の側の受け入れテスト。
-// IPC を使わない入口 /e2e/fixtures/editor.html?name=...&content=... でエディタを開いて確かめる。
-// 題名・list_documents の kind は crates/with-editor-core/tests/acceptance/table.rs で確かめる。
+// 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `window-1`）、本体（タブの並び・文書ごとの正本と同期）は
+// e2e/support/fake-tabs.ts で模す。MCP の `read_document` に当たる内容は FakeTabs.content で読み、エージェントの
+// `insert_text`・`replace_text` は正本を直に書き換えることに読み替える。
+// メニューの「表示」の「表で表示」「テキストで表示」は本体がウィンドウに送るイベント `menu-view-table`・
+// `menu-view-text`、メニューの「取り消す」（Cmd+Z）は `menu-undo` で模す。メニューのチェックと押せるかは、画面が本体に
+// 知らせる `document_view_mode` で確かめ、OS のメニューそのものは docs/manual-tests/table.md で確かめる。
+// 「別の場所に保存」で拡張子が変わったことは、本体がタブの名前とパスを変えて `document-tabs` を送ることに読み替える。
+// 題名・list_documents の kind・ファイルへの書き込みは crates/with-editor-core/tests/acceptance/table.rs で確かめる。
+// 待ちは要素の状態で待ち、実時間では待たない（知らせが消える 3 秒は止めた時計を進める）。
 
-async function openEditor(page: Page, name: string, content: string): Promise<void> {
-  const query = new URLSearchParams({ name, content }).toString();
-  await page.goto(`/e2e/fixtures/editor.html?${query}`);
-  await expect(page.locator("#editor")).toHaveAttribute("data-ready", "true");
+test.use({ viewport: { width: 1000, height: 700 } });
+
+const FRUITS = "名前,数\nりんご,3\n";
+
+const grid = (page: Page): Locator => page.getByRole("grid");
+const textEditor = (page: Page): Locator => page.locator(".cm-content");
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** 文書の表示の中の文字ごとに、その文字を囲む要素の書式（大きさ・太さ・色・字体・斜体）を返す。 */
+/** 番地 `addr` のセル（読み上げの名前は `{番地} {値}`、値が空なら `{番地}`）。 */
+function cell(page: Page, addr: string): Locator {
+  return grid(page).getByRole("gridcell", { name: new RegExp(`^${escapeRegExp(addr)}( |$)`) });
+}
+
+/** セルの値を読み上げの名前で確かめる。 */
+async function expectCell(page: Page, addr: string, value: string): Promise<void> {
+  await expect(cell(page, addr)).toHaveAccessibleName(value === "" ? addr : `${addr} ${value}`);
+}
+
+/** 選んでいるセルが 1 つだけで、番地が `addr` である。 */
+async function expectSelected(page: Page, addr: string): Promise<void> {
+  const selected = grid(page).locator('[role="gridcell"][aria-selected="true"]');
+  await expect(selected).toHaveCount(1);
+  await expect(selected).toHaveAccessibleName(new RegExp(`^${escapeRegExp(addr)}( |$)`));
+}
+
+/** セルの上に重ねる入力欄のうち、目に見えているもの。 */
+async function visibleInputs(page: Page): Promise<number> {
+  return grid(page)
+    .getByRole("textbox")
+    .evaluateAll(
+      (els) =>
+        els.filter((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+          .length,
+    );
+}
+
+/** 目に見えている入力欄の値。 */
+async function inputValue(page: Page): Promise<string> {
+  return grid(page)
+    .getByRole("textbox")
+    .evaluateAll((els) => {
+      const el = els.find((e) =>
+        e.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      ) as HTMLInputElement | HTMLTextAreaElement | undefined;
+      return el ? el.value : "<入力欄が見えない>";
+    });
+}
+
+/** 文書のウィンドウを開き、選んでいるタブが表で出るまで待つ。 */
+async function openTable(page: Page, files: FakeFile[], selected?: number): Promise<FakeTabs> {
+  const fake = new FakeTabs(files, selected);
+  await fake.attach(page);
+  await page.goto("/");
+  await expect(page.getByRole("tablist")).toBeVisible();
+  await expect(grid(page)).toBeVisible();
+  return fake;
+}
+
+/** TABLE-011 の a.csv を開き、表に中身が出るまで待つ。 */
+async function openFruits(page: Page): Promise<{ fake: FakeTabs; id: string }> {
+  const fake = await openTable(page, [{ name: "a.csv", content: FRUITS }]);
+  await expectCell(page, "B2", "3");
+  return { fake, id: fake.ids()[0] };
+}
+
+/** 本体から画面に送ったメッセージが届き終わるまで待つ。 */
+async function delivered(fake: FakeTabs): Promise<void> {
+  await (fake as unknown as { outgoing: Promise<void> }).outgoing;
+}
+
+/** エージェントが `replace_text` で文書 `id` の `oldText` を `newText` にしたことにする。 */
+async function agentReplace(
+  fake: FakeTabs,
+  id: string,
+  oldText: string,
+  newText: string,
+): Promise<void> {
+  const d = fake.doc(id);
+  const index = d.content().indexOf(oldText);
+  if (index < 0) throw new Error(`${oldText} がない`);
+  d.doc.transact(() => {
+    d.text.delete(index, oldText.length);
+    if (newText) d.text.insert(index, newText);
+  }, "agent");
+  await delivered(fake);
+}
+
+/** 画面が本体に知らせた出し方（`document_view_mode` の `mode`）の、最後のもの。 */
+async function lastViewMode(page: Page): Promise<unknown> {
+  return page.evaluate(() => {
+    const calls = (
+      window as unknown as { __IPC_CALLS__: { cmd: string; args: unknown }[] }
+    ).__IPC_CALLS__.filter((c) => c.cmd === "document_view_mode");
+    const last = calls[calls.length - 1];
+    return last === undefined ? "<知らせていない>" : (last.args as { mode: unknown }).mode;
+  });
+}
+
+/** テキストのエディタの表示の中の文字ごとに、その文字を囲む要素の書式を返す。 */
 async function textStyles(page: Page): Promise<{ text: string; style: string }[]> {
   return page.evaluate(() => {
     const content = document.querySelector(".cm-content");
@@ -37,22 +141,509 @@ async function textStyles(page: Page): Promise<{ text: string; style: string }[]
   });
 }
 
-test("TABLE-024: a.csv を開いたとき、テキストがそのまま（ハイライトなしで）出る", async ({
+function tab(page: Page, name: string): Locator {
+  return page.getByRole("tab", { name: new RegExp(`^${escapeRegExp(name)}( |$)`) });
+}
+
+// ---- 表の表示 ----
+
+test("TABLE-011: a.csv を開くと、列の見出し A・B・C と行の番号 1・2・3 の表に値が出て、A1 が選ばれている", async ({
   page,
 }) => {
-  await openEditor(page, "a.csv", "名前,数\nりんご,3\n");
+  await openFruits(page);
 
-  await expect(page.locator(".cm-content .cm-line")).toHaveText(["名前,数", "りんご,3", ""]);
+  await expect(grid(page).getByRole("columnheader")).toHaveText(["A", "B", "C"]);
+  await expect(grid(page).getByRole("rowheader")).toHaveText(["1", "2", "3"]);
+  await expectCell(page, "A1", "名前");
+  await expectCell(page, "B1", "数");
+  await expectCell(page, "A2", "りんご");
+  await expectCell(page, "B2", "3");
+  for (const addr of ["C1", "C2", "A3", "B3", "C3"]) await expectCell(page, addr, "");
+  await expect(cell(page, "A1")).toHaveAttribute("aria-selected", "true");
+  await expectSelected(page, "A1");
+});
+
+test("TABLE-030: 空の e.csv を開くと A1 だけが出て選ばれ、A1 に x を書くと文書が x\\n になり、足すための 2 行目・B 列が出る", async ({
+  page,
+}) => {
+  const fake = await openTable(page, [{ name: "e.csv", content: "" }]);
+  const id = fake.ids()[0];
+
+  await expect(grid(page).getByRole("gridcell")).toHaveCount(1);
+  await expectCell(page, "A1", "");
+  await expectSelected(page, "A1");
+
+  await page.keyboard.type("x");
+  await page.keyboard.press("Enter");
+
+  await expect.poll(() => fake.content(id)).toBe("x\n");
+  await expectCell(page, "A1", "x");
+  await expect(grid(page).getByRole("gridcell")).toHaveCount(4);
+  for (const addr of ["B1", "A2", "B2"]) await expectCell(page, addr, "");
+  await expect(grid(page).getByRole("columnheader")).toHaveText(["A", "B"]);
+  await expect(grid(page).getByRole("rowheader")).toHaveText(["1", "2"]);
+});
+
+test("TABLE-022: 10,000 行×20 列の CSV を開くと、2 秒以内に表が出て A1 が選ばれている", async ({
+  page,
+}) => {
+  // 模した本体から画面へ中身を運ぶ時間（Node とページの間の受け渡し）は本体の側の時間なので数えず、
+  // 中身がページに届いてから表の A1 が出るまでを、ページの中の時計（performance.now）で測る。
+  const fake = new FakeTabs([{ name: "small.csv", content: "a\n" }]);
+  await fake.attach(page);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const deliver = w.__deliverToTab as (id: string, bytes: number[]) => void;
+    w.__deliverToTab = (id: string, bytes: number[]) => {
+      if (bytes.length > 100_000 && w.__bigArrived === undefined) {
+        w.__bigArrived = performance.now();
+      }
+      deliver(id, bytes);
+    };
+    new MutationObserver(() => {
+      if (w.__bigArrived === undefined || w.__bigShown !== undefined) return;
+      if (document.querySelector('[role="gridcell"][aria-label="A1 r1c1"]')) {
+        w.__bigShown = performance.now();
+      }
+    }).observe(document, { subtree: true, childList: true, attributes: true });
+  });
+  await page.goto("/");
+  await expectCell(page, "A1", "a");
+  const row = (r: number) => Array.from({ length: 20 }, (_, c) => `r${r}c${c + 1}`).join(",");
+  const big = Array.from({ length: 10_000 }, (_, i) => row(i + 1)).join("\n") + "\n";
+
+  await fake.open({ name: "big.csv", content: big });
+  await expectCell(page, "A1", "r1c1");
+  await expect(grid(page).getByRole("rowheader").first()).toHaveText("1");
+
+  const elapsed = await page.evaluate(() => {
+    const w = window as unknown as { __bigArrived?: number; __bigShown?: number };
+    return (w.__bigShown ?? Infinity) - (w.__bigArrived ?? 0);
+  });
+  expect(elapsed).toBeLessThan(2_000);
+  await expectSelected(page, "A1");
+});
+
+// ---- セルを選ぶ・動く ----
+
+test("TABLE-025: 矢印・Tab・Shift+Tab・Shift+Enter・Cmd+矢印で動き、表の外へは動かない", async ({
+  page,
+}) => {
+  await openFruits(page);
+  await cell(page, "A1").click();
+  await expectSelected(page, "A1");
+
+  const steps: [string, string][] = [
+    ["ArrowRight", "B1"],
+    ["ArrowDown", "B2"],
+    ["Tab", "C2"],
+    ["Tab", "C2"],
+    ["Shift+Tab", "B2"],
+    ["Shift+Enter", "B1"],
+    ["ArrowLeft", "A1"],
+    ["ArrowLeft", "A1"],
+    ["ArrowUp", "A1"],
+    ["ControlOrMeta+ArrowDown", "A2"],
+    ["ControlOrMeta+ArrowRight", "B2"],
+    ["ControlOrMeta+ArrowUp", "B1"],
+  ];
+  for (const [key, addr] of steps) {
+    await page.keyboard.press(key);
+    await expectSelected(page, addr);
+  }
+});
+
+// ---- セルの編集 ----
+
+test("TABLE-012: B2 を選んで 5 と打って Enter を押すと B3 が選ばれ、文書が 名前,数\\nりんご,5\\n になる", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "B2").click();
+  await expectSelected(page, "B2");
+  await page.keyboard.type("5");
+  await page.keyboard.press("Enter");
+
+  await expectSelected(page, "B3");
+  await expectCell(page, "B2", "5");
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,5\n");
+});
+
+test('TABLE-013: A2 に 赤い, 甘い と打って確定すると、文書の 2 行目が "赤い, 甘い",3 になる', async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "A2").click();
+  await page.keyboard.type("赤い, 甘い");
+  await page.keyboard.press("Enter");
+
+  await expect.poll(() => fake.content(id)).toBe('名前,数\n"赤い, 甘い",3\n');
+  expect(fake.content(id).split("\n")[1]).toBe('"赤い, 甘い",3');
+  await expectCell(page, "A2", "赤い, 甘い");
+});
+
+test('TABLE-013: A2 に 赤い・Option+Enter・甘い と打って確定すると、文書が 名前,数\\n"赤い\\n甘い",3\\n になり、A2 に 赤い 甘い と 1 行で出る', async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "A2").click();
+  await page.keyboard.type("赤い");
+  await page.keyboard.press("Alt+Enter");
+  await page.keyboard.type("甘い");
+  await expect.poll(() => inputValue(page)).toBe("赤い\n甘い");
+  await page.keyboard.press("Enter");
+
+  await expect.poll(() => fake.content(id)).toBe('名前,数\n"赤い\n甘い",3\n');
+  await expect(cell(page, "A2")).toHaveText("赤い 甘い");
+});
+
+test("TABLE-014: A2 をダブルクリックして x を打ち足してから Esc を押すと、A2 は りんご のままで文書も変わらない", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "A2").dblclick();
+  await expect.poll(() => inputValue(page)).toBe("りんご");
+  await page.keyboard.type("x");
+  await expect.poll(() => inputValue(page)).toBe("りんごx");
+  await page.keyboard.press("Escape");
+
+  await expect.poll(() => visibleInputs(page)).toBe(0);
+  await expectCell(page, "A2", "りんご");
+  await expectSelected(page, "A2");
+  expect(fake.content(id)).toBe(FRUITS);
+});
+
+test("TABLE-015: A3（足すための行）に みかん と打って確定すると、文書に みかん, の行が入り、4 行目が足すための行として出る", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "A3").click();
+  await page.keyboard.type("みかん");
+  await page.keyboard.press("Enter");
+
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,3\nみかん,\n");
+  await expectCell(page, "A3", "みかん");
+  await expectCell(page, "B3", "");
+  await expect(grid(page).getByRole("rowheader")).toHaveText(["1", "2", "3", "4"]);
+  for (const addr of ["A4", "B4", "C4"]) await expectCell(page, addr, "");
+});
+
+test("TABLE-015: A3（足すための行）で何も打たずに Enter で確定すると、文書は変わらない", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "A3").click();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => visibleInputs(page)).toBe(1);
+  await page.keyboard.press("Enter");
+
+  await expect.poll(() => visibleInputs(page)).toBe(0);
+  await delivered(fake);
+  expect(fake.content(id)).toBe(FRUITS);
+  await expect(grid(page).getByRole("rowheader")).toHaveText(["1", "2", "3"]);
+});
+
+test("TABLE-026: B2 で Delete を押すと値が空になる", async ({ page }) => {
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "B2").click();
+  await page.keyboard.press("Delete");
+
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,\n");
+  await expectCell(page, "B2", "");
+});
+
+test("TABLE-026: A2 で Cmd+C、B1 で Cmd+V を押すと B1 が りんご になり、クリップボードが x\\ty のときの Cmd+V は A1 の 1 つのセルに入る", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const { fake, id } = await openFruits(page);
+
+  await cell(page, "B2").click();
+  await page.keyboard.press("Delete");
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,\n");
+
+  await cell(page, "A2").click();
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("りんご");
+  await cell(page, "B1").click();
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect.poll(() => fake.content(id)).toBe("名前,りんご\nりんご,\n");
+  await expectCell(page, "B1", "りんご");
+
+  await page.evaluate(() => navigator.clipboard.writeText("x\ty"));
+  await cell(page, "A1").click();
+  await page.keyboard.press("ControlOrMeta+v");
+  // タブは CSV の区切り文字ではないので、引用符で囲まずにそのまま書く（「表をテキストに書く規則」）。
+  await expect.poll(() => fake.content(id)).toBe("x\ty,りんご\nりんご,\n");
+  await expect(grid(page).getByRole("gridcell")).toHaveCount(9);
+  await expectCell(page, "B1", "りんご");
+  await expectCell(page, "A2", "りんご");
+  await expectCell(page, "B2", "");
+});
+
+// ---- 人間の取り消し・同時の変更 ----
+
+test("TABLE-016: B2 を 5 にしてからエージェントが末尾に ぶどう,1 を入れ、人間が Cmd+Z を押すと B2 が 3 に戻って選ばれ、ぶどう,1 は残る", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+  await cell(page, "B2").click();
+  await page.keyboard.type("5");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,5\n");
+
+  fake.agentInsert(id, "ぶどう,1\n");
+  await delivered(fake);
+  await expectCell(page, "A3", "ぶどう");
+  await emitEvent(page, "menu-undo", null);
+
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,3\nぶどう,1\n");
+  await expectCell(page, "B2", "3");
+  await expectSelected(page, "B2");
+  await expectCell(page, "A3", "ぶどう");
+  await expectCell(page, "B3", "1");
+});
+
+test("TABLE-017: A2 を選んでいるときにエージェントが先頭に x,y の行を入れると、選ばれているセルが りんご の A3 になる", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+  await cell(page, "A2").click();
+  await expectSelected(page, "A2");
+
+  fake.agentInsert(id, "x,y\n", 0);
+  await delivered(fake);
+
+  await expectCell(page, "A1", "x");
+  await expectSelected(page, "A3");
+  await expectCell(page, "A3", "りんご");
+});
+
+test("TABLE-018: B2 に 7 と打っている間にエージェントが 3 を 9 にしても入力欄に 7 が残り、Enter で B2 が 7 になる", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+  await cell(page, "B2").click();
+  await page.keyboard.type("7");
+  await expect.poll(() => inputValue(page)).toBe("7");
+
+  await agentReplace(fake, id, "3", "9");
+  expect(fake.content(id)).toBe("名前,数\nりんご,9\n");
+  await expect.poll(() => inputValue(page)).toBe("7");
+  await page.keyboard.press("Enter");
+
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,7\n");
+  await expectCell(page, "B2", "7");
+});
+
+test("TABLE-018: B2 に 7 と打っている間にエージェントが 3 を 9 にしてから Esc を押すと、B2 に 9 が出る", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+  await cell(page, "B2").click();
+  await page.keyboard.type("7");
+  await expect.poll(() => inputValue(page)).toBe("7");
+
+  await agentReplace(fake, id, "3", "9");
+  await expect.poll(() => inputValue(page)).toBe("7");
+  await page.keyboard.press("Escape");
+
+  await expect.poll(() => visibleInputs(page)).toBe(0);
+  await expectCell(page, "B2", "9");
+  expect(fake.content(id)).toBe("名前,数\nりんご,9\n");
+});
+
+test("TABLE-019: A2 を編集している間にエージェントがその行を消すと、入力欄が閉じて知らせが出て 3 秒で消える", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const { fake, id } = await openFruits(page);
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await cell(page, "A2").click();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => visibleInputs(page)).toBe(1);
+
+  await agentReplace(fake, id, "りんご,3\n", "");
+
+  expect(fake.content(id)).toBe("名前,数\n");
+  const toast = page.getByText("編集していた行がほかの変更で消えました", { exact: true });
+  await expect(toast).toBeVisible();
+  await expect.poll(() => visibleInputs(page)).toBe(0);
+  await expect(grid(page).getByRole("rowheader")).toHaveText(["1", "2"]);
+  await page.clock.runFor(2_900);
+  await expect(toast).toBeVisible();
+  await page.clock.runFor(200);
+  await expect(toast).toBeHidden();
+  expect(fake.content(id)).toBe("名前,数\n");
+});
+
+// ---- 表の表示とテキストの表示の切り替え ----
+
+test("TABLE-020: a.csv を表で出すと「表で表示」、メニューの「テキストで表示」でテキストのエディタにハイライトなしで出て「テキストで表示」、「表で表示」で表に戻る。a.md では押せない", async ({
+  page,
+}) => {
+  const fake = await openTable(
+    page,
+    [
+      { name: "a.csv", content: FRUITS },
+      { name: "a.md", content: "# 見出し\n" },
+    ],
+    0,
+  );
+  await expectCell(page, "B2", "3");
+  await expect.poll(() => lastViewMode(page)).toBe("table");
+
+  await emitEvent(page, "menu-view-text", null);
+  await expect(textEditor(page).locator(".cm-line").first()).toHaveText("名前,数");
+  await expect(grid(page)).toBeHidden();
   const styles = await textStyles(page);
-  expect(styles.map((s) => s.text).join("")).toBe("名前,数りんご,3");
+  expect(new Set(styles.map((s) => s.style)).size).toBe(1);
+  await expect.poll(() => lastViewMode(page)).toBe("text");
+
+  await emitEvent(page, "menu-view-table", null);
+  await expect(grid(page)).toBeVisible();
+  await expectCell(page, "A1", "名前");
+  await expect.poll(() => lastViewMode(page)).toBe("table");
+
+  await tab(page, "a.md").click();
+  await expect(textEditor(page)).toContainText("# 見出し");
+  await expect.poll(() => lastViewMode(page)).toBe(null);
+  expect(fake.selected()).toBe(fake.ids()[1]);
+});
+
+test("TABLE-021: 閉じない引用符の bad.csv では帯が出て、帯の「テキストで表示」でテキストで出て帯が消え、「表で表示」で帯がまた出る", async ({
+  page,
+}) => {
+  await openTable(page, [{ name: "bad.csv", content: 'a,b\n"c,d\n' }]);
+  const band = page.getByText("2 行目の引用符が閉じていないため、表が崩れて見えることがあります", {
+    exact: true,
+  });
+
+  await expect(band).toBeVisible();
+  await page.getByRole("button", { name: "テキストで表示", exact: true }).click();
+
+  await expect(textEditor(page)).toBeVisible();
+  await expect(textEditor(page).locator(".cm-line").first()).toHaveText("a,b");
+  await expect(band).toHaveCount(0);
+
+  await emitEvent(page, "menu-view-table", null);
+  await expect(grid(page)).toBeVisible();
+  await expect(band).toBeVisible();
+});
+
+test("TABLE-024: a.csv のタブの名前が a.csv で、テキストで表示にすると # で始まる行も見出しとしてハイライトされない", async ({
+  page,
+}) => {
+  await openTable(page, [{ name: "a.csv", content: "# x\n名前,数\nりんご,3\n" }]);
+  await expect(tab(page, "a.csv")).toHaveCount(1);
+  await expectCell(page, "A1", "# x");
+
+  await emitEvent(page, "menu-view-text", null);
+
+  await expect(textEditor(page).locator(".cm-line")).toHaveText(["# x", "名前,数", "りんご,3", ""]);
+  const styles = await textStyles(page);
+  expect(styles.map((s) => s.text).join("")).toBe("# x名前,数りんご,3");
   // ハイライトがなければ、どの文字も同じ書式で出る。
   expect(new Set(styles.map((s) => s.style)).size).toBe(1);
 });
 
-test("TABLE-024: a.csv では # で始まる行も見出しとしてハイライトされない", async ({ page }) => {
-  await openEditor(page, "a.csv", "# 名前,数\nりんご,3\n");
+test("TABLE-027: 表示の切り替えと選んでいるセルをタブごとに保ち、タブを閉じたら忘れる", async ({
+  page,
+}) => {
+  const fake = await openTable(
+    page,
+    [
+      { name: "a.csv", content: FRUITS },
+      { name: "b.csv", content: "ビー,1\n" },
+    ],
+    0,
+  );
+  const [, b] = fake.ids();
+  await expectCell(page, "B2", "3");
+  await cell(page, "B2").click();
+  await expectSelected(page, "B2");
 
-  await expect(page.locator(".cm-content .cm-line").first()).toHaveText("# 名前,数");
-  const styles = await textStyles(page);
-  expect(new Set(styles.map((s) => s.style)).size).toBe(1);
+  await tab(page, "b.csv").click();
+  await expectCell(page, "A1", "ビー");
+  await emitEvent(page, "menu-view-text", null);
+  await expect(textEditor(page)).toContainText("ビー,1");
+
+  await tab(page, "a.csv").click();
+  await expect(grid(page)).toBeVisible();
+  await expectCell(page, "A2", "りんご");
+  await expectSelected(page, "B2");
+
+  await tab(page, "b.csv").click();
+  await expect(textEditor(page)).toContainText("ビー,1");
+  await expect(grid(page)).toBeHidden();
+
+  await fake.close(b);
+  await expect(tab(page, "b.csv")).toHaveCount(0);
+  await fake.open({ name: "b.csv", content: "ビー,1\n" });
+  await expect(tab(page, "b.csv")).toHaveAttribute("aria-selected", "true");
+  await expect(grid(page)).toBeVisible();
+  await expectCell(page, "A1", "ビー");
+  await expectSelected(page, "A1");
+});
+
+test("TABLE-028: 表で出ている a.csv を a.md にするとテキストで出てメニューが押せなくなり、テキストで出ている c.md を c.csv にすると表で出る", async ({
+  page,
+}) => {
+  const fake = await openTable(
+    page,
+    [
+      { name: "a.csv", content: FRUITS },
+      { name: "c.md", content: "シー,1\n" },
+    ],
+    0,
+  );
+  const [a, c] = fake.ids();
+  await expectCell(page, "B2", "3");
+
+  await fake.rename(a, "a.md");
+  await expect(grid(page)).toBeHidden();
+  await expect(textEditor(page)).toContainText("名前,数");
+  await expect.poll(() => lastViewMode(page)).toBe(null);
+
+  await fake.select(c);
+  await expect(textEditor(page)).toContainText("シー,1");
+  await expect(grid(page)).toBeHidden();
+  await fake.rename(c, "c.csv");
+  await expect(grid(page)).toBeVisible();
+  await expectCell(page, "A1", "シー");
+  await expect.poll(() => lastViewMode(page)).toBe("table");
+});
+
+test("TABLE-029: 列の見出しの A と B の境目を左へ 200px ドラッグすると A 列の幅が 40px、右へ 1000px ドラッグすると 800px になる", async ({
+  page,
+}) => {
+  await openFruits(page);
+  const header = grid(page).getByRole("columnheader", { name: "A", exact: true });
+  const width = async () => (await header.boundingBox())!.width;
+
+  const drag = async (dx: number) => {
+    const box = (await header.boundingBox())!;
+    const x = box.x + box.width - 1;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx / 2, y, { steps: 5 });
+    await page.mouse.move(x + dx, y, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  await drag(-200);
+  await expect.poll(width).toBe(40);
+  await expect.poll(async () => (await cell(page, "A1").boundingBox())!.width).toBe(40);
+
+  await drag(1000);
+  await expect.poll(width).toBe(800);
 });
