@@ -4,7 +4,8 @@
 //! `insert_text`・`replace_section`、表のツール（編集）の `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・
 //! `delete_columns`、チャットのツールの `read_chat_messages`・`post_chat_message`（`docs/spec/chat.md`。履歴は
 //! [`crate::chat`]）。表の文書の読み方は [`crate::table`]、表のツールの検査と照合は [`table_tools`]。
-//! 編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
+//! 編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]、版と `baseVersion` の重なりの確かめは
+//! [`crate::versions`]。
 //! 起動・ポートの変更は [`crate::server`] が受け持つ。
 //!
 //! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
@@ -21,6 +22,7 @@ mod session_manager;
 mod table_tools;
 
 use std::{
+    ops::Range,
     path::Path,
     sync::{Arc, RwLock},
     time::Duration,
@@ -58,6 +60,7 @@ use crate::{
     lines, outline,
     session::{Session, Sessions},
     table::{self, Delimiter, Table},
+    versions::Conflict,
 };
 use access::Access;
 use session_manager::TrackedSessionManager;
@@ -88,6 +91,7 @@ pub enum ErrorCode {
     UnsupportedDocument,
     OutOfRange,
     ValueMismatch,
+    Conflict,
 }
 
 impl ErrorCode {
@@ -102,6 +106,7 @@ impl ErrorCode {
             Self::UnsupportedDocument => "UNSUPPORTED_DOCUMENT",
             Self::OutOfRange => "OUT_OF_RANGE",
             Self::ValueMismatch => "VALUE_MISMATCH",
+            Self::Conflict => "CONFLICT",
         }
     }
 }
@@ -170,6 +175,26 @@ fn edit_error(error: EditError, heading: &str) -> ToolError {
     }
 }
 
+/// `baseVersion` のあとのほかの人の変更が書く範囲に重なる（または確かめられない）ことを、ツールのエラーにする。
+/// `target` は書く範囲の言い方、`version` は文書の今の版。
+fn conflict_error(conflict: Conflict, target: &str, base: u64, version: u64) -> ToolError {
+    match conflict {
+        Conflict::Overlap { author } => tool_error(
+            ErrorCode::Conflict,
+            format!(
+                "{target}を、version {base} のあとに{}が変更しました（今の version は {version}）。read_document で今の本文を読み直し、新しい version で呼び直してください。",
+                author.describe()
+            ),
+        ),
+        Conflict::Unverifiable => tool_error(
+            ErrorCode::Conflict,
+            format!(
+                "version {base} のあとの変更を確かめられません（今の version は {version}）。read_document で読み直し、新しい version で呼び直してください。"
+            ),
+        ),
+    }
+}
+
 /// 文書の種類。今のパスの拡張子で決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -203,13 +228,15 @@ pub struct DocumentSummary {
     pub kind: DocumentKind,
     /// 未保存か（今の内容が最後にファイルに書いた内容と違う）。`true` のとき、ディスクのファイルはアプリの内容より古い。
     pub unsaved: bool,
+    /// 文書の版。編集のツールの baseVersion に渡せる。
+    pub version: u64,
 }
 
 /// `list_documents` の 1 つの文書の今の状態。
 pub fn document_summary(document: &Document) -> DocumentSummary {
-    let (content, unsaved) = {
+    let (content, unsaved, version) = {
         let state = document.lock();
-        (state.content(), state.unsaved())
+        (state.content(), state.unsaved(), state.version())
     };
     DocumentSummary {
         path: document.path().display().to_string(),
@@ -217,6 +244,7 @@ pub fn document_summary(document: &Document) -> DocumentSummary {
         line_count: lines::count(&content),
         kind: DocumentKind::of(&document.path()),
         unsaved,
+        version,
     }
 }
 
@@ -254,6 +282,8 @@ pub struct ReadDocumentOutput {
     /// 文書全体が未保存か（今の内容が最後にファイルに書いた内容と違う）。範囲を指定しても文書全体の状態。
     /// `true` のとき、ディスクのファイルはアプリの内容より古い。
     pub unsaved: bool,
+    /// 文書の版（範囲に依らない）。編集のツールの baseVersion に渡せる。
+    pub version: u64,
 }
 
 /// `get_outline` の入力。
@@ -281,6 +311,8 @@ pub struct OutlineHeading {
 pub struct GetOutlineOutput {
     /// 見出し。文書の中の順。
     pub headings: Vec<OutlineHeading>,
+    /// 文書の版。編集のツールの baseVersion に渡せる。
+    pub version: u64,
 }
 
 /// `read_table` の入力（`inputSchema` を示すためのもの。検査は [`ReadTableArgs`] で行う）。
@@ -329,6 +361,9 @@ pub struct ReplaceTextInput {
     pub old_text: String,
     /// 置き換えた後のテキスト。空なら消すだけ。
     pub new_text: String,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// `insert_text` の `at`。
@@ -357,10 +392,14 @@ pub struct InsertTextInput {
     pub at: Option<AtInput>,
     /// この見出しのパス（末尾の部分だけでもよい。例 `企画 > 目的`）の節の本文の末尾に入れる。
     pub section_end: Option<String>,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// `replace_section` の入力。
 #[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ReplaceSectionInput {
     /// 文書のファイルの絶対パス。
     pub path: String,
@@ -368,6 +407,9 @@ pub struct ReplaceSectionInput {
     pub heading: String,
     /// 節の本文の新しい内容。見出しの行は残る。空なら本文を消す。
     pub content: String,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// 編集のツールの結果。
@@ -380,6 +422,27 @@ pub struct EditOutput {
     pub start_line: usize,
     /// 入れたテキストの最後の文字の行（末尾の改行は数えない）。消しただけなら消した位置の行。
     pub end_line: usize,
+    /// 編集を入れたあとの文書の版。続けて編集するときの baseVersion に使える。
+    pub version: u64,
+}
+
+/// 編集のツールが今の本文から決めた編集と、`baseVersion` の重なりを確かめる書く範囲。
+struct Planned {
+    edit: Edit,
+    /// 書く範囲（今の本文のバイトの範囲。空なら 1 点）。
+    target: Range<usize>,
+    /// 書く範囲のエラーの文での言い方。
+    target_name: String,
+}
+
+impl Planned {
+    fn new(edit: Edit, target: Range<usize>, target_name: impl Into<String>) -> Self {
+        Self {
+            edit,
+            target,
+            target_name: target_name.into(),
+        }
+    }
 }
 
 /// 検査した `replace_text` の入力。
@@ -388,6 +451,7 @@ struct ReplaceTextArgs {
     path: String,
     old_text: String,
     new_text: String,
+    base_version: Option<u64>,
 }
 
 impl ReplaceTextArgs {
@@ -396,7 +460,20 @@ impl ReplaceTextArgs {
             path: path_arg(args)?,
             old_text: non_empty(text_arg(args, "oldText")?, "oldText")?,
             new_text: text_arg(args, "newText")?,
+            base_version: base_version_arg(args)?,
         })
+    }
+}
+
+/// `baseVersion` の入力を取り出す。ないときは `None`。1 以上の整数でなければエラー。
+fn base_version_arg(args: &JsonObject) -> Result<Option<u64>, ToolError> {
+    match args.get("baseVersion") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().filter(|n| *n >= 1).map(Some).ok_or_else(|| {
+            invalid_argument(
+                "baseVersion は read_document などが返した version（1 以上の整数）で指定してください。",
+            )
+        }),
     }
 }
 
@@ -408,6 +485,7 @@ struct InsertTextArgs {
     position: Position,
     /// `sectionEnd` の指定のまま（エラーの文に出す）。ほかの位置なら空。
     heading: String,
+    base_version: Option<u64>,
 }
 
 /// `insert_text` の位置の入力の名前。エラーの文に出す順。
@@ -460,6 +538,7 @@ impl InsertTextArgs {
             text,
             position,
             heading,
+            base_version: base_version_arg(args)?,
         })
     }
 }
@@ -472,6 +551,7 @@ struct ReplaceSectionArgs {
     heading: String,
     query: HeadingQuery,
     content: String,
+    base_version: Option<u64>,
 }
 
 impl ReplaceSectionArgs {
@@ -484,6 +564,7 @@ impl ReplaceSectionArgs {
             heading,
             query,
             content: text_arg(args, "content")?,
+            base_version: base_version_arg(args)?,
         })
     }
 }
@@ -715,7 +796,7 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "アプリで開いている文書の一覧を開いた順に返し、各文書のパス・ファイル名・行の数、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）と未保存かどうか（unsaved）がわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
+        description = "アプリで開いている文書の一覧を開いた順に返し、各文書のパス・ファイル名・行の数、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）、未保存かどうか（unsaved）と文書の版（version。編集のツールの baseVersion に渡せる）がわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
         annotations(read_only_hint = true)
     )]
     fn list_documents(&self) -> Result<Json<ListDocumentsOutput>, ToolError> {
@@ -729,16 +810,16 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "開いている文書の今の内容（保存前の編集を含む）を各行に行番号を付けて返し、startLine・endLine で読む行の範囲を絞れ、unsaved で文書全体が未保存かどうかがわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
+        description = "開いている文書の今の内容（保存前の編集を含む）を各行に行番号を付けて返し、startLine・endLine で読む行の範囲を絞れ、unsaved で文書全体が未保存かどうか、version で文書の版がわかり、version を編集のツールの baseVersion に渡すと読んだあとに変わった範囲への書き込みを断れます。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
         input_schema = schema_for_input::<ReadDocumentInput>().expect("read_document の inputSchema"),
         annotations(read_only_hint = true)
     )]
     fn read_document(&self, args: JsonObject) -> Result<Json<ReadDocumentOutput>, ToolError> {
         let args = ReadDocumentArgs::parse(&args)?;
         let document = self.find(&args.path)?;
-        let (content, unsaved) = {
+        let (content, unsaved, version) = {
             let state = document.lock();
-            (state.content(), state.unsaved())
+            (state.content(), state.unsaved(), state.version())
         };
         let lines = lines::split(&content);
         let line_count = lines.len();
@@ -760,11 +841,12 @@ impl WithEditorServer {
             line_count,
             content,
             unsaved,
+            version,
         }))
     }
 
     #[tool(
-        description = "開いている文書の Markdown の見出しの一覧（目次）を、文書の中の順に返します。各見出しのレベル・文・行・見出しのパスがわかります。",
+        description = "開いている文書の Markdown の見出しの一覧（目次）を、文書の中の順に返します。各見出しのレベル・文・行・見出しのパスと、文書の版（version。編集のツールの baseVersion に渡せる）がわかります。",
         input_schema = schema_for_input::<GetOutlineInput>().expect("get_outline の inputSchema"),
         annotations(read_only_hint = true)
     )]
@@ -774,7 +856,11 @@ impl WithEditorServer {
         if DocumentKind::of(&document.path()) == DocumentKind::Table {
             return Err(table_has_no_headings(&path));
         }
-        let headings = outline::headings(&document.content())
+        let (content, version) = {
+            let state = document.lock();
+            (state.content(), state.version())
+        };
+        let headings = outline::headings(&content)
             .into_iter()
             .map(|heading| OutlineHeading {
                 level: heading.level,
@@ -783,7 +869,7 @@ impl WithEditorServer {
                 path: heading.path,
             })
             .collect();
-        Ok(Json(GetOutlineOutput { headings }))
+        Ok(Json(GetOutlineOutput { headings, version }))
     }
 
     #[tool(
@@ -831,14 +917,17 @@ impl WithEditorServer {
     }
 
     /// `path` の文書のロックを取ったまま、今の内容から `plan` で編集を決めて正本に入れ、記録する。
-    /// `plan` がエラーなら、文書も記録も変えない。`uses_headings` の編集は表の文書には使えない。
+    /// `base_version` があれば、その版のあとのほかの人の変更が書く範囲に重ならないかを確かめてから入れる
+    /// （`docs/spec/mcp.md` の「版と重なりの確かめ」）。`plan` がエラー・重なるときは、文書も記録も変えない。
+    /// `uses_headings` の編集は表の文書には使えない。
     fn edit(
         &self,
         extensions: &Extensions,
         path: &str,
         tool: EditTool,
         uses_headings: bool,
-        plan: impl FnOnce(&str) -> Result<Edit, ToolError>,
+        base_version: Option<u64>,
+        plan: impl FnOnce(&str) -> Result<Planned, ToolError>,
     ) -> Result<Json<EditOutput>, ToolError> {
         let document = self.find(path)?;
         if uses_headings && DocumentKind::of(&document.path()) == DocumentKind::Table {
@@ -846,8 +935,27 @@ impl WithEditorServer {
         }
         let editor = self.editor(extensions);
         let mut state = document.lock();
+        if let Some(base) = base_version
+            && base > state.current_version_overall()
+        {
+            return Err(invalid_argument(format!(
+                "baseVersion（{base}）が今の version（{}）より大きいです。read_document で読み直してください。",
+                state.version()
+            )));
+        }
         let content = state.content();
-        let edit = plan(&content)?;
+        let Planned {
+            edit,
+            target,
+            target_name,
+        } = plan(&content)?;
+        if let Some(base) = base_version {
+            state
+                .check_since(base, editor.session_id.as_deref(), target)
+                .map_err(|conflict| {
+                    conflict_error(conflict, &target_name, base, state.version())
+                })?;
+        }
         let (start_line, end_line) = edit.lines(&content);
         let edit_id = self.registry.edit_ids().next();
         state.apply_agent_edit(&document.path(), edit_id.clone(), editor, tool, &edit);
@@ -855,6 +963,7 @@ impl WithEditorServer {
             edit_id,
             start_line,
             end_line,
+            version: state.version(),
         }))
     }
 
@@ -896,7 +1005,7 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "開いている文書の今の本文で oldText にちょうど 1 か所で完全に一致する箇所を newText に置き換えます。一致が 0 か所なら NOT_FOUND、2 か所以上なら AMBIGUOUS になり、文書は変わりません。",
+        description = "開いている文書の今の本文で oldText にちょうど 1 か所で完全に一致する箇所を newText に置き換えます。一致が 0 か所なら NOT_FOUND、2 か所以上なら AMBIGUOUS になり、文書は変わりません。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<ReplaceTextInput>().expect("replace_text の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
     )]
@@ -911,15 +1020,18 @@ impl WithEditorServer {
             &args.path,
             EditTool::ReplaceText,
             false,
+            args.base_version,
             |content| {
-                edit::replace_text(content, &args.old_text, &args.new_text)
-                    .map_err(|e| edit_error(e, ""))
+                let edit = edit::replace_text(content, &args.old_text, &args.new_text)
+                    .map_err(|e| edit_error(e, ""))?;
+                let target = edit.start..edit.end;
+                Ok(Planned::new(edit, target, "oldText に一致した範囲"))
             },
         )
     }
 
     #[tool(
-        description = "開いている文書に text を入れます。位置は before・after（ちょうど 1 か所に一致するテキストの直前・直後）、at（\"start\"・\"end\"）、sectionEnd（見出しのパスの節の本文の末尾）のうちちょうど 1 つで指定します。",
+        description = "開いている文書に text を入れます。位置は before・after（ちょうど 1 か所に一致するテキストの直前・直後）、at（\"start\"・\"end\"）、sectionEnd（見出しのパスの節の本文の末尾）のうちちょうど 1 つで指定します。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<InsertTextInput>().expect("insert_text の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
     )]
@@ -935,15 +1047,32 @@ impl WithEditorServer {
             &args.path,
             EditTool::InsertText,
             uses_headings,
+            args.base_version,
             |content| {
-                edit::insert_text(content, &args.position, &args.text)
-                    .map_err(|e| edit_error(e, &args.heading))
+                let error = |e| edit_error(e, &args.heading);
+                let edit = edit::insert_text(content, &args.position, &args.text).map_err(error)?;
+                let at = edit.start;
+                let (target, name) = match &args.position {
+                    Position::Before(anchor) => {
+                        (at..at + anchor.len(), "before に一致した範囲".to_owned())
+                    }
+                    Position::After(anchor) => {
+                        (at - anchor.len()..at, "after に一致した範囲".to_owned())
+                    }
+                    Position::Start => (at..at, "文書の先頭".to_owned()),
+                    Position::End => (at..at, "文書の末尾".to_owned()),
+                    Position::SectionEnd(query) => {
+                        let path = edit::section_path(content, query).map_err(error)?;
+                        (at..at, format!("節「{path}」の末尾"))
+                    }
+                };
+                Ok(Planned::new(edit, target, name))
             },
         )
     }
 
     #[tool(
-        description = "開いている文書の見出し（見出しのパスの全体か末尾の部分。例 \"企画 > リスク\"・\"リスク\"）の節の本文を content に置き換えます。見出しの行は残ります。",
+        description = "開いている文書の見出し（見出しのパスの全体か末尾の部分。例 \"企画 > リスク\"・\"リスク\"）の節の本文を content に置き換えます。見出しの行は残ります。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<ReplaceSectionInput>().expect("replace_section の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
     )]
@@ -958,9 +1087,14 @@ impl WithEditorServer {
             &args.path,
             EditTool::ReplaceSection,
             true,
+            args.base_version,
             |content| {
-                edit::replace_section(content, &args.query, &args.content)
-                    .map_err(|e| edit_error(e, &args.heading))
+                let error = |e| edit_error(e, &args.heading);
+                let edit =
+                    edit::replace_section(content, &args.query, &args.content).map_err(error)?;
+                let path = edit::section_path(content, &args.query).map_err(error)?;
+                let target = edit.start..edit.end;
+                Ok(Planned::new(edit, target, format!("節「{path}」の本文")))
             },
         )
     }
@@ -1478,6 +1612,52 @@ mod tests {
                 "{name} の説明に保存は人間"
             );
         }
+        // MCP-065: version は integer で必須、baseVersion は必須でない integer。
+        let schema_of = |schema: &JsonObject| serde_json::Value::Object(schema.clone());
+        let summary_version = &item["properties"]["version"];
+        assert_eq!(summary_version["type"], "integer");
+        assert!(
+            item["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("version"))
+        );
+        for name in [
+            "read_document",
+            "get_outline",
+            "replace_text",
+            "insert_text",
+            "replace_section",
+        ] {
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            let output = schema_of(tool.output_schema.as_deref().unwrap());
+            assert_eq!(output["properties"]["version"]["type"], "integer", "{name}");
+            assert!(
+                output["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("version")),
+                "{name} の version は必須"
+            );
+        }
+        for name in ["replace_text", "insert_text", "replace_section"] {
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            let base = &tool.input_schema["properties"]["baseVersion"];
+            assert!(
+                base["type"] == "integer" || base["type"] == json!(["integer", "null"]),
+                "{name} の baseVersion: {base}"
+            );
+            assert!(!required(name).contains(&"baseVersion".to_owned()));
+            let text = description(name);
+            assert!(text.contains("baseVersion"), "{name} の説明");
+            assert!(text.contains("CONFLICT"), "{name} の説明");
+            assert!(
+                text.contains("その文書の読み取りで返った version"),
+                "{name} の説明"
+            );
+        }
+        let read_text = description("read_document");
+        assert!(read_text.contains("version") && read_text.contains("baseVersion"));
         assert!(description("insert_rows").contains("列を足すときは insert_columns を使う"));
         assert!(description("insert_columns").contains("行を足すときは insert_rows を使う"));
         let insert = tools.iter().find(|t| t.name == "insert_text").unwrap();
@@ -1502,6 +1682,7 @@ mod tests {
                 path: "/a.md".into(),
                 old_text: "x\ny".into(),
                 new_text: "a\nb".into(),
+                base_version: None,
             }
         );
         let error = |value| ReplaceTextArgs::parse(&object(value)).unwrap_err();
@@ -1651,7 +1832,10 @@ mod tests {
         let extensions = Extensions::new();
         let plan = |old: &'static str| {
             move |content: &str| {
-                edit::replace_text(content, old, "新しい文").map_err(|e| edit_error(e, ""))
+                let edit =
+                    edit::replace_text(content, old, "新しい文").map_err(|e| edit_error(e, ""))?;
+                let target = edit.start..edit.end;
+                Ok(Planned::new(edit, target, "oldText に一致した範囲"))
             }
         };
 
@@ -1661,6 +1845,7 @@ mod tests {
                 &path,
                 EditTool::ReplaceText,
                 false,
+                None,
                 plan("古い文"),
             )
             .unwrap();
@@ -1669,6 +1854,7 @@ mod tests {
             &path,
             EditTool::ReplaceText,
             false,
+            None,
             plan("古い文"),
         );
         let second = server
@@ -1677,6 +1863,7 @@ mod tests {
                 &path,
                 EditTool::ReplaceText,
                 false,
+                None,
                 plan("新しい文"),
             )
             .unwrap();
@@ -1910,6 +2097,160 @@ mod tests {
         let document = registry.find(&path).unwrap();
         assert_eq!(document.content(), content);
         assert!(document.lock().agent_edits().is_empty());
+    }
+
+    #[test]
+    fn base_version_must_be_a_positive_integer() {
+        let parse = |value: Value| base_version_arg(&object(json!({ "baseVersion": value })));
+        assert_eq!(base_version_arg(&object(json!({}))), Ok(None));
+        assert_eq!(parse(Value::Null), Ok(None));
+        assert_eq!(parse(json!(3)), Ok(Some(3)));
+        for bad in [json!(0), json!(-1), json!(1.5), json!("3"), json!(true)] {
+            assert_eq!(
+                parse(bad),
+                Err("INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。".to_owned())
+            );
+        }
+    }
+
+    /// 人間が `index`（UTF-16）に `chunk` を打ったことにする。
+    fn human_types(registry: &Registry, path: &str, index: u32, chunk: &str) {
+        use yrs::{Text, Transact};
+        let document = registry.find(path).unwrap();
+        let state = document.lock();
+        let text = state.doc().get_or_insert_text(crate::document::CONTENT);
+        text.insert(
+            &mut state.doc().transact_mut_with("human:doc-1"),
+            index,
+            chunk,
+        );
+    }
+
+    fn version_of(registry: &Registry, path: &str) -> u64 {
+        registry.find(path).unwrap().lock().version()
+    }
+
+    #[test]
+    fn base_version_checks_overlap_with_changes_after_it() {
+        let (_dir, registry, path) = open("一\n古い文\n三\n");
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let base = version_of(&registry, &path);
+        // 「古い」と「文」の間に打つ。
+        human_types(&registry, &path, 4, "とても");
+        let replace = |old: &str, base: u64| {
+            server.replace_text(
+                Extensions::new(),
+                object(json!({"path": path, "oldText": old, "newText": "x", "baseVersion": base})),
+            )
+        };
+
+        let message = replace("古いとても文", base).err().unwrap();
+        assert_eq!(
+            message,
+            format!(
+                "CONFLICT: oldText に一致した範囲を、version {base} のあとに人間が変更しました（今の version は {}）。read_document で今の本文を読み直し、新しい version で呼び直してください。",
+                base + 1
+            )
+        );
+        // 位置が見つからないときは、重なりより先に NOT_FOUND。
+        assert!(
+            replace("ない", base)
+                .err()
+                .unwrap()
+                .starts_with("NOT_FOUND: ")
+        );
+        // 重ならない所は書ける。結果の version は書いたあとの版。
+        let output = replace("三", base).unwrap().0;
+        assert_eq!(output.version, version_of(&registry, &path));
+        assert_eq!(output.version, base + 2);
+        assert_eq!(
+            registry.find(&path).unwrap().content(),
+            "一\n古いとても文\nx\n"
+        );
+    }
+
+    #[test]
+    fn base_version_beyond_the_current_number_is_invalid_and_checked_before_not_found() {
+        let (_dir, registry, path) = open("一\n");
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let version = version_of(&registry, &path);
+
+        let message = server
+            .replace_text(
+                Extensions::new(),
+                object(json!({"path": path, "oldText": "ない", "newText": "x", "baseVersion": version + 1000})),
+            )
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            message,
+            format!(
+                "INVALID_ARGUMENT: baseVersion（{}）が今の version（{version}）より大きいです。read_document で読み直してください。",
+                version + 1000
+            )
+        );
+    }
+
+    #[test]
+    fn insert_and_section_conflicts_name_the_target() {
+        let content = "# 企画\n## 目的\n本文\n## リスク\n```\n# コード\n```\n";
+        let (_dir, registry, path) = open(content);
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let base = version_of(&registry, &path);
+        let len = content.encode_utf16().count() as u32;
+        human_types(&registry, &path, len, "末");
+        human_types(&registry, &path, 0, "前\n");
+        let call = |tool: &str, extra: Value| {
+            let mut args = object(json!({"path": path, "baseVersion": base}));
+            args.extend(object(extra));
+            let result = match tool {
+                "insert_text" => server.insert_text(Extensions::new(), args),
+                _ => server.replace_section(Extensions::new(), args),
+            };
+            result.err().unwrap_or_default()
+        };
+
+        assert!(
+            call("insert_text", json!({"at": "end", "text": "x"})).starts_with(&format!(
+                "CONFLICT: 文書の末尾を、version {base} のあとに人間"
+            ))
+        );
+        assert!(
+            call("insert_text", json!({"at": "start", "text": "x"}))
+                .starts_with("CONFLICT: 文書の先頭を")
+        );
+        assert!(
+            call("insert_text", json!({"before": "前\n#", "text": "x"}))
+                .starts_with("CONFLICT: before に一致した範囲を")
+        );
+        assert!(
+            call("insert_text", json!({"after": "```\n末", "text": "x"}))
+                .starts_with("CONFLICT: after に一致した範囲を")
+        );
+        let message = call("insert_text", json!({"sectionEnd": "リスク", "text": "x"}));
+        assert!(
+            message.starts_with("CONFLICT: 節「企画 > リスク」の末尾を"),
+            "{message}"
+        );
+        assert!(
+            call(
+                "replace_section",
+                json!({"heading": "リスク", "content": "x\n"})
+            )
+            .starts_with("CONFLICT: 節「企画 > リスク」の本文を")
+        );
+        // 目的の節には重ならない。
+        assert_eq!(
+            call(
+                "replace_section",
+                json!({"heading": "目的", "content": "新\n"})
+            ),
+            ""
+        );
     }
 
     #[test]

@@ -14,10 +14,14 @@ use yrs::{
     GetString, ReadTxn, StateVector, Text, Transact, sync::SyncMessage, updates::encoder::Encode,
 };
 
-use crate::support::{Client, FakeWindow, TestServer, call, error_text, path_str, structured};
+use crate::support::{
+    Client, FakeWindow, TestServer, call, error_text, path_str, structured, without_versions,
+};
 
 async fn list_documents(client: &Client) -> anyhow::Result<Value> {
-    Ok(structured(&call(client, "list_documents", json!({})).await?)["documents"].clone())
+    Ok(without_versions(
+        structured(&call(client, "list_documents", json!({})).await?)["documents"].clone(),
+    ))
 }
 
 async fn read_table(client: &Client, path: &Path, extra: Value) -> anyhow::Result<Value> {
@@ -321,7 +325,7 @@ async fn table_012_cell_edit_reaches_read_document_and_file_on_save() -> anyhow:
     let read = call(&client, "read_document", json!({"path": path_str(&a)})).await?;
     assert_ne!(read.is_error, Some(true), "{}", error_text(&read));
     assert_eq!(
-        structured(&read),
+        without_versions(structured(&read)),
         json!({"path": path_str(&a), "lineCount": 2, "content": "1\t名前,数\n2\tりんご,5", "unsaved": true})
     );
     // Cmd+S で保存するまでは、ファイルは変わらない（docs/spec/files.md）。

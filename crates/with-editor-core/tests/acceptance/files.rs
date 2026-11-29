@@ -42,10 +42,14 @@ use with_editor_core::{
     tabs::Tabs,
 };
 
-use crate::support::{Client, Closer, FakeWindow, TestServer, call, path_str, structured};
+use crate::support::{
+    Client, Closer, FakeWindow, TestServer, call, path_str, structured, without_versions,
+};
 
 async fn list_documents(client: &Client) -> anyhow::Result<Value> {
-    Ok(structured(&call(client, "list_documents", json!({})).await?)["documents"].clone())
+    Ok(without_versions(
+        structured(&call(client, "list_documents", json!({})).await?)["documents"].clone(),
+    ))
 }
 
 #[tokio::test]

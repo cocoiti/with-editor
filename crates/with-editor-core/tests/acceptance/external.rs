@@ -41,6 +41,7 @@ use with_editor_core::{
 
 use crate::support::{
     Client, Closer, FakeWindow, TestServer, call, eventually, path_str, structured,
+    without_versions,
 };
 
 /// 外部の変更が文書に入るまでの長さ（SPEC の「2 秒以内」）。
@@ -119,7 +120,9 @@ async fn read_document(client: &Client, path: &Path) -> anyhow::Result<Value> {
 }
 
 async fn list_documents(client: &Client) -> anyhow::Result<Value> {
-    Ok(structured(&call(client, "list_documents", json!({})).await?)["documents"].clone())
+    Ok(without_versions(
+        structured(&call(client, "list_documents", json!({})).await?)["documents"].clone(),
+    ))
 }
 
 /// ファイルがなくなったことを本体が知るまで待つ。

@@ -9,11 +9,12 @@ use serde_json::json;
 use tokio::sync::broadcast;
 use with_editor_core::{
     document::Registry, server::McpServerController, session::SessionEvent, settings::FILE_NAME,
+    sync::DocumentWindows,
 };
 
 use crate::support::{
-    TOKEN, TestServer, borrow, call, client_info, connect_url, error_text, eventually, free_port,
-    path_str, structured,
+    Client, FakeWindow, TOKEN, TestServer, borrow, call, client_info, connect_url, error_text,
+    eventually, free_port, path_str, structured, without_versions,
 };
 
 /// 正しい `Host`・トークンに `extra` を足したヘッダ。
@@ -356,7 +357,7 @@ async fn mcp_004_list_documents_returns_documents_in_opened_order() -> anyhow::R
     let result = call(&client, "list_documents", json!({})).await?;
 
     assert_eq!(
-        structured(&result),
+        without_versions(structured(&result)),
         json!({"documents": [
             {"path": path_str(&a), "name": "a.md", "lineCount": 3, "kind": "text", "unsaved": false},
             {"path": path_str(&b), "name": "b.md", "lineCount": 1, "kind": "text", "unsaved": false},
@@ -402,7 +403,7 @@ async fn mcp_006_get_outline_returns_headings_outside_code() -> anyhow::Result<(
     let result = call(&client, "get_outline", json!({"path": path_str(&a)})).await?;
 
     assert_eq!(
-        structured(&result),
+        without_versions(structured(&result)),
         json!({"headings": [
             {"level": 1, "text": "企画", "line": 1, "path": "企画"},
             {"level": 2, "text": "目的", "line": 2, "path": "企画 > 目的"},
@@ -572,7 +573,7 @@ async fn mcp_023_get_outline_skips_non_headings() -> anyhow::Result<()> {
     let result = call(&client, "get_outline", json!({"path": path_str(&a)})).await?;
 
     assert_eq!(
-        structured(&result),
+        without_versions(structured(&result)),
         json!({"headings": [
             {"level": 1, "text": "A", "line": 1, "path": "A"},
             {"level": 3, "text": "C", "line": 2, "path": "A > C"},
@@ -1961,5 +1962,292 @@ async fn mcp_063_agent_014_015_hook_queries_do_not_start_sessions_nor_shift_colo
         })
         .collect();
     assert_eq!(started, [first, second]);
+    server.stop().await
+}
+
+/// 開いている `path` の `read_document` の `version`。
+async fn read_version(client: &Client, path: &std::path::Path) -> anyhow::Result<u64> {
+    let result = call(client, "read_document", json!({"path": path_str(path)})).await?;
+    structured(&result)["version"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("version は整数: {result:?}"))
+}
+
+#[tokio::test]
+async fn mcp_065_read_tools_return_the_same_version_and_typing_advances_it() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", PLAN)?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+
+    let before = read_version(&client, &a).await?;
+    assert!(before >= 1);
+    window.type_at_end(&windows, "x")?;
+    let after = read_version(&client, &a).await?;
+    let list = structured(&call(&client, "list_documents", json!({})).await?);
+    let outline = structured(&call(&client, "get_outline", json!({"path": path_str(&a)})).await?);
+
+    assert!(after > before, "{after} > {before}");
+    assert_eq!(list["documents"][0]["version"], after);
+    assert_eq!(outline["version"], after);
+    let tools = client.list_all_tools().await?;
+    let tool = |name: &str| tools.iter().find(|t| t.name == name).expect(name);
+    let output = |name: &str| {
+        serde_json::Value::Object(tool(name).output_schema.as_deref().unwrap().clone())
+    };
+    let requires = |object: &serde_json::Value, field: &str| {
+        object["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!(field)))
+    };
+    let documents = output("list_documents");
+    let item = &documents["properties"]["documents"]["items"];
+    let item = match item["$ref"].as_str() {
+        Some(reference) => documents
+            .pointer(reference.trim_start_matches('#'))
+            .expect("documents の要素の定義"),
+        None => item,
+    };
+    assert_eq!(item["properties"]["version"]["type"], "integer");
+    assert!(requires(item, "version"));
+    for name in [
+        "read_document",
+        "get_outline",
+        "replace_text",
+        "insert_text",
+        "replace_section",
+    ] {
+        let schema = output(name);
+        assert_eq!(schema["properties"]["version"]["type"], "integer", "{name}");
+        assert!(requires(&schema, "version"), "{name} の version は必須");
+    }
+    for name in ["replace_text", "insert_text", "replace_section"] {
+        let input = serde_json::Value::Object((*tool(name).input_schema).clone());
+        let base = &input["properties"]["baseVersion"];
+        let types: Vec<&str> = match &base["type"] {
+            serde_json::Value::String(t) => vec![t.as_str()],
+            serde_json::Value::Array(ts) => ts.iter().filter_map(|t| t.as_str()).collect(),
+            _ => vec![],
+        };
+        assert!(types.contains(&"integer"), "{name} の baseVersion: {base}");
+        assert!(
+            !requires(&input, "baseVersion"),
+            "{name} の baseVersion は任意"
+        );
+    }
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_066_change_elsewhere_after_base_version_does_not_block() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n古い文\n三\n")?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = read_version(&client, &a).await?;
+
+    // 3 行目の「三」（UTF-16 で 6）を「参」に書き換える。
+    window.delete_at(&windows, 6, 1)?;
+    window.send(&windows, &window.type_locally(6, "参"))?;
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文", "baseVersion": v}),
+    )
+    .await?;
+
+    let value = structured(&result);
+    assert_eq!(content(&server, &a), "一\n新しい文\n参\n");
+    assert_eq!(value["version"], read_version(&client, &a).await?);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_067_typed_and_undone_text_in_the_range_is_a_conflict() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n古い文\n三\n")?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = read_version(&client, &a).await?;
+
+    // 「古い」と「文」の間（UTF-16 で 4）に打ってから取り消す。
+    window.send(&windows, &window.type_locally(4, "とても"))?;
+    window.delete_at(&windows, 4, 3)?;
+    assert_eq!(content(&server, &a), "一\n古い文\n三\n");
+    let args = json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文"});
+    let mut with_base = args.clone();
+    with_base["baseVersion"] = json!(v);
+    let result = call(&client, "replace_text", with_base).await?;
+
+    let message = error_text(&result);
+    assert!(
+        message.starts_with(&format!(
+            "CONFLICT: oldText に一致した範囲を、version {v} のあとに人間が変更しました"
+        )),
+        "{message}"
+    );
+    assert_eq!(content(&server, &a), "一\n古い文\n三\n");
+    assert!(edit_ids(&server, &a).is_empty());
+    structured(&call(&client, "replace_text", args).await?);
+    assert_eq!(content(&server, &a), "一\n新しい文\n三\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_068_own_changes_do_not_conflict_and_other_sessions_do() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n古い文\n三\n")?;
+    let b = server.open("b.md", "一\n古い文\n三\n")?;
+    let first = server.connect_as("first").await?;
+    let second = server.connect_as("second").await?;
+    let insert = |path: &std::path::Path, v: u64| json!({"path": path_str(path), "at": "end", "text": "追加\n", "baseVersion": v});
+    let replace = |path: &std::path::Path, v: u64| json!({"path": path_str(path), "oldText": "追加", "newText": "足した", "baseVersion": v});
+
+    // A が v を読んで足したあと、A が同じ v で書き換える。
+    let v = read_version(&first, &a).await?;
+    structured(&call(&first, "insert_text", insert(&a, v)).await?);
+    structured(&call(&first, "replace_text", replace(&a, v)).await?);
+    assert_eq!(content(&server, &a), "一\n古い文\n三\n足した\n");
+    // A が足したあとに、B が同じ v で書き換える。
+    let v = read_version(&first, &b).await?;
+    structured(&call(&first, "insert_text", insert(&b, v)).await?);
+    let result = call(&second, "replace_text", replace(&b, v)).await?;
+
+    let message = error_text(&result);
+    assert!(message.starts_with("CONFLICT: "), "{message}");
+    assert!(message.contains("エージェント「first」"), "{message}");
+    assert_eq!(content(&server, &b), "一\n古い文\n三\n追加\n");
+    first.cancel().await?;
+    second.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_069_bad_or_too_large_base_version_is_invalid_argument() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n古い文\n三\n")?;
+    let client = server.connect().await?;
+    let replace = |base: serde_json::Value| json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文", "baseVersion": base});
+
+    for bad in [json!(0), json!("3"), json!(1.5)] {
+        let result = call(&client, "replace_text", replace(bad.clone())).await?;
+        assert_eq!(
+            error_text(&result),
+            "INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。",
+            "{bad}"
+        );
+    }
+    let version = read_version(&client, &a).await?;
+    let result = call(&client, "replace_text", replace(json!(version + 1000))).await?;
+
+    let message = error_text(&result);
+    assert!(message.starts_with("INVALID_ARGUMENT: "), "{message}");
+    assert!(
+        message.contains(&format!("今の version（{version}）")),
+        "{message}"
+    );
+    assert_eq!(content(&server, &a), "一\n古い文\n三\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_070_version_before_reopening_cannot_be_checked() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n古い文\n三\n")?;
+    let client = server.connect().await?;
+    let v = read_version(&client, &a).await?;
+
+    assert!(server.registry.close(&a));
+    server.registry.open(&a)?;
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い文", "newText": "新しい文", "baseVersion": v}),
+    )
+    .await?;
+
+    let message = error_text(&result);
+    assert!(
+        message.starts_with(&format!(
+            "CONFLICT: version {v} のあとの変更を確かめられません"
+        )),
+        "{message}"
+    );
+    assert_eq!(content(&server, &a), "一\n古い文\n三\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_071_replace_section_conflicts_only_with_the_changed_section() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", PLAN)?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = read_version(&client, &a).await?;
+
+    // `# コード` の後ろに `2` を打つ。
+    let at = PLAN.find("# コード\n").unwrap() + "# コード".len();
+    let at = PLAN[..at].encode_utf16().count() as u32;
+    window.send(&windows, &window.type_locally(at, "2"))?;
+    let purpose = call(
+        &client,
+        "replace_section",
+        json!({"path": path_str(&a), "heading": "目的", "content": "新しい目的\n", "baseVersion": v}),
+    )
+    .await?;
+    let risk = call(
+        &client,
+        "replace_section",
+        json!({"path": path_str(&a), "heading": "リスク", "content": "なし\n", "baseVersion": v}),
+    )
+    .await?;
+
+    structured(&purpose);
+    let message = error_text(&risk);
+    assert!(message.starts_with("CONFLICT: "), "{message}");
+    assert!(message.contains("節「企画 > リスク」の本文"), "{message}");
+    assert_eq!(
+        content(&server, &a),
+        "# 企画\n## 目的\n新しい目的\n## リスク\n```\n# コード2\n```\n"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_072_imported_external_change_is_a_conflict_from_outside_the_app() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n古い文\n三\n")?;
+    let windows = DocumentWindows::default().without_watching();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = read_version(&client, &a).await?;
+
+    // アプリの外で 2 行目が変わり、監視の知らせで取り込まれる。
+    std::fs::write(&a, "一\n古い本文\n三\n")?;
+    windows.check_file(&window.label);
+    assert_eq!(content(&server, &a), "一\n古い本文\n三\n");
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "古い本文", "newText": "新しい文", "baseVersion": v}),
+    )
+    .await?;
+
+    let message = error_text(&result);
+    assert!(message.starts_with("CONFLICT: "), "{message}");
+    assert!(message.contains("アプリの外"), "{message}");
+    assert_eq!(content(&server, &a), "一\n古い本文\n三\n");
+    client.cancel().await?;
     server.stop().await
 }
