@@ -37,7 +37,7 @@ async function textStyles(page: Page): Promise<{ text: string; style: string }[]
   });
 }
 
-test("TABLE-001: a.csv を開いたとき、テキストがそのまま（ハイライトなしで）出る", async ({
+test("TABLE-024: a.csv を開いたとき、テキストがそのまま（ハイライトなしで）出る", async ({
   page,
 }) => {
   await openEditor(page, "a.csv", "名前,数\nりんご,3\n");
@@ -49,7 +49,7 @@ test("TABLE-001: a.csv を開いたとき、テキストがそのまま（ハイ
   expect(new Set(styles.map((s) => s.style)).size).toBe(1);
 });
 
-test("TABLE-001: a.csv では # で始まる行も見出しとしてハイライトされない", async ({ page }) => {
+test("TABLE-024: a.csv では # で始まる行も見出しとしてハイライトされない", async ({ page }) => {
   await openEditor(page, "a.csv", "# 名前,数\nりんご,3\n");
 
   await expect(page.locator(".cm-content .cm-line").first()).toHaveText("# 名前,数");

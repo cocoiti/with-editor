@@ -46,7 +46,7 @@ async fn read_table_error(client: &Client, path: &Path, extra: Value) -> anyhow:
 const FRUITS: &str = "名前,数\nりんご,3\n";
 
 #[tokio::test]
-async fn table_001_csv_is_listed_as_table_and_md_as_text() -> anyhow::Result<()> {
+async fn table_024_csv_is_listed_as_table_and_md_as_text() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.csv", FRUITS)?;
     let md = server.write("a.md", "# 見出し\n")?;
