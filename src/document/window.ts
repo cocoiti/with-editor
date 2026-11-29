@@ -58,6 +58,13 @@ import {
 } from "../folders/backend";
 import { createFolderSidebar, type FolderSidebar } from "../folders/sidebar";
 import { DROP_TARGET, dropTargetActive } from "../app/backend";
+import {
+  DEFAULT_EDITOR_DISPLAY,
+  type EditorDisplay,
+  type EditorDisplayBackend,
+  loadEditorDisplay,
+  tauriEditorDisplayBackend,
+} from "../editor/display";
 import { type PreviewBackend, tauriPreviewBackend } from "../preview/backend";
 import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT, type PreviewMode } from "../preview/preview";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU, tauriContextMenu } from "../table/context-menu";
@@ -191,6 +198,8 @@ export interface DocumentWindowOptions {
   session?: WindowSessionBackend;
   /** 印刷の中身を整えたあと、このウィンドウを印刷するよう本体に頼む。単体テストでは模したものを渡す。 */
   print?: () => Promise<void>;
+  /** エディタの表示の設定（文字の種類と大きさ・行の折り返し）を本体から読み、変わったら受け取る。単体テストでは模したものを渡す。 */
+  editorDisplay?: EditorDisplayBackend;
   /** 次の描画を待つ（印刷の中身を入れてから頼むまで）。単体テストでは模したものを渡す。 */
   requestFrame?: (callback: () => void) => unknown;
   /** 単体テストで時計を差し替える。 */
@@ -369,6 +378,7 @@ export async function mountDocumentWindow(
     renameDocument = tauriRenameDocument,
     session = tauriWindowSession,
     print = tauriPrintWindow,
+    editorDisplay = tauriEditorDisplayBackend,
     requestFrame = (callback) => window.requestAnimationFrame(callback),
     setTimer,
     now,
@@ -453,6 +463,18 @@ export async function mountDocumentWindow(
     lineOf: (documentId, edit) => entries.get(documentId)?.tab?.agentEdits.lineOf(edit) ?? null,
   });
 
+  /**
+   * エディタの表示の設定。アプリで 1 つで、変わったらすべてのタブ（選んでいないタブを含む）に開き直さずに当てる
+   * （docs/spec/editor.md の「文字の種類と大きさ」「折り返し」）。
+   */
+  let display: EditorDisplay = DEFAULT_EDITOR_DISPLAY;
+  /** 本体から設定の変化を受け取ったか（受け取っていれば、そのあとに読み終えた値では戻さない）。 */
+  let displayReceived = false;
+  const applyDisplay = (next: EditorDisplay) => {
+    display = next;
+    for (const entry of entries.values()) entry.tab?.setDisplay(next);
+  };
+
   /** 開き直したタブの、まだ当てていない表示の状態。 */
   const restoreTabs = new Map<string, TabSessionState>();
   /** 表示の状態を本体に知らせるのを待っているか。 */
@@ -528,6 +550,7 @@ export async function mountDocumentWindow(
       },
       restore,
       onSessionChange: scheduleReport,
+      display,
       setTimer,
     });
     const entry = { promise, tab: null as DocumentTab | null };
@@ -539,6 +562,8 @@ export async function mountDocumentWindow(
           return;
         }
         entry.tab = tab;
+        // 作っている間にエディタの表示の設定が変わっていたら合わせる。
+        tab.setDisplay(display);
         // 作っている間に「別の場所に保存」で名前が変わっていたら合わせる。
         const info = order.find((t) => t.documentId === documentId);
         if (info) tab.rename(info.name, info.path === null);
@@ -789,6 +814,13 @@ export async function mountDocumentWindow(
   // 欄にはサイドバーが入るので、サイドバーを作ってから受け取る。
   window.addEventListener("keydown", onPaneKey, true);
   const unlisten = await Promise.all([
+    // 受け取れなくても（本体を模したテストなど）、ウィンドウは開いた時点の設定で出す。
+    editorDisplay
+      .onChange((next) => {
+        displayReceived = true;
+        applyDisplay(next);
+      })
+      .catch(() => () => {}),
     listen(DOCUMENT_TABS, (payload) => void enqueue(payload as TabsState)),
     listen(MENU_AGENT_EDITS, () => toggleAgentEdits()),
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
@@ -810,6 +842,9 @@ export async function mountDocumentWindow(
         ]
       : []),
   ]);
+  // 受け取り始めたあとに読む。読んでいる間に変わった知らせのほうが新しければ、読んだ値では戻さない。
+  const loadedDisplay = await loadEditorDisplay(editorDisplay);
+  if (!displayReceived) applyDisplay(loadedDisplay);
   // 読み込んでいる間に変わっていれば、新しい知らせのほうが先に当たり、古いものは捨てる。
   const latest = await tabsBackend.current();
   await enqueue(latest);

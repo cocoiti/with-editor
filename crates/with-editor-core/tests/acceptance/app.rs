@@ -22,8 +22,11 @@ use serde_json::{Value, json};
 use with_editor_core::{
     closing::{Answer, Step},
     document::Registry,
-    server::{ConnectionInfo, McpServerController, PortChangeError, ServerStatus},
-    settings::{BROKEN_FILE_NAME, DEFAULT_PORT, FILE_NAME, Settings},
+    server::{
+        ConnectionInfo, EditorSettingsChange, EditorSettingsError, McpServerController,
+        PortChangeError, ServerStatus,
+    },
+    settings::{BROKEN_FILE_NAME, DEFAULT_PORT, EditorSettings, FILE_NAME, Settings},
     sync::DocumentWindows,
 };
 
@@ -249,9 +252,17 @@ async fn app_010_invalid_items_are_replaced_and_unknown_items_kept() -> anyhow::
 
     assert_eq!(settings.port(), DEFAULT_PORT);
     assert!(is_token(settings.token()), "{}", settings.token());
+    // エディタの表示の設定の項目（APP-110）は既定値で足される。
     assert_eq!(
         read_json(&path),
-        json!({"port": 39217, "token": settings.token(), "extra": 1})
+        json!({
+            "port": 39217,
+            "token": settings.token(),
+            "extra": 1,
+            "editorFontFamily": "ui-monospace",
+            "editorFontSize": 14,
+            "lineWrapping": true,
+        })
     );
     Ok(())
 }
@@ -286,7 +297,13 @@ async fn app_012_unreadable_json_is_moved_aside_and_recreated() -> anyhow::Resul
     assert!(is_token(settings.token()));
     assert_eq!(
         read_json(&path),
-        json!({"port": 39217, "token": settings.token()})
+        json!({
+            "port": 39217,
+            "token": settings.token(),
+            "editorFontFamily": "ui-monospace",
+            "editorFontSize": 14,
+            "lineWrapping": true,
+        })
     );
     Ok(())
 }
@@ -857,4 +874,178 @@ async fn app_063_events_command_follows_the_port_and_the_token() -> anyhow::Resu
     assert_eq!(info.events_command, events_command_of(new_port, &token));
     app.stop().await;
     Ok(())
+}
+
+// ---- エディタの表示の設定（APP-109・APP-110 と、APP-112・APP-115 の本体の側） ----
+//
+// 画面への当て方・設定のウィンドウ・メニューは e2e/editor.spec.ts・e2e/app.spec.ts と docs/manual-tests/editor.md で
+// 確かめる。ここでは設定ファイルの読み書きと、本体が持つ値（画面に送る値）を確かめる。
+
+/// エディタの表示の設定の既定値。
+fn editor_defaults() -> EditorSettings {
+    EditorSettings {
+        editor_font_family: "ui-monospace",
+        editor_font_size: 14,
+        line_wrapping: true,
+    }
+}
+
+#[tokio::test]
+async fn app_109_invalid_editor_settings_are_replaced_and_port_and_token_kept() -> anyhow::Result<()>
+{
+    let port = free_port();
+    for content in [
+        json!({"port": port, "token": TOKEN, "editorFontSize": 80, "editorFontFamily": "Comic"}),
+        json!({
+            "port": port,
+            "token": TOKEN,
+            "editorFontSize": 14.5,
+            "editorFontFamily": "menlo",
+            "lineWrapping": "no",
+        }),
+    ] {
+        let app_dir = tempfile::tempdir()?;
+        let app = TestApp::start(&app_dir, content.clone()).await?;
+
+        assert_eq!(
+            app.controller.editor_settings(),
+            editor_defaults(),
+            "{content}"
+        );
+        assert_eq!(
+            app.settings_json(),
+            json!({
+                "port": port,
+                "token": TOKEN,
+                "editorFontFamily": "ui-monospace",
+                "editorFontSize": 14,
+                "lineWrapping": true,
+            }),
+            "{content}"
+        );
+        assert_eq!(app.info().port, port);
+        assert_eq!(app.info().token, TOKEN);
+        app.stop().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_110_missing_editor_settings_are_added_and_valid_ones_are_used() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+
+    assert_eq!(app.controller.editor_settings(), editor_defaults());
+    assert_eq!(
+        app.settings_json(),
+        json!({
+            "port": port,
+            "token": TOKEN,
+            "editorFontFamily": "ui-monospace",
+            "editorFontSize": 14,
+            "lineWrapping": true,
+        })
+    );
+    app.stop().await;
+
+    let app_dir = tempfile::tempdir()?;
+    let original = json!({
+        "port": port,
+        "token": TOKEN,
+        "editorFontFamily": "Menlo",
+        "editorFontSize": 20,
+        "lineWrapping": false,
+    })
+    .to_string();
+    fs::write(app_dir.path().join(FILE_NAME), &original)?;
+    let app = TestApp::start_in(&app_dir).await?;
+
+    assert_eq!(
+        app.controller.editor_settings(),
+        EditorSettings {
+            editor_font_family: "Menlo",
+            editor_font_size: 20,
+            line_wrapping: false,
+        }
+    );
+    assert_eq!(fs::read_to_string(app.settings_path())?, original);
+    app.stop().await;
+    Ok(())
+}
+
+/// APP-112 の本体の側: 範囲の外の大きさは理由の文で断って保存せず、範囲の中なら保存して送り、増減のボタンは 1 ずつ変える。
+#[tokio::test]
+async fn app_112_font_size_input_is_checked_saved_and_stepped() -> anyhow::Result<()> {
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": free_port(), "token": TOKEN})).await?;
+    let mut windows = app.controller.subscribe_editor_settings();
+
+    let error = app
+        .controller
+        .change_editor_settings(EditorSettingsChange::FontSize("40".to_owned()))
+        .await
+        .unwrap_err();
+    assert_eq!(error, EditorSettingsError::InvalidFontSize);
+    assert_eq!(error.to_string(), "9〜36 の整数を入れてください");
+    assert_eq!(app.settings_json()["editorFontSize"], 14);
+    assert!(!windows.has_changed()?);
+
+    let changed = app
+        .controller
+        .change_editor_settings(EditorSettingsChange::FontSize("18".to_owned()))
+        .await?;
+    assert_eq!(changed.editor_font_size, 18);
+    assert_eq!(app.settings_json()["editorFontSize"], 18);
+    assert_eq!(windows.borrow_and_update().editor_font_size, 18);
+
+    let stepped = app
+        .controller
+        .change_editor_settings(EditorSettingsChange::StepFontSize(1))
+        .await?;
+    assert_eq!(stepped.editor_font_size, 19);
+    assert_eq!(app.settings_json()["editorFontSize"], 19);
+    app.stop().await;
+    Ok(())
+}
+
+/// APP-115 の本体の側: 設定ファイルを書けなくても、メモリの値を変えて送り、接続情報に「設定を保存できません」を出す。
+#[cfg(unix)]
+#[tokio::test]
+async fn app_115_unwritable_settings_still_change_the_editor_settings() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let port = free_port();
+    let dir = tempfile::tempdir()?;
+    // 書き直しの要らない設定ファイルを置き、フォルダに書き込みの権限をなくす。
+    let original = json!({
+        "port": port,
+        "token": TOKEN,
+        "editorFontFamily": "ui-monospace",
+        "editorFontSize": 14,
+        "lineWrapping": true,
+    });
+    fs::write(dir.path().join(FILE_NAME), original.to_string())?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))?;
+    let result = async {
+        let app = TestApp::start_in(&dir).await?;
+        assert_eq!(app.info().save_error, None);
+        let mut windows = app.controller.subscribe_editor_settings();
+
+        app.controller
+            .change_editor_settings(EditorSettingsChange::StepFontSize(1))
+            .await?;
+
+        assert_eq!(windows.borrow_and_update().editor_font_size, 15);
+        let save_error = app.info().save_error.unwrap_or_default();
+        assert!(
+            save_error.starts_with("設定を保存できません: "),
+            "{save_error}"
+        );
+        assert_eq!(app.settings_json(), original);
+        app.stop().await;
+        anyhow::Ok(())
+    }
+    .await;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    result
 }

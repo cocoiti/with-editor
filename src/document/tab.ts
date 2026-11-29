@@ -14,6 +14,7 @@ import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../
 import { type CommentsUi, createCommentsUi } from "../comments/comments";
 import { connectEditMenu, connectFindMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
+import { DEFAULT_EDITOR_DISPLAY, type EditorDisplay, sameDisplay } from "../editor/display";
 import { isMarkdownDocument } from "../editor/markdown";
 import type { PreviewBackend } from "../preview/backend";
 import {
@@ -190,6 +191,8 @@ export interface DocumentTabOptions {
   restore?: Omit<TabSessionState, "documentId">;
   /** カーソル・スクロールの位置が変わったとき（ウィンドウの記録に書く。{@link DocumentTab.sessionState}）。 */
   onSessionChange?(): void;
+  /** 本文の文字の種類と大きさ・行の折り返しの設定（docs/spec/editor.md の「表示」）。既定は設定の既定値。 */
+  display?: EditorDisplay;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -254,6 +257,12 @@ export interface DocumentTab {
   activate(): void;
   /** エディタ（表で表示しているなら表、プレビューだけならプレビューの欄）にフォーカスを戻す（名称変更の枠を閉じたとき）。 */
   focus(): void;
+  /**
+   * 本文の文字の種類と大きさ・行の折り返しの設定を当て直す（docs/spec/editor.md の「文字の種類と大きさ」「折り返し」）。
+   * カーソルと選択は変えない。文字が変わったときはエディタの一番上に見えている行を保ち、折り返しが変わったときは
+   * カーソルが見える位置までスクロールする（選んでいないタブは、次に選んだときに）。
+   */
+  setDisplay(display: EditorDisplay): void;
   destroy(): void;
 }
 
@@ -285,8 +294,10 @@ export async function mountDocumentTab({
   onViewModeChange,
   restore,
   onSessionChange,
+  display: initialDisplay = DEFAULT_EDITOR_DISPLAY,
   setTimer,
 }: DocumentTabOptions): Promise<DocumentTab> {
+  let display = initialDisplay;
   const parts = createTabParts();
   const doc = new Y.Doc();
   const ytext = doc.getText(CONTENT);
@@ -460,6 +471,7 @@ export async function mountDocumentTab({
     ytext,
     fileName: info.name,
     untitled: info.path === null,
+    display,
     extensions: [
       // コメントの強調はエージェントの編集の強調より内側に描く（docs/spec/comments.md の「範囲の強調」）。
       commentsUi.extension,
@@ -835,6 +847,20 @@ export async function mountDocumentTab({
       else focusContent();
     },
     focus: focusTab,
+    setDisplay(next) {
+      if (sameDisplay(next, display)) return;
+      const wrapChanged = next.lineWrapping !== display.lineWrapping;
+      display = next;
+      const view = editor.view;
+      const visible = isSelected() && view.dom.isConnected && view.scrollDOM.clientHeight > 0;
+      const top = visible ? view.state.doc.line(firstVisibleLine(view)).from : null;
+      editor.setDisplay(next);
+      if (wrapChanged) {
+        const effect = EditorView.scrollIntoView(view.state.selection.main.head);
+        if (visible) view.dispatch({ effects: effect });
+        else if (restoreTopAt === null) scroll = effect;
+      } else if (top !== null) scrollLineToTop(view, top);
+    },
     destroy() {
       editor.view.scrollDOM.removeEventListener("scroll", onScroll);
       disconnectMenu();

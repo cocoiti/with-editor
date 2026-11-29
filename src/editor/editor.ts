@@ -3,6 +3,12 @@ import { Compartment, EditorState, type Extension, type StateCommand } from "@co
 import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import * as Y from "yjs";
+import {
+  DEFAULT_EDITOR_DISPLAY,
+  type EditorDisplay,
+  editorFontTheme,
+  editorWrapping,
+} from "./display";
 import { editorLineNumbers } from "./line-numbers";
 import { languageForFileName } from "./markdown";
 import { editorSearch } from "./search";
@@ -20,6 +26,8 @@ export interface EditorOptions {
   untitled?: boolean;
   /** ほかの領域の拡張（docs/spec/agent-edits.md の強調・カーソルなど）。 */
   extensions?: Extension[];
+  /** 本文の文字の種類と大きさ・行の折り返し（docs/spec/editor.md の「表示」）。既定は設定の既定値。 */
+  display?: EditorDisplay;
 }
 
 export interface EditorHandle {
@@ -32,6 +40,8 @@ export interface EditorHandle {
   redo(): boolean;
   /** 文書のファイル名が変わった（「別の場所に保存」・最初の保存）。拡張子でハイライトの有無を決め直す。 */
   setFileName(fileName: string, untitled?: boolean): void;
+  /** 本文の文字の種類と大きさ・行の折り返しを当て直す。カーソルと選択は変えない。 */
+  setDisplay(display: EditorDisplay): void;
   /** エディタと人間の取り消しの履歴を捨てる。 */
   destroy(): void;
 }
@@ -61,28 +71,37 @@ export function createHumanUndoManager(ytext: Y.Text): Y.UndoManager {
 
 /**
  * 文書のウィンドウのエディタを root の中に作る（docs/spec/editor.md）。
- * Markdown のハイライト・行番号・折り返し・検索と置換と、人間の編集だけを戻す取り消しを持つ。
+ * Markdown のハイライト・行番号・文字の種類と大きさ・折り返し（設定に従う）・検索と置換と、人間の編集だけを戻す取り消しを持つ。
  * CodeMirror の `history()` は使わず、取り消しは `Y.UndoManager` で行う。
  */
 export function mountEditor(
   root: HTMLElement,
-  { ytext, fileName, untitled = false, extensions = [] }: EditorOptions,
+  {
+    ytext,
+    fileName,
+    untitled = false,
+    extensions = [],
+    display = DEFAULT_EDITOR_DISPLAY,
+  }: EditorOptions,
 ): EditorHandle {
   const undoManager = createHumanUndoManager(ytext);
   const appearance = createAppearanceTheme();
   const language = new Compartment();
+  const font = new Compartment();
+  const wrapping = new Compartment();
   const state = EditorState.create({
     doc: ytext.toString(),
     extensions: [
       editorLineNumbers(),
       drawSelection(),
       dropCursor(),
-      EditorView.lineWrapping,
+      wrapping.of(editorWrapping(display)),
       language.of(languageForFileName(fileName, untitled)),
       editorSearch({ stopCapturing: () => undoManager.stopCapturing() }),
       keymap.of([...yUndoManagerKeymap, { key: "Tab", run: insertTabCharacter }, ...defaultKeymap]),
       yCollab(ytext, null, { undoManager }),
       appearance.extension,
+      font.of(editorFontTheme(display)),
       ...extensions,
     ],
   });
@@ -96,6 +115,14 @@ export function mountEditor(
     redo: () => undoManager.redo() != null,
     setFileName(name, untitledName = false) {
       view.dispatch({ effects: language.reconfigure(languageForFileName(name, untitledName)) });
+    },
+    setDisplay(next) {
+      view.dispatch({
+        effects: [
+          font.reconfigure(editorFontTheme(next)),
+          wrapping.reconfigure(editorWrapping(next)),
+        ],
+      });
     },
     destroy() {
       detachAppearance();

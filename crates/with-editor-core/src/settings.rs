@@ -1,4 +1,4 @@
-//! 設定ファイル（ポートとトークン）（`docs/spec/app.md` の「設定」「設定ファイル」）。
+//! 設定ファイル（ポート・トークンと、エディタの表示の設定）（`docs/spec/app.md` の「設定」「設定ファイル」）。
 //!
 //! 場所は呼び出し元が決める（アプリは Tauri のアプリ用のデータの場所、テストは一時フォルダ）。
 //! 知らない項目は消さずに残し、書くときは同じフォルダの一時ファイルから置き換えて権限を 0600 にする。
@@ -9,6 +9,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 /// ポートの既定値（`docs/adr/2026-11-28-mcp-builtin-streamable-http.md`）。
@@ -31,12 +32,101 @@ const TOKEN_LEN: usize = TOKEN_BYTES * 2;
 
 const PORT_KEY: &str = "port";
 const TOKEN_KEY: &str = "token";
+const FONT_FAMILY_KEY: &str = "editorFontFamily";
+const FONT_SIZE_KEY: &str = "editorFontSize";
+const LINE_WRAPPING_KEY: &str = "lineWrapping";
+
+/// `editorFontFamily` の取りうる値（`docs/spec/app.md` の「設定」の表）。設定のウィンドウのポップアップもこの順に並べる。
+pub const EDITOR_FONT_FAMILIES: [&str; 7] = [
+    "ui-monospace",
+    "Menlo",
+    "Monaco",
+    "Courier New",
+    "Osaka-Mono",
+    "Hiragino Sans",
+    "system-ui",
+];
+
+/// `editorFontFamily` の既定値（SF Mono）。
+pub const DEFAULT_EDITOR_FONT_FAMILY: &str = "ui-monospace";
+
+/// `editorFontSize` の既定値（メニューの「実際のサイズ」で戻す値）。
+pub const DEFAULT_EDITOR_FONT_SIZE: u8 = 14;
+
+/// `editorFontSize` の最小値。
+pub const MIN_EDITOR_FONT_SIZE: u8 = 9;
+
+/// `editorFontSize` の最大値。
+pub const MAX_EDITOR_FONT_SIZE: u8 = 36;
+
+/// `lineWrapping` の既定値。
+pub const DEFAULT_LINE_WRAPPING: bool = true;
+
+/// エディタの表示の設定（`docs/spec/editor.md` の「文字の種類と大きさ」「折り返し」）。アプリで 1 つだけ持ち、
+/// すべての文書のウィンドウとタブに同じ値が効く。画面にはこの形（項目の名前は設定ファイルと同じ）で送る。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorSettings {
+    /// [`EDITOR_FONT_FAMILIES`] のどれか。
+    pub editor_font_family: &'static str,
+    /// [`MIN_EDITOR_FONT_SIZE`]〜[`MAX_EDITOR_FONT_SIZE`]。
+    pub editor_font_size: u8,
+    pub line_wrapping: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            editor_font_family: DEFAULT_EDITOR_FONT_FAMILY,
+            editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
+            line_wrapping: DEFAULT_LINE_WRAPPING,
+        }
+    }
+}
+
+impl EditorSettings {
+    /// 大きさを `delta` だけ変えたもの。[`MIN_EDITOR_FONT_SIZE`]〜[`MAX_EDITOR_FONT_SIZE`] の端で止める。
+    pub fn stepped(self, delta: i32) -> Self {
+        let size = (i32::from(self.editor_font_size) + delta).clamp(
+            i32::from(MIN_EDITOR_FONT_SIZE),
+            i32::from(MAX_EDITOR_FONT_SIZE),
+        );
+        Self {
+            editor_font_size: u8::try_from(size).expect("範囲の中の大きさ"),
+            ..self
+        }
+    }
+}
+
+/// [`EDITOR_FONT_FAMILIES`] にある名前（大文字と小文字を区別する）なら、その名前。
+pub fn editor_font_family(name: &str) -> Option<&'static str> {
+    EDITOR_FONT_FAMILIES
+        .into_iter()
+        .find(|family| *family == name)
+}
+
+/// 9〜36 の大きさなら、その値。
+fn editor_font_size(size: u64) -> Option<u8> {
+    u8::try_from(size)
+        .ok()
+        .filter(|size| (MIN_EDITOR_FONT_SIZE..=MAX_EDITOR_FONT_SIZE).contains(size))
+}
+
+/// 設定のウィンドウの「大きさ」の欄の入力を読む。前後の空白を除いた 9〜36 の 10 進の整数でなければ `None`。
+pub fn parse_editor_font_size(input: &str) -> Option<u8> {
+    let digits = input.trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok().and_then(editor_font_size)
+}
 
 /// 設定の値。知らない項目も持ち、書くときに残す。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     port: u16,
     token: String,
+    editor: EditorSettings,
     extra: Map<String, Value>,
 }
 
@@ -54,6 +144,7 @@ impl Settings {
         Ok(Self {
             port: DEFAULT_PORT,
             token: new_token()?,
+            editor: EditorSettings::default(),
             extra: Map::new(),
         })
     }
@@ -72,6 +163,15 @@ impl Settings {
 
     pub fn set_token(&mut self, token: impl Into<String>) {
         self.token = token.into();
+    }
+
+    /// エディタの表示の設定。
+    pub fn editor(&self) -> EditorSettings {
+        self.editor
+    }
+
+    pub fn set_editor(&mut self, editor: EditorSettings) {
+        self.editor = editor;
     }
 
     /// `path` の設定ファイルを読む。ない・正しくない項目がある・JSON として読めないときは直して書く。
@@ -129,14 +229,36 @@ impl Settings {
             .and_then(|p| u16::try_from(p).ok())
             .filter(|p| *p >= MIN_PORT);
         let valid_token = token.as_ref().and_then(Value::as_str).and_then(valid_token);
+        let family = extra
+            .remove(FONT_FAMILY_KEY)
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(editor_font_family);
+        let size = extra
+            .remove(FONT_SIZE_KEY)
+            .as_ref()
+            .and_then(Value::as_u64)
+            .and_then(editor_font_size);
+        let wrapping = extra
+            .remove(LINE_WRAPPING_KEY)
+            .as_ref()
+            .and_then(Value::as_bool);
         let changed = valid_port.is_none()
             || valid_token.is_none()
-            || token.as_ref().and_then(Value::as_str) != valid_token.as_deref();
+            || token.as_ref().and_then(Value::as_str) != valid_token.as_deref()
+            || family.is_none()
+            || size.is_none()
+            || wrapping.is_none();
         let settings = Self {
             port: valid_port.unwrap_or(DEFAULT_PORT),
             token: match valid_token {
                 Some(token) => token,
                 None => new_token()?,
+            },
+            editor: EditorSettings {
+                editor_font_family: family.unwrap_or(DEFAULT_EDITOR_FONT_FAMILY),
+                editor_font_size: size.unwrap_or(DEFAULT_EDITOR_FONT_SIZE),
+                line_wrapping: wrapping.unwrap_or(DEFAULT_LINE_WRAPPING),
             },
             extra,
         };
@@ -148,6 +270,18 @@ impl Settings {
         let mut object = Map::new();
         object.insert(PORT_KEY.to_owned(), Value::from(self.port));
         object.insert(TOKEN_KEY.to_owned(), Value::from(self.token.clone()));
+        object.insert(
+            FONT_FAMILY_KEY.to_owned(),
+            Value::from(self.editor.editor_font_family),
+        );
+        object.insert(
+            FONT_SIZE_KEY.to_owned(),
+            Value::from(self.editor.editor_font_size),
+        );
+        object.insert(
+            LINE_WRAPPING_KEY.to_owned(),
+            Value::from(self.editor.line_wrapping),
+        );
         object.extend(self.extra.clone());
         let mut json = serde_json::to_string_pretty(&Value::Object(object))
             .expect("JSON の値は文字列にできる");
@@ -246,6 +380,17 @@ mod tests {
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
     }
 
+    /// `port` と `token` に、エディタの表示の設定の既定値を足した設定ファイルの中身。
+    fn with_editor_defaults(port: u16, token: &str) -> Value {
+        json!({
+            "port": port,
+            "token": token,
+            "editorFontFamily": "ui-monospace",
+            "editorFontSize": 14,
+            "lineWrapping": true,
+        })
+    }
+
     #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
@@ -272,8 +417,9 @@ mod tests {
         assert!(is_token(loaded.settings.token()));
         assert_eq!(
             read_json(&path),
-            json!({"port": DEFAULT_PORT, "token": loaded.settings.token()})
+            with_editor_defaults(DEFAULT_PORT, loaded.settings.token())
         );
+        assert_eq!(loaded.settings.editor(), EditorSettings::default());
     }
 
     #[test]
@@ -281,14 +427,124 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         let token = "0123456789abcdef".repeat(4);
-        let original = format!("{{\"token\":\"{token}\",\"port\":40001}}");
+        let original = format!(
+            "{{\"token\":\"{token}\",\"port\":40001,\"editorFontFamily\":\"Menlo\",\"editorFontSize\":20,\"lineWrapping\":false}}"
+        );
         fs::write(&path, &original).unwrap();
 
         let loaded = Settings::load(&path).unwrap();
 
         assert_eq!(loaded.settings.port(), 40001);
         assert_eq!(loaded.settings.token(), token);
+        assert_eq!(
+            loaded.settings.editor(),
+            EditorSettings {
+                editor_font_family: "Menlo",
+                editor_font_size: 20,
+                line_wrapping: false,
+            }
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn missing_editor_items_are_added_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let token = "ab".repeat(32);
+        fs::write(&path, json!({"port": 40001, "token": token}).to_string()).unwrap();
+
+        let loaded = Settings::load(&path).unwrap();
+
+        assert_eq!(loaded.settings.editor(), EditorSettings::default());
+        assert_eq!(read_json(&path), with_editor_defaults(40001, &token));
+    }
+
+    #[test]
+    fn invalid_editor_items_are_replaced_one_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let token = "ab".repeat(32);
+        let valid = json!({
+            "editorFontFamily": "Hiragino Sans",
+            "editorFontSize": 9,
+            "lineWrapping": false,
+        });
+        for (key, bad, default) in [
+            ("editorFontFamily", json!("menlo"), json!("ui-monospace")),
+            ("editorFontFamily", json!("Comic"), json!("ui-monospace")),
+            ("editorFontFamily", json!(1), json!("ui-monospace")),
+            ("editorFontSize", json!(8), json!(14)),
+            ("editorFontSize", json!(37), json!(14)),
+            ("editorFontSize", json!(14.5), json!(14)),
+            ("editorFontSize", json!("14"), json!(14)),
+            ("editorFontSize", json!(-1), json!(14)),
+            ("lineWrapping", json!("no"), json!(true)),
+            ("lineWrapping", json!(0), json!(true)),
+        ] {
+            let mut content = valid.clone();
+            content["port"] = json!(40001);
+            content["token"] = json!(token);
+            content[key] = bad.clone();
+            fs::write(&path, content.to_string()).unwrap();
+
+            Settings::load(&path).unwrap();
+
+            let mut expected = content.clone();
+            expected[key] = default;
+            assert_eq!(read_json(&path), expected, "{key}: {bad}");
+        }
+    }
+
+    #[test]
+    fn every_listed_font_family_and_the_size_bounds_are_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let token = "ab".repeat(32);
+        for (family, size) in EDITOR_FONT_FAMILIES
+            .into_iter()
+            .zip([9, 36, 14, 9, 36, 20, 10])
+        {
+            let content = json!({
+                "port": 40001,
+                "token": token,
+                "editorFontFamily": family,
+                "editorFontSize": size,
+                "lineWrapping": true,
+            });
+            fs::write(&path, content.to_string()).unwrap();
+
+            let loaded = Settings::load(&path).unwrap();
+
+            assert_eq!(loaded.settings.editor().editor_font_family, family);
+            assert_eq!(loaded.settings.editor().editor_font_size, size);
+            assert_eq!(read_json(&path), content);
+        }
+    }
+
+    #[test]
+    fn parse_editor_font_size_accepts_trimmed_decimal_in_range() {
+        assert_eq!(parse_editor_font_size("18"), Some(18));
+        assert_eq!(parse_editor_font_size(" 9 "), Some(9));
+        assert_eq!(parse_editor_font_size("36"), Some(36));
+        for input in [
+            "", " ", "8", "37", "40", "14.5", "1a", "+14", "-9", "0x10", "1 4",
+        ] {
+            assert_eq!(parse_editor_font_size(input), None, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn stepped_stops_at_the_bounds() {
+        let at = |size| EditorSettings {
+            editor_font_size: size,
+            ..EditorSettings::default()
+        };
+        assert_eq!(at(14).stepped(1).editor_font_size, 15);
+        assert_eq!(at(14).stepped(-1).editor_font_size, 13);
+        assert_eq!(at(36).stepped(1).editor_font_size, 36);
+        assert_eq!(at(9).stepped(-1).editor_font_size, 9);
+        assert_eq!(at(10).stepped(-100).editor_font_size, 9);
     }
 
     #[test]
@@ -323,11 +579,9 @@ mod tests {
             assert_eq!(settings.port(), port, "{content}");
             assert!(is_token(settings.token()), "{content}");
             assert_eq!(settings.token() == token, token_ok, "{content}");
-            assert_eq!(
-                read_json(&path),
-                json!({"port": port, "token": settings.token(), "extra": {"a": [1]}}),
-                "{content}"
-            );
+            let mut expected = with_editor_defaults(port, settings.token());
+            expected["extra"] = json!({"a": [1]});
+            assert_eq!(read_json(&path), expected, "{content}");
         }
     }
 
@@ -361,7 +615,7 @@ mod tests {
             assert_eq!(loaded.settings.port(), DEFAULT_PORT);
             assert_eq!(
                 read_json(&path),
-                json!({"port": DEFAULT_PORT, "token": loaded.settings.token()})
+                with_editor_defaults(DEFAULT_PORT, loaded.settings.token())
             );
         }
     }

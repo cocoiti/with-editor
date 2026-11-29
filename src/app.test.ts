@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mountApp } from "./app";
-import { connectionInfo, fakeBackend } from "./app/test-support";
+import { connectionInfo, fakeBackend, fakeEditorDisplayBackend } from "./app/test-support";
 import { fakeChatBackend } from "./chat/test-support";
 import { fakeSyncBackend, fakeTabsBackend } from "./document/test-support";
 
@@ -101,6 +101,28 @@ describe("mountApp", () => {
 
     expect(root.querySelector<HTMLInputElement>("#port-input")!.value).toBe("39217");
     expect(root.querySelector(".settings-token")!.textContent).toBe("a".repeat(64));
+  });
+
+  it("設定のウィンドウはエディタの今のフォントと大きさを出し、メニューで変わったら出し直す（APP-114）", async () => {
+    const root = document.createElement("div");
+    const display = fakeEditorDisplayBackend({
+      editorFontFamily: "Hiragino Sans",
+      editorFontSize: 20,
+      lineWrapping: true,
+    });
+    await mountApp(root, {
+      label: "settings",
+      backend: fakeBackend().backend,
+      editorDisplay: display.backend,
+    });
+
+    const font = root.querySelector<HTMLSelectElement>("#editor-font-family")!;
+    const size = root.querySelector<HTMLInputElement>("#editor-font-size")!;
+    expect(font.selectedOptions[0].textContent).toBe("ヒラギノ角ゴシック");
+    expect(size.value).toBe("20");
+
+    display.emit({ ...display.current(), editorFontSize: 21 });
+    expect(size.value).toBe("21");
   });
 
   it("本体から変わったことを受け取ると、開いているウィンドウのすべてを出し直す", async () => {

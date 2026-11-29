@@ -3,6 +3,8 @@
 //! [`McpServerController`] が設定ファイル（[`crate::settings`]）と [`McpServer`] の待ち受けを受け持つ。
 //! 待ち受けられなくても失敗にせず、状態（[`ServerStatus`]）に理由を入れて動き続ける。
 //! 接続情報が変わったら [`McpServerController::subscribe`] で受け取れる（画面がすべてのウィンドウに出し直す）。
+//! 同じ設定ファイルに持つエディタの表示の設定（[`EditorSettings`]）も受け持ち、変わったら
+//! [`McpServerController::subscribe_editor_settings`] で受け取れる。
 
 use std::{
     fmt, io,
@@ -23,7 +25,10 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     document::Registry,
     mcp::{McpOptions, McpServer},
-    settings::{self, MIN_PORT, Settings},
+    settings::{
+        self, DEFAULT_EDITOR_FONT_SIZE, EditorSettings, MIN_PORT, Settings, editor_font_family,
+        parse_editor_font_size,
+    },
 };
 
 /// 待ち受けを止めるときに、開いている接続が閉じるのを待つ時間。過ぎたら打ち切る。
@@ -127,6 +132,69 @@ impl fmt::Display for PortChangeError {
 
 impl std::error::Error for PortChangeError {}
 
+/// エディタの表示の設定の変え方（`docs/spec/editor.md` の「拡大と縮小」「折り返し」、`docs/spec/app.md` の
+/// 「設定のウィンドウ」）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorSettingsChange {
+    /// メニューの「拡大」「縮小」・設定のウィンドウの増減のボタン。大きさを足す（9〜36 の端で止める）。
+    StepFontSize(i32),
+    /// メニューの「実際のサイズ」。大きさを 14 にする。
+    ActualSize,
+    /// メニューの「行を折り返す」。
+    ToggleLineWrapping,
+    /// 設定のウィンドウの「フォント」のポップアップで選んだ値。
+    FontFamily(String),
+    /// 設定のウィンドウの「大きさ」の欄の入力。
+    FontSize(String),
+}
+
+/// エディタの表示の設定を変えられなかった理由。どれのときも設定は元のまま。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorSettingsError {
+    /// 「大きさ」の欄の入力が 9〜36 の 10 進の整数でない。
+    InvalidFontSize,
+    /// 「フォント」が設定の表の一覧にない（画面のポップアップからは来ない）。
+    InvalidFontFamily(String),
+}
+
+impl fmt::Display for EditorSettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFontSize => f.write_str("9〜36 の整数を入れてください"),
+            Self::InvalidFontFamily(name) => write!(f, "選べないフォントです: {name}"),
+        }
+    }
+}
+
+impl std::error::Error for EditorSettingsError {}
+
+impl EditorSettingsChange {
+    /// `current` に当てた値。
+    pub fn apply(&self, current: EditorSettings) -> Result<EditorSettings, EditorSettingsError> {
+        Ok(match self {
+            Self::StepFontSize(delta) => current.stepped(*delta),
+            Self::ActualSize => EditorSettings {
+                editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
+                ..current
+            },
+            Self::ToggleLineWrapping => EditorSettings {
+                line_wrapping: !current.line_wrapping,
+                ..current
+            },
+            Self::FontFamily(name) => EditorSettings {
+                editor_font_family: editor_font_family(name)
+                    .ok_or_else(|| EditorSettingsError::InvalidFontFamily(name.clone()))?,
+                ..current
+            },
+            Self::FontSize(input) => EditorSettings {
+                editor_font_size: parse_editor_font_size(input)
+                    .ok_or(EditorSettingsError::InvalidFontSize)?,
+                ..current
+            },
+        })
+    }
+}
+
 /// 入力の前後の空白を除いた 1024〜65535 の 10 進の整数。
 pub fn parse_port(input: &str) -> Option<u16> {
     let digits = input.trim();
@@ -196,6 +264,7 @@ struct Inner {
     settings_path: PathBuf,
     state: Mutex<State>,
     info: watch::Sender<ConnectionInfo>,
+    editor: watch::Sender<EditorSettings>,
 }
 
 /// 設定ファイルと MCP サーバの待ち受けを受け持つ。複製しても同じものを指す。tokio の実行時の中で使う。
@@ -257,12 +326,14 @@ impl McpServerController {
             save_error: loaded.save_error.as_ref().map(save_error_message),
         };
         let info = watch::Sender::new(state.info());
+        let editor = watch::Sender::new(state.settings.editor());
         Ok(Self {
             inner: Arc::new(Inner {
                 mcp,
                 settings_path,
                 state: Mutex::new(state),
                 info,
+                editor,
             }),
         })
     }
@@ -280,6 +351,37 @@ impl McpServerController {
     /// 接続情報が変わったことを受け取る。
     pub fn subscribe(&self) -> watch::Receiver<ConnectionInfo> {
         self.inner.info.subscribe()
+    }
+
+    /// 今のエディタの表示の設定。
+    pub fn editor_settings(&self) -> EditorSettings {
+        *self.inner.editor.borrow()
+    }
+
+    /// エディタの表示の設定が変わったことを受け取る。
+    pub fn subscribe_editor_settings(&self) -> watch::Receiver<EditorSettings> {
+        self.inner.editor.subscribe()
+    }
+
+    /// エディタの表示の設定を `change` のとおりに変えて保存し、変えたあとの値を返す。
+    ///
+    /// 変えたあとの値が今と同じ（端の大きさでの「拡大」など）なら、保存も知らせもしない。保存できなくてもメモリの
+    /// 値は変え（文書のウィンドウに当てる）、接続情報の「設定を保存できません: {理由}」を出す。
+    pub async fn change_editor_settings(
+        &self,
+        change: EditorSettingsChange,
+    ) -> Result<EditorSettings, EditorSettingsError> {
+        let mut state = self.inner.state.lock().await;
+        let current = state.settings.editor();
+        let next = change.apply(current)?;
+        if next == current {
+            return Ok(current);
+        }
+        state.settings.set_editor(next);
+        self.save(&mut state);
+        self.inner.editor.send_replace(next);
+        self.publish(&state);
+        Ok(next)
     }
 
     fn publish(&self, state: &State) {
@@ -449,6 +551,55 @@ mod tests {
             "curl -N -H \"Authorization: Bearer abc\" http://127.0.0.1:39217/events | grep --line-buffered \"^data: \""
         );
         assert_eq!(info.status_message, "MCP サーバを起動できません: x");
+    }
+
+    #[test]
+    fn editor_settings_changes() {
+        let current = EditorSettings::default();
+        let apply = |change: EditorSettingsChange| change.apply(current);
+        assert_eq!(
+            apply(EditorSettingsChange::StepFontSize(1))
+                .unwrap()
+                .editor_font_size,
+            15
+        );
+        assert_eq!(
+            apply(EditorSettingsChange::FontSize(" 18 ".to_owned()))
+                .unwrap()
+                .editor_font_size,
+            18
+        );
+        assert_eq!(
+            apply(EditorSettingsChange::FontSize("40".to_owned())),
+            Err(EditorSettingsError::InvalidFontSize)
+        );
+        assert_eq!(
+            EditorSettingsError::InvalidFontSize.to_string(),
+            "9〜36 の整数を入れてください"
+        );
+        assert_eq!(
+            apply(EditorSettingsChange::FontFamily("Menlo".to_owned()))
+                .unwrap()
+                .editor_font_family,
+            "Menlo"
+        );
+        assert!(apply(EditorSettingsChange::FontFamily("menlo".to_owned())).is_err());
+        assert!(
+            !apply(EditorSettingsChange::ToggleLineWrapping)
+                .unwrap()
+                .line_wrapping
+        );
+        let large = EditorSettings {
+            editor_font_size: 30,
+            ..current
+        };
+        assert_eq!(
+            EditorSettingsChange::ActualSize
+                .apply(large)
+                .unwrap()
+                .editor_font_size,
+            14
+        );
     }
 
     #[tokio::test]

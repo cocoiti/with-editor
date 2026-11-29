@@ -1,3 +1,8 @@
+import {
+  DEFAULT_EDITOR_DISPLAY,
+  type EditorDisplay,
+  type EditorDisplayBackend,
+} from "../editor/display";
 import type { AppBackend, ConnectionInfo } from "./backend";
 
 /** 単体テスト用の接続情報。 */
@@ -63,4 +68,51 @@ export function fakeBackend(initial = connectionInfo()) {
     },
   };
   return { backend, emit, current: () => info, fileDialogs, dropTarget };
+}
+
+/**
+ * 本体のエディタの表示の設定を模したもの。本体と同じく、大きさの欄の入力を確かめ、増減は 9〜36 で止め、変わったら
+ * `onChange` の受け取り口に送る。`calls` に頼まれた変更が入る。
+ */
+export function fakeEditorDisplayBackend(initial: EditorDisplay = DEFAULT_EDITOR_DISPLAY) {
+  let display = initial;
+  const handlers = new Set<(display: EditorDisplay) => void>();
+  const calls: string[] = [];
+  const change = (next: EditorDisplay) => {
+    const same =
+      next.editorFontFamily === display.editorFontFamily &&
+      next.editorFontSize === display.editorFontSize &&
+      next.lineWrapping === display.lineWrapping;
+    if (!same) {
+      display = next;
+      handlers.forEach((h) => h(next));
+    }
+    return display;
+  };
+  const backend: EditorDisplayBackend = {
+    get: async () => display,
+    onChange: async (handler) => {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    },
+    setFontFamily: async (family) => {
+      calls.push(`family:${family}`);
+      return change({ ...display, editorFontFamily: family });
+    },
+    setFontSize: async (input) => {
+      calls.push(`size:${input}`);
+      const trimmed = input.trim();
+      const size = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+      if (!(size >= 9 && size <= 36)) throw "9〜36 の整数を入れてください";
+      return change({ ...display, editorFontSize: size });
+    },
+    stepFontSize: async (delta) => {
+      calls.push(`step:${delta}`);
+      return change({
+        ...display,
+        editorFontSize: Math.min(36, Math.max(9, display.editorFontSize + delta)),
+      });
+    },
+  };
+  return { backend, current: () => display, emit: change, calls };
 }

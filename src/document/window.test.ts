@@ -30,6 +30,7 @@ import { MENU_VIEW_TABLE, MENU_VIEW_TEXT } from "./tab";
 import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT } from "../preview/preview";
 import { RENDER_DEBOUNCE_MS } from "../preview/schedule";
 import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
+import { fakeEditorDisplayBackend } from "../app/test-support";
 import type { WindowRestoreState, WindowSessionBackend, WindowSessionState } from "./backend";
 import { restoredPosition } from "./tab";
 import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
@@ -675,6 +676,41 @@ describe("タブ", () => {
       ["close", "doc-1"],
       ["close", "doc-2"],
     ]);
+  });
+
+  it("エディタの表示の設定は開いたときの値で出し、変わったら選んでいないタブにも開き直さずに当てる（EDIT-044）", async () => {
+    const display = fakeEditorDisplayBackend({
+      editorFontFamily: "Menlo",
+      editorFontSize: 20,
+      lineWrapping: false,
+    });
+    const { win, select, tab } = await setupTabs(
+      { "doc-1": "一\n二\n三\n", "doc-2": "四\n" },
+      undefined,
+      undefined,
+      { editorDisplay: display.backend },
+    );
+    const a = tab("doc-1").editor.view;
+    const b = tab("doc-2").editor.view;
+    expect(getComputedStyle(a.dom).fontSize).toBe("20px");
+    expect(getComputedStyle(a.scrollDOM).fontFamily).toBe("Menlo, monospace");
+    expect(a.contentDOM.classList.contains("cm-lineWrapping")).toBe(false);
+    a.dispatch({ selection: { anchor: 5 } });
+
+    display.emit({ ...display.current(), editorFontSize: 21, lineWrapping: true });
+
+    expect(win.tabs).toHaveLength(2);
+    expect(getComputedStyle(a.dom).fontSize).toBe("21px");
+    expect(a.contentDOM.classList.contains("cm-lineWrapping")).toBe(true);
+    // 選んでいないタブ（枠から外している）も、選ぶと新しい設定で出る。
+    expect(b.contentDOM.classList.contains("cm-lineWrapping")).toBe(true);
+    await select("doc-2");
+    expect(win.editor.view).toBe(b);
+    expect(getComputedStyle(b.dom).fontSize).toBe("21px");
+    await select("doc-1");
+    expect(win.editor.view).toBe(a);
+    expect(a.state.selection.main.head).toBe(5);
+    expect(a.state.doc.toString()).toBe("一\n二\n三\n");
   });
 
   it("タブを切り替えて戻ると、カーソルと検索の欄が元のとおりに出る（APP-038・APP-053）", async () => {

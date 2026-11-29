@@ -49,7 +49,7 @@ impl AppWindow {
     pub fn size(self) -> (f64, f64) {
         match self {
             Self::Start => (640.0, 520.0),
-            Self::Settings => (480.0, 320.0),
+            Self::Settings => (480.0, 420.0),
             // 開始ウィンドウの接続情報の部品（幅 640 で折り返したコマンドと状態）が収まる高さ。
             Self::Connection => (640.0, 430.0),
             Self::Chat => CHAT_WINDOW_SIZE,
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(AppWindow::Start.title(), "with-editor");
         assert_eq!(AppWindow::Start.size(), (640.0, 520.0));
         assert_eq!(AppWindow::Settings.title(), "設定");
-        assert_eq!(AppWindow::Settings.size(), (480.0, 320.0));
+        assert_eq!(AppWindow::Settings.size(), (480.0, 420.0));
         assert_eq!(AppWindow::Connection.title(), "MCP の接続情報");
         assert_eq!(AppWindow::Connection.size().0, AppWindow::Start.size().0);
         assert_eq!(AppWindow::Chat.title(), "チャット");
