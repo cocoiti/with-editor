@@ -16,6 +16,8 @@ import { MENU_VIEW_TABLE, MENU_VIEW_TEXT } from "./tab";
 import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT } from "../preview/preview";
 import { RENDER_DEBOUNCE_MS } from "../preview/schedule";
 import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
+import type { WindowRestoreState, WindowSessionBackend, WindowSessionState } from "./backend";
+import { restoredPosition } from "./tab";
 import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
 import { MENU_RENAME } from "./backend";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
@@ -45,6 +47,7 @@ import {
   UNCLOSED_QUOTE_BANNER_ID,
   USE_DISK_LABEL,
   mountDocumentWindow,
+  SESSION_REPORT_MS,
   unclosedQuoteMessage,
   tabShortcut,
 } from "./window";
@@ -452,6 +455,7 @@ describe("mountDocumentWindow", () => {
 async function setupTabs(
   contents: Record<string, string> = { "doc-1": "一\n", "doc-2": "二\n" },
   names = ["a.md", "b.md", "c.md"],
+  session: WindowSessionBackend = { report: async () => {}, restore: async () => null },
 ) {
   const ids = Object.keys(contents);
   const backends = new Map(
@@ -498,6 +502,7 @@ async function setupTabs(
     viewMenu,
     previewMenu,
     contextMenu,
+    session,
     setTimer: timers.setTimer,
   });
   windows.push(win);
@@ -1489,5 +1494,86 @@ describe("フォルダのウィンドウ", () => {
     expect(win.sidebar).toBeNull();
     expect(win.layout.element.dataset.folder).toBeUndefined();
     expect(win.layout.element.querySelector(".folder-sidebar")).toBeNull();
+  });
+});
+
+describe("ウィンドウの復元", () => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `行${i + 1}`).join("\n");
+
+  it("開き直したタブの位置は、行の数・行の長さを超えれば最後の行・行の終わりにする（APP-076）", () => {
+    const doc = {
+      lines: 3,
+      line: (n: number) =>
+        [
+          { from: 0, to: 3, text: "abc" },
+          { from: 4, to: 6, text: "あ😀" },
+          { from: 7, to: 7, text: "" },
+        ][n - 1],
+    };
+    expect(restoredPosition(doc, 1, 3, 1)).toEqual({ anchor: 2, scrollTo: 0 });
+    // 列は文字の数で数える（サロゲートペアも 1 文字）。
+    expect(restoredPosition(doc, 2, 3, 2)).toEqual({ anchor: 7, scrollTo: 4 });
+    expect(restoredPosition(doc, 2, 99, 1).anchor).toBe(7);
+    expect(restoredPosition(doc, 50, 3, 40)).toEqual({ anchor: 7, scrollTo: 7 });
+    expect(restoredPosition(doc, 0, 0, 0)).toEqual({ anchor: 0, scrollTo: 0 });
+  });
+
+  it("開き直したウィンドウでは、記録のカーソル・出し方・右の欄で出す（APP-076・APP-081）", async () => {
+    const restored: WindowRestoreState = {
+      tabs: [
+        { documentId: "doc-1", cursorLine: 50, cursorColumn: 3, topLine: 40, view: "split" },
+        { documentId: "doc-2", cursorLine: 2, cursorColumn: 1, topLine: 1, view: "text" },
+      ],
+      rightPane: "comments",
+      sidebarWidth: null,
+      expanded: [],
+    };
+    const { win, tab } = await setupTabs(
+      { "doc-1": lines(100), "doc-2": "a,b\nc,d\n" },
+      ["a.md", "t.csv"],
+      { report: async () => {}, restore: async () => restored },
+    );
+
+    const a = tab("doc-1");
+    const head = a.editor.view.state.selection.main.head;
+    const line = a.editor.view.state.doc.lineAt(head);
+    expect([line.number, head - line.from + 1]).toEqual([50, 3]);
+    expect(a.previewMode).toBe("split");
+    expect(tab("doc-2").viewMode).toBe("text");
+    expect(
+      tab("doc-2").editor.view.state.doc.lineAt(tab("doc-2").editor.view.state.selection.main.head)
+        .number,
+    ).toBe(2);
+    expect(win.layout.side.hidden).toBe(false);
+    expect(win.layout.sideMode).toBe("comments");
+  });
+
+  it("表示の状態が変わったら、まとめて本体に知らせる（APP-082）", async () => {
+    const reports: WindowSessionState[] = [];
+    const { timers, win, tab } = await setupTabs(undefined, undefined, {
+      report: async (state) => {
+        reports.push(state);
+      },
+      restore: async () => null,
+    });
+    await timers.advance(SESSION_REPORT_MS);
+    reports.splice(0);
+
+    const view = tab("doc-1").editor.view;
+    view.dispatch({ selection: { anchor: 1 } });
+    win.layout.setSideVisible(true);
+    await timers.advance(SESSION_REPORT_MS - 1);
+    expect(reports).toEqual([]);
+    await timers.advance(1);
+    expect(reports).toEqual([
+      {
+        tabs: [
+          { documentId: "doc-1", cursorLine: 1, cursorColumn: 2, topLine: 1, view: "editor" },
+          { documentId: "doc-2", cursorLine: 1, cursorColumn: 1, topLine: 1, view: "editor" },
+        ],
+        rightPane: "agentEdits",
+        sidebarWidth: null,
+      },
+    ]);
   });
 });

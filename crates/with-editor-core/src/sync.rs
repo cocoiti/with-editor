@@ -405,7 +405,18 @@ impl DocumentWindows {
         registry: &Registry,
         path: impl AsRef<Path>,
     ) -> Result<OpenedWindow, OpenError> {
-        let (document, opened) = registry.open(path)?;
+        self.open_preferring(registry, path, None)
+    }
+
+    /// [`DocumentWindows::open`] と同じだが、ファイルが文字コード `preferred` として正しく読めればそれで読む
+    /// （[`Registry::open_preferring`]。起動のときにウィンドウを開き直すタブ）。
+    pub fn open_preferring(
+        &self,
+        registry: &Registry,
+        path: impl AsRef<Path>,
+        preferred: Option<Charset>,
+    ) -> Result<OpenedWindow, OpenError> {
+        let (document, opened) = registry.open_preferring(path, preferred)?;
         if opened == Opened::AlreadyOpen
             && let Some(label) = self.id_of(&document)
         {

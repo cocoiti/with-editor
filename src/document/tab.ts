@@ -22,7 +22,7 @@ import { editorScroller } from "../preview/scroll-sync";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { createTableView, type TableView } from "../table/grid";
 import { delimiterForName } from "../table/table";
-import type { FileActions } from "./backend";
+import type { FileActions, TabSessionState, TabSessionView } from "./backend";
 import {
   createEncodingStatus,
   DOCUMENT_REOPENED,
@@ -153,6 +153,13 @@ export interface DocumentTabOptions {
    * （{@link DocumentTab.previewMode}）が変わったとき。
    */
   onViewModeChange?(): void;
+  /**
+   * 起動のときにウィンドウを開き直したタブなら、戻す表示の状態（docs/spec/app.md の「開き直す」）。出し方は開いたらすぐ、
+   * カーソルとスクロールの位置は正本の内容が初めて届いたら当てる。
+   */
+  restore?: Omit<TabSessionState, "documentId">;
+  /** カーソル・スクロールの位置が変わったとき（ウィンドウの記録に書く。{@link DocumentTab.sessionState}）。 */
+  onSessionChange?(): void;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -185,6 +192,11 @@ export interface DocumentTab {
   setPreviewMode(mode: PreviewMode): void;
   /** 文書のファイル名が変わった（「別の場所に保存」）。表の文書かどうかと、ハイライトを決め直す。 */
   rename(name: string): void;
+  /**
+   * ウィンドウの記録に書く表示の状態（docs/spec/app.md の「ウィンドウの記録」）。見えている範囲の一番上の行は、
+   * 選んでいない間は最後に選んでいたときのもの。
+   */
+  sessionState(): TabSessionState;
   /** 本体から正本の内容が初めて届いたら解決する。 */
   readonly synced: Promise<void>;
   /** 枠から外す前に呼ぶ。スクロールの位置を覚え、外している間に入った変更に合わせて位置をずらし続ける。 */
@@ -220,6 +232,8 @@ export async function mountDocumentTab({
   isSelected,
   onAgentEdit,
   onViewModeChange,
+  restore,
+  onSessionChange,
   setTimer,
 }: DocumentTabOptions): Promise<DocumentTab> {
   const parts = createTabParts();
@@ -366,6 +380,7 @@ export async function mountDocumentTab({
       EditorView.updateListener.of((update) => {
         if (scroll && update.docChanged) scroll = scroll.map(update.changes) ?? null;
         if (update.selectionSet || update.docChanged) onCommentTargetChange?.();
+        if (update.selectionSet) onSessionChange?.();
       }),
       // 右クリック（Control+クリック）では選択を変えず、macOS の標準のコンテキストメニューを出す
       // （docs/spec/comments.md の「付ける」）。
@@ -400,6 +415,19 @@ export async function mountDocumentTab({
   });
   let markdown = isMarkdownFileName(info.name);
   previewHidesEditor = () => preview.mode === "only";
+  const scroller = editorScroller(editor.view);
+  /** 最後に選んでいたときの、見えている範囲の一番上の行（1 から）。 */
+  let topLine = restore?.topLine ?? 1;
+  const measureTopLine = () => {
+    if (isSelected() && editor.view.dom.isConnected && editor.view.scrollDOM.clientHeight > 0)
+      topLine = Math.floor(scroller.topLine()) + 1;
+    return topLine;
+  };
+  const onScroll = () => {
+    measureTopLine();
+    onSessionChange?.();
+  };
+  editor.view.scrollDOM.addEventListener("scroll", onScroll);
   /** エディタを出しているならエディタに、プレビューだけならプレビューの欄にフォーカスを置く。 */
   const focusContent = () => {
     if (preview.mode === "only") preview.pane.focus();
@@ -501,6 +529,10 @@ export async function mountDocumentTab({
     ensureTable(initialDelimiter);
     switchTo("table");
   }
+  // 開き直したタブは、終了のときの出し方にする。文書の種類に合わない出し方は無視する（docs/spec/app.md の「開き直す」）。
+  if (restore?.view === "text" && mode === "table") switchTo("text");
+  if (markdown && (restore?.view === "split" || restore?.view === "preview"))
+    setPreviewMode(restore.view === "split" ? "split" : "only");
   const rename = (next: string) => {
     if (next === name) return;
     name = next;
@@ -574,6 +606,29 @@ export async function mountDocumentTab({
     }),
   ]);
 
+  if (restore) {
+    const { cursorLine, cursorColumn, topLine: top } = restore;
+    void synced.then(() => {
+      const view = editor.view;
+      const { anchor, scrollTo } = restoredPosition(view.state.doc, cursorLine, cursorColumn, top);
+      const effect = EditorView.scrollIntoView(scrollTo, { y: "start" });
+      if (isSelected() && view.dom.isConnected) {
+        view.dispatch({ selection: { anchor }, effects: effect });
+      } else {
+        // 選んでいない間はエディタを枠から外しているので、選んだときにスクロールする。
+        view.dispatch({ selection: { anchor } });
+        scroll = effect;
+      }
+    });
+  }
+
+  const sessionView = (): TabSessionView => {
+    if (mode !== null) return mode;
+    if (!markdown) return "editor";
+    if (preview.mode === "split") return "split";
+    return preview.mode === "only" ? "preview" : "editor";
+  };
+
   return {
     documentId,
     doc,
@@ -598,7 +653,20 @@ export async function mountDocumentTab({
     preview,
     setPreviewMode,
     rename,
+    sessionState() {
+      const state = editor.view.state;
+      const head = state.selection.main.head;
+      const line = state.doc.lineAt(head);
+      return {
+        documentId,
+        cursorLine: line.number,
+        cursorColumn: [...line.text.slice(0, head - line.from)].length + 1,
+        topLine: measureTopLine(),
+        view: sessionView(),
+      };
+    },
     deactivate() {
+      measureTopLine();
       encodingStatus.close();
       scroll = editor.view.scrollSnapshot();
       tableView?.deactivate();
@@ -624,6 +692,7 @@ export async function mountDocumentTab({
       } else focusContent();
     },
     destroy() {
+      editor.view.scrollDOM.removeEventListener("scroll", onScroll);
       disconnectMenu();
       disconnectAgentEdits();
       stopAgentEdits();
@@ -653,4 +722,23 @@ function placeDomSelection(view: EditorView): void {
   const from = view.domAtPos(anchor);
   const to = view.domAtPos(head);
   selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+}
+
+/**
+ * 開き直したタブのカーソルの位置と、エディタの一番上に来るようにする行の先頭の位置（docs/spec/app.md の「開き直す」）。
+ * 行・列はどちらも 1 から（列は行の先頭からの文字の数に 1 を足したもの）。行が今の行の数を超えるときは最後の行に、
+ * 列が行の長さを超えるときは行の終わりにする。
+ */
+export function restoredPosition(
+  doc: { lines: number; line(n: number): { from: number; to: number; text: string } },
+  cursorLine: number,
+  cursorColumn: number,
+  topLine: number,
+): { anchor: number; scrollTo: number } {
+  const clampLine = (n: number) => Math.min(doc.lines, Math.max(1, Math.floor(n) || 1));
+  const line = doc.line(clampLine(cursorLine));
+  const chars = [...line.text];
+  const count = Math.min(chars.length, Math.max(0, Math.floor(cursorColumn) - 1 || 0));
+  const anchor = line.from + chars.slice(0, count).join("").length;
+  return { anchor, scrollTo: doc.line(clampLine(topLine)).from };
 }

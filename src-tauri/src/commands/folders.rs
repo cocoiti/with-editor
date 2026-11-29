@@ -85,11 +85,19 @@ pub fn folder_watch<R: Runtime>(
         .state::<TabState>()
         .folder(window.label())
         .ok_or_else(|| format!("{} はフォルダのウィンドウではありません", window.label()))?;
-    let dirs = paths
+    let dirs: Vec<PathBuf> = paths
         .into_iter()
         .map(PathBuf::from)
         .filter(|dir| folders::is_within(&root, dir))
         .collect();
+    // 見えている開いたフォルダは、ウィンドウの記録の開いた行にもする（docs/spec/app.md の「ウィンドウの記録」）。
+    let expanded = dirs
+        .iter()
+        .filter(|dir| *dir != &root)
+        .filter_map(|dir| dir.to_str().map(str::to_owned))
+        .collect();
+    app.state::<crate::relaunch::SessionState>()
+        .set_expanded(window.label(), expanded);
     app.state::<FolderWatches>()
         .set(&app, window.label(), &root, dirs);
     Ok(())

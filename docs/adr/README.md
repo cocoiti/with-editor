@@ -61,7 +61,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | ドメイン | 有効な ADR | 目次 |
 |---------|-----------|------|
 | agent-edits | 5 | [index/agent-edits.md](index/agent-edits.md) |
-| app | 4 | [index/app.md](index/app.md) |
+| app | 5 | [index/app.md](index/app.md) |
 | comments | 2 | [index/comments.md](index/comments.md) |
 | cross | 6 | [index/cross.md](index/cross.md) |
 | files | 9 | [index/files.md](index/files.md) |
@@ -70,5 +70,5 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | preview | 2 | [index/preview.md](index/preview.md) |
 | sync | 1 | [index/sync.md](index/sync.md) |
 | table | 3 | [index/table.md](index/table.md) |
-| （置き換え済み・廃止・取り下げ） | 13 | [index/inactive.md](index/inactive.md) |
+| （置き換え済み・廃止・取り下げ） | 14 | [index/inactive.md](index/inactive.md) |
 <!-- adr-index:end -->

@@ -30,7 +30,7 @@ use tauri::{
     },
 };
 
-use with_editor_core::{reopen, text::Charset};
+use with_editor_core::{relaunch, reopen, text::Charset};
 
 use crate::{
     closing::{front_document, front_document_label},
@@ -55,6 +55,7 @@ pub mod id {
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
+    pub const QUIT_ALTERNATE: &str = "quit-alternate";
     pub const UNDO: &str = "undo";
     pub const REDO: &str = "redo";
     pub const AGENT_EDITS: &str = "agent-edits";
@@ -221,11 +222,76 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu
         .separator()
         // 終了の前に未保存を確かめる処理（docs/spec/app.md の「起動と終了」）を挟めるよう、OS の既定の項目にしない。
         .item(
-            &MenuItemBuilder::with_id(id::QUIT, "with-editor を終了")
+            &MenuItemBuilder::with_id(id::QUIT, QUIT_LABEL)
                 .accelerator("CmdOrCtrl+Q")
                 .build(app)?,
         )
+        // Option を押している間だけ「with-editor を終了」の代わりに出る項目（docs/spec/app.md の「メニュー」）。
+        // OS の代わりの項目にするのは、メニューを OS に渡したあと（`update_alternate_quit`）。
+        .item(
+            &MenuItemBuilder::with_id(
+                id::QUIT_ALTERNATE,
+                relaunch::alternate_quit_label(crate::relaunch::keep_windows_setting()),
+            )
+            .accelerator(QUIT_ALTERNATE_ACCELERATOR)
+            .build(app)?,
+        )
         .build()
+}
+
+/// 「with-editor を終了」の名前。
+pub const QUIT_LABEL: &str = "with-editor を終了";
+
+/// Option を押している間だけ出る終了の項目のショートカット。
+pub const QUIT_ALTERNATE_ACCELERATOR: &str = "Alt+CmdOrCtrl+Q";
+
+/// Option+Cmd+Q の項目の名前を、今のウィンドウを残す設定に合わせ（「終了してウィンドウを保持」か「終了してすべての
+/// ウィンドウを閉じる」）、「with-editor を終了」の代わりの項目（`NSMenuItem` の `alternate`）にする。muda には代わりの
+/// 項目の API がないので、macOS ではアプリのメニューの `NSMenuItem` を名前で探して `setAlternate:` を呼ぶ。main thread で
+/// 呼ぶ（起動したときと、ウィンドウが前に出たとき）。
+pub fn update_alternate_quit<R: Runtime>(app: &AppHandle<R>) {
+    let label = relaunch::alternate_quit_label(crate::relaunch::keep_windows_setting());
+    if let Some(menu) = app.menu()
+        && let Ok(items) = menu.items()
+    {
+        for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+            if let Some(item) = submenu.get(id::QUIT_ALTERNATE)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_text(label)
+            {
+                eprintln!("{} を切り替えられない: {e}", id::QUIT_ALTERNATE);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    mark_alternate(&[
+        relaunch::alternate_quit_label(false),
+        relaunch::alternate_quit_label(true),
+    ]);
+}
+
+/// アプリのメニュー（最上位の 1 つ目）の中の、名前が `labels` のどれかの項目を代わりの項目にする。
+#[cfg(target_os = "macos")]
+fn mark_alternate(labels: &[&str]) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(main) = NSApplication::sharedApplication(mtm).mainMenu() else {
+        return;
+    };
+    let Some(app_menu) = main.itemAtIndex(0).and_then(|item| item.submenu()) else {
+        return;
+    };
+    for index in 0..app_menu.numberOfItems() {
+        let Some(item) = app_menu.itemAtIndex(index) else {
+            continue;
+        };
+        if !item.isAlternate() && labels.contains(&item.title().to_string().as_str()) {
+            item.setAlternate(true);
+        }
+    }
 }
 
 /// 「ファイル」の先頭の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md・docs/spec/folders.md）。
@@ -449,6 +515,8 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::CHAT => show(app, AppWindow::Chat),
         // 終了の前に未保存を確かめる（docs/spec/app.md の「起動と終了」）。
         id::QUIT => crate::closing::request_quit(app),
+        // 「終了してウィンドウを保持」「終了してすべてのウィンドウを閉じる」（docs/spec/app.md の「開き直すかどうか」）。
+        id::QUIT_ALTERNATE => crate::relaunch::quit_alternate(app),
         id::NEW_FILE => crate::files::new_file(app),
         id::OPEN_FILE => crate::files::open_file(app),
         id::OPEN_FOLDER => crate::folders::open_folder(app),

@@ -28,9 +28,10 @@ serde_json = { workspace = true }
 # 確かめのダイアログ（NSAlert）と、Dock の「終了」・ログアウトの終了の要求（applicationShouldTerminate:）と、閉じるボタンの
 # 未保存の点（setDocumentEdited:）を本体から扱う
 # （docs/adr/2026-11-29-explicit-save-only.md）。「移動…」のフォルダを選ぶ画面（NSOpenPanel。ボタンの文言を決める。
-# docs/adr/2026-11-29-relocate-open-document.md）も。どれも Tauri（tao・rfd）がすでに使っている版。
+# docs/adr/2026-11-29-relocate-open-document.md）も。ウィンドウを残す設定（NSUserDefaults の NSQuitAlwaysKeepsWindows）と、
+# Option+Cmd+Q の代わりの項目（NSMenuItem の setAlternate:）も読む・扱う（docs/adr/2026-11-29-restore-windows-on-relaunch.md）。どれも Tauri（tao・rfd）がすでに使っている版。
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSUserDefaults"] }

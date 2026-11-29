@@ -26,8 +26,12 @@ import {
   type TabInfo,
   type TabsBackend,
   type TabsState,
+  type RightPane,
+  type TabSessionState,
   tauriFileActions,
   tauriRenameDocument,
+  tauriWindowSession,
+  type WindowSessionBackend,
   tauriSyncTransport,
   tauriTabsBackend,
   tauriPreviewMenu,
@@ -151,6 +155,8 @@ export interface DocumentWindowOptions {
    * 変えなかったら理由の文。単体テストでは模したものを渡す。
    */
   renameDocument?: (documentId: string, name: string) => Promise<string | null>;
+  /** ウィンドウの記録（docs/spec/app.md の「ウィンドウの復元」）のために本体とやりとりする。単体テストでは模したものを渡す。 */
+  session?: WindowSessionBackend;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -194,6 +200,15 @@ export interface DocumentWindow {
   applyTabs(state: TabsState): Promise<void>;
   destroy(): void;
 }
+
+/** 表示の状態が変わってから本体に知らせるまでの間（ms）。続けて変わっても、この間に 1 回だけ知らせる。 */
+export const SESSION_REPORT_MS = 200;
+
+/** 右の欄の中身（画面の名前）と、本体の名前。 */
+const RIGHT_PANES: readonly (readonly [SideMode, Exclude<RightPane, null>])[] = [
+  ["agent-edits", "agentEdits"],
+  ["comments", "comments"],
+];
 
 /** ペイロードが特定の文書あてなら、その文書の ID。 */
 function documentIdOf(payload: unknown): string | null {
@@ -305,9 +320,12 @@ export async function mountDocumentWindow(
     previewBackend = tauriPreviewBackend,
     folders = tauriFolderBackend,
     renameDocument = tauriRenameDocument,
+    session = tauriWindowSession,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
+  // 起動のときに開き直したウィンドウなら、戻す表示の状態（docs/spec/app.md の「開き直す」）。
+  const restoring = session.restore().catch(() => null);
   const layout: DocumentLayout = createDocumentLayout();
   root.append(layout.element);
   const toast = createToast(setTimer);
@@ -357,7 +375,35 @@ export async function mountDocumentWindow(
     );
   };
 
+  /** 開き直したタブの、まだ当てていない表示の状態。 */
+  const restoreTabs = new Map<string, TabSessionState>();
+  /** 表示の状態を本体に知らせるのを待っているか。 */
+  let reportPending = false;
+  const scheduleReport = () => {
+    if (reportPending || destroyed) return;
+    reportPending = true;
+    (setTimer ?? ((callback, ms) => window.setTimeout(callback, ms)))(() => {
+      reportPending = false;
+      if (destroyed) return;
+      const tabs = order
+        .map((info) => entries.get(info.documentId)?.tab)
+        .filter((tab): tab is DocumentTab => tab != null)
+        .map((tab) => tab.sessionState());
+      const rightPane = layout.side.hidden
+        ? null
+        : (RIGHT_PANES.find(([mode]) => mode === layout.sideMode)?.[1] ?? null);
+      session
+        .report({ tabs, rightPane, sidebarWidth: sidebar?.width ?? null })
+        .catch((error: unknown) =>
+          console.error("ウィンドウの表示の状態を本体に知らせられません", error),
+        );
+    }, SESSION_REPORT_MS);
+  };
+  layout.onSideChange(scheduleReport);
+
   const createTab = (documentId: string) => {
+    const restore = restoreTabs.get(documentId);
+    restoreTabs.delete(documentId);
     const promise = mountDocumentTab({
       documentId,
       transport: transport(documentId),
@@ -386,7 +432,10 @@ export async function mountDocumentWindow(
           reportViewMode(shown);
           reportCommentTarget();
         }
+        scheduleReport();
       },
+      restore,
+      onSessionChange: scheduleReport,
       setTimer,
     });
     const entry = { promise, tab: null as DocumentTab | null };
@@ -401,6 +450,7 @@ export async function mountDocumentWindow(
         // 作っている間に「別の場所に保存」で名前が変わっていたら合わせる。
         const info = order.find((t) => t.documentId === documentId);
         if (info) tab.rename(info.name);
+        scheduleReport();
       },
       (error: unknown) => console.error(`タブの文書 ${documentId} を開けません`, error),
     );
@@ -514,10 +564,19 @@ export async function mountDocumentWindow(
     });
   };
 
-  const initial = await tabsBackend.current();
-  // フォルダのウィンドウなら、左端にサイドバーを置く（docs/spec/folders.md）。
+  const [initial, restored] = await Promise.all([tabsBackend.current(), restoring]);
+  for (const tab of restored?.tabs ?? []) restoreTabs.set(tab.documentId, tab);
+  const restoredPane = RIGHT_PANES.find(([, name]) => name === restored?.rightPane)?.[0];
+  if (restoredPane) layout.showSide(restoredPane);
+  // フォルダのウィンドウなら、左端にサイドバーを置く（docs/spec/folders.md）。開き直したウィンドウでも出して開く。
   const sidebar = initial.folder
-    ? createFolderSidebar({ folder: initial.folder, backend: folders })
+    ? createFolderSidebar({
+        folder: initial.folder,
+        backend: folders,
+        initialWidth: restored?.sidebarWidth,
+        initialExpanded: restored?.expanded,
+        onWidthChange: scheduleReport,
+      })
     : null;
   if (sidebar) layout.setSidebar(sidebar.element);
   const unlisten = await Promise.all([

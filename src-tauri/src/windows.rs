@@ -159,7 +159,7 @@ fn chat_placement<R: Runtime>(app: &AppHandle<R>) -> Option<Area> {
 }
 
 /// 画面の、メニューバーと Dock を除いた範囲（論理ピクセル）。
-fn work_area(monitor: &tauri::Monitor) -> Area {
+pub fn work_area(monitor: &tauri::Monitor) -> Area {
     let work = monitor.work_area();
     let origin = work.position.to_logical::<f64>(monitor.scale_factor());
     let size = work.size.to_logical::<f64>(monitor.scale_factor());
@@ -232,7 +232,12 @@ pub fn build_document_window<R: Runtime>(
         }
         None => builder.center(),
     };
-    builder.build()
+    let window = builder.build()?;
+    // ウィンドウの記録に書く位置と大きさ（docs/spec/app.md の「ウィンドウの記録」）。
+    if let Some(state) = app.try_state::<crate::relaunch::SessionState>() {
+        state.remember_frame(&window);
+    }
+    Ok(window)
 }
 
 /// 前に開いた文書のウィンドウ（`except` を除いて番号のいちばん大きいもの）の左上の位置と、それがある画面の

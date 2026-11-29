@@ -341,6 +341,37 @@ impl Tabs {
         self.new_window(document)
     }
 
+    /// 起動のときに開き直すウィンドウ（`docs/spec/app.md` の「ウィンドウの復元」）を作る。タブ `tabs`（左から順。
+    /// ほかのウィンドウのタブにある文書は入れない）を持ち、`selected` の位置のタブを選び、`folder` があればフォルダの
+    /// ウィンドウにする。前に出したことにする（奥のウィンドウから順に呼ぶと、最後に呼んだものが最後に前面にあった
+    /// 文書のウィンドウになる）。タブが 0 個でフォルダもなければ作らずに `None`。
+    pub fn restore_window(
+        &mut self,
+        tabs: Vec<String>,
+        selected: usize,
+        folder: Option<PathBuf>,
+    ) -> Option<String> {
+        let tabs: Vec<String> = tabs
+            .into_iter()
+            .filter(|document| self.window_of(document).is_none())
+            .collect();
+        if tabs.is_empty() && folder.is_none() {
+            return None;
+        }
+        self.changed();
+        self.next += 1;
+        let label = format!("{WINDOW_LABEL_PREFIX}{}", self.next);
+        let selected = selected.min(tabs.len().saturating_sub(1));
+        self.windows.push(TabWindow {
+            label: label.clone(),
+            tabs,
+            selected,
+            folder,
+        });
+        self.focus.push(label.clone());
+        Some(label)
+    }
+
     /// 文書 `document` のタブを選ぶ。そのタブのあるウィンドウのラベルを返す（選び直していなくても返す）。
     pub fn select(&mut self, document: &str) -> Option<String> {
         let window = self
@@ -508,6 +539,35 @@ pub fn tab_names(paths: &[&Path]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 開き直すウィンドウは奥から作ると最後に作ったものが前面になる() {
+        let mut tabs = Tabs::new();
+        let back = tabs
+            .restore_window(vec!["doc-2".into(), "doc-3".into()], 1, None)
+            .unwrap();
+        let front = tabs.restore_window(vec!["doc-1".into()], 0, None).unwrap();
+        assert_eq!(tabs.last_focused(), Some(front.as_str()));
+        assert_eq!(tabs.window(&back).unwrap().selected(), Some("doc-3"));
+        assert_eq!(tabs.selected_documents().focused.as_deref(), Some("doc-1"));
+        // ほかのウィンドウのタブにある文書は入れず、タブもフォルダもなければ作らない。
+        assert_eq!(tabs.restore_window(vec!["doc-1".into()], 0, None), None);
+        let folder = tabs
+            .restore_window(Vec::new(), 0, Some(PathBuf::from("/notes")))
+            .unwrap();
+        assert_eq!(tabs.window(&folder).unwrap().selected(), None);
+        assert_eq!(
+            tabs.folder_window(Path::new("/notes")),
+            Some(folder.as_str())
+        );
+        // 次に開く文書は、最後に前面にあったウィンドウに入る。
+        assert_eq!(
+            tabs.place("doc-9"),
+            Placement::Added {
+                window: folder.clone()
+            }
+        );
+    }
 
     #[test]
     fn タブの名前は同じ名前のときだけ違いが出るまでフォルダの名前を足す() {

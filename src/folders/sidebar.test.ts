@@ -298,4 +298,37 @@ describe("createFolderSidebar", () => {
     sidebar.setVisible(true);
     expect(sidebar.width).toBe(464);
   });
+
+  it("開き直したウィンドウでは、記録の幅と開いた行で出し、今はないフォルダは開かない（FOLDER-029）", async () => {
+    const fake = fakeFolders({
+      [ROOT]: [d("sub"), d("gone"), f("a.md")],
+      [`${ROOT}/sub`]: [d("deep"), f("deep.md")],
+      [`${ROOT}/sub/deep`]: [f("x.md")],
+    });
+    const widths: number[] = [];
+    const sidebar = createFolderSidebar({
+      folder: { path: ROOT, name: "notes" },
+      backend: fake.backend,
+      initialWidth: 300,
+      // 深いものが先にあっても、浅いものから開く。外のパス・今はないフォルダは開かない。
+      initialExpanded: [`${ROOT}/sub/deep`, `${ROOT}/sub`, `${ROOT}/gone`, "/elsewhere/x"],
+      onWidthChange: (width) => widths.push(width),
+    });
+    document.body.append(sidebar.element);
+    await sidebar.ready;
+
+    expect(sidebar.width).toBe(300);
+    expect(sidebar.element.style.width).toBe("300px");
+    expect(names(sidebar)).toEqual(["sub", "deep", "x.md", "deep.md", "gone", "a.md"]);
+    expect(row(sidebar, "gone").getAttribute("aria-expanded")).toBe("false");
+    expect(fake.watched.at(-1)).toEqual([`${ROOT}/sub`, `${ROOT}/sub/deep`]);
+    // 初めの幅は知らせず、変えたら知らせる。
+    expect(widths).toEqual([]);
+    sidebar.setWidth(1000);
+    expect(widths).toEqual([480]);
+    sidebar.setWidth(480);
+    expect(widths).toEqual([480]);
+    await settle();
+    sidebar.destroy();
+  });
 });
