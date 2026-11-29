@@ -184,7 +184,7 @@ test("TABLE-030: 空の e.csv を開くと A1 だけが出て選ばれ、A1 に 
   await expect(grid(page).getByRole("rowheader")).toHaveText(["1", "2"]);
 });
 
-test("TABLE-022: 10,000 行×20 列の CSV を開くと、2 秒以内に表が出て A1 が選ばれている", async ({
+test("TABLE-022: 10,000 行×20 列の CSV を開くと、2 秒以内に表が出て A1 が選ばれている @heavy", async ({
   page,
 }) => {
   // 模した本体から画面へ中身を運ぶ時間（Node とページの間の受け渡し）は本体の側の時間なので数えず、

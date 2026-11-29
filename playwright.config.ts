@@ -15,7 +15,16 @@ export default defineConfig({
   projects: [
     // CI の runner の VM に依存ライブラリが入っているのは Chromium だけなので、Chromium で確かめる。
     // アプリの WebView（WKWebView）に固有の振る舞いは docs/manual-tests/ の手順で手で確かめる。
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    // 重いテスト（題名に @heavy）は、ほかのテストを走らせ終えてから 1 本だけで走らせる。並行で走らせると、
+    // CI の VM の CPU を取り合ってほかのテストのスクロールやフォーカスが遅れ、落ちることがあった（#36）。
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, grepInvert: /@heavy/ },
+    {
+      name: "chromium-heavy",
+      use: { ...devices["Desktop Chrome"] },
+      grep: /@heavy/,
+      dependencies: ["chromium"],
+      fullyParallel: false,
+    },
   ],
   webServer: {
     command: `npx vite --host 127.0.0.1 --port ${port} --strictPort`,
