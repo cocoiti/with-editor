@@ -45,6 +45,13 @@ pub fn registration_command(port: u16, token: &str) -> String {
     )
 }
 
+/// イベントの流れ（`docs/spec/chat.md`）を 1 イベント 1 行で受けるコマンド（`docs/spec/app.md` の「接続情報」）。
+pub fn events_command(port: u16, token: &str) -> String {
+    format!(
+        "curl -N -H \"Authorization: Bearer {token}\" http://127.0.0.1:{port}/events | grep --line-buffered \"^data: \""
+    )
+}
+
 /// MCP サーバの状態。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -73,6 +80,8 @@ pub struct ConnectionInfo {
     pub token: String,
     pub url: String,
     pub command: String,
+    /// イベントの流れを受けるコマンド（[`events_command`]）。
+    pub events_command: String,
     pub status: ServerStatus,
     /// `status` を文にしたもの。
     pub status_message: String,
@@ -87,6 +96,7 @@ impl ConnectionInfo {
             token: token.to_owned(),
             url: mcp_url(port),
             command: registration_command(port, token),
+            events_command: events_command(port, token),
             status_message: status.message(),
             status,
             save_error,
@@ -433,6 +443,10 @@ mod tests {
         assert_eq!(
             info.command,
             "claude mcp add --transport http with-editor http://127.0.0.1:39217/mcp --header \"Authorization: Bearer abc\""
+        );
+        assert_eq!(
+            info.events_command,
+            "curl -N -H \"Authorization: Bearer abc\" http://127.0.0.1:39217/events | grep --line-buffered \"^data: \""
         );
         assert_eq!(info.status_message, "MCP サーバを起動できません: x");
     }

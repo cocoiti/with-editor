@@ -30,7 +30,7 @@
 | [mcp.md](mcp.md) | `MCP` | MCP サーバの接続（URL・認証・Origin）、セッションとエージェントの名前、ツールの入出力とエラー |
 | [agent-edits.md](agent-edits.md) | `AGENT` | エージェントの編集の見え方（強調・カーソル・接続中の一覧・編集の一覧）と、編集ごとの取り消し |
 | [table.md](table.md) | `TABLE` | 表の文書（CSV・TSV）、テキストから表を読む規則、表を変える操作をテキストに書く規則 |
-| [chat.md](chat.md) | `CHAT` | 人がアプリからエージェントに送るメッセージ、受け取り、履歴の寿命、チャットの MCP のツール、エージェントへのイベントの流れ（SSE） |
+| [chat.md](chat.md) | `CHAT` | 人がアプリからエージェントに送るメッセージ、受け取り、履歴の寿命、チャットの MCP のツール、エージェントへのイベントの流れ（SSE）、チャットのウィンドウ |
 
 領域のファイル名から `.md` を除いたもの（`app`・`files` など）は、ADR の `domain` にも使う。ADR の目次は領域ごとに `docs/adr/index/<領域>.md` に分かれ、領域をまたぐ決定は `cross` にまとまる（[docs/adr/README.md](../adr/README.md)）。
 

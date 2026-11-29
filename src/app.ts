@@ -3,6 +3,8 @@ import { createConnectionInfoView } from "./app/connection-info";
 import type { ClipboardWriter } from "./app/copy-button";
 import { createSettingsView } from "./app/settings-view";
 import { createStartActions } from "./app/start-actions";
+import type { ChatBackend } from "./chat/backend";
+import { mountChatWindow } from "./chat/window";
 import { type DocumentWindowOptions, mountDocumentWindow } from "./document/window";
 
 /** ウィンドウのラベル（src-tauri/src/windows.rs）。文書のウィンドウは `window-` で始まる。 */
@@ -10,6 +12,7 @@ export const WINDOW_LABELS = {
   start: "main",
   settings: "settings",
   connection: "connection",
+  chat: "chat",
 } as const;
 
 /** 文書のウィンドウのラベルの頭（src-tauri/src/windows.rs・with_editor_core::tabs）。 */
@@ -22,17 +25,20 @@ export interface MountOptions {
   writeText?: ClipboardWriter;
   /** 文書のウィンドウの本体とのやりとり。単体テストでは模したものを渡す。 */
   documentWindow?: DocumentWindowOptions;
+  /** チャットのウィンドウの本体とのやりとり。単体テストでは模したものを渡す。 */
+  chat?: ChatBackend;
 }
 
 /**
  * 画面の入口。ウィンドウのラベルで出すものを振り分ける（docs/spec/app.md の「ウィンドウ」）。
  * 開始ウィンドウ・MCP の接続情報のウィンドウ・設定のウィンドウは、開いたときに接続情報を取り、
  * 本体から変わったことを受け取るたびに出し直す。文書のウィンドウ（ラベルが `window-` で始まる）は、
- * タブの列・枠とエディタを出して、タブの文書を本体の正本と同期する。出し終えたら root に準備ができた印を付ける。
+ * タブの列・枠とエディタを出して、タブの文書を本体の正本と同期する。チャットのウィンドウは履歴と送る欄を出す
+ * （docs/spec/chat.md）。出し終えたら root に準備ができた印を付ける。
  */
 export async function mountApp(
   root: HTMLElement,
-  { label, backend = tauriBackend, writeText, documentWindow }: MountOptions,
+  { label, backend = tauriBackend, writeText, documentWindow, chat }: MountOptions,
 ): Promise<void> {
   root.replaceChildren();
   root.dataset.window = label;
@@ -42,6 +48,13 @@ export async function mountApp(
     root.dataset.kind = "document";
     const mounted = await mountDocumentWindow(root, documentWindow);
     await mounted.synced;
+    root.dataset.ready = "true";
+    return;
+  }
+
+  if (label === WINDOW_LABELS.chat) {
+    root.dataset.kind = "chat";
+    await mountChatWindow(root, chat);
     root.dataset.ready = "true";
     return;
   }

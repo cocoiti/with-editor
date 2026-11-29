@@ -12,7 +12,7 @@ function row(element: HTMLElement, field: string) {
 }
 
 describe("createConnectionInfoView", () => {
-  it("URL・トークン・コマンドの 3 行を値を省略せずに出し、その下に状態を出す", () => {
+  it("URL・トークン・2 つのコマンドの 4 行を値を省略せずに出し、その下に状態を出す", () => {
     const view = createConnectionInfoView();
     const info = connectionInfo();
     view.update(info);
@@ -22,15 +22,20 @@ describe("createConnectionInfoView", () => {
       "URL",
       "トークン",
       "Claude Code に登録するコマンド",
+      "イベントの流れ（SSE）",
     ]);
     expect(row(view.element, "url").value).toBe("http://127.0.0.1:39217/mcp");
     expect(row(view.element, "token").value).toBe(info.token);
     expect(row(view.element, "command").value).toBe(info.command);
     expect(row(view.element, "command").button.textContent).toBe("コピー");
+    expect(row(view.element, "eventsCommand").value).toBe(
+      `curl -N -H "Authorization: Bearer ${info.token}" http://127.0.0.1:39217/events | grep --line-buffered "^data: "`,
+    );
+    expect(row(view.element, "eventsCommand").button.textContent).toBe("コピー");
 
     const status = view.element.querySelector<HTMLElement>(".server-status")!;
     expect(status.textContent).toBe("待ち受け中（127.0.0.1:39217）");
-    expect(rows[2].compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rows[3].compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(view.element.querySelector<HTMLElement>(".save-error")!.hidden).toBe(true);
   });
 
@@ -43,12 +48,14 @@ describe("createConnectionInfoView", () => {
     row(view.element, "url").button.click();
     row(view.element, "token").button.click();
     row(view.element, "command").button.click();
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(3));
+    row(view.element, "eventsCommand").button.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(4));
 
     expect(writeText.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
       "http://127.0.0.1:40001/mcp",
       "c".repeat(64),
       connectionInfo(40001, "c".repeat(64)).command,
+      `curl -N -H "Authorization: Bearer ${"c".repeat(64)}" http://127.0.0.1:40001/events | grep --line-buffered "^data: "`,
     ]);
   });
 

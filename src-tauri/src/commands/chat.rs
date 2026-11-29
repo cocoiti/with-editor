@@ -2,7 +2,11 @@
 //!
 //! 送ったメッセージには、送った時点の開いている文書の一覧と、最後に前面にあった文書のウィンドウの選んでいるタブの
 //! 文書の ID を付ける。履歴・受け取り・イベントの流れの接続の数が変わったら、すべてのウィンドウに知らせる
-//! （[`forward_chat`]）。チャットのウィンドウ（送る欄と履歴）は続く Issue で作る。
+//! （[`forward_chat`]）。チャットのウィンドウ（`src/chat/`）は、読み込んだときに履歴・接続しているエージェントの数・
+//! 送る欄の打ちかけの文字を取り、そのあとはイベントで受け取る。打ちかけの文字はウィンドウを閉じても残すため、
+//! 本体（[`ChatDraft`]）に持つ（アプリを終了したら忘れる）。
+
+use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime, State};
@@ -38,6 +42,30 @@ pub struct ChatConnections {
     pub count: usize,
 }
 
+/// [`chat_presence`] の戻り値。帯（「エージェントが接続していません。」）を出すかを画面が決める。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatPresence {
+    /// MCP のセッションの数。
+    pub sessions: usize,
+    /// イベントの流れの接続の数。
+    pub connections: usize,
+}
+
+/// チャットの送る欄に打ちかけの文字。アプリを起動している間だけ持つ。
+#[derive(Debug, Default)]
+pub struct ChatDraft(Mutex<String>);
+
+impl ChatDraft {
+    fn get(&self) -> String {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, text: String) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }
+}
+
 /// 人が `text` を送る。整えた文で履歴に入れたメッセージを返す。空・10000 文字を超えるときは履歴に入れず、
 /// `post_chat_message` と同じ文（例「text は空でない文字列で指定してください。」）を返す。
 #[tauri::command]
@@ -70,6 +98,30 @@ pub fn chat_connections(controller: State<'_, McpServerController>) -> ChatConne
     ChatConnections {
         count: controller.mcp().chat().connection_count(),
     }
+}
+
+/// 今の MCP のセッションとイベントの流れの接続の数。画面は、セッションが始まった・終わった
+/// （`agent-session-started`・`agent-session-ended`）・接続の数が変わった（[`CHAT_CONNECTIONS_CHANGED`]）ときに
+/// 取り直す。
+#[tauri::command]
+pub fn chat_presence(controller: State<'_, McpServerController>) -> ChatPresence {
+    let mcp = controller.mcp();
+    ChatPresence {
+        sessions: mcp.sessions().list().len(),
+        connections: mcp.chat().connection_count(),
+    }
+}
+
+/// 送る欄に打ちかけの文字（チャットのウィンドウを開き直したときに出す）。
+#[tauri::command]
+pub fn chat_draft(draft: State<'_, ChatDraft>) -> String {
+    draft.get()
+}
+
+/// 送る欄に打ちかけの文字を覚える。画面は欄が変わるたびに呼ぶ。
+#[tauri::command]
+pub fn chat_set_draft(draft: State<'_, ChatDraft>, text: String) {
+    draft.set(text);
 }
 
 /// チャットの変化を、すべてのウィンドウに送り続ける。

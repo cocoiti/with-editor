@@ -1,7 +1,7 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { EditorHandle } from "./editor";
 
-/** メニューの「取り消す」「やり直す」で、本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
+/** メニューの「取り消す」「やり直す」で、本体が前にある文書のウィンドウかチャットのウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
 export const MENU_UNDO = "menu-undo";
 export const MENU_REDO = "menu-redo";
 

@@ -11,6 +11,8 @@ export interface ConnectionInfo {
   token: string;
   url: string;
   command: string;
+  /** イベントの流れ（docs/spec/chat.md）を受けるコマンド。 */
+  eventsCommand: string;
   status: ServerStatus;
   /** 「待ち受け中（127.0.0.1:{ポート}）」「MCP サーバを起動できません: {理由}」。 */
   statusMessage: string;

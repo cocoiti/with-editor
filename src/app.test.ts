@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mountApp } from "./app";
 import { connectionInfo, fakeBackend } from "./app/test-support";
+import { fakeChatBackend } from "./chat/test-support";
 import { fakeSyncBackend, fakeTabsBackend } from "./document/test-support";
 
 describe("mountApp", () => {
@@ -36,6 +37,21 @@ describe("mountApp", () => {
     expect(root.querySelector('[role="tablist"] [role="tab"]')?.getAttribute("aria-label")).toBe(
       "a.md",
     );
+    expect(root.querySelector(".connection-info")).toBeNull();
+  });
+
+  it("チャットのウィンドウ（ラベル chat）は履歴と送る欄を出し、準備ができた印を付ける", async () => {
+    const root = document.createElement("div");
+    await mountApp(root, {
+      label: "chat",
+      backend: fakeBackend().backend,
+      chat: fakeChatBackend().backend,
+    });
+
+    expect(root.dataset.kind).toBe("chat");
+    expect(root.dataset.ready).toBe("true");
+    expect(root.querySelector('[role="log"]')?.getAttribute("aria-label")).toBe("チャットの履歴");
+    expect(root.querySelector("textarea")?.getAttribute("aria-label")).toBe("メッセージ");
     expect(root.querySelector(".connection-info")).toBeNull();
   });
 

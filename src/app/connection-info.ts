@@ -7,17 +7,18 @@ export interface ConnectionInfoView {
   update(info: ConnectionInfo): void;
 }
 
-type Field = "url" | "token" | "command";
+type Field = "url" | "token" | "command" | "eventsCommand";
 
 const ROWS: { field: Field; heading: string }[] = [
   { field: "url", heading: "URL" },
   { field: "token", heading: "トークン" },
   { field: "command", heading: "Claude Code に登録するコマンド" },
+  { field: "eventsCommand", heading: "イベントの流れ（SSE）" },
 ];
 
 /**
- * 接続情報（docs/spec/app.md の「接続情報」）: URL・トークン・Claude Code に登録するコマンドの 3 行と、
- * その下の MCP サーバの状態と設定を保存できないときの文。値は省略せず、選べる文字で出す。
+ * 接続情報（docs/spec/app.md の「接続情報」）: URL・トークン・Claude Code に登録するコマンド・イベントの流れ（SSE）を
+ * 受けるコマンドの 4 行と、その下の MCP サーバの状態と設定を保存できないときの文。値は省略せず、選べる文字で出す。
  */
 export function createConnectionInfoView(writeText?: ClipboardWriter): ConnectionInfoView {
   const element = document.createElement("section");

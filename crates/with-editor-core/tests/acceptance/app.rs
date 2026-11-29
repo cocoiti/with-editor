@@ -815,3 +815,38 @@ async fn app_036_session_keeps_working_after_closing_every_document_window() -> 
     client.cancel().await?;
     server.stop().await
 }
+
+// ---- イベントの流れ（SSE）の行（APP-063）の本体の側 ----
+
+fn events_command_of(port: u16, token: &str) -> String {
+    format!(
+        "curl -N -H \"Authorization: Bearer {token}\" http://127.0.0.1:{port}/events | grep --line-buffered \"^data: \""
+    )
+}
+
+#[tokio::test]
+async fn app_063_events_command_follows_the_port_and_the_token() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    assert_eq!(app.info().events_command, events_command_of(port, TOKEN));
+    // 39217 のときの値（SPEC の例）。待ち受けはしない。
+    assert_eq!(
+        with_editor_core::server::events_command(DEFAULT_PORT, TOKEN),
+        format!(
+            "curl -N -H \"Authorization: Bearer {TOKEN}\" http://127.0.0.1:39217/events | grep --line-buffered \"^data: \""
+        )
+    );
+    let mut window = app.controller.subscribe();
+
+    let new_port = free_port();
+    app.controller.change_port(&new_port.to_string()).await?;
+    let info = wait_for_info(&mut window, |info| info.port == new_port).await;
+    assert_eq!(info.events_command, events_command_of(new_port, TOKEN));
+
+    let token = app.controller.regenerate_token().await?;
+    let info = wait_for_info(&mut window, |info| info.token == token).await;
+    assert_eq!(info.events_command, events_command_of(new_port, &token));
+    app.stop().await;
+    Ok(())
+}

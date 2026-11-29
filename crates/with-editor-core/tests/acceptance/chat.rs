@@ -16,12 +16,13 @@ use std::{path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use with_editor_core::{
-    chat::{ChatContext, ChatMessage, TextError, focused_document},
+    chat::{Author, ChatContext, ChatMessage, ChatNotice, TextError, focused_document},
     clock::ManualClock,
     closing::Step,
     document::Registry,
     mcp::McpOptions,
     server::McpServerController,
+    session::SessionEvent,
     settings::FILE_NAME,
     sync::DocumentWindows,
     tabs::Tabs,
@@ -695,5 +696,268 @@ async fn chat_016_event_written_to_a_dead_connection_is_not_received() -> anyhow
     );
     assert_eq!(read_chat(&client, json!({})).await?["messages"], json!([]));
     client.cancel().await?;
+    server.stop().await
+}
+
+// ---- チャットのウィンドウ（CHAT-018・CHAT-021〜CHAT-024・CHAT-029）の本体の側 ----
+//
+// 画面に知らせること（`Chat::subscribe` の `ChatNotice`、`Sessions::subscribe` の `SessionEvent`）と、そのときの
+// 本体の状態で確かめる。知らせを受けて画面がどう出すかは `e2e/chat.spec.ts` で確かめる。
+
+/// 「0.5 秒以内」。
+const NOTICE_WITHIN: Duration = Duration::from_millis(500);
+
+/// `wait` のあいだに届いた知らせのうち、`matches` に合う最初のもの。
+async fn notice_within<T: Clone>(
+    receiver: &mut tokio::sync::broadcast::Receiver<T>,
+    wait: Duration,
+    mut matches: impl FnMut(&T) -> bool,
+) -> Option<T> {
+    tokio::time::timeout(wait, async {
+        loop {
+            match receiver.recv().await {
+                Ok(notice) if matches(&notice) => return Some(notice),
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tokio::test]
+async fn chat_018_sent_message_is_unreceived_and_read_marks_it_received_within_half_a_second()
+-> anyhow::Result<()> {
+    let clock = ManualClock::at("2026-11-29T10:15:30+09:00");
+    let server = TestServer::start_with_clock(&clock).await?;
+    let app = App::new();
+    let client = server.connect().await?;
+    let mut notices = server.mcp.chat().subscribe();
+
+    let sent = app.send(&server, "直して").unwrap();
+
+    let added = notice_within(
+        &mut notices,
+        NOTICE_WITHIN,
+        |n| matches!(n, ChatNotice::Added(m) if m.message_id == sent.message_id),
+    )
+    .await;
+    let Some(ChatNotice::Added(added)) = added else {
+        panic!("送ったメッセージが画面に知らされない");
+    };
+    assert_eq!(added.author, Author::Human);
+    assert_eq!(added.text, "直して");
+    assert_eq!(added.sent_at, "2026-11-29T10:15:30+09:00");
+    assert_eq!(added.received_at, None, "送った直後は未受け取り");
+
+    clock.advance(Duration::from_secs(30));
+    read_chat(&client, json!({})).await?;
+
+    let received = notice_within(
+        &mut notices,
+        NOTICE_WITHIN,
+        |n| matches!(n, ChatNotice::Received { message_id, .. } if *message_id == sent.message_id),
+    )
+    .await;
+    let Some(ChatNotice::Received { received_at, .. }) = received else {
+        panic!("read_chat_messages のあと 0.5 秒以内に受け取り済みが知らされない");
+    };
+    assert_eq!(received_at, "2026-11-29T10:16:00+09:00");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_021_agent_reply_at_nine_oh_five_is_notified_without_receipt_or_context()
+-> anyhow::Result<()> {
+    let clock = ManualClock::at("2026-11-29T09:05:00+09:00");
+    let server = TestServer::start_with_clock(&clock).await?;
+    let client = server.connect_as("claude-code").await?;
+    let mut notices = server.mcp.chat().subscribe();
+
+    let posted =
+        structured(&call(&client, "post_chat_message", json!({"text": "直しました"})).await?);
+
+    let added = notice_within(
+        &mut notices,
+        NOTICE_WITHIN,
+        |n| matches!(n, ChatNotice::Added(m) if json!(m.message_id) == posted["messageId"]),
+    )
+    .await;
+    let Some(ChatNotice::Added(message)) = added else {
+        panic!("エージェントのメッセージが 0.5 秒以内に画面に知らされない");
+    };
+    assert_eq!(
+        message.author,
+        Author::Agent {
+            name: "claude-code".to_owned()
+        }
+    );
+    assert_eq!(message.text, "直しました");
+    assert_eq!(message.sent_at, "2026-11-29T09:05:00+09:00");
+    assert_eq!(message.open_documents, None, "手がかりはない");
+    assert_eq!(message.focused_document_id, None);
+    assert_eq!(message.received_at, None, "受け取りの対象ではない");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_022_focus_stays_on_the_document_window_while_the_chat_window_is_in_front()
+-> anyhow::Result<()> {
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    let mut app = App::new();
+    let a = server.write("a.md", "# A\n")?;
+    let b = server.write("b.md", "# B\n")?;
+    let c = server.write("c.md", "# C\n")?;
+    let a_id = app.open(&server, &a)?;
+    let b_id = app.open(&server, &b)?;
+    let window = app
+        .tabs
+        .window_of(&b_id)
+        .expect("b.md のタブがある")
+        .to_owned();
+    assert_eq!(app.tabs.window_of(&a_id), Some(window.as_str()));
+    app.tabs.focused(&window);
+    // a.md を選んでから b.md を選ぶ。
+    app.tabs.select(&a_id);
+    app.tabs.select(&b_id);
+
+    // チャットのウィンドウが前面になる。
+    app.tabs.focused("chat");
+    let sent = app.send(&server, "見て").unwrap();
+
+    assert_eq!(sent.focused_document_id.as_deref(), Some(b_id.as_str()));
+    let names: Vec<&str> = sent
+        .open_documents
+        .as_ref()
+        .expect("人のメッセージには開いていた文書がある")
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(names, ["a.md", "b.md"]);
+
+    // チャットのウィンドウが前面のまま Cmd+O で c.md を開く。
+    let c_id = app.open(&server, &c)?;
+    assert_eq!(app.tabs.window_of(&c_id), Some(window.as_str()));
+    assert_eq!(app.tabs.windows().len(), 1);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_023_five_open_documents_and_none_are_captured_as_sent() -> anyhow::Result<()> {
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    let mut app = App::new();
+
+    let none = app.send(&server, "見て").unwrap();
+    assert_eq!(none.open_documents.as_deref(), Some(&[][..]));
+    assert_eq!(none.focused_document_id, None);
+
+    let mut ids = Vec::new();
+    for name in ["a.md", "b.md", "c.md", "d.md", "e.md"] {
+        let path = server.write(name, "一\n")?;
+        ids.push(app.open(&server, &path)?);
+    }
+    let window = app.tabs.window_of(&ids[4]).unwrap().to_owned();
+    app.tabs.focused(&window);
+    app.tabs.select(&ids[4]);
+
+    let sent = app.send(&server, "見て").unwrap();
+    let names: Vec<&str> = sent
+        .open_documents
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(names, ["a.md", "b.md", "c.md", "d.md", "e.md"]);
+    assert_eq!(sent.focused_document_id.as_deref(), Some(ids[4].as_str()));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_024_connections_and_sessions_are_notified_within_half_a_second() -> anyhow::Result<()>
+{
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    assert!(server.mcp.sessions().list().is_empty());
+    assert_eq!(server.mcp.chat().connection_count(), 0);
+    let mut notices = server.mcp.chat().subscribe();
+
+    let stream = open_events(&server, &[]).await?;
+    assert!(
+        notice_within(&mut notices, NOTICE_WITHIN, |n| matches!(
+            n,
+            ChatNotice::Connections(1)
+        ))
+        .await
+        .is_some(),
+        "/events につないで 0.5 秒以内に接続の数が知らされる"
+    );
+    assert_eq!(server.mcp.chat().connection_count(), 1);
+
+    drop(stream);
+    assert!(
+        notice_within(&mut notices, NOTICE_WITHIN, |n| matches!(
+            n,
+            ChatNotice::Connections(0)
+        ))
+        .await
+        .is_some(),
+        "/events の接続を切って 0.5 秒以内に接続の数が知らされる"
+    );
+    assert_eq!(server.mcp.chat().connection_count(), 0);
+
+    let mut sessions = server.mcp.sessions().subscribe();
+    let session = server.start_session("claude-code").await?;
+    assert!(
+        notice_within(&mut sessions, NOTICE_WITHIN, |e| matches!(
+            e,
+            SessionEvent::Started(s) if s.id == session
+        ))
+        .await
+        .is_some(),
+        "MCP のセッションを初期化して 0.5 秒以内に知らされる"
+    );
+    assert_eq!(server.mcp.sessions().list().len(), 1);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_029_history_over_a_thousand_drops_the_oldest() -> anyhow::Result<()> {
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    let app = App::new();
+    let mut first = None;
+    for i in 1..=1000 {
+        let sent = app.send(&server, &format!("m-{i:04}")).unwrap();
+        first.get_or_insert(sent.message_id);
+    }
+    assert_eq!(server.mcp.chat().messages().len(), 1000);
+    let mut notices = server.mcp.chat().subscribe();
+
+    let last = app.send(&server, "m-1001").unwrap();
+
+    let history = server.mcp.chat().messages();
+    assert_eq!(history.len(), 1000);
+    assert_eq!(history[0].text, "m-0002");
+    assert_eq!(history[999].message_id, last.message_id);
+    assert!(
+        !history
+            .iter()
+            .any(|m| Some(&m.message_id) == first.as_ref())
+    );
+    assert!(
+        notice_within(&mut notices, NOTICE_WITHIN, |n| matches!(
+            n,
+            ChatNotice::Added(m) if m.message_id == last.message_id
+        ))
+        .await
+        .is_some()
+    );
     server.stop().await
 }
