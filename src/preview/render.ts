@@ -192,7 +192,7 @@ function imageFrameHtml(alt: string, reason: string, escape: (text: string) => s
 }
 
 /**
- * プレビューの描き方（docs/spec/preview.md の「描き方」、docs/adr/2026-11-29-markdown-preview-markdown-it-escaped-html.md）。
+ * プレビューの描き方（docs/spec/preview.md の「描き方」、docs/adr/2026-11-29-preview-local-images-via-backend.md）。
  * CommonMark に GitHub の表・取り消し線・URL の自動リンク・タスクリストを足し、HTML のタグは解釈せず文字のまま出す。
  * `diagramLanguages`（小文字）の言語のコードブロックは、図を描く要素で包む。
  */

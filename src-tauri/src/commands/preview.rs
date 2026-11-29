@@ -57,7 +57,7 @@ pub enum LinkOutcome {
     Opened,
     /// 解いた先にファイルもフォルダもない。
     NotFound,
-    /// バイナリのファイルかフォルダ。`name` はファイル名。
+    /// バイナリのファイル・フォルダ・普通のファイルでないもの（デバイスなど）。`name` はファイル名。
     NotOpenable { name: String },
     /// 読めない・文字コードを判別できないので、Cmd+O と同じダイアログを出した。
     Dialog,
@@ -76,7 +76,7 @@ pub fn preview_open_link<R: Runtime>(
     let file = match preview::link_target(&path, &target) {
         Ok(file) => file,
         Err(LinkError::NotFound) => return Ok(LinkOutcome::NotFound),
-        Err(LinkError::Folder { name }) => return Ok(LinkOutcome::NotOpenable { name }),
+        Err(LinkError::NotAFile { name }) => return Ok(LinkOutcome::NotOpenable { name }),
     };
     let opened = match app
         .state::<DocumentWindows>()

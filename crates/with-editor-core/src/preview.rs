@@ -184,15 +184,16 @@ pub fn read_image(document: &Path, target: &str) -> Result<Vec<u8>, ImageError> 
 pub enum LinkError {
     /// 解いた先にファイルもフォルダもない。
     NotFound,
-    /// 解いた先がフォルダ。`name` はファイル名。
-    Folder { name: String },
+    /// 解いた先がフォルダ、または普通のファイルでないもの（デバイス・名前付きパイプなど。読み切れない・読むと
+    /// 止まるので開かない）。`name` はファイル名。
+    NotAFile { name: String },
 }
 
 /// 文書 `document` のプレビューのファイルへのパスのリンク `target` を解き、開くファイルのパスを返す。
 pub fn link_target(document: &Path, target: &str) -> Result<PathBuf, LinkError> {
     let path = resolve(document, target);
     match fs::metadata(&path) {
-        Ok(metadata) if metadata.is_dir() => Err(LinkError::Folder {
+        Ok(metadata) if !metadata.is_file() => Err(LinkError::NotAFile {
             name: file_name(&path),
         }),
         Ok(_) => Ok(path),
@@ -321,7 +322,40 @@ mod tests {
         assert_eq!(link_target(&doc, "none.md"), Err(LinkError::NotFound));
         assert_eq!(
             link_target(&doc, "sub"),
-            Err(LinkError::Folder { name: "sub".into() })
+            Err(LinkError::NotAFile { name: "sub".into() })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn リンクの先がデバイスや名前付きパイプなら読まずに開けない() {
+        let dir = folder();
+        let doc = dir.path().join("a.md");
+        assert_eq!(
+            link_target(&doc, "/dev/zero"),
+            Err(LinkError::NotAFile {
+                name: "zero".into()
+            })
+        );
+        let fifo = dir.path().join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            link_target(&doc, "pipe"),
+            Err(LinkError::NotAFile {
+                name: "pipe".into()
+            })
+        );
+        // シンボリックリンクはたどった先で確かめる。
+        std::os::unix::fs::symlink("/dev/urandom", dir.path().join("rand.md")).unwrap();
+        assert_eq!(
+            link_target(&doc, "rand.md"),
+            Err(LinkError::NotAFile {
+                name: "rand.md".into()
+            })
         );
     }
 }

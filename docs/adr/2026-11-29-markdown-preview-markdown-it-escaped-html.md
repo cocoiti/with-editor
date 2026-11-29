@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-preview-local-images-via-backend
 domain: preview
 summary: Markdown のプレビューは画面（TypeScript）で markdown-it を使って描き、HTML のタグは解釈せず文字として出し（html false）、プレビューの中ではスクリプトを動かさず外部の資源も読み込まない（CSP は default-src 'self' のまま広げない）
 related: [docs/spec/preview.md, src/preview/, src-tauri/tauri.conf.json, package.json]
