@@ -23,4 +23,4 @@ related: [docs/spec/comments.md, crates/with-editor-core/src/comments.rs, src-ta
 ## 影響
 - `COMMENT-018`・`COMMENT-020`・`COMMENT-022`・`COMMENT-027`
 - `crates/with-editor-core/src/comments.rs`（`ThreadPayload`・`Comments::add_human_at`・`payloads`）、`src-tauri/src/commands/comments.rs`、`src/comments/store.ts`
-- yjs と yrs の `RelativePosition` の符号化（v1）がそろっていることに頼る。どちらかを上げるときは、画面から付ける・本体から届いた範囲を強調する受け入れテストで確かめる
+- yjs と yrs の `RelativePosition` の符号化（v1）がそろっていることに頼る。そろっていることは、yjs で作ったバイト列を固定して持つ単体テスト（`comments.rs` の `add_human_at_reads_positions_encoded_by_yjs`。yrs が読めることと、yrs が同じバイト列を作ること）で確かめる。画面の受け入れテスト（`e2e/`）は本体を模すので、ここは確かめない。どちらかを上げて符号化が変わったら、テストのバイト列を yjs で作り直して確かめる

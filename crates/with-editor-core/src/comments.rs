@@ -819,7 +819,7 @@ mod tests {
     use std::time::Duration;
 
     use tokio_util::sync::CancellationToken;
-    use yrs::Text;
+    use yrs::{Text, updates::decoder::Decode};
 
     use super::*;
     use crate::{clock::ManualClock, document::EXTERNAL_ORIGIN};
@@ -1258,6 +1258,55 @@ mod tests {
         assert_eq!(added.thread.quoted_text, "古い文");
         assert_eq!((added.thread.start_line, added.thread.end_line), (3, 3));
         assert_eq!(added.thread.comments[0].author, Author::Human);
+    }
+
+    /// 画面の yjs（13.6）が作る符号化をそのまま読めること。バイト列は、`clientID` を 7 にした `Y.Doc` の
+    /// `getText("content")` に「一\n古い文\n三\n」を入れ、`encodeStateAsUpdate` と、`draftFor` と同じく
+    /// `createRelativePositionFromTypeIndex`（始まりは assoc 0、終わりは assoc -1）を `encodeRelativePosition` した
+    /// もの。逆向き（yrs が作る符号化が yjs と同じバイト列になること）も確かめる。yjs か yrs を上げて v1 の符号化（末尾の assoc の符号付き varint など）がずれたら、ここで落ちる。
+    #[test]
+    fn add_human_at_reads_positions_encoded_by_yjs() {
+        const UPDATE: [u8; 34] = [
+            1, 1, 7, 0, 4, 1, 7, 99, 111, 110, 116, 101, 110, 116, 18, 228, 184, 128, 10, 229, 143,
+            164, 227, 129, 132, 230, 150, 135, 10, 228, 184, 137, 10, 0,
+        ];
+        // 「古い文」（2..5）と、本文の終わりまでの「三\n」（6..8）。
+        const OLD_START: [u8; 4] = [0, 7, 2, 0];
+        const OLD_END: [u8; 4] = [0, 7, 4, 65];
+        const LAST_START: [u8; 4] = [0, 7, 6, 0];
+        const LAST_END: [u8; 4] = [0, 7, 7, 65];
+        let f = Fixture::new();
+        let document = f.open("a.md", "");
+        {
+            let state = document.lock();
+            let mut txn = state.doc().transact_mut();
+            txn.apply_update(yrs::Update::decode_v1(&UPDATE).unwrap())
+                .unwrap();
+        }
+        assert_eq!(document.lock().content(), "一\n古い文\n三\n");
+        // 本体から画面へ送る範囲（`ThreadPayload`）も、yjs と同じバイト列になる。
+        assert_eq!(
+            encoded(&document, 2..5),
+            (OLD_START.to_vec(), OLD_END.to_vec())
+        );
+        assert_eq!(
+            encoded(&document, 6..8),
+            (LAST_START.to_vec(), LAST_END.to_vec())
+        );
+        // 画面で選んでから本体に届くまでに、前に文字が入った。
+        edit(&document, |text, txn| text.insert(txn, 0, "x\n"));
+        let added = f
+            .comments
+            .add_human_at(&document, &OLD_START, &OLD_END, "言い換えたい")
+            .unwrap();
+        assert_eq!(added.thread.quoted_text, "古い文");
+        assert_eq!((added.thread.start_line, added.thread.end_line), (3, 3));
+        let added = f
+            .comments
+            .add_human_at(&document, &LAST_START, &LAST_END, "消したい")
+            .unwrap();
+        assert_eq!(added.thread.quoted_text, "三\n");
+        assert_eq!((added.thread.start_line, added.thread.end_line), (4, 4));
     }
 
     #[test]
