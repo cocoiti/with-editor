@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { scrollToAbout100, visibleLines, waitForEditorSettled } from "./support/editor-scroll";
 import { FakeCanonical } from "./support/fake-canonical";
 
 // 同時の変更の収束（docs/spec/sync.md）と人間の取り消し（docs/spec/editor.md の EDIT-004）の、文書のウィンドウの側の受け入れテスト。
@@ -90,21 +91,6 @@ async function openWithRealClock(
   await expect(page.locator(".cm-content")).toContainText(first);
 }
 
-/** ウィンドウに見えている行の内容（エディタの見える範囲に上端から下端まで収まっている行だけ）。 */
-async function visibleLines(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
-    const scroller = document.querySelector(".cm-scroller");
-    if (!scroller) throw new Error("エディタが見つからない");
-    const view = scroller.getBoundingClientRect();
-    return Array.from(document.querySelectorAll(".cm-line"))
-      .filter((line) => {
-        const rect = line.getBoundingClientRect();
-        return rect.height > 0 && rect.top >= view.top && rect.bottom <= view.bottom;
-      })
-      .map((line) => line.textContent ?? "");
-  });
-}
-
 test("SYNC-002: カーソルが 5 行目の行頭にあるときにエージェントが先頭に 3 行を挿入すると、X は挿入後の 8 行目の行頭に入る", async ({
   page,
 }) => {
@@ -128,15 +114,7 @@ test("SYNC-007: 100 行目あたりを見ているときにエージェントが
   const initial = Array.from({ length: 200 }, (_, i) => `元の${i + 1}行目`).join("\n") + "\n";
   const canonical = new FakeCanonical(initial);
   await openWithRealClock(page, canonical, "元の1行目");
-  // 100 行目がエディタの上端あたりに来るまでスクロールする（行の高さは目安なので、少し手前に合わせる）。
-  await page.evaluate(() => {
-    const scroller = document.querySelector(".cm-scroller")!;
-    const line = Array.from(document.querySelectorAll(".cm-line")).find(
-      (el) => el.textContent === "元の1行目",
-    )!;
-    scroller.scrollTop = line.getBoundingClientRect().height * 97;
-  });
-  await expect.poll(async () => (await visibleLines(page)).includes("元の105行目")).toBe(true);
+  await scrollToAbout100(page, "元の105行目");
   const before = await visibleLines(page);
   const scrollHeight = () =>
     page.evaluate(() => document.querySelector(".cm-scroller")!.scrollHeight);
@@ -146,6 +124,7 @@ test("SYNC-007: 100 行目あたりを見ているときにエージェントが
   canonical.agentInsert(inserted, 0);
   // 挿入がウィンドウに届いた（文書が長くなった）のを待つ。
   await expect.poll(scrollHeight).toBeGreaterThan(heightBefore);
+  await waitForEditorSettled(page);
 
   await expect.poll(() => visibleLines(page)).toEqual(before);
 });
