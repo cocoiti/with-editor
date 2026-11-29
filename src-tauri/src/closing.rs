@@ -12,7 +12,7 @@
 //! Dock のメニューの「終了」・ログアウトによる終了の要求も、Cmd+Q と同じ手順にする（`crate::terminate`）。
 //!
 //! メニューの「保存」と確かめの「保存」「すべて保存」は、書く前に上書きの確かめをし、ファイルがアプリの外で
-//! 変わっていれば、その文書のタブを選んでシートで尋ねる（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
+//! 変わっていれば、その文書のタブを選んでシートで尋ねる（`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）。
 //! メニューの「すべて保存」は尋ねずに、その文書を飛ばして外部の変更の帯を出す（`docs/spec/files.md` の
 //! 「すべて保存」）。
 
@@ -224,7 +224,7 @@ fn ask_overwrite<R: Runtime>(app: &AppHandle<R>, document: String) {
                         }
                     }
                     OverwriteAnswer::UseDisk => windows.use_disk(&document),
-                    OverwriteAnswer::Cancel => {}
+                    OverwriteAnswer::Cancel => windows.cancel_overwrite(&document),
                 }
             });
         },

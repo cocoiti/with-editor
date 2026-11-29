@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-external-change-merge-unless-overlapping
 domain: files
 summary: 外部の変更は、読んだ時点の文書が未保存でなければ最後に書いた内容からの文字の差分を今の内容の上に移して出どころ external で入れ、未保存なら入れずに帯で「ディスクの内容にする／自分の内容を残す」を選ばせ、保存の書き込みの前に同じロックの中でディスクを読んで違えば上書きを確かめる
 related: [docs/spec/files.md, docs/spec/sync.md, docs/spec/editor.md, docs/spec/agent-edits.md, crates/with-editor-core/src/merge.rs, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/save.rs, crates/with-editor-core/src/watch.rs, src-tauri/src/alert.rs]

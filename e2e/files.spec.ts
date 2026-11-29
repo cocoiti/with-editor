@@ -435,24 +435,57 @@ test("EDIT-005: 人間が 1 行目に打って保存したあとに外部の変�
   await expect.poll(() => canonical.content()).toBe("既存の行\n変更済み\n三\n");
 });
 
-// ---- 未保存の変更があるときの外部の変更の帯（FILE-075〜FILE-077・FILE-080） ----
-// 本体が取り込まずに帯を出すことは `document-save-status` の `externalChange` で、帯のボタンは本体のコマンドを呼ぶことで、
-// 押したあとの文書の変化は本体からの正本の変更（FakeCanonical.externalReplace）で模す。文書を入れる・入れないの判断と
-// ファイル・上書きの確かめのシートは crates/with-editor-core/tests/acceptance/external.rs と docs/manual-tests/files.md。
+// ---- 未保存の変更があるときの外部の変更（FILE-093・FILE-095・FILE-097・FILE-098・FILE-100） ----
+// 本体が重ならない変更を取り込んだことは正本の変更とイベント `document-imported` で、重なるので取り込まずに帯を出すことは
+// `document-save-status` の `externalChange` で、帯のボタンは本体のコマンドを呼ぶことで、押したあとの文書の変化は本体からの
+// 正本の変更（FakeCanonical.externalReplace）で模す。重なるかの判断・文書を入れる・入れないの判断とファイル・上書きの
+// 確かめのシートは crates/with-editor-core/tests/acceptance/external.rs と docs/manual-tests/files.md。
 
-/** 人間が 1 行目に `人間` と打ったあと、本体が外部の変更の帯を出したと知らせる（FILE-075）。 */
-async function showExternalChange(page: Page, canonical: FakeCanonical): Promise<void> {
+/** 3 行目の始まり（正本の位置）。 */
+const LINE_3 = "既存の行\n二\n".length;
+
+/** 人間が 3 行目の末尾に `人間` と打つ。 */
+async function typeAtEndOfLine3(page: Page, canonical: FakeCanonical): Promise<void> {
   await openThreeLineWindow(page, canonical);
   await page.locator(".cm-content").click();
-  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.press("ArrowLeft");
   await page.keyboard.insertText("人間");
-  await expect.poll(() => canonical.content()).toBe(`人間${THREE_LINES}`);
+  await expect.poll(() => canonical.content()).toBe("既存の行\n二\n三人間\n");
+  await emitEvent(page, "document-save-status", saveStatus({ dirty: true }));
+}
+
+/** 人間が 3 行目に `人間` と打ったあと、本体が外部の変更の帯を出したと知らせる（FILE-095）。 */
+async function showExternalChange(page: Page, canonical: FakeCanonical): Promise<void> {
+  await typeAtEndOfLine3(page, canonical);
   await emitEvent(page, "document-save-status", saveStatus({ dirty: true, externalChange: true }));
 }
 
 const externalBanner = (page: Page) => page.locator('[data-banner="external-change"]');
 
-test("FILE-075: 未保存の間に外部の変更があったと知らせると、帯とボタン「ディスクの内容にする」「自分の内容を残す」が出て、文書は変わらず、取り込みの知らせは出ない", async ({
+test("FILE-093: 未保存の間に重ならない外部の変更を本体が取り込むと、人間の変更と両方が残り、知らせが出て、帯は出ない", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical(THREE_LINES);
+  await openThreeLineWindow(page, canonical);
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("人間");
+  await expect.poll(() => canonical.content()).toBe("既存の行人間\n二\n三\n");
+  await emitEvent(page, "document-save-status", saveStatus({ dirty: true }));
+
+  canonical.externalReplace("既存の行人間\n二\n".length, "三".length, "外の変更");
+  await emitEvent(page, "document-imported", null);
+  await emitEvent(page, "document-save-status", saveStatus({ dirty: true }));
+
+  await expect(page.locator(".cm-line").nth(0)).toHaveText("既存の行人間");
+  await expect(page.locator(".cm-line").nth(2)).toHaveText("外の変更");
+  await expect(page.getByText(IMPORTED, { exact: true })).toBeVisible();
+  await expect(page.getByText(EXTERNAL_CHANGE, { exact: true })).toHaveCount(0);
+});
+
+test("FILE-095: 未保存の変更と重なる外部の変更があったと知らせると、帯とボタン「ディスクの内容にする」「自分の内容を残す」が出て、文書は変わらず、取り込みの知らせは出ない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -464,11 +497,10 @@ test("FILE-075: 未保存の間に外部の変更があったと知らせると�
     "自分の内容を残す",
   ]);
   await expect(page.getByText(IMPORTED, { exact: true })).toBeHidden();
-  await expect(page.locator(".cm-line").nth(0)).toHaveText("人間既存の行");
-  await expect(page.locator(".cm-line").nth(2)).toHaveText("三");
+  await expect(page.locator(".cm-line").nth(2)).toHaveText("三人間");
 });
 
-test("FILE-076: 帯の「ディスクの内容にする」を押すと本体に頼み、本体がディスクの内容にして帯を消すと、文書がその内容になり帯が消える", async ({
+test("FILE-097: 帯の「ディスクの内容にする」を押すと本体に頼み、本体がディスクの内容にして帯を消すと、文書がその内容になり帯が消える", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -477,14 +509,14 @@ test("FILE-076: 帯の「ディスクの内容にする」を押すと本体に�
   await page.getByRole("button", { name: "ディスクの内容にする", exact: true }).click();
 
   await expect.poll(() => saveCalls(page)).toEqual([USE_DISK]);
-  canonical.externalReplace(0, "人間".length, "");
+  canonical.externalReplace(LINE_3, "三人間".length, "外の変更");
   await emitEvent(page, "document-save-status", saveStatus({}));
-  await expect(page.locator(".cm-line").nth(0)).toHaveText("既存の行");
+  await expect(page.locator(".cm-line").nth(2)).toHaveText("外の変更");
   await expect(page.getByText(EXTERNAL_CHANGE, { exact: true })).toHaveCount(0);
   await expect(page.getByText(IMPORTED, { exact: true })).toBeHidden();
 });
 
-test("FILE-077: 帯の「自分の内容を残す」を押すと本体に頼み、帯が消えても文書は変わらない", async ({
+test("FILE-098: 帯の「自分の内容を残す」を押すと本体に頼み、帯が消えても文書は変わらない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -495,11 +527,11 @@ test("FILE-077: 帯の「自分の内容を残す」を押すと本体に頼み�
   await expect.poll(() => saveCalls(page)).toEqual([KEEP_MINE]);
   await emitEvent(page, "document-save-status", saveStatus({ dirty: true }));
   await expect(page.getByText(EXTERNAL_CHANGE, { exact: true })).toHaveCount(0);
-  await expect(page.locator(".cm-line").nth(0)).toHaveText("人間既存の行");
-  expect(canonical.content()).toBe(`人間${THREE_LINES}`);
+  await expect(page.locator(".cm-line").nth(2)).toHaveText("三人間");
+  expect(canonical.content()).toBe("既存の行\n二\n三人間\n");
 });
 
-test("FILE-080: 帯が出ている間にファイルが元に戻ったと知らせると、帯が消え、文書は変わらない", async ({
+test("FILE-100: 帯が出ている間にファイルが元に戻ったと知らせると、帯が消え、文書は変わらない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -509,5 +541,5 @@ test("FILE-080: 帯が出ている間にファイルが元に戻ったと知ら�
   await emitEvent(page, "document-save-status", saveStatus({ dirty: true }));
 
   await expect(page.getByText(EXTERNAL_CHANGE, { exact: true })).toHaveCount(0);
-  await expect(page.locator(".cm-line").nth(0)).toHaveText("人間既存の行");
+  await expect(page.locator(".cm-line").nth(2)).toHaveText("三人間");
 });
