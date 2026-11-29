@@ -11,6 +11,7 @@ mod comments;
 mod external;
 mod files;
 mod mcp;
+mod preview;
 mod recovery;
 mod save_all;
 mod scaffold;
