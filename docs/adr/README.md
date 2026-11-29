@@ -53,6 +53,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 ```
 
 - 決定を変えるときは、既存の ADR の本文を書き換えない。新しい ADR を書き、古い ADR の frontmatter の `status` を `superseded` にして `superseded_by` を書く
+- 元の決定を変えずに足すだけの ADR は、元の ADR を `superseded` にしない（元の決定が有効なまま目次から消えるため）。新しい ADR の「背景」で元の ADR を指す。元の決定を一部でも変える ADR は、上のとおり置き換える ADR として書き、古い ADR を `superseded` にする。この決まりより前に `superseded` にした ADR は戻さない（引き継いだ ADR の「決定」で読む）
 - 目次（この README の目次と `index/`）は手で書かない。ADR を足したり `status` を変えたりしたら、リポジトリのルートで `python3 ~/dotfiles/scripts/adr-index.py` を実行して作り直し、同じ PR でコミットする。`--check` を付けると、目次が古いときに終了コード 1 になる
 
 ## 目次
@@ -61,13 +62,13 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | ドメイン | 有効な ADR | 目次 |
 |---------|-----------|------|
 | agent-edits | 5 | [index/agent-edits.md](index/agent-edits.md) |
-| app | 8 | [index/app.md](index/app.md) |
+| app | 9 | [index/app.md](index/app.md) |
 | comments | 2 | [index/comments.md](index/comments.md) |
 | cross | 6 | [index/cross.md](index/cross.md) |
 | editor | 3 | [index/editor.md](index/editor.md) |
 | files | 17 | [index/files.md](index/files.md) |
 | folders | 1 | [index/folders.md](index/folders.md) |
-| mcp | 8 | [index/mcp.md](index/mcp.md) |
+| mcp | 9 | [index/mcp.md](index/mcp.md) |
 | preview | 2 | [index/preview.md](index/preview.md) |
 | sync | 1 | [index/sync.md](index/sync.md) |
 | table | 3 | [index/table.md](index/table.md) |
