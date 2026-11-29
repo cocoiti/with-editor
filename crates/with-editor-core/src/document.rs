@@ -24,7 +24,7 @@ use crate::{
     merge,
     recovery::Backup,
     table::Change,
-    text::{self, Decoded, NotText},
+    text::{self, Charset, Decoded, NotText},
     versions::{Conflict, VersionLog, Versions},
 };
 
@@ -53,8 +53,8 @@ pub enum OpenError {
     Io { path: PathBuf, source: io::Error },
     /// 中身がバイナリ（`docs/spec/files.md` の「バイナリの判定」）。
     Binary { path: PathBuf },
-    /// バイナリでなく、中身が UTF-8 として正しくない。
-    NotUtf8 { path: PathBuf },
+    /// バイナリでなく、推測した文字コードで正しく読めない（`docs/spec/files.md` の「推測」の 5）。
+    Undetermined { path: PathBuf },
 }
 
 impl OpenError {
@@ -63,7 +63,7 @@ impl OpenError {
         let path = path.to_owned();
         match reason {
             NotText::Binary => Self::Binary { path },
-            NotText::NotUtf8 => Self::NotUtf8 { path },
+            NotText::Invalid => Self::Undetermined { path },
         }
     }
 }
@@ -73,10 +73,10 @@ impl fmt::Display for OpenError {
         match self {
             Self::Io { path, source } => write!(f, "{} を読めません: {source}", path.display()),
             Self::Binary { path } => {
-                write!(f, "{} は {}", path.display(), NotText::Binary)
+                write!(f, "{} はテキストのファイルではありません", path.display())
             }
-            Self::NotUtf8 { path } => {
-                write!(f, "{} は {}", path.display(), NotText::NotUtf8)
+            Self::Undetermined { path } => {
+                write!(f, "{} は文字コードを判別できません", path.display())
             }
         }
     }
@@ -86,7 +86,7 @@ impl std::error::Error for OpenError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
-            Self::Binary { .. } | Self::NotUtf8 { .. } => None,
+            Self::Binary { .. } | Self::Undetermined { .. } => None,
         }
     }
 }
@@ -105,9 +105,10 @@ pub enum Restored {
     /// 本文と同じ内容だった）。読んだ内容が最後に書いた内容。
     Merged,
     /// 控えの変更とファイルの変更が重なるので、本文を控えの本文に、最後に書いた内容を控えの最後に書いた内容にした
-    /// （ファイルを読み直して外部の変更の帯を出す）。改行コードと BOM はファイルのもの。
+    /// （ファイルを読み直して外部の変更の帯を出す）。文字コード・改行コード・BOM はファイルのもの。
     Overlapping,
-    /// ファイルがないので、控えの本文・最後に書いた内容・改行コード・BOM で開いた（`ファイルが見つかりません` の帯を出す）。
+    /// ファイルがないので、控えの本文・最後に書いた内容・文字コード・改行コード・BOM で開いた（`ファイルが見つかりません`
+    /// の帯を出す）。
     Missing,
     /// そのパスの文書はすでに開いていた。控えは入れていない。
     AlreadyOpen,
@@ -144,6 +145,8 @@ impl Location {
 pub struct DocumentState {
     doc: Doc,
     line_ending: LineEnding,
+    /// 文書の文字コード（`docs/spec/files.md` の「文字コード」）。開いたときに決め、閉じるまで変えない。
+    charset: Charset,
     bom: bool,
     last_written: String,
     agent_edits: Vec<AgentEdit>,
@@ -165,15 +168,18 @@ impl fmt::Debug for Document {
 }
 
 impl Document {
+    /// 登録簿 `registry` に開く文書を作る（文書の ID を振り、アプリの外の編集の通し番号と版を登録簿と共有する）。
     fn new(
-        id: String,
+        registry: &Registry,
         path: PathBuf,
         content: &str,
         line_ending: LineEnding,
+        charset: Charset,
         bom: bool,
-        external_edit_ids: EditIds,
-        versions: Versions,
     ) -> Self {
+        let id = registry.document_ids.next();
+        let external_edit_ids = registry.external_edit_ids.clone();
+        let versions = registry.versions.clone();
         // Yjs の位置は UTF-16 の単位なので、合わせないと日本語・絵文字で位置がずれる。
         let doc = Doc::with_options(Options {
             offset_kind: OffsetKind::Utf16,
@@ -192,6 +198,7 @@ impl Document {
             state: Mutex::new(DocumentState {
                 doc,
                 line_ending,
+                charset,
                 bom,
                 last_written: content.to_owned(),
                 agent_edits: Vec::new(),
@@ -275,6 +282,12 @@ impl DocumentState {
         self.line_ending
     }
 
+    /// 文書の文字コード。
+    pub fn charset(&self) -> Charset {
+        self.charset
+    }
+
+    /// 保存のときに BOM を付けるか（BOM のある文字コードのときだけ効く）。
     pub fn bom(&self) -> bool {
         self.bom
     }
@@ -617,6 +630,7 @@ impl Registry {
         let Decoded {
             content,
             line_ending,
+            charset,
             bom,
         } = text::decode(bytes).map_err(|reason| OpenError::not_text(path, reason))?;
 
@@ -626,23 +640,22 @@ impl Registry {
             return Ok((Arc::clone(document), Opened::AlreadyOpen));
         }
         let document = Arc::new(Document::new(
-            self.document_ids.next(),
+            self,
             resolved,
             &content,
             line_ending,
+            charset,
             bom,
-            self.external_edit_ids.clone(),
-            self.versions.clone(),
         ));
         documents.push(Arc::clone(&document));
         Ok((document, Opened::New))
     }
 
     /// 控え `backup` から文書を開いて登録する（`docs/spec/files.md` の「復元」）。ファイルがあれば「開く」と同じに読み
-    /// （改行コードと BOM はファイルのもの）、控えの最後に書いた内容から本文への変更を、重ならなければ（[`merge::overlaps`]）
+    /// （文字コードは推測し、文字コード・改行コード・BOM はファイルのもの）、控えの最後に書いた内容から本文への変更を、重ならなければ（[`merge::overlaps`]）
     /// 読んだ内容の上に位置を移して入れた本文で開く。入れた本文は開いたときの内容にするので、版の変更・エージェントの
     /// 編集の記録・画面の取り消しの履歴には入らない。重なれば [`Restored::Overlapping`]、ファイルがなければ
-    /// [`Restored::Missing`]。バイナリ・UTF-8 でない・読めないときは開かない。
+    /// [`Restored::Missing`]（文字コードは控えの `encoding`）。バイナリ・文字コードを判別できない・読めないときは開かない。
     pub fn restore(&self, backup: &Backup) -> Result<(Arc<Document>, Restored), OpenError> {
         let path = backup.document_path();
         let io_error = |source| OpenError::Io {
@@ -662,11 +675,12 @@ impl Registry {
         }
         let mine = &backup.content;
         let base = &backup.last_written;
-        let (content, last_written, line_ending, bom, restored) = match bytes {
+        let (content, last_written, line_ending, charset, bom, restored) = match bytes {
             None => (
                 mine.clone(),
                 base.clone(),
                 backup.line_ending.into(),
+                backup.charset(),
                 backup.bom,
                 Restored::Missing,
             ),
@@ -674,18 +688,27 @@ impl Registry {
                 let Decoded {
                     content: disk,
                     line_ending,
+                    charset,
                     bom,
                 } = text::decode(bytes).map_err(|reason| OpenError::not_text(&path, reason))?;
                 if disk == *mine {
-                    (disk.clone(), disk, line_ending, bom, Restored::Merged)
+                    (
+                        disk.clone(),
+                        disk,
+                        line_ending,
+                        charset,
+                        bom,
+                        Restored::Merged,
+                    )
                 } else if disk == *base || !merge::overlaps(base, mine, &disk) {
                     let merged = merge::apply(&disk, &merge::rebase(base, &disk, mine));
-                    (merged, disk, line_ending, bom, Restored::Merged)
+                    (merged, disk, line_ending, charset, bom, Restored::Merged)
                 } else {
                     (
                         mine.clone(),
                         base.clone(),
                         line_ending,
+                        charset,
                         bom,
                         Restored::Overlapping,
                     )
@@ -698,13 +721,12 @@ impl Registry {
             return Ok((Arc::clone(document), Restored::AlreadyOpen));
         }
         let document = Arc::new(Document::new(
-            self.document_ids.next(),
+            self,
             resolved,
             &content,
             line_ending,
+            charset,
             bom,
-            self.external_edit_ids.clone(),
-            self.versions.clone(),
         ));
         document.lock().set_last_written(last_written);
         documents.push(Arc::clone(&document));
@@ -878,15 +900,25 @@ mod tests {
     }
 
     #[test]
-    fn open_rejects_non_utf8() {
+    fn open_guesses_the_encoding_and_rejects_undetermined() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write(&dir, "bin.md", b"\xFF\xFE");
+        // 「日本語\n二行目\n」の Shift_JIS。
+        let sjis = write(
+            &dir,
+            "sjis.txt",
+            b"\x93\xFA\x96\x7B\x8C\xEA\n\x93\xF1\x8D\x73\x96\xDA\n",
+        );
+        let odd = write(&dir, "odd.txt", b"\xFF\xFEa");
         let registry = Registry::new();
 
-        let error = registry.open(&path).unwrap_err();
+        let (doc, _) = registry.open(&sjis).unwrap();
+        assert_eq!(doc.content(), "日本語\n二行目\n");
+        assert_eq!(doc.lock().charset(), Charset::SHIFT_JIS);
+        assert!(!doc.lock().bom());
 
-        assert!(matches!(error, OpenError::NotUtf8 { .. }));
-        assert!(registry.list().is_empty());
+        let error = registry.open(&odd).unwrap_err();
+        assert!(matches!(error, OpenError::Undetermined { .. }));
+        assert_eq!(registry.list().len(), 1);
     }
 
     #[test]

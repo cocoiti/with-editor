@@ -31,6 +31,7 @@ use crate::{
     clock::{self, Clock},
     closing::LISTED_NAMES,
     document::{Document, LineEnding},
+    text::Charset,
 };
 
 /// アプリのデータのフォルダの中の、控えを置くフォルダの名前。
@@ -70,6 +71,9 @@ pub struct Backup {
     pub line_ending: BackupLineEnding,
     /// 保存のときに BOM を付けるか。
     pub bom: bool,
+    /// 文書の文字コードの名前（[`Charset::name`]）。ない控え（文字コードを控える前に書いたもの）は `UTF-8` として読む。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
     /// 控えを書いた時刻（RFC 3339 のローカルの時刻。時差を付ける）。
     pub updated_at: String,
 }
@@ -114,6 +118,15 @@ impl Backup {
             .unwrap_or_else(|| self.path.clone())
     }
 
+    /// 文書の文字コード（`encoding` がなければ `UTF-8`）。読める控え（[`Backup::check`]）では名前の一覧にない名前は
+    /// 来ないが、来たら `UTF-8` にする。
+    pub fn charset(&self) -> Charset {
+        self.encoding
+            .as_deref()
+            .and_then(Charset::from_name)
+            .unwrap_or(Charset::UTF_8)
+    }
+
     fn updated(&self) -> Option<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(&self.updated_at).ok()
     }
@@ -130,6 +143,11 @@ impl Backup {
         }
         if self.updated().is_none() {
             return Err("updatedAt が RFC 3339 の時刻でない");
+        }
+        if let Some(name) = &self.encoding
+            && Charset::from_name(name).is_none()
+        {
+            return Err("encoding が文字コードの名前でない");
         }
         Ok(())
     }
@@ -578,12 +596,13 @@ fn write_now(document: &Weak<Document>, shared: &Shared, paths: &mut Vec<PathBuf
     let Some(document) = document.upgrade() else {
         return;
     };
-    let (content, last_written, line_ending, bom, path) = {
+    let (content, last_written, line_ending, charset, bom, path) = {
         let state = document.lock();
         (
             state.content(),
             state.last_written().to_owned(),
             state.line_ending(),
+            state.charset(),
             state.bom(),
             document.path(),
         )
@@ -608,6 +627,7 @@ fn write_now(document: &Weak<Document>, shared: &Shared, paths: &mut Vec<PathBuf
         last_written,
         line_ending: line_ending.into(),
         bom,
+        encoding: Some(charset.name().to_owned()),
         updated_at: clock::rfc3339(&shared.clock.now()),
     });
     for old in paths.iter().filter(|p| **p != path) {
@@ -652,6 +672,7 @@ mod tests {
             last_written: "一\n二\n".to_owned(),
             line_ending: BackupLineEnding::Lf,
             bom: false,
+            encoding: Some("UTF-8".to_owned()),
             updated_at: updated_at.to_owned(),
         }
     }
@@ -747,6 +768,7 @@ mod tests {
                 "lastWritten": "一\n二\n",
                 "lineEnding": "lf",
                 "bom": false,
+                "encoding": "UTF-8",
                 "updatedAt": "2026-11-29T10:05:00+09:00",
             })
         );
@@ -801,6 +823,16 @@ mod tests {
         recovery
             .write(&backup("/Users/u/Makefile", "2026-11-29T09:00:00+09:00"))
             .unwrap();
+        // encoding のない控えは UTF-8 として読み、名前の一覧にない encoding の控えは読めない。
+        let mut old_format =
+            serde_json::to_value(backup("/Users/u/sjis.txt", "2026-11-29T08:00:00+09:00")).unwrap();
+        old_format.as_object_mut().unwrap().remove("encoding");
+        fs::write(dir.path().join("old.json"), old_format.to_string()).unwrap();
+        let mut unknown =
+            serde_json::to_value(backup("/Users/u/x.txt", "2026-11-29T10:00:00+09:00")).unwrap();
+        unknown["encoding"] = "sjis".into();
+        let unknown_file = dir.path().join("unknown.json");
+        fs::write(&unknown_file, unknown.to_string()).unwrap();
         let missing_field = dir.path().join("missing.json");
         fs::write(&missing_field, r#"{"version":1,"path":"/Users/u/m.md"}"#).unwrap();
         let temp = dir.path().join(".x.json.tmp");
@@ -814,9 +846,16 @@ mod tests {
         // 拡張子のない path の控えも読める。
         assert_eq!(
             paths,
-            ["/Users/u/new.txt", "/Users/u/old.md", "/Users/u/Makefile"]
+            [
+                "/Users/u/new.txt",
+                "/Users/u/old.md",
+                "/Users/u/Makefile",
+                "/Users/u/sjis.txt"
+            ]
         );
-        for gone in [&broken, &v2_file, &missing_field, &temp] {
+        assert_eq!(found[3].encoding, None);
+        assert_eq!(found[3].charset(), Charset::UTF_8);
+        for gone in [&broken, &v2_file, &unknown_file, &missing_field, &temp] {
             assert!(!gone.exists(), "{}", gone.display());
         }
         assert!(unrelated.exists());

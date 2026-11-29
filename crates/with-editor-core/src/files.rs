@@ -42,7 +42,7 @@ impl OpenError {
     pub fn notice(&self) -> Notice {
         let body = match self {
             Self::Binary { .. } => "テキストのファイルではないため開けません".to_owned(),
-            Self::NotUtf8 { .. } => "UTF-8 のテキストではないため開けません".to_owned(),
+            Self::Undetermined { .. } => "文字コードを判別できないため開けません".to_owned(),
             Self::Io { source, .. } => format!("開けません: {source}"),
         };
         Notice {
@@ -96,7 +96,7 @@ impl CreateError {
             ),
             Self::Io { source, .. } => format!("作れません: {source}"),
             Self::Open(OpenError::Io { source, .. }) => format!("作れません: {source}"),
-            Self::Open(e @ (OpenError::Binary { .. } | OpenError::NotUtf8 { .. })) => {
+            Self::Open(e @ (OpenError::Binary { .. } | OpenError::Undetermined { .. })) => {
                 format!("作れません: {e}")
             }
         };
@@ -273,14 +273,14 @@ mod tests {
             }
         );
 
-        let not_utf8 = OpenError::NotUtf8 {
-            path: "/d/sjis.txt".into(),
+        let undetermined = OpenError::Undetermined {
+            path: "/d/broken.txt".into(),
         };
         assert_eq!(
-            not_utf8.notice(),
+            undetermined.notice(),
             Notice {
                 title: "開けません",
-                body: "UTF-8 のテキストではないため開けません".into(),
+                body: "文字コードを判別できないため開けません".into(),
             }
         );
 

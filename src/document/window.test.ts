@@ -27,8 +27,8 @@ import {
   RESTORED_NOTICE_MS,
   NOT_TEXT_BANNER_ID,
   NOT_TEXT_MESSAGE,
-  NOT_UTF8_BANNER_ID,
-  NOT_UTF8_MESSAGE,
+  INVALID_ENCODING_BANNER_ID,
+  invalidEncodingMessage,
   SAVE_AS_LABEL,
   SAVE_BANNER_ID,
   SAVE_IN_PLACE_LABEL,
@@ -200,7 +200,7 @@ describe("mountDocumentWindow", () => {
   it("ファイルがなくなったら、保存のボタンのある帯を出し、戻ったら消す", async () => {
     const { menu, win, fileActions } = await setup("本文\n");
 
-    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: true, notUtf8: false });
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: true });
     const missing = banner(win, MISSING_BANNER_ID);
     expect(missing?.querySelector("span")?.textContent).toBe(MISSING_MESSAGE);
     const buttons = Array.from(missing?.querySelectorAll("button") ?? []);
@@ -212,35 +212,50 @@ describe("mountDocumentWindow", () => {
 
     // 元の場所に書けなかったときは、両方の帯を出す（FILE-047）。
     const message = "保存できません: No such file or directory (os error 2)";
-    menu.send(DOCUMENT_SAVE_STATUS, { dirty: true, error: message, missing: true, notUtf8: false });
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: true, error: message, missing: true });
     expect(saveBanner(win)?.textContent).toBe(message);
     expect(banner(win, MISSING_BANNER_ID)).toBe(missing);
 
-    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false, notUtf8: false });
+    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false });
     expect(win.layout.banners.childElementCount).toBe(0);
   });
 
-  it("UTF-8 でない内容に変わったら帯を出し、書けたら消す", async () => {
+  it("文書の文字コードとして正しくない内容に変わったら、その文字コードの名前の帯を出し、書けたら消す", async () => {
     const { menu, win } = await setup("本文\n");
 
-    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false, notUtf8: true });
-    expect(banner(win, NOT_UTF8_BANNER_ID)?.textContent).toBe(NOT_UTF8_MESSAGE);
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      dirty: false,
+      error: null,
+      missing: false,
+      invalidEncoding: "Shift_JIS",
+    });
+    expect(banner(win, INVALID_ENCODING_BANNER_ID)?.textContent).toBe(
+      "アプリの外で Shift_JIS として正しくない内容に変わったため、取り込みませんでした",
+    );
+    expect(invalidEncodingMessage("UTF-8")).toBe(
+      "アプリの外で UTF-8 として正しくない内容に変わったため、取り込みませんでした",
+    );
 
-    menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false, notUtf8: false });
-    expect(banner(win, NOT_UTF8_BANNER_ID)).toBeNull();
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      dirty: false,
+      error: null,
+      missing: false,
+      invalidEncoding: null,
+    });
+    expect(banner(win, INVALID_ENCODING_BANNER_ID)).toBeNull();
   });
 
-  it("テキストでない内容に変わったら帯を出し、UTF-8 でない内容に変わったらその帯だけにする", async () => {
+  it("テキストでない内容に変わったら帯を出し、文字コードとして正しくない内容に変わったらその帯だけにする", async () => {
     const { menu, win } = await setup("本文\n");
-    const status = { dirty: false, error: null, missing: false, notUtf8: false, notText: false };
+    const status = { dirty: false, error: null, missing: false, notText: false };
 
     menu.send(DOCUMENT_SAVE_STATUS, { ...status, notText: true });
     expect(banner(win, NOT_TEXT_BANNER_ID)?.textContent).toBe(NOT_TEXT_MESSAGE);
-    expect(banner(win, NOT_UTF8_BANNER_ID)).toBeNull();
+    expect(banner(win, INVALID_ENCODING_BANNER_ID)).toBeNull();
 
-    menu.send(DOCUMENT_SAVE_STATUS, { ...status, notUtf8: true });
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, invalidEncoding: "UTF-8" });
     expect(banner(win, NOT_TEXT_BANNER_ID)).toBeNull();
-    expect(banner(win, NOT_UTF8_BANNER_ID)).not.toBeNull();
+    expect(banner(win, INVALID_ENCODING_BANNER_ID)).not.toBeNull();
 
     menu.send(DOCUMENT_SAVE_STATUS, status);
     expect(win.layout.banners.childElementCount).toBe(0);
@@ -248,7 +263,7 @@ describe("mountDocumentWindow", () => {
 
   it("未保存の間にファイルが変わったら、ディスクの内容にする・自分の内容を残すのボタンのある帯を出し、消えたら消す", async () => {
     const { menu, win, fileActions } = await setup("本文\n");
-    const status = { dirty: true, error: null, missing: false, notUtf8: false };
+    const status = { dirty: true, error: null, missing: false };
 
     menu.send(DOCUMENT_SAVE_STATUS, { ...status, externalChange: true });
     const changed = banner(win, EXTERNAL_CHANGE_BANNER_ID);
@@ -283,11 +298,11 @@ describe("mountDocumentWindow", () => {
       name: "a.md",
       path: "/tmp/a.md",
       missing: true,
-      notUtf8: true,
+      invalidEncoding: "UTF-8",
     });
 
     expect(banner(win, MISSING_BANNER_ID)).not.toBeNull();
-    expect(banner(win, NOT_UTF8_BANNER_ID)).not.toBeNull();
+    expect(banner(win, INVALID_ENCODING_BANNER_ID)).not.toBeNull();
   });
 
   it("外部の変更を取り込んだら、帯の欄の外に知らせを 3 秒出す", async () => {

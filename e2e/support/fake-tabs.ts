@@ -354,7 +354,13 @@ export class FakeTabs {
         const d = this.doc(String(a.documentId));
         d.connects += 1;
         return {
-          value: { name: d.name, path: d.path, saveError: null, missing: false, notUtf8: false },
+          value: {
+            name: d.name,
+            path: d.path,
+            saveError: null,
+            missing: false,
+            invalidEncoding: null,
+          },
         };
       }
       case "sync":

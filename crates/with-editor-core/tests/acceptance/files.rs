@@ -88,31 +88,6 @@ async fn file_002_opening_an_open_file_again_returns_its_window() -> anyhow::Res
 }
 
 #[tokio::test]
-async fn file_003_shift_jis_file_is_not_opened() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    // 「日本語」を Shift_JIS で書いたもの。
-    let sjis = server.dir().join("sjis.txt");
-    fs::write(&sjis, b"\x93\xfa\x96\x7b\x8c\xea\n")?;
-    let windows = DocumentWindows::new();
-    let client = server.connect().await?;
-
-    let error = windows.open(&server.registry, &sjis).unwrap_err();
-
-    assert!(matches!(error, OpenError::NotUtf8 { .. }));
-    assert_eq!(
-        error.notice(),
-        Notice {
-            title: "開けません",
-            body: "UTF-8 のテキストではないため開けません".into(),
-        }
-    );
-    assert!(windows.is_empty());
-    assert_eq!(list_documents(&client).await?, json!([]));
-    client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
 async fn file_012_new_md_is_created_empty_and_opened() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let new = server.dir().join("new.md");
@@ -372,24 +347,6 @@ async fn file_123_an_empty_file_without_extension_opens_as_text() -> anyhow::Res
         json!([{"documentId": "doc-1", "path": path_str(&empty), "name": "empty", "lineCount": 1, "kind": "text", "unsaved": false}])
     );
     client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_124_utf16_with_bom_is_not_utf8_rather_than_binary() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let u16 = server.dir().join("u16.txt");
-    fs::write(&u16, b"\xFF\xFEa\0")?;
-    let windows = DocumentWindows::new();
-
-    let error = windows.open(&server.registry, &u16).unwrap_err();
-
-    assert!(matches!(error, OpenError::NotUtf8 { .. }), "{error}");
-    assert_eq!(
-        error.notice(),
-        cannot_open("UTF-8 のテキストではないため開けません")
-    );
-    assert!(windows.is_empty());
     server.stop().await
 }
 
@@ -1008,5 +965,225 @@ async fn app_008_closing_every_document_window_empties_list_documents() -> anyho
     assert!(windows.is_empty());
     assert_eq!(list_documents(&client).await?, json!([]));
     client.cancel().await?;
+    server.stop().await
+}
+
+/// 「日本語\n二行目\n」を Shift_JIS で書いたもの。
+const SJIS: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\n\x93\xF1\x8D\x73\x96\xDA\n";
+
+async fn read_content(client: &Client, path: &Path) -> anyhow::Result<Value> {
+    Ok(structured(&call(client, "read_document", json!({"path": path_str(path)})).await?)["content"].clone())
+}
+
+#[tokio::test]
+async fn file_132_shift_jis_file_opens_and_saves_in_shift_jis() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let sjis = server.dir().join("sjis.txt");
+    fs::write(&sjis, SJIS)?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let window = FakeWindow::open(&windows, &server, &sjis)?;
+
+    assert_eq!(read_content(&client, &sjis).await?, "1\t日本語\n2\t二行目");
+    structured(
+        &call(
+            &client,
+            "insert_text",
+            json!({"path": path_str(&sjis), "at": "end", "text": "追記"}),
+        )
+        .await?,
+    );
+    windows.save(&window.label)?;
+
+    // 「追記」の Shift_JIS は 92 C7 8B 4C。
+    assert_eq!(
+        fs::read(&sjis)?,
+        [SJIS, b"\x92\xC7\x8B\x4C".as_slice()].concat()
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_133_euc_jp_and_iso_2022_jp_files_open_and_save_in_their_encoding()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    // 「日本語\n」の EUC-JP と ISO-2022-JP。
+    let euc = server.dir().join("euc.txt");
+    fs::write(&euc, b"\xC6\xFC\xCB\xDC\xB8\xEC\n")?;
+    let jis = server.dir().join("jis.txt");
+    fs::write(&jis, b"\x1B$BF|K\\8l\x1B(B\n")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let euc_window = FakeWindow::open(&windows, &server, &euc)?;
+    let jis_window = FakeWindow::open(&windows, &server, &jis)?;
+
+    assert_eq!(read_content(&client, &euc).await?, "1\t日本語");
+    assert_eq!(read_content(&client, &jis).await?, "1\t日本語");
+    euc_window.type_at_end(&windows, "あ")?;
+    jis_window.type_at_end(&windows, "あ")?;
+    windows.save(&euc_window.label)?;
+    windows.save(&jis_window.label)?;
+
+    // 「あ」の EUC-JP は A4 A2、ISO-2022-JP は ESC $ B 24 22 ESC ( B。
+    assert_eq!(fs::read(&euc)?, b"\xC6\xFC\xCB\xDC\xB8\xEC\n\xA4\xA2");
+    assert_eq!(fs::read(&jis)?, b"\x1B$BF|K\\8l\x1B(B\n\x1B$B$\"\x1B(B");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_134_utf16_with_bom_opens_and_saves_in_utf16_with_the_bom() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let le = server.dir().join("u16.txt");
+    fs::write(&le, b"\xFF\xFEa\0\n\0")?;
+    let be = server.dir().join("u16be.txt");
+    fs::write(&be, b"\xFE\xFF\0a\0\n")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let le_window = FakeWindow::open(&windows, &server, &le)?;
+    let be_window = FakeWindow::open(&windows, &server, &be)?;
+
+    assert_eq!(read_content(&client, &le).await?, "1\ta");
+    assert_eq!(read_content(&client, &be).await?, "1\ta");
+    le_window.type_at_end(&windows, "あ")?;
+    be_window.type_at_end(&windows, "あ")?;
+    windows.save(&le_window.label)?;
+    windows.save(&be_window.label)?;
+
+    // 「あ」は U+3042。
+    assert_eq!(fs::read(&le)?, b"\xFF\xFEa\0\n\0\x42\x30");
+    assert_eq!(fs::read(&be)?, b"\xFE\xFF\0a\0\n\x30\x42");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_135_ascii_file_is_utf8_and_saves_without_bom() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "abc\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    window.type_at_end(&windows, "あ")?;
+    windows.save(&window.label)?;
+
+    assert_eq!(fs::read(&a)?, "abc\nあ".as_bytes());
+    server.stop().await
+}
+
+/// `sjis.txt`（[`SJIS`]）を開き、エージェントが `replace_text` で 1 行目の末尾に `😀` を入れた状態（FILE-136 の途中まで）。
+async fn shift_jis_with_emoji() -> anyhow::Result<(
+    TestServer,
+    std::path::PathBuf,
+    Titles,
+    DocumentWindows,
+    FakeWindow,
+)> {
+    let server = TestServer::start().await?;
+    let sjis = server.dir().join("sjis.txt");
+    fs::write(&sjis, SJIS)?;
+    let titles = Titles::default();
+    let windows = titles.windows();
+    let window = FakeWindow::open(&windows, &server, &sjis)?;
+    let client = server.connect().await?;
+
+    let result = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&sjis), "oldText": "日本語", "newText": "日本語😀"}),
+    )
+    .await?;
+    assert_ne!(result.is_error, Some(true), "{}", error_text(&result));
+    assert_eq!(
+        read_content(&client, &sjis).await?,
+        "1\t日本語😀\n2\t二行目"
+    );
+    client.cancel().await?;
+    Ok((server, sjis, titles, windows, window))
+}
+
+/// FILE-136・FILE-137 の帯とダイアログの本文。
+const UNREPRESENTABLE: &str =
+    "保存できません: Shift_JIS で表せない文字があります（1 行 4 列の「😀」）";
+
+#[tokio::test]
+async fn file_136_unrepresentable_character_is_accepted_but_not_written() -> anyhow::Result<()> {
+    let (server, sjis, titles, windows, window) = shift_jis_with_emoji().await?;
+
+    let error = windows.save(&window.label).unwrap_err();
+
+    assert_eq!(error.message(), UNREPRESENTABLE);
+    assert_eq!(
+        windows.save_status(&window.label).unwrap().error.as_deref(),
+        Some(UNREPRESENTABLE)
+    );
+    assert_eq!(fs::read(&sjis)?, SJIS);
+    assert_eq!(titles.last().as_deref(), Some("sjis.txt ●"));
+
+    // 😀 を消して Cmd+S。
+    window.process(&windows)?;
+    let emoji = window.content().find('😀').unwrap();
+    let index = u32::try_from(window.content()[..emoji].encode_utf16().count())?;
+    window.delete_at(&windows, index, 2)?;
+    windows.save(&window.label)?;
+
+    assert_eq!(fs::read(&sjis)?, SJIS);
+    let status = windows.save_status(&window.label).unwrap();
+    assert_eq!(status.error, None);
+    assert!(!status.dirty);
+    assert_eq!(titles.last().as_deref(), Some("sjis.txt"));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_137_cmd_w_save_with_unrepresentable_character_cannot_close() -> anyhow::Result<()> {
+    let (server, sjis, _titles, windows, window) = shift_jis_with_emoji().await?;
+
+    let mut closer = Closer::new(&windows, &server.registry, &[&window.label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    let Step::CannotClose { dialog, .. } = closer.next() else {
+        panic!("閉じられないときのダイアログが出る");
+    };
+
+    assert_eq!(
+        (
+            dialog.title,
+            dialog.body.as_str(),
+            dialog.discard,
+            dialog.cancel
+        ),
+        (
+            "閉じられません",
+            UNREPRESENTABLE,
+            "保存せずに閉じる",
+            "キャンセル"
+        )
+    );
+    closer.cannot_close(false);
+    assert_eq!(closer.next(), Step::Cancelled);
+    assert!(windows.document(&window.label).is_some(), "タブは閉じない");
+    assert_eq!(fs::read(&sjis)?, SJIS);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_140_new_file_is_written_as_utf8_without_bom() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let new = server.dir().join("new.md");
+    let windows = DocumentWindows::new();
+    let created = windows.create(&server.registry, &new)?;
+    // 作ったウィンドウ（同じラベル）につなぐ。
+    let window = FakeWindow::open(&windows, &server, &new)?;
+    assert_eq!(window.label, created.label);
+
+    window.type_at_end(&windows, "あ")?;
+    windows.save(&window.label)?;
+
+    assert_eq!(fs::read(&new)?, b"\xE3\x81\x82");
     server.stop().await
 }

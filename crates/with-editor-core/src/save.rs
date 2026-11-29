@@ -12,7 +12,9 @@
 //!
 //! 書くときは、書き込みの権限を先に確かめ、同じフォルダの一時ファイル（[`temp_path`]）に元のファイルの権限を写して
 //! 書き、ディスクに書き切ってから置き換える（[`write_file`]）。未保存か・書けなかった理由・ファイルがないか・
-//! UTF-8 でない内容に変わったか（[`SaveStatus`]）が変わったら、作るときに渡した関数で知らせる。
+//! 文書の文字コードとして正しくない内容に変わったか（[`SaveStatus`]）が変わったら、作るときに渡した関数で知らせる。
+//! 書く内容は文書の文字コードで書き（[`text::encode`]）、表せない文字があれば書かない（ファイルを読む前に確かめる）。
+//! ファイルを読むときは文書の文字コードで読み、推測し直さない（[`text::decode_as`]）。
 //!
 //! ファイルは `crate::watch` で監視し、変化を知ったら読んで確かめる（[`Saver::check_file`]）。読むのも書き込みと
 //! 同じく 1 つずつにし、自分が書いている途中の内容を外部の変更と取り違えない。読んだ時点の文書が未保存でなければ
@@ -50,10 +52,10 @@ use serde::Serialize;
 use yrs::{GetString, TextRef};
 
 use crate::{
-    document::{CONTENT, Document, LineEnding},
+    document::{CONTENT, Document},
     merge,
     recovery::{Backups, DocumentBackup},
-    text::{self, Decoded, NotText},
+    text::{self, NotText, Unrepresentable},
     watch::{self, FileWatcher},
 };
 
@@ -63,9 +65,10 @@ pub const DIRTY_MARK: &str = "●";
 /// ファイルがなくなったときの帯の文言と、そのまま閉じるときのダイアログの本文。
 pub const MISSING_MESSAGE: &str = "ファイルが見つかりません";
 
-/// アプリの外で UTF-8 でない内容に変わったときの帯の文言。
-pub const NOT_UTF8_MESSAGE: &str =
-    "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
+/// アプリの外で、文字コードの名前が `name` の文書の文字コードとして正しくない内容に変わったときの帯の文言。
+pub fn invalid_encoding_message(name: &str) -> String {
+    format!("アプリの外で {name} として正しくない内容に変わったため、取り込みませんでした")
+}
 
 /// アプリの外でテキストでない内容（バイナリ。`docs/spec/files.md` の「バイナリの判定」）に変わったときの帯の文言。
 pub const NOT_TEXT_MESSAGE: &str =
@@ -89,8 +92,6 @@ pub const OVERWRITE_CANCEL: &str = "キャンセル";
 
 /// 上書きの確かめの本文。
 pub const OVERWRITE_BODY: &str = "最後に読み込んでから、別のプログラムがこのファイルを変更しました。上書きすると、その変更は失われます。";
-
-const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// 上書きの確かめのシート（`docs/spec/files.md` の「上書きの確かめ」）。ボタンは右から `cancel`（既定。Return・Esc）・
 /// `overwrite`・左端に `use_disk`。
@@ -156,19 +157,6 @@ pub fn window_title(name: &str, dirty: bool) -> String {
     } else {
         name.to_owned()
     }
-}
-
-/// 書く内容。文書の本文（改行は LF）に、ファイルの改行コードと BOM を当てる。
-pub fn encode(content: &str, line_ending: LineEnding, bom: bool) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(content.len() + UTF8_BOM.len());
-    if bom {
-        bytes.extend_from_slice(UTF8_BOM);
-    }
-    match line_ending {
-        LineEnding::Lf => bytes.extend_from_slice(content.as_bytes()),
-        LineEnding::CrLf => bytes.extend_from_slice(content.replace('\n', "\r\n").as_bytes()),
-    }
-    bytes
 }
 
 /// `path` を置き換えるために書く一時ファイル（同じフォルダの `.{ファイル名}.with-editor.tmp`）。
@@ -251,6 +239,16 @@ impl From<io::Error> for SaveError {
     }
 }
 
+impl From<Unrepresentable> for SaveError {
+    fn from(error: Unrepresentable) -> Self {
+        Self {
+            kind: io::ErrorKind::InvalidData,
+            reason: error.to_string(),
+            missing: false,
+        }
+    }
+}
+
 impl SaveError {
     /// ファイルがなくなったため書かなかったこと。
     pub fn missing() -> Self {
@@ -304,9 +302,11 @@ pub struct SaveStatus {
     pub error: Option<String>,
     /// ファイルがなくなった（[`MISSING_MESSAGE`] の帯を出す）。
     pub missing: bool,
-    /// アプリの外で UTF-8 でない内容に変わった（[`NOT_UTF8_MESSAGE`] の帯を出す）。`not_text` と同時には立たない。
-    pub not_utf8: bool,
-    /// アプリの外でテキストでない内容に変わった（[`NOT_TEXT_MESSAGE`] の帯を出す）。`not_utf8` と同時には立たない。
+    /// アプリの外で文書の文字コードとして正しくない内容に変わったときの、その文字コードの名前
+    /// （[`invalid_encoding_message`] の帯を出す）。`not_text` と同時には立たない。
+    pub invalid_encoding: Option<String>,
+    /// アプリの外でテキストでない内容に変わった（[`NOT_TEXT_MESSAGE`] の帯を出す）。`invalid_encoding` と同時には
+    /// 立たない。
     pub not_text: bool,
     /// 未保存の間にアプリの外でファイルが未保存の変更と重なる内容に変わり、取り込んでいない
     /// （[`EXTERNAL_CHANGE_MESSAGE`] の帯を出す）。
@@ -337,8 +337,8 @@ pub enum Checked {
     /// 未保存の間に、未保存の変更と重なる内容に変わったので、取り込まずに外部の変更の帯を出した（上書きの確かめでは、
     /// 重ならなくても取り込まずに尋ねた）。
     Asked,
-    /// UTF-8 として正しくない内容に変わっていたので取り込まなかった。
-    NotUtf8,
+    /// 文書の文字コードとして正しくない内容に変わっていたので取り込まなかった。
+    InvalidEncoding,
     /// テキストでない（バイナリの）内容に変わっていたので取り込まなかった。
     NotText,
     /// ファイルがない。
@@ -378,8 +378,8 @@ struct State {
     error: Option<SaveError>,
     /// ファイルがなくなった。
     missing: bool,
-    /// アプリの外で UTF-8 でない内容に変わった。
-    not_utf8: bool,
+    /// アプリの外で文書の文字コードとして正しくない内容に変わったときの、その文字コードの名前。
+    invalid_encoding: Option<&'static str>,
     /// アプリの外でテキストでない内容に変わった。
     not_text: bool,
     /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。上書きの確かめの
@@ -407,7 +407,7 @@ impl State {
             dirty: self.changed || self.unsent,
             error: self.error.as_ref().map(SaveError::message),
             missing: self.missing,
-            not_utf8: self.not_utf8,
+            invalid_encoding: self.invalid_encoding.map(str::to_owned),
             not_text: self.not_text,
             external_change: self.disk.is_some() && !self.confirming,
         }
@@ -467,7 +467,7 @@ impl Saver {
                     unsent: false,
                     error: None,
                     missing: false,
-                    not_utf8: false,
+                    invalid_encoding: None,
                     not_text: false,
                     disk: None,
                     confirming: false,
@@ -701,16 +701,22 @@ impl Shared {
         }
     }
 
-    /// 今の内容と、書くバイト列。
-    fn snapshot(&self) -> (String, Vec<u8>) {
+    /// 今の内容と、書くバイト列（本文に文書の改行コードを当て、文書の文字コードと BOM で書いたもの）。表せない文字が
+    /// あれば、その理由のエラー（`保存できません: {文字コードの名前} で表せない文字があります（…）`）。
+    fn snapshot(&self) -> Result<(String, Vec<u8>), SaveError> {
         let document = self.document.lock();
         let content = document.content();
-        let bytes = encode(&content, document.line_ending(), document.bom());
-        (content, bytes)
+        let bytes = text::encode(
+            &content,
+            document.line_ending(),
+            document.charset(),
+            document.bom(),
+        )?;
+        Ok((content, bytes))
     }
 
     /// 書こうとした結果を状態に入れる。書けたら `content` を最後に書いた内容にし、帯（書けなかった・なくなった・
-    /// UTF-8 でない・テキストでない）を消す。`moved` は書けたときに文書のパスを変える先。
+    /// 文字コードとして正しくない・テキストでない）を消す。`moved` は書けたときに文書のパスを変える先。
     fn record(&self, content: String, result: &Result<(), SaveError>, moved: Option<PathBuf>) {
         match result {
             Ok(()) => {
@@ -728,7 +734,7 @@ impl Shared {
                     state.written = content;
                     state.error = None;
                     state.missing = false;
-                    state.not_utf8 = false;
+                    state.invalid_encoding = None;
                     state.not_text = false;
                     state.disk = None;
                     state.confirming = false;
@@ -781,23 +787,34 @@ impl Shared {
         if let Some(reading) = check
             && !self.state().missing
         {
+            // 表せない文字は、ファイルを読む前（上書きの確かめより先）に見つけ、シートを出さない。
+            if let Err(e) = self.snapshot() {
+                self.record(String::new(), &Err(e.clone()), None);
+                self.publish(false);
+                return Err(e);
+            }
             match self.check_before_writing(reading) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Saved::NeedsConfirmation),
                 Err(e) => return Err(e),
             }
         }
-        let (content, bytes) = self.snapshot();
         let path = self.document.path();
-        let result = match mode {
-            Mode::Existing => write_file(&path, &bytes).map_err(|e| {
-                if e.kind() == io::ErrorKind::NotFound {
-                    SaveError::missing()
-                } else {
-                    e
-                }
-            }),
-            Mode::Create => create_file(&path, &bytes),
+        let (content, result) = match self.snapshot() {
+            Ok((content, bytes)) => {
+                let result = match mode {
+                    Mode::Existing => write_file(&path, &bytes).map_err(|e| {
+                        if e.kind() == io::ErrorKind::NotFound {
+                            SaveError::missing()
+                        } else {
+                            e
+                        }
+                    }),
+                    Mode::Create => create_file(&path, &bytes),
+                };
+                (content, result)
+            }
+            Err(e) => (String::new(), Err(e)),
         };
         self.record(content, &result, None);
         // シートの「上書き保存」で書けなかったら、シートのために読んだ内容を「キャンセル」と同じに扱う。
@@ -829,8 +846,8 @@ impl Shared {
         Some(self.external(disk, Reading::Watch))
     }
 
-    /// 上書きの確かめ（書き込みのロックの中で呼ぶ）。ファイルを読み、最後に書いた内容か今の本文と同じなら（UTF-8 として
-    /// 正しくないときも）書いてよいとして `true` を返す。違えば外部の変更として扱い（未保存なら `reading` のとおり
+    /// 上書きの確かめ（書き込みのロックの中で呼ぶ）。ファイルを文書の文字コードで読み、最後に書いた内容か今の本文と
+    /// 同じなら（バイナリ・文書の文字コードとして正しくないときも）書いてよいとして `true` を返す。違えば外部の変更として扱い（未保存なら `reading` のとおり
     /// シートか帯で尋ねる）、未保存なら `false` を返す。未保存でなければ取り込んだあとの本文がファイルと同じになるので、
     /// 書いてよい。ファイルがない・読めないときは書かずに、その帯を出してエラーを返す。
     fn check_before_writing(&self, reading: Reading) -> Result<bool, SaveError> {
@@ -849,10 +866,7 @@ impl Shared {
                 return Err(error);
             }
         };
-        let Ok(Decoded {
-            content: theirs, ..
-        }) = text::decode(bytes)
-        else {
+        let Ok(theirs) = self.decode(bytes) else {
             return Ok(true);
         };
         let checked = self.external(theirs, reading);
@@ -933,8 +947,10 @@ impl Shared {
         if self.state().stopped {
             return Ok(());
         }
-        let (content, bytes) = self.snapshot();
-        let result = create_file(path, &bytes);
+        let (content, result) = match self.snapshot() {
+            Ok((content, bytes)) => (content, create_file(path, &bytes)),
+            Err(e) => (String::new(), Err(e)),
+        };
         let moved = result.is_ok().then(|| crate::document::resolve(path));
         self.record(content, &result, moved);
         // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
@@ -958,22 +974,23 @@ impl Shared {
                 eprintln!("{} を読めない: {e}", path.display());
                 Checked::Unreadable
             }
-            Ok(bytes) => match text::decode(bytes) {
+            Ok(bytes) => match self.decode(bytes) {
                 Err(reason) => {
                     // 外で書かれた内容を、人間が保存するまで上書きしない。最後に書いた内容も変えない。帯は後に読んだ
                     // 内容に合う方だけを出す。
+                    let charset = self.document.lock().charset();
                     let mut state = self.state();
                     state.missing = false;
-                    state.not_utf8 = reason == NotText::NotUtf8;
+                    state.invalid_encoding = (reason == NotText::Invalid).then(|| charset.name());
                     state.not_text = reason == NotText::Binary;
                     state.disk = None;
                     state.confirming = false;
                     match reason {
                         NotText::Binary => Checked::NotText,
-                        NotText::NotUtf8 => Checked::NotUtf8,
+                        NotText::Invalid => Checked::InvalidEncoding,
                     }
                 }
-                Ok(Decoded { content, .. }) => self.external(content, Reading::Watch),
+                Ok(content) => self.external(content, Reading::Watch),
             },
         };
         self.publish(false);
@@ -983,7 +1000,16 @@ impl Shared {
         checked
     }
 
-    /// 読んだ UTF-8 の内容 `theirs`（改行は LF）を、読んだ時点の文書が未保存かどうかと、未保存なら `reading` で扱う
+    /// 読んだファイルの中身を、文書の文字コードで読む（推測し直さない）。
+    fn decode(&self, bytes: Vec<u8>) -> Result<String, NotText> {
+        let (charset, bom) = {
+            let document = self.document.lock();
+            (document.charset(), document.bom())
+        };
+        text::decode_as(bytes, charset, bom)
+    }
+
+    /// 読んだ内容 `theirs`（文書の文字コードで読み、改行は LF にしたもの）を、読んだ時点の文書が未保存かどうかと、未保存なら `reading` で扱う
     /// （書き込みのロックの中で呼ぶ）。知らせはしない。
     fn external(&self, theirs: String, reading: Reading) -> Checked {
         // 文書のロックの中で比べ、重なるかを決めて入れ、最後に書いた内容と未保存かをそろえる。決めてから入れ終える
@@ -993,7 +1019,7 @@ impl Shared {
         {
             let mut state = self.state();
             state.missing = false;
-            state.not_utf8 = false;
+            state.invalid_encoding = None;
             state.not_text = false;
             if theirs == state.written {
                 // 帯が出ていれば、ファイルが元に戻ったので消す。未保存の印はそのまま。
@@ -1117,11 +1143,62 @@ mod tests {
     }
 
     #[test]
-    fn 書く内容に改行コードと_bom_を当てる() {
-        assert_eq!(encode("a\nb\n", LineEnding::Lf, false), b"a\nb\n");
-        assert_eq!(encode("a\nb\n", LineEnding::CrLf, false), b"a\r\nb\r\n");
-        assert_eq!(encode("a\n", LineEnding::Lf, true), b"\xEF\xBB\xBFa\n");
-        assert_eq!(encode("", LineEnding::CrLf, true), b"\xEF\xBB\xBF");
+    fn 開いたときの文字コードと改行コードで書く() {
+        // 「日本語\r\n」の Shift_JIS。
+        let (_dir, path, document) =
+            open(b"\x93\xFA\x96\x7B\x8C\xEA\r\n\x93\xF1\x8D\x73\x96\xDA\r\n");
+        let saver = Saver::start_with(Arc::clone(&document), Listeners::default(), false);
+        append(&document, "あ");
+
+        saver.save().unwrap();
+
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"\x93\xFA\x96\x7B\x8C\xEA\r\n\x93\xF1\x8D\x73\x96\xDA\r\n\x82\xA0"
+        );
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn 表せない文字があればファイルを読まずに書かず_消して保存したら書いて帯を消す() {
+        let sjis = b"\x93\xFA\x96\x7B\x8C\xEA\n\x93\xF1\x8D\x73\x96\xDA\n";
+        let (_dir, path, document) = open(sjis);
+        let saver = Saver::start_with(Arc::clone(&document), Listeners::default(), false);
+        append(&document, "😀");
+        // 上書きの確かめより先に見つけるので、ファイルが変わっていてもシートを出さない。
+        let changed = b"\x93\xFA\x96\x7B\n";
+        fs::write(&path, changed).unwrap();
+
+        let error = saver.save().unwrap_err();
+
+        let message = "保存できません: Shift_JIS で表せない文字があります（3 行 1 列の「😀」）";
+        assert_eq!(error.message(), message);
+        assert_eq!(fs::read(&path).unwrap(), changed);
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                dirty: true,
+                error: Some(message.to_owned()),
+                ..SaveStatus::default()
+            }
+        );
+        assert_eq!(saver.write_for_close().unwrap_err().message(), message);
+        assert_eq!(fs::read(&path).unwrap(), changed);
+
+        fs::write(&path, sjis).unwrap();
+        {
+            let state = document.lock();
+            let text = state.doc().get_or_insert_text(CONTENT);
+            let len = text.len(&state.doc().transact());
+            text.remove_range(&mut state.doc().transact_mut(), len - 2, 2);
+        }
+        append(&document, "追記");
+        saver.save().unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            [sjis.as_slice(), b"\x92\xC7\x8B\x4C"].concat()
+        );
+        assert_eq!(saver.status(), SaveStatus::default());
     }
 
     #[test]
@@ -2009,17 +2086,17 @@ mod tests {
     }
 
     #[test]
-    fn utf_8_でない内容は上書きせず_保存で書いて帯を消す() {
+    fn 文書の文字コードとして正しくない内容は上書きせず_保存で書いて帯を消す() {
         let (_dir, path, document) = open("本文\n".as_bytes());
         let saver = Saver::start(Arc::clone(&document), Listeners::default());
         let sjis = b"\x93\xfa\x96\x7b\x8c\xea\n";
         fs::write(&path, sjis).unwrap();
 
-        assert_eq!(saver.check_file(), Checked::NotUtf8);
+        assert_eq!(saver.check_file(), Checked::InvalidEncoding);
         assert_eq!(
             saver.status(),
             SaveStatus {
-                not_utf8: true,
+                invalid_encoding: Some("UTF-8".to_owned()),
                 ..SaveStatus::default()
             },
             "最後に書いた内容は変えないので未保存でない"
@@ -2034,16 +2111,45 @@ mod tests {
     }
 
     #[test]
-    fn utf_8_でない内容から正しい内容に戻ったら帯を消す() {
+    fn 文書の文字コードとして正しくない内容から正しい内容に戻ったら帯を消す() {
         let (_dir, path, document) = open(b"a");
         let saver = Saver::start(Arc::clone(&document), Listeners::default());
         fs::write(&path, b"\xff").unwrap();
-        assert_eq!(saver.check_file(), Checked::NotUtf8);
+        assert_eq!(saver.check_file(), Checked::InvalidEncoding);
 
         fs::write(&path, b"a").unwrap();
 
         assert_eq!(saver.check_file(), Checked::Unchanged);
-        assert!(!saver.status().not_utf8);
+        assert_eq!(saver.status().invalid_encoding, None);
+    }
+
+    #[test]
+    fn 外部の変更は文書の文字コードで読み_推測し直さない() {
+        // 「日本語\n二行目\n」の Shift_JIS。
+        let (_dir, path, document) = open(b"\x93\xFA\x96\x7B\x8C\xEA\n\x93\xF1\x8D\x73\x96\xDA\n");
+        let saver = Saver::start_with(Arc::clone(&document), Listeners::default(), false);
+
+        // 「日本語\n変更済み\n」の Shift_JIS。
+        fs::write(
+            &path,
+            b"\x93\xFA\x96\x7B\x8C\xEA\n\x95\xCF\x8D\x58\x8D\xCF\x82\xDD\n",
+        )
+        .unwrap();
+        assert_eq!(saver.check_file(), Checked::Imported);
+        assert_eq!(document.content(), "日本語\n変更済み\n");
+
+        // UTF-8 として正しい内容でも、Shift_JIS として正しくなければ取り込まない。
+        fs::write(&path, "日本語\n".as_bytes()).unwrap();
+        assert_eq!(saver.check_file(), Checked::InvalidEncoding);
+        assert_eq!(
+            saver.status().invalid_encoding.as_deref(),
+            Some("Shift_JIS")
+        );
+        assert_eq!(document.content(), "日本語\n変更済み\n");
+        assert_eq!(
+            invalid_encoding_message("Shift_JIS"),
+            "アプリの外で Shift_JIS として正しくない内容に変わったため、取り込みませんでした"
+        );
     }
 
     #[test]
@@ -2080,14 +2186,14 @@ mod tests {
         assert_eq!(saver.check_file(), Checked::NotText);
 
         fs::write(&path, b"\x93\xfa\x96\x7b").unwrap();
-        assert_eq!(saver.check_file(), Checked::NotUtf8);
+        assert_eq!(saver.check_file(), Checked::InvalidEncoding);
         let status = saver.status();
-        assert!(status.not_utf8 && !status.not_text);
+        assert!(status.invalid_encoding.is_some() && !status.not_text);
 
         fs::write(&path, b"a\0").unwrap();
         assert_eq!(saver.check_file(), Checked::NotText);
         let status = saver.status();
-        assert!(status.not_text && !status.not_utf8);
+        assert!(status.not_text && status.invalid_encoding.is_none());
 
         fs::write(&path, b"a").unwrap();
         assert_eq!(saver.check_file(), Checked::Unchanged);
