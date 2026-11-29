@@ -10,7 +10,8 @@ import { emitEvent, type IpcHandlers, mockIpc } from "./mock-ipc";
 /** 本体が文書のウィンドウに送るタブの並び（イベント `document-tabs` と `document_window_tabs` の戻り値）。 */
 export interface TabsPayload {
   revision: number;
-  tabs: { documentId: string; name: string; path: string; dirty: boolean }[];
+  /** `path` は絶対パス。名称未設定の文書（docs/spec/files.md の「新しく作る」）は `null`。 */
+  tabs: { documentId: string; name: string; path: string | null; dirty: boolean }[];
   /** 選んでいるタブの文書の ID（タブが 0 個のフォルダのウィンドウでは null）。 */
   selected: string | null;
   /** フォルダのウィンドウの開いたフォルダ（docs/spec/folders.md）。フォルダを開いていないウィンドウでは付けない。 */
@@ -20,8 +21,8 @@ export interface TabsPayload {
 /** 開いておくファイル。 */
 export interface FakeFile {
   name: string;
-  /** 絶対パス（省略すると `/Users/u/{name}`）。 */
-  path?: string;
+  /** 絶対パス（省略すると `/Users/u/{name}`）。名称未設定の文書は `null`。 */
+  path?: string | null;
   content: string;
   /**
    * 本体が読んだファイルの文字コード・BOM・改行コード（`document_sync_connect` で画面に渡す。省略すると BOM のない
@@ -54,7 +55,7 @@ class FakeDocument {
   constructor(
     readonly id: string,
     public name: string,
-    public path: string,
+    public path: string | null,
     content: string,
     clientId: number,
   ) {
@@ -251,6 +252,18 @@ export class FakeTabs {
     await this.changed();
   }
 
+  /**
+   * 名称未設定の文書 `id` を最初の保存（docs/spec/files.md の「新しく作る」）で `name`（パスは `path`、省略すると
+   * `/Users/u/{name}`）に書けたことにする。タブの名前とパスが変わり、未保存の印が消える。
+   */
+  async firstSave(id: string, name: string, path = `/Users/u/${name}`): Promise<void> {
+    const d = this.doc(id);
+    d.name = name;
+    d.path = path;
+    d.dirty = false;
+    await this.changed();
+  }
+
   /** 文書 `id` の保存の状態（未保存の印）を変える。 */
   async setDirty(id: string, dirty: boolean): Promise<void> {
     this.doc(id).dirty = dirty;
@@ -301,7 +314,7 @@ export class FakeTabs {
     const d = new FakeDocument(
       id,
       file.name,
-      file.path ?? `/Users/u/${file.name}`,
+      file.path === undefined ? `/Users/u/${file.name}` : file.path,
       file.content,
       this.nextId,
     );

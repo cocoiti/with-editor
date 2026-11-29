@@ -30,11 +30,11 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use with_editor_core::{
-    closing::{CannotClose, CloseFlow, Step, Target},
+    closing::{CannotClose, CloseFlow, SaveAllFlow, SaveAllStep, Step, Target},
     document::Registry,
-    save::{OverwriteAnswer, Saved, SavedUnsaved, overwrite_confirmation},
+    save::{OverwriteAnswer, Saved, overwrite_confirmation},
     sync::DocumentWindows,
-    tabs::tab_names,
+    tabs::document_tab_names,
 };
 
 use crate::tabs::{self, TabState};
@@ -174,10 +174,16 @@ pub fn front_document<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 
 /// 文書 `document` を、送り切らせてから書く（メニューの「保存」・帯の「元の場所に保存」）。ファイルがなくなって
 /// いれば作る。送り切れなかったときも、正本にある分を書く。書けなかったことは帯で知らせる。ファイルがアプリの外で
-/// 変わっていれば、書かずに上書きの確かめのシートで尋ねる。
+/// 変わっていれば、書かずに上書きの確かめのシートで尋ねる。名称未設定の文書は、空でも未保存でなくても最初の保存の
+/// 画面を出す（`crate::files::first_save`）。
 pub fn save<R: Runtime>(app: &AppHandle<R>, document: String) {
     flush_then(app, vec![document.clone()], move |app, _| {
-        match app.state::<DocumentWindows>().save(&document) {
+        let windows = app.state::<DocumentWindows>();
+        if windows.document(&document).is_some_and(|d| d.is_untitled()) {
+            crate::files::first_save(app, document);
+            return;
+        }
+        match windows.save(&document) {
             Ok(Saved::Written) => {}
             Ok(Saved::NeedsConfirmation) => ask_overwrite(app, document),
             Err(e) => eprintln!("{document} を保存できない: {e}"),
@@ -188,17 +194,31 @@ pub fn save<R: Runtime>(app: &AppHandle<R>, document: String) {
 /// メニューの「すべて保存」: すべての文書のウィンドウのすべてのタブの文書を送り切らせてから、未保存の文書を
 /// ウィンドウの前から順に、ウィンドウの中はタブの左から順に書く（`docs/spec/files.md` の「すべて保存」）。
 /// 上書きの確かめが要る文書・ファイルがない文書は書かずに飛ばし、書けなかった文書とあわせて帯で知らせる（シートや
-/// ダイアログは出さない）。タブを選び直さず、ウィンドウを前に出さない。文書のウィンドウがなければ何もしない。
+/// ダイアログは出さない）。未保存の名称未設定の文書は、順番が来たら最初の保存の画面を出す（1 つ取り消したら、後の
+/// 名称未設定の文書の画面は出さない。`with_editor_core::closing::SaveAllFlow`）。その画面を出すとき以外は、タブを
+/// 選び直さず、ウィンドウを前に出さない。文書のウィンドウがなければ何もしない。
 pub fn save_all<R: Runtime>(app: &AppHandle<R>) {
     let documents = app.state::<TabState>().lock().documents_front_to_back();
     if documents.is_empty() {
         return;
     }
     flush_then(app, documents.clone(), move |app, _| {
-        for (document, saved) in app.state::<DocumentWindows>().save_all(&documents) {
-            if let SavedUnsaved::Failed(e) = saved {
-                eprintln!("{document} を保存できない: {e}");
-            }
+        continue_save_all(app, SaveAllFlow::new(documents));
+    });
+}
+
+/// 「すべて保存」を次の名称未設定の文書の最初の保存の画面まで進め、画面の答えのあとにまた進める。
+fn continue_save_all<R: Runtime>(app: &AppHandle<R>, mut flow: SaveAllFlow) {
+    let SaveAllStep::SaveUntitled { document } = flow.next(&app.state::<DocumentWindows>()) else {
+        return;
+    };
+    crate::files::ask_first_save(app, document, move |app, saved| {
+        match flow.untitled_answered(saved) {
+            // 書けなかったときのダイアログを閉じてから、次の文書に進む。
+            Some(notice) => crate::files::show_notice_then(app, &notice, move |app| {
+                continue_save_all(app, flow);
+            }),
+            None => continue_save_all(app, flow),
         }
     });
 }
@@ -276,15 +296,18 @@ impl Scope {
         let document_windows = app.state::<DocumentWindows>();
         let mut targets = Vec::new();
         for documents in windows {
-            let opened: Vec<(String, std::path::PathBuf, String)> = documents
+            let opened: Vec<(String, Option<std::path::PathBuf>, String)> = documents
                 .into_iter()
                 .filter_map(|id| {
                     let document = document_windows.document(&id)?;
                     Some((id, document.path(), document.name()))
                 })
                 .collect();
-            let paths: Vec<&std::path::Path> = opened.iter().map(|(_, p, _)| p.as_path()).collect();
-            let names = tab_names(&paths);
+            let tabs: Vec<(Option<&std::path::Path>, &str)> = opened
+                .iter()
+                .map(|(_, path, name)| (path.as_deref(), name.as_str()))
+                .collect();
+            let names = document_tab_names(&tabs);
             targets.extend(
                 opened
                     .iter()
@@ -377,6 +400,17 @@ fn drive<R: Runtime>(app: &AppHandle<R>, mut flow: CloseFlow, scope: Scope) {
                     flow.overwrite_answered(&app.state::<DocumentWindows>(), answer);
                     drive(app, flow, scope);
                 });
+            });
+        }
+        Step::SaveUntitled { document } => {
+            crate::files::ask_first_save(app, document, move |app, saved| {
+                match flow.untitled_answered(saved) {
+                    // 名前が使えなかったときのダイアログを閉じてから、閉じる・終了をやめる。
+                    Some(notice) => crate::files::show_notice_then(app, &notice, move |app| {
+                        drive(app, flow, scope);
+                    }),
+                    None => drive(app, flow, scope),
+                }
             });
         }
         Step::CannotClose { document, dialog } => {

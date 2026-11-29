@@ -15,6 +15,10 @@ describe("folderSuffixes", () => {
     expect(folderSuffixes(["/u/x/a.md", "/u/y/a.md", "/u/b.md"])).toEqual(["x", "y", ""]);
   });
 
+  it("名称未設定の文書（パスがない）には何も足さず、ほかのタブと比べない", () => {
+    expect(folderSuffixes(["/u/x/a.md", null, "/u/y/a.md", null])).toEqual(["x", "", "y", ""]);
+  });
+
   it("親フォルダの名前も同じなら、違いが出るまで上のフォルダの名前をつなぐ", () => {
     expect(folderSuffixes(["/u/x/notes/a.md", "/u/y/notes/a.md", "/u/z/a.md"])).toEqual([
       "x/notes",
@@ -43,6 +47,22 @@ describe("createTabBar", () => {
     expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
     expect(tabs.map((t) => t.title)).toEqual(["/u/a.md", "/u/b.md"]);
     expect(tabs[0].querySelector(".tab-close")!.getAttribute("aria-label")).toBe("a.md を閉じる");
+  });
+
+  it("名称未設定の文書のタブは、名前を出し、ツールチップに「まだ保存していません」を出す（FILE-233）", () => {
+    const { bar } = setup();
+    bar.render(
+      [tabInfo("doc-1", "名称未設定", null), tabInfo("doc-2", "名称未設定 2", null)],
+      "doc-1",
+    );
+
+    const [first, second] = Array.from(bar.element.children) as HTMLElement[];
+    expect(first.querySelector(".tab-name")!.textContent).toBe("名称未設定");
+    expect(first.querySelector(".tab-folder")!.textContent).toBe("");
+    expect([first.title, second.title]).toEqual(["まだ保存していません", "まだ保存していません"]);
+    expect(second.querySelector(".tab-close")!.getAttribute("aria-label")).toBe(
+      "名称未設定 2 を閉じる",
+    );
   });
 
   it("未保存のタブは読み上げの名前に「未保存」を入れ、印を付ける（APP-061・APP-054）", () => {

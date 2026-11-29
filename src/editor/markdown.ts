@@ -11,6 +11,14 @@ export function isMarkdownFileName(fileName: string): boolean {
   return MARKDOWN_FILE_NAME.test(fileName);
 }
 
+/**
+ * 文書が Markdown の文書か。拡張子が `.md`・`.markdown` の文書と、名称未設定の文書（`untitled`。最初の保存の名前の
+ * 既定が `.md` のため。docs/spec/files.md の「新しく作る」）。
+ */
+export function isMarkdownDocument(fileName: string, untitled = false): boolean {
+  return untitled || isMarkdownFileName(fileName);
+}
+
 /** リンクの色。 */
 export const LINK_COLOR = "#2563eb";
 /** リストの印の色。本文と違う色にする。 */
@@ -46,7 +54,7 @@ export function markdownSupport(): Extension {
   ];
 }
 
-/** ファイル名からハイライトの拡張を選ぶ。Markdown でなければ何も足さない。 */
-export function languageForFileName(fileName: string): Extension {
-  return isMarkdownFileName(fileName) ? markdownSupport() : [];
+/** ファイル名（名称未設定の文書なら `untitled`）からハイライトの拡張を選ぶ。Markdown でなければ何も足さない。 */
+export function languageForFileName(fileName: string, untitled = false): Extension {
+  return isMarkdownDocument(fileName, untitled) ? markdownSupport() : [];
 }

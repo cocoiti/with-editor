@@ -1,9 +1,10 @@
-//! 受け入れテスト: `docs/spec/files.md` の「最近使った項目」の本体の側（FILE-197〜FILE-206）。
+//! 受け入れテスト: `docs/spec/files.md` の「最近使った項目」の本体の側（FILE-197〜FILE-206・FILE-244）。
 //!
 //! OS のファイルを選ぶ画面・最近使った項目の項目・サイドバーで「開く」ことは、そのパスを文書の登録
 //! （`with_editor_core::sync::DocumentWindows`）の `open` に渡し、開けたらそのパスを最近使った項目
 //! （`with_editor_core::recent::RecentItems`）に `add` することに読み替える（`files.rs` と同じ読み替え）。「新規作成」は
-//! `create`、「別名で保存…」は `save_as`、「名称変更…」は `rename` が成功したあとに新しいパスを `add` することとする。
+//! `open_untitled` で、一覧には足さない。名称未設定の文書の最初の保存は `save_untitled`、「別名で保存…」は `save_as`、
+//! 「名称変更…」は `rename` が成功したあとに新しいパスを `add` することとする（`src-tauri/src/files.rs` と同じ）。
 //! 「開けなかった項目を一覧から消す」は `remove`、「メニューを消去」は `clear` とする。
 //! サブメニューの項目の並びと文言は `RecentItems::entries` の `label`、「メニューを消去」が押せるかは一覧が空でないか
 //! （`!is_empty()`）とする。アプリの起動は、アプリのデータのフォルダの `recent.json` を `RecentItems::load` で読むこと
@@ -267,18 +268,29 @@ async fn file_202_broken_records_start_empty_and_are_rewritten() -> anyhow::Resu
 }
 
 #[tokio::test]
-async fn file_203_new_and_sidebar_files_are_added_but_unopenable_ones_are_not() -> anyhow::Result<()>
-{
+async fn file_244_untitled_is_added_on_the_first_save_and_unopenable_ones_are_not()
+-> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let other = server.write("other.md", "o\n")?;
     let windows = DocumentWindows::new();
     let recent = launch(&server);
     open(&windows, &server, &recent, &other)?;
 
-    // 「新規作成」で n.md を作る。
-    windows.create(&server.registry, server.dir().join("n.md"))?;
-    let n = canonical(&server.dir()).join("n.md");
-    recent.add(&n);
+    // 「新規作成」で名称未設定の文書を開いても、一覧は変わらない。
+    let before_new = record_paths(&server);
+    let untitled = FakeWindow::open_untitled(&windows, &server.registry)?;
+    assert_eq!(labels(&recent), ["other.md"]);
+    assert_eq!(record_paths(&server), before_new);
+
+    // その文書を最初の保存で n.md にすると、一覧の先頭に n.md が出る。
+    untitled.type_at_end(&windows, "n\n")?;
+    windows.save_untitled(&server.registry, &untitled.label, server.dir().join("n.md"))?;
+    let saved = windows
+        .document(&untitled.label)
+        .unwrap()
+        .path()
+        .expect("最初の保存でパスを持つ");
+    recent.add(&saved);
     assert_eq!(labels(&recent)[0], "n.md");
 
     // フォルダのウィンドウのサイドバーから p/s.md を開く。

@@ -236,8 +236,9 @@ pub enum DocumentKind {
 }
 
 impl DocumentKind {
-    fn of(path: &Path) -> Self {
-        match Delimiter::for_path(path) {
+    /// パス `path` の文書の種類。名称未設定の文書（パスがない）は表の文書でない。
+    fn of(path: Option<&Path>) -> Self {
+        match path.and_then(Delimiter::for_path) {
             Some(_) => Self::Table,
             None => Self::Text,
         }
@@ -250,9 +251,9 @@ impl DocumentKind {
 pub struct DocumentSummary {
     /// 文書の ID（`doc-{番号}`）。文書のパスが変わっても変わらず、どのツールでも path の代わりに documentId に渡せる。
     pub document_id: String,
-    /// 開いている文書のパス（解決した先）。
-    pub path: String,
-    /// ファイル名。
+    /// 開いている文書のパス（解決した先）。名称未設定の文書（まだ保存していない文書）は null で、documentId で指す。
+    pub path: Option<String>,
+    /// ファイル名。名称未設定の文書は `名称未設定`・`名称未設定 2` などの名前。
     pub name: String,
     /// 行の数。
     pub line_count: usize,
@@ -269,6 +270,11 @@ pub struct DocumentSummary {
     pub focused: bool,
 }
 
+/// 結果に入れる文書のパス（解決した先）。名称未設定の文書は `None`（`null`）。
+fn shown_path(document: &Document) -> Option<String> {
+    document.path().map(|path| path.display().to_string())
+}
+
 /// `list_documents` の 1 つの文書の今の状態。`active`・`focused` は `selection` で決める。
 pub fn document_summary(document: &Arc<Document>, selection: &HumanSelection) -> DocumentSummary {
     let (content, unsaved, version) = {
@@ -277,10 +283,10 @@ pub fn document_summary(document: &Arc<Document>, selection: &HumanSelection) ->
     };
     DocumentSummary {
         document_id: document.id().to_owned(),
-        path: document.path().display().to_string(),
+        path: shown_path(document),
         name: document.name(),
         line_count: lines::count(&content),
-        kind: DocumentKind::of(&document.path()),
+        kind: DocumentKind::of(document.path().as_deref()),
         unsaved,
         version,
         active: selection.is_active(document),
@@ -387,8 +393,8 @@ pub struct ReadDocumentInput {
 pub struct ReadDocumentOutput {
     /// 文書の ID（`doc-{番号}`）。
     pub document_id: String,
-    /// 開いている文書のパス（解決した先）。
-    pub path: String,
+    /// 開いている文書のパス（解決した先）。名称未設定の文書（まだ保存していない文書）は null で、documentId で指す。
+    pub path: Option<String>,
     /// 文書全体の行の数。
     pub line_count: usize,
     /// 各行を `{行番号}\t{行の内容}` にして `\n` でつないだもの。
@@ -789,11 +795,13 @@ pub(crate) enum DocumentRef {
 
 impl DocumentRef {
     /// エラーの文に入れる、文書の言い方。`path` で指したときはそのパス、`documentId` で指したときは見つけた文書の
-    /// パス（解決した先）。
+    /// パス（解決した先）。名称未設定の文書（パスがない）を `documentId` で指したときは、その `documentId`。
     fn shown(&self, document: &Document) -> String {
         match self {
             Self::Path(path) => path.clone(),
-            Self::Id(_) => document.path().display().to_string(),
+            Self::Id(id) => document
+                .path()
+                .map_or_else(|| id.clone(), |path| path.display().to_string()),
         }
     }
 }
@@ -1027,7 +1035,7 @@ impl WithEditorServer {
             .join("\n");
         Ok(Json(ReadDocumentOutput {
             document_id: document.id().to_owned(),
-            path: document.path().display().to_string(),
+            path: shown_path(&document),
             line_count,
             content,
             unsaved,
@@ -1043,7 +1051,7 @@ impl WithEditorServer {
     fn get_outline(&self, args: JsonObject) -> Result<Json<GetOutlineOutput>, ToolError> {
         let target = document_arg(&args)?;
         let document = self.find(&target)?;
-        if DocumentKind::of(&document.path()) == DocumentKind::Table {
+        if DocumentKind::of(document.path().as_deref()) == DocumentKind::Table {
             return Err(table_has_no_headings(&target.shown(&document)));
         }
         let (content, version) = {
@@ -1071,7 +1079,10 @@ impl WithEditorServer {
         let args = ReadTableArgs::parse(&args)?;
         let document = self.find(&args.document)?;
         let path = document.path();
-        let Some(delimiter) = Delimiter::for_path(&path) else {
+        let Some((path, delimiter)) = path
+            .as_deref()
+            .and_then(|path| Some((path, Delimiter::for_path(path)?)))
+        else {
             return Err(not_a_table(&args.document.shown(&document)));
         };
         let (content, version) = {
@@ -1125,7 +1136,7 @@ impl WithEditorServer {
         plan: impl FnOnce(&str) -> Result<Planned, ToolError>,
     ) -> Result<Json<EditOutput>, ToolError> {
         let document = self.find(target)?;
-        if uses_headings && DocumentKind::of(&document.path()) == DocumentKind::Table {
+        if uses_headings && DocumentKind::of(document.path().as_deref()) == DocumentKind::Table {
             return Err(table_has_no_headings(&target.shown(&document)));
         }
         let editor = self.editor(extensions);
@@ -1154,7 +1165,8 @@ impl WithEditorServer {
         }
         let (start_line, end_line) = edit.lines(&content);
         let edit_id = self.registry.edit_ids().next();
-        state.apply_agent_edit(&document.path(), edit_id.clone(), editor, tool, &edit);
+        let path = document.path();
+        state.apply_agent_edit(path.as_deref(), edit_id.clone(), editor, tool, &edit);
         Ok(Json(EditOutput {
             edit_id,
             start_line,
@@ -1190,7 +1202,8 @@ impl WithEditorServer {
         plan: impl FnOnce(&Table) -> Result<Plan<T>, ToolError>,
     ) -> Result<(String, T, u64), ToolError> {
         let document = self.find(target)?;
-        let Some(delimiter) = Delimiter::for_path(&document.path()) else {
+        let path = document.path();
+        let Some(delimiter) = path.as_deref().and_then(Delimiter::for_path) else {
             return Err(not_a_table(&target.shown(&document)));
         };
         let editor = self.editor(extensions);
@@ -1224,7 +1237,7 @@ impl WithEditorServer {
                 })?;
         }
         let edit_id = self.registry.edit_ids().next();
-        state.apply_agent_changes(&document.path(), edit_id.clone(), editor, tool, &changes);
+        state.apply_agent_changes(path.as_deref(), edit_id.clone(), editor, tool, &changes);
         Ok((edit_id, result, state.version()))
     }
 
@@ -2294,7 +2307,11 @@ mod tests {
         std::fs::write(&path, content).unwrap();
         let registry = Registry::new();
         let (document, _) = registry.open(&path).unwrap();
-        (dir, registry, document.path().display().to_string())
+        (
+            dir,
+            registry,
+            document.path().unwrap().display().to_string(),
+        )
     }
 
     #[test]
@@ -3139,7 +3156,7 @@ mod tests {
         let by_path = server.read_document(object(json!({"path": a}))).unwrap().0;
         assert_eq!(by_id.document_id, "doc-1");
         assert_eq!(by_path.document_id, "doc-1");
-        assert_eq!(by_id.path, a);
+        assert_eq!(by_id.path.as_deref(), Some(a.as_str()));
         assert_eq!(by_id.content, by_path.content);
         assert_eq!(by_id.line_count, 3);
 
@@ -3160,7 +3177,7 @@ mod tests {
         assert_eq!(table.rows, [["x", "y"]]);
 
         // documentId で指したときも、UNSUPPORTED_DOCUMENT の文は文書のパスで言う。
-        let b_path = b_document.path().display().to_string();
+        let b_path = b_document.path().unwrap().display().to_string();
         assert_eq!(
             server
                 .get_outline(object(json!({"documentId": "doc-2"})))
@@ -3245,7 +3262,7 @@ mod tests {
             .threads;
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].document_id, "doc-1");
-        assert_eq!(threads[0].path, a);
+        assert_eq!(threads[0].path.as_deref(), Some(a.as_str()));
 
         assert!(
             server

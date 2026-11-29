@@ -28,3 +28,4 @@ mod sync;
 mod sync_property;
 mod table;
 mod tabs;
+mod untitled;

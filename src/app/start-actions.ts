@@ -11,14 +11,14 @@ export interface FileActions {
   openFile(): Promise<void>;
   /** フォルダを選ぶ画面を出す（メニューの「フォルダを開く…」と同じ。docs/spec/folders.md）。 */
   openFolder(): Promise<void>;
-  /** 保存先を決める画面を出す（メニューの「新規作成」と同じ）。 */
+  /** 名称未設定の文書を開く（メニューの「新規作成」と同じ。docs/spec/files.md の「新しく作る」）。 */
   newFile(): Promise<void>;
 }
 
 /**
  * 開始ウィンドウの「ファイルを開く」「フォルダを開く」「新規作成」のボタンをこの順に並べた要素を作る。選ぶ画面・
  * ダイアログは本体が出し、選んだあとの処理（文書のウィンドウ・フォルダのウィンドウを開く、開けないことを知らせる）も
- * 本体が続ける。
+ * 本体が続ける。「新規作成」は本体が名称未設定の文書のウィンドウを開く。
  */
 export function createStartActions(actions: FileActions): HTMLElement {
   const element = document.createElement("div");

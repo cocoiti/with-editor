@@ -94,14 +94,15 @@ fn hex(b: u8) -> Option<u8> {
 /// 行き先 `target`（スキームのないもの）を、文書 `document`（シンボリックリンクを解いた先のパス）のフォルダから
 /// 解いたパスにする（`docs/spec/preview.md` の「パスの解き方」）。`?`・`#` から後ろは無視し、パーセントの符号を戻し、
 /// `/` で始まれば絶対パス、それ以外は文書のフォルダからの相対パスとする。`.`・`..` はパスの上で畳む（シンボリック
-/// リンクはたどらない。たどるのは確かめるとき）。`~` は解かない。
-pub fn resolve(document: &Path, target: &str) -> PathBuf {
+/// リンクはたどらない。たどるのは確かめるとき）。`~` は解かない。名称未設定の文書（`document` が `None`。文書の
+/// フォルダがない）では相対パスを解かずに `None`（解いた先にファイルがないものとして扱う）。
+pub fn resolve(document: Option<&Path>, target: &str) -> Option<PathBuf> {
     let end = target.find(['?', '#']).unwrap_or(target.len());
     let decoded = percent_decode(&target[..end]);
     let joined = if decoded.starts_with('/') {
         PathBuf::from(&decoded)
     } else {
-        document.parent().unwrap_or(Path::new("/")).join(&decoded)
+        document?.parent().unwrap_or(Path::new("/")).join(&decoded)
     };
     let mut path = PathBuf::new();
     for component in joined.components() {
@@ -113,7 +114,7 @@ pub fn resolve(document: &Path, target: &str) -> PathBuf {
             other => path.push(other),
         }
     }
-    path
+    Some(path)
 }
 
 /// 手元の画像を出せなかった理由（`docs/spec/preview.md` の「出せないときの枠」）。
@@ -150,11 +151,12 @@ fn is_image_path(path: &Path) -> bool {
 
 /// 文書 `document` のプレビューの手元の画像 `target`（書いたままの行き先）の中身を読む。書いたパスとシンボリック
 /// リンクをたどった先のどちらかが画像の拡張子でない・フォルダ・[`MAX_IMAGE_BYTES`] を超えるときは中身を読まない。
-pub fn read_image(document: &Path, target: &str) -> Result<Vec<u8>, ImageError> {
+/// 名称未設定の文書（`None`）の相対パスは [`ImageError::NotFound`]。
+pub fn read_image(document: Option<&Path>, target: &str) -> Result<Vec<u8>, ImageError> {
     if has_scheme(target) {
         return Err(ImageError::Unsupported);
     }
-    let written = resolve(document, target);
+    let written = resolve(document, target).ok_or(ImageError::NotFound)?;
     let resolved = fs::canonicalize(&written).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => ImageError::NotFound,
         _ => ImageError::Unreadable,
@@ -189,9 +191,10 @@ pub enum LinkError {
     NotAFile { name: String },
 }
 
-/// 文書 `document` のプレビューのファイルへのパスのリンク `target` を解き、開くファイルのパスを返す。
-pub fn link_target(document: &Path, target: &str) -> Result<PathBuf, LinkError> {
-    let path = resolve(document, target);
+/// 文書 `document` のプレビューのファイルへのパスのリンク `target` を解き、開くファイルのパスを返す。名称未設定の
+/// 文書（`None`）の相対パスは [`LinkError::NotFound`]。
+pub fn link_target(document: Option<&Path>, target: &str) -> Result<PathBuf, LinkError> {
+    let path = resolve(document, target).ok_or(LinkError::NotFound)?;
     match fs::metadata(&path) {
         Ok(metadata) if !metadata.is_file() => Err(LinkError::NotAFile {
             name: file_name(&path),
@@ -247,15 +250,51 @@ mod tests {
 
     #[test]
     fn 相対パスは文書のフォルダから解き絶対パスはそのまま() {
-        let doc = Path::new("/x/a.md");
-        assert_eq!(resolve(doc, "img/b.png"), Path::new("/x/img/b.png"));
-        assert_eq!(resolve(doc, "./img/../b.png"), Path::new("/x/b.png"));
-        assert_eq!(resolve(doc, "../.ssh/id_rsa"), Path::new("/.ssh/id_rsa"));
-        assert_eq!(resolve(doc, "/etc/hosts"), Path::new("/etc/hosts"));
-        assert_eq!(resolve(doc, "~/b.md"), Path::new("/x/~/b.md"));
-        assert_eq!(resolve(doc, "b.md#目的"), Path::new("/x/b.md"));
-        assert_eq!(resolve(doc, "b.png?v=1#x"), Path::new("/x/b.png"));
-        assert_eq!(resolve(doc, "my file.md"), Path::new("/x/my file.md"));
+        let doc = Some(Path::new("/x/a.md"));
+        assert_eq!(
+            resolve(doc, "img/b.png").as_deref(),
+            Some(Path::new("/x/img/b.png"))
+        );
+        assert_eq!(
+            resolve(doc, "./img/../b.png").as_deref(),
+            Some(Path::new("/x/b.png"))
+        );
+        assert_eq!(
+            resolve(doc, "../.ssh/id_rsa").as_deref(),
+            Some(Path::new("/.ssh/id_rsa"))
+        );
+        assert_eq!(
+            resolve(doc, "/etc/hosts").as_deref(),
+            Some(Path::new("/etc/hosts"))
+        );
+        assert_eq!(
+            resolve(doc, "~/b.md").as_deref(),
+            Some(Path::new("/x/~/b.md"))
+        );
+        assert_eq!(
+            resolve(doc, "b.md#目的").as_deref(),
+            Some(Path::new("/x/b.md"))
+        );
+        assert_eq!(
+            resolve(doc, "b.png?v=1#x").as_deref(),
+            Some(Path::new("/x/b.png"))
+        );
+        assert_eq!(
+            resolve(doc, "my file.md").as_deref(),
+            Some(Path::new("/x/my file.md"))
+        );
+    }
+
+    #[test]
+    fn 名称未設定の文書では相対パスを解かず_絶対パスは解く() {
+        assert_eq!(resolve(None, "b.png"), None);
+        assert_eq!(resolve(None, "./img/b.png"), None);
+        assert_eq!(
+            resolve(None, "/etc/hosts").as_deref(),
+            Some(Path::new("/etc/hosts"))
+        );
+        assert_eq!(read_image(None, "b.png"), Err(ImageError::NotFound));
+        assert_eq!(link_target(None, "b.md"), Err(LinkError::NotFound));
     }
 
     fn folder() -> tempfile::TempDir {
@@ -271,12 +310,21 @@ mod tests {
         fs::write(root.join("img c/b.PNG"), b"png").unwrap();
         fs::write(root.join("id_rsa"), b"secret").unwrap();
         fs::create_dir(root.join("dir.png")).unwrap();
-        assert_eq!(read_image(&doc, "img%20c/b.PNG"), Ok(b"png".to_vec()));
-        assert_eq!(read_image(&doc, "none.png"), Err(ImageError::NotFound));
-        assert_eq!(read_image(&doc, "id_rsa"), Err(ImageError::Unsupported));
-        assert_eq!(read_image(&doc, "dir.png"), Err(ImageError::Unsupported));
+        assert_eq!(read_image(Some(&doc), "img%20c/b.PNG"), Ok(b"png".to_vec()));
         assert_eq!(
-            read_image(&doc, "https://example.com/a.png"),
+            read_image(Some(&doc), "none.png"),
+            Err(ImageError::NotFound)
+        );
+        assert_eq!(
+            read_image(Some(&doc), "id_rsa"),
+            Err(ImageError::Unsupported)
+        );
+        assert_eq!(
+            read_image(Some(&doc), "dir.png"),
+            Err(ImageError::Unsupported)
+        );
+        assert_eq!(
+            read_image(Some(&doc), "https://example.com/a.png"),
             Err(ImageError::Unsupported)
         );
     }
@@ -289,9 +337,9 @@ mod tests {
         big.set_len(MAX_IMAGE_BYTES + 1).unwrap();
         let just = fs::File::create(dir.path().join("just.png")).unwrap();
         just.set_len(MAX_IMAGE_BYTES).unwrap();
-        assert_eq!(read_image(&doc, "big.png"), Err(ImageError::TooLarge));
+        assert_eq!(read_image(Some(&doc), "big.png"), Err(ImageError::TooLarge));
         assert_eq!(
-            read_image(&doc, "just.png").map(|b| b.len() as u64),
+            read_image(Some(&doc), "just.png").map(|b| b.len() as u64),
             Ok(MAX_IMAGE_BYTES)
         );
     }
@@ -307,9 +355,15 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("real.png"), dir.path().join("link.png"))
             .unwrap();
         std::os::unix::fs::symlink(dir.path().join("real.png"), dir.path().join("noext")).unwrap();
-        assert_eq!(read_image(&doc, "fake.png"), Err(ImageError::Unsupported));
-        assert_eq!(read_image(&doc, "noext"), Err(ImageError::Unsupported));
-        assert_eq!(read_image(&doc, "link.png"), Ok(b"png".to_vec()));
+        assert_eq!(
+            read_image(Some(&doc), "fake.png"),
+            Err(ImageError::Unsupported)
+        );
+        assert_eq!(
+            read_image(Some(&doc), "noext"),
+            Err(ImageError::Unsupported)
+        );
+        assert_eq!(read_image(Some(&doc), "link.png"), Ok(b"png".to_vec()));
     }
 
     #[test]
@@ -318,10 +372,13 @@ mod tests {
         let doc = dir.path().join("a.md");
         fs::write(dir.path().join("b.md"), "# b").unwrap();
         fs::create_dir(dir.path().join("sub")).unwrap();
-        assert_eq!(link_target(&doc, "b.md#目的"), Ok(dir.path().join("b.md")));
-        assert_eq!(link_target(&doc, "none.md"), Err(LinkError::NotFound));
         assert_eq!(
-            link_target(&doc, "sub"),
+            link_target(Some(&doc), "b.md#目的"),
+            Ok(dir.path().join("b.md"))
+        );
+        assert_eq!(link_target(Some(&doc), "none.md"), Err(LinkError::NotFound));
+        assert_eq!(
+            link_target(Some(&doc), "sub"),
             Err(LinkError::NotAFile { name: "sub".into() })
         );
     }
@@ -332,7 +389,7 @@ mod tests {
         let dir = folder();
         let doc = dir.path().join("a.md");
         assert_eq!(
-            link_target(&doc, "/dev/zero"),
+            link_target(Some(&doc), "/dev/zero"),
             Err(LinkError::NotAFile {
                 name: "zero".into()
             })
@@ -344,7 +401,7 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert_eq!(
-            link_target(&doc, "pipe"),
+            link_target(Some(&doc), "pipe"),
             Err(LinkError::NotAFile {
                 name: "pipe".into()
             })
@@ -352,7 +409,7 @@ mod tests {
         // シンボリックリンクはたどった先で確かめる。
         std::os::unix::fs::symlink("/dev/urandom", dir.path().join("rand.md")).unwrap();
         assert_eq!(
-            link_target(&doc, "rand.md"),
+            link_target(Some(&doc), "rand.md"),
             Err(LinkError::NotAFile {
                 name: "rand.md".into()
             })

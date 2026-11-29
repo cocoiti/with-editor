@@ -1,12 +1,15 @@
 //! ファイルを開く・新しく作る・別名で保存する・複製する（`docs/spec/files.md` の「開く」「新しく作る」「知らせのダイアログ」
-//! 「別名で保存と複製」）のうち、OS の画面に依らない部分: 新しく作るファイルの名前、保存先の画面の名前の欄の既定、
-//! 空のファイルを作ること、開けない・作れない・保存できないときに知らせるダイアログの題名と本文。
+//! 「別名で保存と複製」）のうち、OS の画面に依らない部分: 書くファイルの名前、保存先の画面の名前の欄の既定、
+//! 開けない・作れない・保存できないときに知らせるダイアログの題名と本文。
+//!
+//! 「新規作成」はファイルを作らず、名称未設定の文書を開く（[`crate::document::Registry::open_untitled`]）。ファイルを
+//! 作るのは人間の最初の保存だけ（`docs/adr/2026-11-30-untitled-document-before-first-save.md`）。
 //!
 //! ファイルは拡張子で絞らない（どの拡張子も開ける・作れる。テキストかどうかは中身で決める [`crate::text`]）。
 //! OS のファイルを選ぶ画面・保存先を決める画面とダイアログを出すのは `src-tauri/src/files.rs`。
 
 use std::{
-    fmt, fs, io,
+    fmt,
     path::{Path, PathBuf},
 };
 
@@ -14,9 +17,6 @@ use crate::{document::OpenError, save::SaveError};
 
 /// 拡張子のない名前に足す拡張子。
 pub const DEFAULT_EXTENSION: &str = "md";
-
-/// 保存先を決める画面の、名前の欄の既定。
-pub const DEFAULT_NEW_FILE_NAME: &str = "untitled.md";
 
 /// 開けないときのダイアログの題名。
 pub const CANNOT_OPEN_TITLE: &str = "開けません";
@@ -55,48 +55,29 @@ impl OpenError {
     }
 }
 
-/// 新しく作れなかった理由。
+/// 決めた名前のファイルを書けなかった理由（最初の保存・「別名で保存…」・「複製…」で名前が使えないとき）。
 #[derive(Debug)]
 pub enum CreateError {
     /// 拡張子を足した名前のファイルが既にある。OS の置き換えの確かめは足す前の名前にしか出ていないので、
-    /// 空にせずに止める。
+    /// 置き換えずに止める。
     Exists { path: PathBuf },
-    /// ファイルを作れない（フォルダに書き込みの権限がない、など）。
-    Io { path: PathBuf, source: io::Error },
-    /// 作ったファイルを開けない。
-    Open(OpenError),
 }
 
 impl fmt::Display for CreateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Exists { path } => write!(f, "{} は既にあります", path.display()),
-            Self::Io { path, source } => write!(f, "{} を作れません: {source}", path.display()),
-            Self::Open(e) => e.fmt(f),
         }
     }
 }
 
-impl std::error::Error for CreateError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Exists { .. } => None,
-            Self::Io { source, .. } => Some(source),
-            Self::Open(e) => Some(e),
-        }
-    }
-}
+impl std::error::Error for CreateError {}
 
 impl CreateError {
-    /// 作れなかったことを知らせるダイアログ。
+    /// 作れなかったことを知らせるダイアログ（題名 `作れません`）。
     pub fn notice(&self) -> Notice {
         let body = match self {
             Self::Exists { path } => exists_message(path),
-            Self::Io { source, .. } => format!("作れません: {source}"),
-            Self::Open(OpenError::Io { source, .. }) => format!("作れません: {source}"),
-            Self::Open(e @ (OpenError::Binary { .. } | OpenError::Undetermined { .. })) => {
-                format!("作れません: {e}")
-            }
         };
         Notice {
             title: CANNOT_CREATE_TITLE,
@@ -135,11 +116,25 @@ impl fmt::Display for SaveAsError {
 impl std::error::Error for SaveAsError {}
 
 impl SaveAsError {
+    /// 名称未設定の文書の最初の保存で書かなかったことを知らせるダイアログ（題名 `保存できません`。
+    /// `docs/spec/files.md` の「新しく作る」の「書けないとき」）。書けなかったときも帯ではなく、本文
+    /// `保存できません: {理由}` のこのダイアログで知らせる。
+    pub fn first_save_notice(&self) -> Notice {
+        match self {
+            Self::Save(e) => Notice {
+                title: CANNOT_SAVE_TITLE,
+                body: e.message(),
+            },
+            _ => self
+                .notice()
+                .expect("書けなかったとき以外はダイアログで知らせる"),
+        }
+    }
+
     /// 知らせるダイアログ（題名 `保存できません`）。書けなかったとき（帯で知らせる）は `None`。
     pub fn notice(&self) -> Option<Notice> {
         let body = match self {
             Self::Create(CreateError::Exists { path }) => exists_message(path),
-            Self::Create(e) => e.notice().body,
             Self::AlreadyOpen { .. } => ALREADY_OPEN_MESSAGE.to_owned(),
             Self::Save(_) => return None,
         };
@@ -254,40 +249,35 @@ pub fn copy_name(name: &str) -> String {
     }
 }
 
-/// `path` に空のファイル（0 バイト、BOM なし）を作る。すでにあれば中身を空にする。
-/// OS の置き換えの確かめを経たパスにだけ使う。
-pub fn create_empty(path: &Path) -> Result<(), CreateError> {
-    fs::File::create(path)
-        .map(drop)
-        .map_err(|source| CreateError::Io {
-            path: path.to_owned(),
-            source,
-        })
+/// 名称未設定の文書 `name`（`名称未設定` など）の最初の保存の、保存先の画面の名前の欄の既定（`{名前}.md`。
+/// `docs/spec/files.md` の「新しく作る」の「保存先の画面」）。
+pub fn untitled_file_name(name: &str) -> String {
+    format!("{name}.{DEFAULT_EXTENSION}")
 }
 
-/// `path` に空のファイル（0 バイト、BOM なし）を新しく作る。すでにあれば中身に触れず [`CreateError::Exists`]。
-pub fn create_new_empty(path: &Path) -> Result<(), CreateError> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map(drop)
-        .map_err(|source| {
-            if source.kind() == io::ErrorKind::AlreadyExists {
-                CreateError::Exists {
-                    path: path.to_owned(),
-                }
-            } else {
-                CreateError::Io {
-                    path: path.to_owned(),
-                    source,
-                }
-            }
-        })
+/// 名称未設定の文書の最初の保存の、保存先の画面の場所の既定（`docs/spec/files.md` の「新しく作る」の「保存先の画面」）。
+/// その文書のウィンドウがフォルダのウィンドウなら開いたフォルダ `folder`。そうでなければ最近使った項目の先頭のパス
+/// `recent` のフォルダ。そのフォルダがない・一覧が空のときは `home` の `Documents`（`home` がなければ `None`。OS の
+/// 既定の場所にする）。
+pub fn first_save_directory(
+    folder: Option<&Path>,
+    recent: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(folder) = folder {
+        return Some(folder.to_owned());
+    }
+    recent
+        .and_then(Path::parent)
+        .filter(|dir| dir.is_dir())
+        .map(Path::to_owned)
+        .or_else(|| home.map(|home| home.join("Documents")))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
 
     #[test]
@@ -322,30 +312,6 @@ mod tests {
             let path = Path::new("/d").join(name);
             assert_eq!(new_file_path(&path), path);
         }
-    }
-
-    #[test]
-    fn 空のファイルを作り_すでにあれば空にする() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("b.md");
-
-        create_empty(&path).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"");
-
-        fs::write(&path, "中身\n").unwrap();
-        create_empty(&path).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"");
-    }
-
-    #[test]
-    fn 作れないときは理由を本文に出す() {
-        let dir = tempfile::tempdir().unwrap();
-        let error = create_empty(&dir.path().join("none/a.md")).unwrap_err();
-
-        let notice = error.notice();
-        assert_eq!(notice.title, "作れません");
-        assert!(notice.body.starts_with("作れません: "), "{}", notice.body);
-        assert!(notice.body.len() > "作れません: ".len());
     }
 
     #[test]
@@ -413,6 +379,28 @@ mod tests {
             io::ErrorKind::PermissionDenied,
         )));
         assert_eq!(save.notice(), None);
+    }
+
+    #[test]
+    fn 最初の保存で書けないときは書けなかったときもダイアログで知らせる() {
+        let save = SaveAsError::Save(SaveError::from(io::Error::from(
+            io::ErrorKind::PermissionDenied,
+        )));
+        assert_eq!(
+            save.first_save_notice(),
+            Notice {
+                title: "保存できません",
+                body: "保存できません: 書き込みの権限がありません".into(),
+            }
+        );
+        let open = SaveAsError::AlreadyOpen {
+            path: "/d/a.md".into(),
+        };
+        assert_eq!(open.first_save_notice().body, "すでに開いている文書です");
+        let exists = SaveAsError::from(CreateError::Exists {
+            path: "/d/memo.md".into(),
+        });
+        assert_eq!(exists.first_save_notice().body, "memo.md は既にあります");
     }
 
     #[test]
@@ -495,7 +483,34 @@ mod tests {
     }
 
     #[test]
-    fn 名前の欄の既定() {
-        assert_eq!(DEFAULT_NEW_FILE_NAME, "untitled.md");
+    fn 最初の保存の場所の既定はフォルダのウィンドウのフォルダ_最近使った項目の先頭のフォルダ_書類の順()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let recent = dir.path().join("n.md");
+        let home = Path::new("/Users/u");
+        assert_eq!(
+            first_save_directory(Some(Path::new("/p")), Some(&recent), Some(home)),
+            Some(PathBuf::from("/p"))
+        );
+        assert_eq!(
+            first_save_directory(None, Some(&recent), Some(home)),
+            Some(dir.path().to_owned())
+        );
+        let gone = dir.path().join("gone/n.md");
+        assert_eq!(
+            first_save_directory(None, Some(&gone), Some(home)),
+            Some(PathBuf::from("/Users/u/Documents"))
+        );
+        assert_eq!(
+            first_save_directory(None, None, Some(home)),
+            Some(PathBuf::from("/Users/u/Documents"))
+        );
+        assert_eq!(first_save_directory(None, None, None), None);
+    }
+
+    #[test]
+    fn 最初の保存の名前の欄の既定は名前に_md_を足したもの() {
+        assert_eq!(untitled_file_name("名称未設定"), "名称未設定.md");
+        assert_eq!(untitled_file_name("名称未設定 2"), "名称未設定 2.md");
     }
 }

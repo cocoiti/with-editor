@@ -117,6 +117,11 @@ export interface Preview {
   paintLightDiagrams(copy: ParentNode): Promise<void> | null;
   /** タブを選んだ（枠に入れた）あと。出していれば今の内容で描く。 */
   activate(): void;
+  /**
+   * 文書のパスが変わった（名称未設定の文書の最初の保存など）。相対パスの画像の解き方が変わるので、読んだ画像を捨て、
+   * 出していれば描き直す（docs/spec/preview.md の「パスの解き方」）。
+   */
+  reloadImages(): void;
   /** タブを枠から外す前。上端にある要素を覚える。 */
   deactivate(): void;
   destroy(): void;
@@ -546,6 +551,10 @@ export function createPreview({
       painter.retry();
       images.reset();
       draw();
+    },
+    reloadImages() {
+      images.reset();
+      if (active && visible()) draw();
     },
     deactivate() {
       if (!saved && visible()) saved = captureAnchor();

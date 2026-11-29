@@ -377,7 +377,7 @@ async fn file_178_move_to_a_folder_with_the_same_name_shows_a_dialog() -> anyhow
     assert_eq!(read(&a), "x\n");
     assert_eq!(read(&there), "y\n");
     assert_eq!(
-        windows.document(&window.label).unwrap().path(),
+        windows.document(&window.label).unwrap().path().unwrap(),
         fs::canonicalize(&a)?
     );
     server.stop().await
@@ -590,7 +590,10 @@ async fn file_183_renaming_in_an_open_folder_updates_the_sidebar_and_the_title()
     let windows = DocumentWindows::new();
     let window = FakeWindow::open(&windows, &server, &a)?;
     assert_eq!(
-        folders::relative_names(&p, &windows.document(&window.label).unwrap().path()),
+        folders::relative_names(
+            &p,
+            &windows.document(&window.label).unwrap().path().unwrap()
+        ),
         Some(vec!["a.md".to_owned()])
     );
 
@@ -606,7 +609,7 @@ async fn file_183_renaming_in_an_open_folder_updates_the_sidebar_and_the_title()
     let document = windows.document(&window.label).unwrap();
     // 今の文書の行は b.md の行。
     assert_eq!(
-        folders::relative_names(&p, &document.path()),
+        folders::relative_names(&p, &document.path().unwrap()),
         Some(vec!["b.md".to_owned()])
     );
     let dirty = windows.save_status(&window.label).unwrap().dirty;

@@ -23,7 +23,7 @@ export type Author = { kind: "human" } | { kind: "agent"; name: string };
 export interface OpenDocument {
   documentId: string;
   name: string;
-  path: string;
+  path: string | null;
 }
 
 /** チャットの 1 件のメッセージ（本体の `ChatMessage`。docs/spec/chat.md の「メッセージ」）。 */

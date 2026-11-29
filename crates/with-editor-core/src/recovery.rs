@@ -466,9 +466,10 @@ impl Backups {
         &self.shared.dir
     }
 
-    /// 文書 `document` の控えを書き始める。この起動で開いた文書として覚える。
-    pub fn watch(&self, document: &Arc<Document>) -> DocumentBackup {
-        let path = document.path();
+    /// 文書 `document` の控えを書き始める。この起動で開いた文書として覚える。名称未設定の文書（パスがない）は控えない
+    /// ので `None`（`docs/spec/files.md` の「未保存の変更の控え」）。
+    pub fn watch(&self, document: &Arc<Document>) -> Option<DocumentBackup> {
+        let path = document.path()?;
         self.shared.note(&path);
         let (tx, rx) = mpsc::unbounded_channel();
         self.runtime.spawn(run(
@@ -477,10 +478,10 @@ impl Backups {
             Arc::clone(&self.shared),
             path,
         ));
-        DocumentBackup {
+        Some(DocumentBackup {
             tx,
             clock: Arc::clone(&self.shared.clock),
-        }
+        })
     }
 
     /// 文書 `document` の控えを今すぐ消す。
@@ -563,7 +564,7 @@ async fn run(
             },
             None => rx.recv().await,
         };
-        let current = document.upgrade().map(|d| d.path());
+        let current = document.upgrade().and_then(|d| d.path());
         if let Some(current) = &current
             && !paths.contains(current)
         {
@@ -607,6 +608,10 @@ fn write_now(document: &Weak<Document>, shared: &Shared, paths: &mut Vec<PathBuf
             state.bom(),
             document.path(),
         )
+    };
+    // 控えるのはパスのある文書だけ（パスはなくならない）。
+    let Some(path) = path else {
+        return;
     };
     if !paths.contains(&path) {
         paths.push(path.clone());

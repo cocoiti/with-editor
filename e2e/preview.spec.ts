@@ -1393,3 +1393,49 @@ test("PREVIEW-036: PREVIEW-008 の a.md のプレビューを横に出して 目
     })
     .toBeLessThanOrEqual(1);
 });
+
+// 名称未設定の文書（docs/spec/files.md の「新しく作る」）。「Cmd+N」は本体が `path: null`・`name: "名称未設定"` のタブを
+// 足すこと、最初の保存で n.md にしたことは本体がタブの名前とパスを変えて `document-tabs` を送ることに読み替える。
+// 本体はパスのない文書の相対パスの画像を解かず `notFound` で失敗させ、最初の保存のあとはそのフォルダで解く
+// （crates/with-editor-core/tests/acceptance/preview.rs）。ここでは、ページの印 `__firstSaved` が立つまで
+// `preview_image` が `notFound` で失敗し、立ったあとは PNG を返すことで模す。
+
+test("PREVIEW-037: 名称未設定 ではプレビューを横に表示を押せて欄が出て、![図](b.png) は 画像が見つかりません: b.png の枠になり、最初の保存で n.md にしたあとの描き直しで画像が出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [{ name: "a.md", content: "# エー\n" }], undefined, undefined, {
+    [PREVIEW_IMAGE]: new Function(`return (args) => {
+      if (!window.__firstSaved || args.target !== "b.png") throw "notFound";
+      const binary = atob(${JSON.stringify(PNG_100X50)});
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return bytes.buffer;
+    }`)() as (args: unknown) => unknown,
+  });
+  const id = await fake.open({ name: "名称未設定", path: null, content: "" });
+  await expect(tab(page, "名称未設定")).toHaveAttribute("aria-selected", "true");
+  await expect(editorContent(page)).not.toContainText("エー");
+  await expect.poll(() => lastPreviewMode(page)).toBe("editor");
+
+  await splitMenu(page);
+  await expect(preview(page)).toBeVisible();
+  await expect.poll(() => lastPreviewMode(page)).toBe("split");
+
+  await editorContent(page).click();
+  await page.keyboard.insertText("![図](b.png)\n");
+  await expect.poll(() => fake.content(id)).toBe("![図](b.png)\n");
+  const notFound = "画像が見つかりません: b.png";
+  await expect(preview(page).getByText(notFound, { exact: true })).toBeVisible();
+  await expect(preview(page).locator("img")).toHaveCount(0);
+
+  await page.evaluate(() => {
+    (window as unknown as { __firstSaved: boolean }).__firstSaved = true;
+  });
+  await fake.firstSave(id, "n.md", "/Users/u/x/n.md");
+  await expect(tab(page, "n.md")).toBeVisible();
+
+  const img = preview(page).getByRole("img", { name: "図", exact: true });
+  await expect(img).toBeVisible();
+  await expect.poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(100);
+  await expect(preview(page).getByText(notFound, { exact: true })).toHaveCount(0);
+});

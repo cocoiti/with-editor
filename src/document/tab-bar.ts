@@ -6,6 +6,8 @@ export const DIRTY_MARK = "●";
 export const CLOSE_MARK = "×";
 /** 同じ名前のタブの区別に、名前の後ろに足すフォルダの名前の区切り。 */
 export const FOLDER_SEPARATOR = " — ";
+/** 名称未設定の文書のタブのツールチップ（パスの代わり。docs/spec/files.md の「新しく作る」）。 */
+export const UNTITLED_TOOLTIP = "まだ保存していません";
 /** 読み上げの名前に足す、未保存のときの言葉。 */
 export const UNSAVED_LABEL = "未保存";
 /** 読み上げの名前に足す、選んでいないタブの印があるときの言葉（docs/spec/agent-edits.md の「選んでいないタブの印」）。 */
@@ -43,12 +45,15 @@ function folders(path: string): string[] {
 /**
  * 同じウィンドウのタブのパスから、それぞれの名前の後ろに足すフォルダの名前を決める（docs/spec/app.md の「タブの列」）。
  * 同じファイル名のタブがほかになければ空。あれば親フォルダの名前を、それも同じなら違いが出るまで上のフォルダの名前を
- * `/` でつないだもの（例 `x/notes`）。
+ * `/` でつないだもの（例 `x/notes`）。名称未設定の文書（パスが `null`）は空で、ほかのタブと比べない。
  */
-export function folderSuffixes(paths: readonly string[]): string[] {
+export function folderSuffixes(paths: readonly (string | null)[]): string[] {
   const name = (path: string) => path.split("/").pop() ?? path;
   return paths.map((path, index) => {
-    const others = paths.filter((other, i) => i !== index && name(other) === name(path));
+    if (path === null) return "";
+    const others = paths.filter(
+      (other, i): other is string => other !== null && i !== index && name(other) === name(path),
+    );
     if (others.length === 0) return "";
     const own = folders(path);
     const theirs = others.map(folders);
@@ -190,7 +195,7 @@ export function createTabBar({ onSelect, onClose }: TabBarOptions): TabBar {
         tab.querySelector(".tab-folder")!.textContent = suffix
           ? `${FOLDER_SEPARATOR}${suffix}`
           : "";
-        tab.title = info.path;
+        tab.title = info.path ?? UNTITLED_TOOLTIP;
         tab.setAttribute("aria-selected", String(isSelected));
         labels.set(info.documentId, { shownName, dirty: info.dirty });
         refresh(info.documentId);

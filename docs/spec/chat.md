@@ -28,7 +28,7 @@ MCP の接続の規則（Host・Origin・トークンの検査）は [mcp.md](mc
   - `author`: 人のメッセージは `{"kind": "human"}`、エージェントのメッセージは `{"kind": "agent", "name": "{エージェントの名前}"}`（[mcp.md](mcp.md) の「エージェントの名前」。書いたセッションの名前）
   - `text`: 下の「メッセージの文」の規則で整えた文
   - `sentAt`: 本体がメッセージを受け取った時刻。RFC 3339 で、ローカルの時差付き・秒まで（例 `2026-11-29T10:15:30+09:00`）
-  - `openDocuments`: 人のメッセージを受け取った時点で開いている文書の一覧。各要素は `list_documents`（[mcp.md](mcp.md)）の `documents` の各要素から `version`・`active`・`focused` を除いたもの（`{"documentId", "path", "name", "lineCount", "kind", "unsaved"}`）で、並びも `list_documents` と同じ（開いた順）。開いている文書がなければ空の配列。エージェントのメッセージは `null`
+  - `openDocuments`: 人のメッセージを受け取った時点で開いている文書の一覧。各要素は `list_documents`（[mcp.md](mcp.md)）の `documents` の各要素から `version`・`active`・`focused` を除いたもの（`{"documentId", "path", "name", "lineCount", "kind", "unsaved"}`。名称未設定の文書は `path` が `null`）で、並びも `list_documents` と同じ（開いた順）。開いている文書がなければ空の配列。エージェントのメッセージは `null`
   - `focusedDocumentId`: 人のメッセージを受け取った時点の、人が選んでいる文書の ID。開いている文書がなければ `null`。エージェントのメッセージは `null`
   - `receivedAt`: 人のメッセージが受け取り済みになった時刻（`sentAt` と同じ形）。まだなら `null`。エージェントのメッセージは `null`
 - `openDocuments`・`focusedDocumentId` は送った時点の写しで、あとで文書を閉じたり選ぶタブを変えたりしても変わらない

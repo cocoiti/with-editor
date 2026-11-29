@@ -8,7 +8,7 @@ import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../
 import { type CommentsUi, createCommentsUi } from "../comments/comments";
 import { connectEditMenu, connectFindMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
-import { isMarkdownFileName } from "../editor/markdown";
+import { isMarkdownDocument } from "../editor/markdown";
 import type { PreviewBackend } from "../preview/backend";
 import {
   createPreview,
@@ -210,8 +210,11 @@ export interface DocumentTab {
   readonly preview: Preview;
   /** プレビューの出し方を変える。Markdown の文書でなければ何もしない。 */
   setPreviewMode(mode: PreviewMode): void;
-  /** 文書のファイル名が変わった（「別の場所に保存」）。表の文書かどうかと、ハイライトを決め直す。 */
-  rename(name: string): void;
+  /**
+   * 文書のファイル名が変わった（「別の場所に保存」・名称未設定の文書の最初の保存）。表の文書かどうかと、ハイライトを
+   * 決め直す。`untitled` は名称未設定の文書（パスのない文書）か。
+   */
+  rename(name: string, untitled?: boolean): void;
   /**
    * 印刷する中身（docs/spec/editor.md の「プリント」）。表で表示しているなら表、「プレビューだけ」ならプレビューの欄、
    * ほかは画面の本文全体のソース。
@@ -302,6 +305,12 @@ export async function mountDocumentTab({
   // 下端の欄の行と列の要素と改行コードの要素（docs/spec/app.md の「ウィンドウ」）。
   const cursorStatus = createCursorStatus();
   const lineEndingStatus = createLineEndingStatus();
+  /** 名称未設定の文書（パスがない。docs/spec/files.md の「新しく作る」）か。最初の保存で偽になる。 */
+  let untitled = false;
+  /** `ファイルが見つかりません` の帯が出ているか。 */
+  let missingNow = false;
+  // 読み直すファイルがない文書（帯が出ている文書・名称未設定の文書）は開き直せない。
+  const updateEncodingEnabled = () => encodingStatus.setEnabled(!missingNow && !untitled);
   const showStatus = ({
     error,
     missing,
@@ -323,8 +332,8 @@ export async function mountDocumentTab({
   }) => {
     encodingStatus.set(encoding ?? "UTF-8", bom ?? false);
     lineEndingStatus.set(lineEnding);
-    // 読み直すファイルがない文書は開き直せない。
-    encodingStatus.setEnabled(!missing);
+    missingNow = missing ?? false;
+    updateEncodingEnabled();
     if (error) parts.showBanner(SAVE_BANNER_ID, error, "error");
     else parts.hideBanner(SAVE_BANNER_ID);
     toggleButtonBanner(MISSING_BANNER_ID, missing, () =>
@@ -353,7 +362,10 @@ export async function mountDocumentTab({
     setTimer,
     onSynced: () => markSynced(),
     // つなぎ直したときも、本体の今の状態に合わせる。
-    onConnected: (connected) => showStatus({ ...connected, error: connected.saveError }),
+    onConnected: (connected) => {
+      untitled = connected.path === null;
+      showStatus({ ...connected, error: connected.saveError });
+    },
     onTrouble: (troubled) => {
       if (troubled) parts.showBanner(SYNC_BANNER_ID, SYNC_TROUBLE_MESSAGE, "error");
       else parts.hideBanner(SYNC_BANNER_ID);
@@ -421,6 +433,7 @@ export async function mountDocumentTab({
   const editor = mountEditor(parts.editor, {
     ytext,
     fileName: info.name,
+    untitled: info.path === null,
     extensions: [
       // コメントの強調はエージェントの編集の強調より内側に描く（docs/spec/comments.md の「範囲の強調」）。
       commentsUi.extension,
@@ -467,7 +480,7 @@ export async function mountDocumentTab({
     },
     editorScroller: editorScroller(editor.view),
   });
-  let markdown = isMarkdownFileName(info.name);
+  let markdown = isMarkdownDocument(info.name, info.path === null);
   previewHidesEditor = () => preview.mode === "only";
   showCursor();
   /** 最後に選んでいたときの、見えている範囲の一番上の行（1 から）。 */
@@ -590,12 +603,16 @@ export async function mountDocumentTab({
   if (restore?.view === "text" && mode === "table") switchTo("text");
   if (markdown && (restore?.view === "split" || restore?.view === "preview"))
     setPreviewMode(restore.view === "split" ? "split" : "only");
-  const rename = (next: string) => {
-    if (next === name) return;
+  const rename = (next: string, nextUntitled = false) => {
+    if (next === name && nextUntitled === untitled) return;
+    // 名称未設定の文書が最初の保存でパスを持ったら、相対パスの画像をそのフォルダで解き直す。
+    if (untitled && !nextUntitled) preview.reloadImages();
     name = next;
-    editor.setFileName(next);
+    untitled = nextUntitled;
+    updateEncodingEnabled();
+    editor.setFileName(next, nextUntitled);
     const wasMarkdown = markdown;
-    markdown = isMarkdownFileName(next);
+    markdown = isMarkdownDocument(next, nextUntitled);
     if (wasMarkdown && !markdown) {
       // Markdown の文書でなくなったら「エディタだけ」に戻す。
       const editorWasHidden = preview.mode === "only";

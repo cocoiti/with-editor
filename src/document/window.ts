@@ -475,7 +475,7 @@ export async function mountDocumentWindow(
         entry.tab = tab;
         // 作っている間に「別の場所に保存」で名前が変わっていたら合わせる。
         const info = order.find((t) => t.documentId === documentId);
-        if (info) tab.rename(info.name);
+        if (info) tab.rename(info.name, info.path === null);
         scheduleReport();
       },
       (error: unknown) => console.error(`タブの文書 ${documentId} を開けません`, error),
@@ -527,7 +527,8 @@ export async function mountDocumentWindow(
       if (!entries.has(documentId)) createTab(documentId);
     }
     // 「別の場所に保存」で名前が変わったタブの文書は、表の文書かどうかを決め直す（docs/spec/table.md）。
-    for (const info of order) entries.get(info.documentId)?.tab?.rename(info.name);
+    for (const info of order)
+      entries.get(info.documentId)?.tab?.rename(info.name, info.path === null);
     if (state.selected === null) {
       // タブが 0 個のフォルダのウィンドウ（docs/spec/folders.md の「フォルダのウィンドウ」）。
       shown?.deactivate();

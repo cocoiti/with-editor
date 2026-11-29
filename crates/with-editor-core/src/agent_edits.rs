@@ -83,8 +83,8 @@ impl Editor {
 pub struct AgentEdit {
     /// `edit-{番号}`（アプリの外の編集は `ext-{番号}`）。
     pub id: String,
-    /// 文書のパス（登録簿のパス）。
-    pub path: PathBuf,
+    /// 文書のパス（登録簿のパス）。名称未設定の文書（`docs/spec/files.md` の「新しく作る」）では `None`。
+    pub path: Option<PathBuf>,
     /// 編集したセッションとエージェントの名前。
     pub editor: Editor,
     /// 編集を入れた時刻。

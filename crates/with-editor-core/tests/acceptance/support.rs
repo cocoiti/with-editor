@@ -33,9 +33,10 @@ use with_editor_core::{
     clock::ManualClock,
     closing::{Answer, CloseFlow, Step, Target},
     document::Registry,
+    files::Notice,
     mcp::{HumanSelection, McpOptions, McpServer},
-    sync::{DocumentWindows, Sender},
-    tabs::{Tabs, tab_names},
+    sync::{DocumentWindows, OpenedWindow, Sender},
+    tabs::{Tabs, document_tab_names},
 };
 use yrs::{
     Doc, GetString, OffsetKind, Options, ReadTxn, StateVector, Text, TextRef, Transact, Update,
@@ -599,6 +600,16 @@ impl FakeWindow {
         path: &Path,
     ) -> anyhow::Result<Self> {
         let opened = windows.open(registry, path)?;
+        Self::connect(windows, opened)
+    }
+
+    /// 「新規作成」（Cmd+N）で名称未設定の文書のウィンドウ（タブ）を開いて正本につなぎ、同期を済ませる。
+    pub fn open_untitled(windows: &DocumentWindows, registry: &Registry) -> anyhow::Result<Self> {
+        Self::connect(windows, windows.open_untitled(registry))
+    }
+
+    /// 開いた文書 `opened` のウィンドウを正本につなぎ、SyncStep1 から同期を済ませる。
+    fn connect(windows: &DocumentWindows, opened: OpenedWindow) -> anyhow::Result<Self> {
         // 画面の Yjs と同じく、位置は UTF-16 で数える。
         let doc = Doc::with_options(Options {
             client_id: yrs::block::ClientID::new(100),
@@ -697,16 +708,22 @@ impl FakeWindow {
     }
 }
 
-/// 閉じる対象（同じウィンドウのタブの文書）。名前はタブの名前と同じ決め方（`tabs::tab_names`）にする。
+/// 閉じる対象（同じウィンドウのタブの文書）。名前はタブの名前と同じ決め方（`tabs::document_tab_names`）にする。
 pub fn targets(windows: &DocumentWindows, labels: &[&str]) -> Vec<Target> {
-    let paths: Vec<PathBuf> = labels
+    let documents: Vec<(Option<PathBuf>, String)> = labels
         .iter()
-        .map(|label| windows.document(label).expect("開いている").path())
+        .map(|label| {
+            let document = windows.document(label).expect("開いている");
+            (document.path(), document.name())
+        })
         .collect();
-    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let refs: Vec<(Option<&Path>, &str)> = documents
+        .iter()
+        .map(|(path, name)| (path.as_deref(), name.as_str()))
+        .collect();
     labels
         .iter()
-        .zip(tab_names(&refs))
+        .zip(document_tab_names(&refs))
         .map(|(label, name)| Target {
             document: (*label).to_owned(),
             file_name: windows.document(label).expect("開いている").name(),
@@ -774,6 +791,18 @@ impl<'a> Closer<'a> {
     /// 閉じられないときのダイアログで押す（`discard` なら「保存せずに閉じる」）。
     pub fn cannot_close(&mut self, discard: bool) {
         self.flow.cannot_close_answered(discard);
+    }
+
+    /// 名称未設定の文書の最初の保存の保存先の画面（[`Step::SaveUntitled`]）で `chosen` を決める（`None` なら取り消す）。
+    /// 知らせるダイアログを出すなら、その中身を返す。
+    pub fn save_untitled(&mut self, chosen: Option<&Path>) -> Option<Notice> {
+        let saved = chosen.map(|chosen| {
+            let Step::SaveUntitled { document } = self.flow.next(self.windows, &[]) else {
+                panic!("最初の保存の画面を出している");
+            };
+            self.windows.save_untitled(self.registry, &document, chosen)
+        });
+        self.flow.untitled_answered(saved)
     }
 }
 

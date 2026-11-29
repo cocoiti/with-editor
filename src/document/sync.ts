@@ -19,8 +19,8 @@ export const BACKEND_ORIGIN = "with-editor:backend";
 export interface DocumentWindowInfo {
   /** 文書のファイル名。 */
   name: string;
-  /** 文書の絶対パス。 */
-  path: string;
+  /** 文書の絶対パス。名称未設定の文書（docs/spec/files.md の「新しく作る」）は `null`。 */
+  path: string | null;
   /** 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けていれば `null`（docs/spec/files.md）。 */
   saveError?: string | null;
   /** ファイルがなくなっている（docs/spec/files.md の「ファイルがなくなったとき」）。 */

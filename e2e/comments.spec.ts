@@ -706,7 +706,7 @@ async function openTabs(
 ): Promise<{ tabs: FakeTabs; comments: FakeComments }> {
   const tabs = new FakeTabs(files, selected);
   const comments = new FakeComments(
-    (id) => ({ text: tabs.doc(id).text, path: tabs.doc(id).path }),
+    (id) => ({ text: tabs.doc(id).text, path: tabs.doc(id).path ?? "" }),
     () => tabs.sent(),
   );
   seed(comments, tabs.ids());

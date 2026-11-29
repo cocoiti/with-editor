@@ -6,12 +6,13 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 // ファイルを開く・新しく作る（docs/spec/files.md）の画面の受け入れテスト。
 // 画面を Vite で起動し、本体との IPC は e2e/support/mock-ipc.ts で模す。OS のファイルを選ぶ画面・保存先を決める画面は
 // 本体が出すので、「画面が出る」は、画面が本体にその画面を出すよう頼んだ（コマンドを呼んだ）ことに読み替える。
-// 本体の側（選んだ・決めたパスをどう開く・作るか）は crates/with-editor-core/tests/acceptance/files.rs で、
+// 本体の側（選んだパスをどう開くか・名称未設定の文書と最初の保存）は crates/with-editor-core/tests/acceptance/files.rs・
+// untitled.rs で、
 // OS の画面そのもの・メニュー・ウィンドウの数と位置は docs/manual-tests/files.md で確かめる。
 
 const TOKEN = "0123456789abcdef".repeat(4);
 const OPEN_FILE_DIALOG = "open_file_dialog";
-const NEW_FILE_DIALOG = "new_file_dialog";
+const NEW_DOCUMENT = "new_document";
 
 test.use({ viewport: { width: 640, height: 520 } });
 
@@ -33,7 +34,7 @@ async function openStartWindow(page: Page): Promise<void> {
         saveError: null,
       }),
       open_file_dialog: () => null,
-      new_file_dialog: () => null,
+      new_document: () => null,
     },
     { label: "main" },
   );
@@ -43,18 +44,18 @@ async function openStartWindow(page: Page): Promise<void> {
   await expect(page.locator("#app").getByText(TOKEN).first()).toBeVisible();
 }
 
-/** 画面が本体に頼んだ、選ぶ画面・保存先の画面を出すコマンドの名前（呼んだ順）。 */
+/** 画面が本体に頼んだ、選ぶ画面を出す・名称未設定の文書を開くコマンドの名前（呼んだ順）。 */
 async function dialogCalls(page: Page): Promise<string[]> {
   return page.evaluate(
     ([open, create]) =>
       (window as unknown as { __IPC_CALLS__: { cmd: string }[] }).__IPC_CALLS__
         .map((c) => c.cmd)
         .filter((cmd) => cmd === open || cmd === create),
-    [OPEN_FILE_DIALOG, NEW_FILE_DIALOG] as const,
+    [OPEN_FILE_DIALOG, NEW_DOCUMENT] as const,
   );
 }
 
-test("FILE-016: 開始ウィンドウの「ファイルを開く」を押すとファイルを選ぶ画面が出る", async ({
+test("FILE-235: 開始ウィンドウの「ファイルを開く」を押すとファイルを選ぶ画面が出る", async ({
   page,
 }) => {
   await openStartWindow(page);
@@ -65,13 +66,16 @@ test("FILE-016: 開始ウィンドウの「ファイルを開く」を押すと�
   await expect.poll(() => dialogCalls(page)).toEqual([OPEN_FILE_DIALOG]);
 });
 
-test("FILE-016: 開始ウィンドウの「新規作成」を押すと保存先を決める画面が出る", async ({ page }) => {
+test("FILE-235: 開始ウィンドウの「新規作成」を押すと、保存先の画面を出さずに名称未設定の文書を開かせる", async ({
+  page,
+}) => {
   await openStartWindow(page);
   expect(await dialogCalls(page)).toEqual([]);
 
   await page.getByRole("button", { name: "新規作成", exact: true }).click();
 
-  await expect.poll(() => dialogCalls(page)).toEqual([NEW_FILE_DIALOG]);
+  // 名称未設定の文書のウィンドウを開いて開始ウィンドウを閉じるのは本体（crates/with-editor-core/tests/acceptance/untitled.rs）。
+  await expect.poll(() => dialogCalls(page)).toEqual([NEW_DOCUMENT]);
 });
 
 // ---- 保存・閉じる（docs/spec/files.md の「保存」「閉じる」）の文書のウィンドウの側 ----
@@ -1191,4 +1195,77 @@ test("FILE-182: エージェントが足し人間が打ったあとに b.md に�
   await expect.poll(() => fake.tabs.content(id)).toBe("一\nエージェント");
   await expect(page.locator(".cm-content")).not.toContainText("人間");
   await expect(page.locator(".cm-content")).toContainText("エージェント");
+});
+
+// ---- 新しく作る（docs/spec/files.md の「新しく作る」）の文書のウィンドウの側 ----
+// 「Cmd+N」「新規作成」で本体が名称未設定の文書を開いたことは、本体がタブ（`path: null`・`name: "名称未設定"`）を
+// 足して `document-tabs` を送ることに読み替える（e2e/support/fake-tabs.ts）。名前の付け方・ファイルを作らないこと・
+// `list_documents` は本体の側（crates/with-editor-core/tests/acceptance/untitled.rs）、メニューの項目が押せないこと・
+// 保存先の画面は docs/manual-tests/files.md で確かめる。
+
+const UNTITLED: FakeFile = { name: "名称未設定", path: null, content: "" };
+
+/** ファイルのある `files` のタブの文書のウィンドウを開く。 */
+async function openTabsWindow(page: Page, files: FakeFile[]): Promise<FakeTabs> {
+  const tabs = new FakeTabs(files);
+  await tabs.attach(page, { document_reopen: () => null });
+  await page.goto("/");
+  await expect(page.getByRole("tablist").first()).toBeVisible();
+  await expect(page.locator(".cm-content")).toContainText(
+    files[files.length - 1].content.split("\n")[0],
+  );
+  return tabs;
+}
+
+test("FILE-233: 文書のウィンドウで Cmd+N を押すと、名前が 名称未設定 で ● のない空のタブが開いて選ばれ、ツールチップは まだ保存していません。続けて押すと 名称未設定 2 のタブが開く", async ({
+  page,
+}) => {
+  const tabs = await openTabsWindow(page, [{ name: "a.md", content: "エー\n" }]);
+
+  const id = await tabs.open(UNTITLED);
+
+  const untitled = documentTab(page, "名称未設定");
+  await expect(untitled).toHaveAttribute("aria-selected", "true");
+  await expect(untitled).not.toHaveAttribute("aria-label", /未保存/);
+  const dot = untitled.getByText("●", { exact: true });
+  await expect
+    .poll(() =>
+      dot.evaluate((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })),
+    )
+    .toBe(false);
+  await expect(untitled).toHaveAttribute("title", "まだ保存していません");
+  await expect(page.locator(".cm-content")).not.toContainText("エー");
+  await expect(page.locator(".cm-content")).toHaveText("");
+  expect(tabs.content(id)).toBe("");
+  await expect(documentTab(page, "a.md")).toHaveAttribute("title", "/Users/u/a.md");
+
+  await tabs.open({ ...UNTITLED, name: "名称未設定 2" });
+
+  const second = documentTab(page, "名称未設定 2");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(second).toHaveAttribute("title", "まだ保存していません");
+  await expect(page.locator(".document-tab-bar").getByRole("tab")).toHaveCount(3);
+});
+
+test("FILE-243: 名称未設定 に打って ● が出ているとき、下端の欄の文字コードの要素は UTF-8 を出して押せず（aria-disabled=true）、押しても一覧が出ない。行と列は 行 1、列 4、改行コードは LF", async ({
+  page,
+}) => {
+  const tabs = await openTabsWindow(page, [{ name: "a.md", content: "エー\n" }]);
+  const id = await tabs.open(UNTITLED);
+  await expect(documentTab(page, "名称未設定")).toHaveAttribute("aria-selected", "true");
+  await page.locator(".cm-content").click();
+  await page.keyboard.insertText("打った");
+  await expect.poll(() => tabs.content(id)).toBe("打った");
+  await expect(documentTab(page, "名称未設定")).toHaveAttribute("aria-label", /未保存/);
+  await emitEvent(page, "document-save-status", saveStatus({ dirty: true, encoding: "UTF-8" }));
+
+  const button = encodingButton(page, "UTF-8");
+  await expect(button).toHaveText("UTF-8");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await button.click({ force: true });
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await reopenCalls(page)).toEqual([]);
+  const statusBar = page.locator(".document-status");
+  await expect(statusBar.getByText("行 1、列 4", { exact: true })).toBeVisible();
+  await expect(statusBar.getByText("LF", { exact: true })).toBeVisible();
 });

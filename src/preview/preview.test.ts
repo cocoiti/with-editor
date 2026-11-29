@@ -349,6 +349,19 @@ describe("createPreview", () => {
     expect(fake.images).toHaveLength(3);
   });
 
+  it("文書のパスが変わったら画像を読み直す（名称未設定の文書の最初の保存。PREVIEW-037）", async () => {
+    const fake = fakePreviewBackend();
+    const { preview } = setup("![図](b.png)\n", { backend: fake.backend, imageOptions });
+    preview.setMode("split");
+    await flush();
+    expect(fake.images).toEqual(["b.png"]);
+
+    preview.reloadImages();
+    await flush();
+    expect(fake.images).toEqual(["b.png", "b.png"]);
+    expect(preview.pane.querySelector("img")?.alt).toBe("図");
+  });
+
   it("描き直す前に上端にあった要素を、前に入った変更に合わせて上端に戻す（PREVIEW-013）", async () => {
     const source = Array.from(
       { length: 200 },

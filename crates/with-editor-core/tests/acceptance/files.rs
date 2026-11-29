@@ -1,18 +1,17 @@
-//! 受け入れテスト: `docs/spec/files.md` の「開く」「新しく作る」の本体の側。
+//! 受け入れテスト: `docs/spec/files.md` の「開く」の本体の側（「新しく作る」は `untitled.rs`）。
 //!
-//! OS のファイルを選ぶ画面・保存先を決める画面で「選んだ」「決めた」は、そのパスを文書の登録
-//! （`with_editor_core::sync::DocumentWindows`）の `open`・`create` に渡すことに読み替える。「ウィンドウ（タブ）が開く」は
+//! OS のファイルを選ぶ画面で「選んだ」は、そのパスを文書の登録
+//! （`with_editor_core::sync::DocumentWindows`）の `open` に渡すことに読み替える。「ウィンドウ（タブ）が開く」は
 //! 新しい文書の ID（`label`）が振られること、「増えず、既存のウィンドウが前に出る」は同じ ID が返ることに読み替える
 //! （文書の ID をタブに置いてウィンドウを出す・前に出すのは `src-tauri/src/commands/document.rs`。タブの並びは
 //! `with_editor_core::tabs::Tabs`）。ダイアログの題名と本文は本体が作る [`Notice`] の値で確かめる。
 //!
-//! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で確かめる。FILE-119（選ぶ画面に絞り込みを
-//! 置かない）は、選ぶ画面で選べるファイル（`a.md`・`a.csv`・`a.json`・`a.png`・`Makefile`）がどれも開く処理まで届くこと
-//! （`a.png` は中身で開けないと知らせる）を確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
-//! 画面の側（FILE-015〜FILE-018・FILE-019 の画面・FILE-022・FILE-024・FILE-119 の OS の画面・APP-047 と、ダイアログが OS の画面に出ること）は
+//! FILE-119（選ぶ画面に絞り込みを置かない）は、選ぶ画面で選べるファイル（`a.md`・`a.csv`・`a.json`・`a.png`・
+//! `Makefile`）がどれも開く処理まで届くこと（`a.png` は中身で開けないと知らせる）を確かめる。FILE-235 の画面の側は `e2e/files.spec.ts` で、
+//! 画面の側（FILE-015・FILE-018・FILE-019 の画面・FILE-022・FILE-119 の OS の画面・APP-047 と、ダイアログが OS の画面に出ること）は
 //! `docs/manual-tests/files.md` の手順で確かめる。
 //!
-//! 「改行コード」「保存」「閉じる」（FILE-005・FILE-006・FILE-030 の保存・FILE-036・FILE-037・FILE-061〜FILE-068・
+//! 「改行コード」「保存」「閉じる」（FILE-005・FILE-006・FILE-036・FILE-037・FILE-061〜FILE-068・
 //! APP-008 の本体の側）は、人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につないで
 //! 確かめる。「人間が打つ」はその `Doc` に入れた変更を正本に送ること、「Cmd+Z」は打った文字を消して送ること、
 //! 「Cmd+S」は `DocumentWindows::save`、「Cmd+W」「閉じるボタン」は閉じる確かめ（`closing::CloseFlow`。
@@ -34,8 +33,8 @@ use std::{
 use serde_json::{Value, json};
 use with_editor_core::{
     closing::{Answer, Step},
-    document::{LineEnding, OpenError},
-    files::{CreateError, DEFAULT_NEW_FILE_NAME, Notice},
+    document::OpenError,
+    files::Notice,
     save::{SaveStatus, window_title},
     sync::DocumentWindows,
     tabs::Tabs,
@@ -83,26 +82,6 @@ async fn file_002_opening_an_open_file_again_returns_its_window() -> anyhow::Res
     assert!(!again.new);
     assert_eq!(again.label, first.label);
     assert_eq!(list_documents(&client).await?.as_array().unwrap().len(), 1);
-    client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_012_new_md_is_created_empty_and_opened() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let new = server.dir().join("new.md");
-    let windows = DocumentWindows::new();
-    let client = server.connect().await?;
-
-    let created = windows.create(&server.registry, &new)?;
-
-    assert!(created.new);
-    assert_eq!(created.document.name(), "new.md");
-    assert_eq!(fs::read(&new)?, b"");
-    assert_eq!(
-        list_documents(&client).await?,
-        json!([{"documentId": "doc-1", "path": path_str(&new), "name": "new.md", "lineCount": 1, "kind": "text", "unsaved": false}])
-    );
     client.cancel().await?;
     server.stop().await
 }
@@ -186,42 +165,6 @@ async fn file_023_unreadable_file_is_not_opened() -> anyhow::Result<()> {
     assert!(windows.is_empty());
     assert_eq!(list_documents(&client).await?, json!([]));
     client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_024_default_name_of_the_save_dialog_is_untitled_md() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let windows = DocumentWindows::new();
-    let client = server.connect().await?;
-
-    assert_eq!(DEFAULT_NEW_FILE_NAME, "untitled.md");
-    // 既定の名前のまま決めたときは、その名前の空のファイルとウィンドウができる。
-    let chosen = server.dir().join(DEFAULT_NEW_FILE_NAME);
-    let created = windows.create(&server.registry, &chosen)?;
-
-    assert!(created.new);
-    assert_eq!(created.document.name(), "untitled.md");
-    assert_eq!(fs::read(&chosen)?, b"");
-    assert_eq!(
-        list_documents(&client).await?,
-        json!([{"documentId": "doc-1", "path": path_str(&chosen), "name": "untitled.md", "lineCount": 1, "kind": "text", "unsaved": false}])
-    );
-    client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_025_name_without_extension_gets_md() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let windows = DocumentWindows::new();
-
-    let created = windows.create(&server.registry, server.dir().join("memo"))?;
-
-    assert!(created.new);
-    assert_eq!(created.document.name(), "memo.md");
-    assert_eq!(fs::read(server.dir().join("memo.md"))?, b"");
-    assert!(!server.dir().join("memo").exists());
     server.stop().await
 }
 
@@ -351,36 +294,6 @@ async fn file_123_an_empty_file_without_extension_opens_as_text() -> anyhow::Res
 }
 
 #[tokio::test]
-async fn file_125_any_extension_is_created_and_csv_is_a_table() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let windows = DocumentWindows::new();
-    let client = server.connect().await?;
-
-    let json_file = server.dir().join("a.json");
-    let created = windows.create(&server.registry, &json_file)?;
-
-    assert!(created.new);
-    assert_eq!(created.document.name(), "a.json");
-    assert_eq!(fs::read(&json_file)?, b"");
-
-    let csv = server.dir().join("new.csv");
-    let created = windows.create(&server.registry, &csv)?;
-
-    assert!(created.new);
-    assert_eq!(created.document.name(), "new.csv");
-    assert_eq!(fs::read(&csv)?, b"");
-    assert_eq!(
-        list_documents(&client).await?,
-        json!([
-            {"documentId": "doc-1", "path": path_str(&json_file), "name": "a.json", "lineCount": 1, "kind": "text", "unsaved": false},
-            {"documentId": "doc-2", "path": path_str(&csv), "name": "new.csv", "lineCount": 1, "kind": "table", "unsaved": false},
-        ])
-    );
-    client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
 async fn file_126_comma_separated_txt_is_text_and_not_a_table() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.txt", "名前,数\nりんご,3\n")?;
@@ -398,114 +311,7 @@ async fn file_126_comma_separated_txt_is_text_and_not_a_table() -> anyhow::Resul
     server.stop().await
 }
 
-#[tokio::test]
-async fn file_027_replacing_a_file_that_is_not_open_empties_it() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let b = server.write("b.md", "中身\n")?;
-    let windows = DocumentWindows::new();
-
-    let created = windows.create(&server.registry, &b)?;
-
-    assert!(created.new);
-    assert_eq!(created.document.name(), "b.md");
-    assert_eq!(fs::read(&b)?, b"");
-    assert_eq!(created.document.content(), "");
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_028_replacing_an_open_file_keeps_it_and_returns_its_window() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let a = server.write("a.md", "中身\n")?;
-    let windows = DocumentWindows::new();
-    let client = server.connect().await?;
-    let first = windows.open(&server.registry, &a)?;
-
-    let again = windows.create(&server.registry, &a)?;
-
-    assert!(!again.new);
-    assert_eq!(again.label, first.label);
-    assert_eq!(fs::read_to_string(&a)?, "中身\n");
-    assert_eq!(again.document.content(), "中身\n");
-    assert_eq!(list_documents(&client).await?.as_array().unwrap().len(), 1);
-    client.cancel().await?;
-    server.stop().await
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn file_029_folder_without_write_permission_is_not_created() -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let server = TestServer::start().await?;
-    let locked = server.dir().join("locked");
-    fs::create_dir(&locked)?;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
-    let windows = DocumentWindows::new();
-    let client = server.connect().await?;
-
-    let result = windows.create(&server.registry, locked.join("a.md"));
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
-
-    let error = result.unwrap_err();
-    assert!(matches!(error, CreateError::Io { .. }));
-    let notice = error.notice();
-    assert_eq!(notice.title, "作れません");
-    let reason = notice.body.strip_prefix("作れません: ").unwrap();
-    assert!(!reason.is_empty());
-    assert!(!locked.join("a.md").exists());
-    assert!(windows.is_empty());
-    assert_eq!(list_documents(&client).await?, json!([]));
-    client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_030_new_file_has_no_bom_and_uses_lf() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let new = server.dir().join("new.md");
-    let windows = DocumentWindows::new();
-
-    let created = windows.create(&server.registry, &new)?;
-
-    assert_eq!(fs::read(&new)?, b"");
-    let (bom, line_ending) = {
-        let state = created.document.lock();
-        (state.bom(), state.line_ending())
-    };
-    assert!(!bom);
-    assert_eq!(line_ending, LineEnding::Lf);
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_031_adding_md_does_not_empty_an_existing_file() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let memo = server.write("memo.md", "中身\n")?;
-    let windows = DocumentWindows::new();
-    let client = server.connect().await?;
-
-    let error = windows
-        .create(&server.registry, server.dir().join("memo"))
-        .unwrap_err();
-
-    assert!(matches!(error, CreateError::Exists { .. }));
-    assert_eq!(
-        error.notice(),
-        Notice {
-            title: "作れません",
-            body: "memo.md は既にあります".into(),
-        }
-    );
-    assert_eq!(fs::read_to_string(&memo)?, "中身\n");
-    assert!(!server.dir().join("memo").exists());
-    assert!(windows.is_empty());
-    assert_eq!(list_documents(&client).await?, json!([]));
-    client.cancel().await?;
-    server.stop().await
-}
-
-// ---- 保存・閉じる（FILE-005・FILE-006・FILE-030・FILE-036・FILE-037・FILE-061〜FILE-068）と APP-008 の本体の側 ----
+// ---- 保存・閉じる（FILE-005・FILE-006・FILE-036・FILE-037・FILE-061〜FILE-068）と APP-008 の本体の側 ----
 
 /// 書き込みの権限がないときの帯・ダイアログの本文。
 const NO_PERMISSION: &str = "保存できません: 書き込みの権限がありません";
@@ -925,25 +731,6 @@ async fn file_037_cmd_s_without_changes_writes_the_same_content_now() -> anyhow:
     server.stop().await
 }
 
-#[tokio::test]
-async fn file_030_two_lines_typed_into_a_new_file_are_saved_with_lf() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let new = server.dir().join("new.md");
-    let windows = DocumentWindows::new();
-    let created = windows.create(&server.registry, &new)?;
-    assert_eq!(fs::read(&new)?, b"");
-    // 作ったウィンドウ（同じラベル）につなぐ。
-    let window = FakeWindow::open(&windows, &server, &new)?;
-    assert_eq!(window.label, created.label);
-
-    window.type_at_end(&windows, "一行目\n二行目\n")?;
-    windows.save(&window.label)?;
-
-    assert_eq!(fs::read(&new)?, "一行目\n二行目\n".as_bytes());
-    assert!(!fs::read(&new)?.contains(&b'\r'));
-    server.stop().await
-}
-
 /// APP-008 の本体の側。開始ウィンドウを出すのは `src-tauri/`（docs/manual-tests/files.md で確かめる）。
 #[tokio::test]
 async fn app_008_closing_every_document_window_empties_list_documents() -> anyhow::Result<()> {
@@ -1168,23 +955,6 @@ async fn file_137_cmd_w_save_with_unrepresentable_character_cannot_close() -> an
     assert_eq!(closer.next(), Step::Cancelled);
     assert!(windows.document(&window.label).is_some(), "タブは閉じない");
     assert_eq!(fs::read(&sjis)?, SJIS);
-    server.stop().await
-}
-
-#[tokio::test]
-async fn file_140_new_file_is_written_as_utf8_without_bom() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let new = server.dir().join("new.md");
-    let windows = DocumentWindows::new();
-    let created = windows.create(&server.registry, &new)?;
-    // 作ったウィンドウ（同じラベル）につなぐ。
-    let window = FakeWindow::open(&windows, &server, &new)?;
-    assert_eq!(window.label, created.label);
-
-    window.type_at_end(&windows, "あ")?;
-    windows.save(&window.label)?;
-
-    assert_eq!(fs::read(&new)?, b"\xE3\x81\x82");
     server.stop().await
 }
 

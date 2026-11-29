@@ -3063,3 +3063,107 @@ async fn mcp_091_comment_tools_accept_document_id_and_reject_both_or_neither() -
     client.cancel().await?;
     server.stop().await
 }
+
+#[tokio::test]
+async fn mcp_093_untitled_is_listed_with_a_null_path_and_edited_by_document_id()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open_untitled(&windows, &server.registry)?;
+    let client = server.connect().await?;
+
+    let documents = listed_documents(&client).await?;
+    assert_eq!(documents.len(), 1);
+    assert_eq!(documents[0]["path"], serde_json::Value::Null);
+    assert_eq!(documents[0]["name"], "名称未設定");
+    assert_eq!(documents[0]["kind"], "text");
+    let id = documents[0]["documentId"].as_str().unwrap().to_owned();
+    assert_eq!(id, window.label);
+
+    let inserted = call(
+        &client,
+        "insert_text",
+        json!({"documentId": id, "at": "end", "text": "追記\n"}),
+    )
+    .await?;
+    assert_ne!(inserted.is_error, Some(true), "{inserted:?}");
+    let read = structured(&call(&client, "read_document", json!({"documentId": id})).await?);
+    assert!(read["content"].as_str().unwrap().contains("追記"));
+    assert_eq!(read["path"], serde_json::Value::Null);
+    assert_eq!(read["unsaved"], true);
+    // タブの `●`（保存の状態の dirty）と、エージェントの編集の一覧。
+    assert_eq!(windows.save_status(&id).map(|s| s.dirty), Some(true));
+    let document = windows.document(&id).unwrap();
+    let edits = document.lock().agent_edits().to_vec();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].path, None);
+    assert_eq!(
+        std::fs::read_dir(server.dir())?.count(),
+        0,
+        "ファイルは作られない"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_094_path_is_string_or_null_and_errors_name_the_document_id() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open_untitled(&windows, &server.registry)?;
+    let client = server.connect().await?;
+
+    let tools = client.list_all_tools().await?;
+    let schema_of = |name: &str| {
+        let tool = tools.iter().find(|t| t.name == name).expect("ツールがある");
+        serde_json::Value::Object(tool.output_schema.as_deref().unwrap().clone())
+    };
+    let list = schema_of("list_documents");
+    let item = &list["properties"]["documents"]["items"];
+    let item = match item["$ref"].as_str() {
+        Some(reference) => list
+            .pointer(reference.trim_start_matches('#'))
+            .expect("documents の要素の定義"),
+        None => item,
+    };
+    let read = schema_of("read_document");
+    for (name, object) in [("list_documents", item), ("read_document", &read)] {
+        assert_eq!(
+            object["properties"]["path"]["type"],
+            json!(["string", "null"]),
+            "{name} の path"
+        );
+        assert!(
+            object["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!("path"))),
+            "{name} の path は必須"
+        );
+        let description = object["properties"]["path"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(description.contains("null"), "{name}: {description}");
+        assert!(description.contains("documentId"), "{name}: {description}");
+    }
+
+    let id = window.label.clone();
+    let result = call(&client, "read_table", json!({"documentId": id})).await?;
+    let message = error_text(&result);
+    assert!(
+        message.starts_with(&format!(
+            "UNSUPPORTED_DOCUMENT: {id} は表の文書ではありません"
+        )),
+        "{message}"
+    );
+
+    window.type_at_end(&windows, "n\n")?;
+    let n = server.dir().join("n.md");
+    windows.save_untitled(&server.registry, &id, &n)?;
+    let n = std::fs::canonicalize(&n)?;
+    let by_id = structured(&call(&client, "read_document", json!({"documentId": id})).await?);
+    assert_eq!(by_id["path"], path_str(&n));
+    let by_path = structured(&call(&client, "read_document", json!({"path": path_str(&n)})).await?);
+    assert_eq!(by_path["documentId"], id);
+    client.cancel().await?;
+    server.stop().await
+}
