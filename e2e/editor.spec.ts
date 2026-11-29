@@ -194,7 +194,7 @@ test("EDIT-048: 一\\n二\\n三\\n の文書では行番号 1・2・3・4 が出
   await expect(
     page.locator(".document-status").getByText("行 4、列 1", { exact: true }),
   ).toBeVisible();
-  // MCP の `read_document` の `lineCount` が 3 になることは crates/with-editor-core/tests/acceptance/mcp.rs で確かめる。
+  // MCP の `read_document` の `lineCount` が 3 になることは crates/with-editor-core/tests/acceptance/line_endings.rs で確かめる。
 });
 
 test("EDIT-048: 一\\n二\\n三 の文書では行番号は 1・2・3 だけが出る", async ({ page }) => {

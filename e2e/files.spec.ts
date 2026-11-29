@@ -1305,7 +1305,7 @@ test("FILE-243: 名称未設定 に打って ● が出ているとき、下端�
 // `document-save-status` の `mixedLineEndings` で知らせる。帯の「閉じる」は本体のコマンド
 // `document_dismiss_line_endings` を呼ぶことに読み替え、本体が帯を消した状態を `document-save-status` で送る。
 // ファイルの中身・更新日時・保存で改行がそろうこと・外部の変更で数え直すことは本体の側
-// crates/with-editor-core/tests/acceptance/files.rs で確かめる。
+// crates/with-editor-core/tests/acceptance/line_endings.rs（FILE-005 は files.rs）で確かめる。
 
 const MIXED_CRLF =
   "改行コードが混ざっています（LF 1 行・CRLF 2 行）。保存すると、すべて CRLF にそろえます。";
