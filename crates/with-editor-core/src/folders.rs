@@ -282,6 +282,27 @@ impl WatchInner {
         self.unwatch(dir);
         self.watch(dir);
     }
+
+    /// 変わったフォルダ `changed`（たどったパス）の監視を付け直す。まだ見えている（`watched` にある）もののうち、
+    /// 今あるものは付け直し、ないものは監視をやめる（戻ってきたら、開いたフォルダは親の知らせで、中のフォルダは画面が
+    /// 見えている開いたフォルダを知らせ直したときに、また監視する）。
+    ///
+    /// 消されてすぐに同じパスに作り直されたフォルダは、知らせが 1 回にまとまり、なくなったところを見られないことが
+    /// ある。前の監視は消えたフォルダに付いたまま（kqueue）か、カーネルが外したまま（inotify）なので、あるときも毎回
+    /// 付け直す（inode の番号は作り直しで同じ番号が使われることがあり、比べても分からない）。
+    fn refresh(&mut self, root: &Path, watched: &Mutex<Watched>, changed: &BTreeSet<PathBuf>) {
+        let wanted: BTreeSet<PathBuf> = lock(watched).dirs.values().flatten().cloned().collect();
+        for dir in changed {
+            if dir != root && !wanted.contains(dir) {
+                continue;
+            }
+            if dir.is_dir() {
+                self.rewatch(dir);
+            } else {
+                self.unwatch(dir);
+            }
+        }
+    }
 }
 
 impl fmt::Debug for FolderWatcher {
@@ -328,25 +349,18 @@ impl FolderWatcher {
         }));
         let thread_inner = Arc::downgrade(&inner);
         let thread_root = root.to_owned();
+        let thread_watched = Arc::clone(&watched);
         std::thread::Builder::new()
             .name(format!("watch folder {}", root.display()))
             .spawn(move || {
                 // 監視（`watcher`）を捨てると送る側がなくなり、ここで終わる。
-                let mut root_missing = false;
                 while let Ok(mut changed) = rx.recv() {
                     std::thread::sleep(delay);
                     while let Ok(more) = rx.try_recv() {
                         changed.extend(more);
                     }
-                    if changed.contains(&thread_root) {
-                        let exists = thread_root.is_dir();
-                        if exists
-                            && root_missing
-                            && let Some(inner) = thread_inner.upgrade()
-                        {
-                            lock(&inner).rewatch(&thread_root);
-                        }
-                        root_missing = !exists;
+                    if let Some(inner) = thread_inner.upgrade() {
+                        lock(&inner).refresh(&thread_root, &thread_watched, &changed);
                     }
                     on_change(changed.into_iter().collect());
                 }
@@ -613,5 +627,75 @@ mod tests {
         watcher.set_dirs([]);
         assert!(!watcher.watching().contains(&sub));
         assert!(watcher.watching().contains(&root));
+    }
+
+    /// 知らせが止むまで（`quiet` の間なにも来なくなるまで）読み捨てる。
+    fn drain(rx: &mpsc::Receiver<Vec<PathBuf>>, quiet: Duration) {
+        while rx.recv_timeout(quiet).is_ok() {}
+    }
+
+    #[test]
+    fn 開いたフォルダを消してすぐ作り直しても_中の変化を知らせ続ける() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap().join("notes");
+        fs::create_dir_all(&root).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _watcher = FolderWatcher::start(&root, DEBOUNCE, move |changed| {
+            let _ = tx.send(changed);
+        })
+        .unwrap();
+        // 間を空けずに消して作り直す（知らせは 1 回にまとまる）。
+        fs::remove_dir_all(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert!(wait_for(&rx, &root, Duration::from_secs(5)));
+        drain(&rx, DEBOUNCE * 3);
+        fs::write(root.join("later.md"), "x").unwrap();
+        assert!(wait_for(&rx, &root, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn 見えている中のフォルダを消してすぐ作り直しても_中の変化を知らせ続ける() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap().join("notes");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watcher = FolderWatcher::start(&root, DEBOUNCE, move |changed| {
+            let _ = tx.send(changed);
+        })
+        .unwrap();
+        watcher.set_dirs([sub.clone()]);
+        fs::remove_dir_all(&sub).unwrap();
+        fs::create_dir(&sub).unwrap();
+        assert!(wait_for(&rx, &sub, Duration::from_secs(5)));
+        drain(&rx, DEBOUNCE * 3);
+        // 画面が同じ見えている開いたフォルダを知らせ直しても、監視は効いたまま。
+        watcher.set_dirs([sub.clone()]);
+        fs::write(sub.join("later.md"), "x").unwrap();
+        assert!(wait_for(&rx, &sub, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn 見えている中のフォルダが消えたら監視をやめ_知らせ直されたらまた監視する() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap().join("notes");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watcher = FolderWatcher::start(&root, DEBOUNCE, move |changed| {
+            let _ = tx.send(changed);
+        })
+        .unwrap();
+        watcher.set_dirs([sub.clone()]);
+        fs::remove_dir_all(&sub).unwrap();
+        assert!(wait_for(&rx, &sub, Duration::from_secs(5)));
+        drain(&rx, DEBOUNCE * 3);
+        assert!(!watcher.watching().contains(&sub));
+        fs::create_dir(&sub).unwrap();
+        assert!(wait_for(&rx, &root, Duration::from_secs(5)));
+        watcher.set_dirs([sub.clone()]);
+        assert!(watcher.watching().contains(&sub));
+        fs::write(sub.join("later.md"), "x").unwrap();
+        assert!(wait_for(&rx, &sub, Duration::from_secs(5)));
     }
 }

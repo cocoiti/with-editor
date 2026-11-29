@@ -101,6 +101,38 @@ describe("createFolderSidebar", () => {
     expect(watched.at(-1)).toEqual([]);
   });
 
+  it("開いた中のフォルダが消えて戻ってきたら、中身を読み直して見えている開いたフォルダを知らせ直す", async () => {
+    const { sidebar, folders, watched } = await mount({
+      [ROOT]: [d("sub"), f("a.md")],
+      [`${ROOT}/sub`]: [f("b.md")],
+    });
+    row(sidebar, "sub").click();
+    await settle();
+    expect(watched.at(-1)).toEqual([`${ROOT}/sub`]);
+
+    // 別のプログラムが sub を消した（git checkout など）。
+    folders.set(ROOT, [f("a.md")]);
+    folders.delete(`${ROOT}/sub`);
+    await sidebar.refresh([ROOT, `${ROOT}/sub`]);
+    expect(names(sidebar)).toEqual(["a.md"]);
+    expect(watched.at(-1)).toEqual([]);
+
+    // 同じパスに sub を作り直した。開いた行のまま戻り、前の `開けません` ではなく今の中身を出す。
+    folders.set(ROOT, [d("sub"), f("a.md")]);
+    folders.set(`${ROOT}/sub`, [f("c.md")]);
+    await sidebar.refresh([ROOT]);
+    expect(names(sidebar)).toEqual(["sub", "c.md", "a.md"]);
+    expect(sidebar.tree.querySelector(".folder-row-error")).toBeNull();
+    expect(watched.at(-1)).toEqual([`${ROOT}/sub`]);
+
+    // 見えている開いたフォルダが変わらない読み直しでは知らせ直さない。
+    const count = watched.length;
+    folders.set(`${ROOT}/sub`, [f("c.md"), f("d.md")]);
+    await sidebar.refresh([`${ROOT}/sub`]);
+    expect(names(sidebar)).toEqual(["sub", "c.md", "d.md", "a.md"]);
+    expect(watched.length).toBe(count);
+  });
+
   it("ファイルの行を押すと本体にタブで開いてもらう", async () => {
     const { sidebar, backend } = await mount({ [ROOT]: [f("a.md")] });
     row(sidebar, "a.md").click();

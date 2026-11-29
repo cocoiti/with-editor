@@ -227,10 +227,14 @@ export function createFolderSidebar({ folder, backend }: FolderSidebarOptions): 
       tree.scrollTop = top + ROW_HEIGHT - height;
   };
 
+  /** 最後に本体に知らせた見えている開いたフォルダ（`\n` でつないだもの）。 */
+  let reported: string | null = null;
   const reportWatch = () => {
     if (destroyed) return;
+    const dirs = model.visibleExpanded();
+    reported = dirs.join("\n");
     backend
-      .watch(model.visibleExpanded())
+      .watch(dirs)
       .catch((error: unknown) => console.error("フォルダの監視を本体に頼めません", error));
   };
 
@@ -421,7 +425,17 @@ export function createFolderSidebar({ folder, backend }: FolderSidebarOptions): 
       render();
       return;
     }
+    const loaded = new Set(visible);
     await Promise.all(targets.map((path) => load(path)));
+    // 読み直して見えるようになった開いたフォルダ（消えて戻ってきた開いた行など）は、前に読んだ中身が古いので読み直す。
+    for (;;) {
+      const appeared = model.visibleExpanded().filter((path) => !loaded.has(path));
+      if (appeared.length === 0 || destroyed) break;
+      for (const path of appeared) loaded.add(path);
+      await Promise.all(appeared.map((path) => load(path)));
+    }
+    // 見えている開いたフォルダが変わったら（消えた・戻ってきた）、本体に知らせ直して監視をやめる・始める。
+    if (model.visibleExpanded().join("\n") !== reported) reportWatch();
     render();
   };
 
