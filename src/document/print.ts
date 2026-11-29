@@ -16,12 +16,18 @@ export const PRINT_ROOT_CLASS = "print-root";
 /**
  * 印刷する中身（docs/spec/editor.md の「プリント」）。タブの今の出し方で決める。
  * - `text`: 本文全体をソースのまま
- * - `preview`: 「プレビューだけ」のプレビューの欄の中身
+ * - `preview`: 「プレビューだけ」のプレビューの欄の中身。`paintDiagrams` は写した中身の図をライトのテーマで描き直す
+ *   （ダークの外観で描いた図は塗りと線が暗い・明るいので、白い紙に黒の文字で出すため）。すぐに描き直せたら `null`、
+ *   描き終えるのを待つなら Promise を返す
  * - `table`: 表で表示している表のすべての行と列
  */
 export type PrintSource =
   | { kind: "text"; text: string }
-  | { kind: "preview"; pane: HTMLElement }
+  | {
+      kind: "preview";
+      pane: HTMLElement;
+      paintDiagrams?: (copy: ParentNode) => Promise<void> | null;
+    }
   | { kind: "table"; table: Table };
 
 /** 本文をソースのまま出す。行番号・ハイライトは付けず、折り返しと空白は CSS（`.print-text`）で決める。 */
@@ -82,8 +88,11 @@ export function renderPrintContent(source: PrintSource): HTMLElement {
 export interface PrintRoot {
   /** 文書のウィンドウの中に置く要素。画面では隠し、`@media print` でだけ出す。 */
   readonly element: HTMLElement;
-  /** 中身を `source` に入れ替える。 */
-  show(source: PrintSource): void;
+  /**
+   * 中身を `source` に入れ替え、描き終えたら `ready` を呼ぶ。プレビューの図を描き直すのを待たなければ、`ready` は
+   * この中で呼ぶ。待つ間に入れ替え直した・空にしたら、前の `ready` は呼ばない。
+   */
+  show(source: PrintSource, ready?: () => void): void;
   /** 中身を空にする。 */
   clear(): void;
 }
@@ -96,12 +105,27 @@ export function createPrintRoot(): PrintRoot {
   const element = document.createElement("div");
   element.className = PRINT_ROOT_CLASS;
   element.setAttribute("aria-hidden", "true");
+  let generation = 0;
   return {
     element,
-    show(source) {
-      element.replaceChildren(renderPrintContent(source));
+    show(source, ready = () => {}) {
+      generation += 1;
+      const current = generation;
+      const content = renderPrintContent(source);
+      element.replaceChildren(content);
+      const waiting = source.kind === "preview" ? (source.paintDiagrams?.(content) ?? null) : null;
+      if (!waiting) {
+        ready();
+        return;
+      }
+      void waiting
+        .catch((error: unknown) => console.error("印刷の図を描き直せません", error))
+        .then(() => {
+          if (current === generation) ready();
+        });
     },
     clear() {
+      generation += 1;
       element.replaceChildren();
     },
   };

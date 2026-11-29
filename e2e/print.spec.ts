@@ -3,7 +3,7 @@ import { FakeComments } from "./support/fake-comments";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
 
-// 文書の印刷（docs/spec/editor.md の「プリント」）の、画面の側の受け入れテスト（EDIT-016〜EDIT-020）。
+// 文書の印刷（docs/spec/editor.md の「プリント」）の、画面の側の受け入れテスト（EDIT-016〜EDIT-020・EDIT-022）。
 // 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `window-1`）、本体（タブの並び・文書ごとの正本と同期）は
 // e2e/support/fake-tabs.ts、コメントは e2e/support/fake-comments.ts で模す。
 // メニューの「ファイル」の「プリント…」（Cmd+P）は、本体がウィンドウに送るイベント `menu-print` で模し、画面が本体に
@@ -471,4 +471,49 @@ test("EDIT-020: 表で表示の t.csv を印刷の表示にすると、罫線の
   expect(await printedLines(page)).toEqual(content.replace(/\n$/, "").split("\n"));
   await expect(page.locator("table").filter({ visible: true })).toHaveCount(0);
   await expectSourceLook(page);
+});
+
+/** 図を描く仕組みを初めて読み込むのを待つ時間（遅い CI の Vite の開発サーバでの初回の読み込みを含む）。 */
+const DIAGRAM_LOAD = 30_000;
+
+/** 計算後の色の各成分の平均。 */
+function brightness(color: string): number {
+  const rgb = (color.match(/\d+(\.\d+)?/g) ?? []).slice(0, 3).map(Number);
+  return rgb.length === 3 ? rgb.reduce((a, b) => a + b, 0) / 3 : NaN;
+}
+
+test("EDIT-022: ダークの外観で「プレビューだけ」の図のある a.md を印刷の表示にすると、図は 1 つだけ出て、箱の塗りはライトのテーマの #ECECFF、矢印の線は暗い色で出る", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  const fake = await openTabs(page, [
+    { name: "a.md", content: "```mermaid\ngraph TD\n  A-->B\n```\n" },
+  ]);
+  const [a] = fake.ids();
+  const preview = page.getByRole("region", { name: "プレビュー", exact: true });
+  await expect(editor(page)).toContainText("graph TD");
+  await emitEvent(page, "menu-preview-only", null);
+  const paneDiagram = preview.getByRole("img", { name: "Mermaid の図", exact: true });
+  await expect(paneDiagram).toHaveCount(1, { timeout: DIAGRAM_LOAD });
+  // 欄の図はダークのテーマで描いてある。
+  const paneFill = () =>
+    paneDiagram.evaluate((el) => {
+      const shape = el.querySelector(".node rect, .node polygon, .node path, .node circle");
+      return shape ? getComputedStyle(shape).fill : "<箱がない>";
+    });
+  await expect.poll(async () => brightness(await paneFill())).toBeLessThan(128);
+
+  await print(page, a, "dark");
+  const svg = page.locator("svg").filter({ visible: true });
+  await expect(svg).toHaveCount(1);
+  const colors = await svg.evaluate((el) => {
+    const shape = el.querySelector(".node rect, .node polygon, .node path, .node circle");
+    const edge = el.querySelector(".flowchart-link, .edgePath path, .edge path");
+    return {
+      fill: shape ? getComputedStyle(shape).fill : "<箱がない>",
+      stroke: edge ? getComputedStyle(edge).stroke : "<線がない>",
+    };
+  });
+  expect(colors.fill).toBe("rgb(236, 236, 255)");
+  expect(brightness(colors.stroke)).toBeLessThan(128);
 });

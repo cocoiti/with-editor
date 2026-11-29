@@ -577,17 +577,19 @@ export async function mountDocumentWindow(
   };
 
   /**
-   * メニューの「プリント…」: 本体が送り切ったあと、選んでいるタブの今の出し方の中身を印刷の要素に入れ、描き終えてから
+   * メニューの「プリント…」: 本体が送り切ったあと、選んでいるタブの今の出し方の中身を印刷の要素に入れ、描き終えてから（プレビューの図はライトのテーマで描き直してから）
    * 本体に印刷を頼む（docs/spec/editor.md の「プリント」）。ほかのタブあて・名称変更の枠が出ているときは何もしない。
    */
   const startPrint = (documentId: string | null) => {
     const tab = shown;
     if (renameDialog || destroyed || !tab || (documentId !== null && documentId !== tab.documentId))
       return;
-    printRoot.show(tab.printSource());
-    requestFrame(() => {
+    printRoot.show(tab.printSource(), () => {
       if (destroyed) return;
-      print().catch((error: unknown) => console.error("印刷を本体に頼めません", error));
+      requestFrame(() => {
+        if (destroyed) return;
+        print().catch((error: unknown) => console.error("印刷を本体に頼めません", error));
+      });
     });
   };
 

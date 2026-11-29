@@ -34,6 +34,16 @@ export interface DiagramPainter {
     previous: readonly (ShownDiagram | null)[],
     around?: (replace: () => void) => void,
   ): void;
+  /**
+   * 写した中身 `content`（プレビューの欄の外。印刷の中身など）の図の要素に、`blocks` の図を `theme` の色で描き直す。
+   * どれも前に描いた結果があればすぐに描き直して `null` を返し、まだ描いていない図があれば、すべてを描き終えて
+   * から描き直して解決する Promise を返す。プレビューの欄の図・覚えている結果の組は変えない。
+   */
+  paintCopy(
+    content: ParentNode,
+    blocks: readonly DiagramBlock[],
+    theme: DiagramTheme,
+  ): Promise<void> | null;
   /** 読み込めなかった描き手を、次に描くときにもう一度読み込ませる。 */
   retry(): void;
 }
@@ -98,7 +108,14 @@ export function createDiagramPainter(renderers: readonly DiagramRenderer[]): Dia
   let generation = 0;
   const rendererFor = (language: string) => renderers.find((r) => r.languages.includes(language));
 
-  const entryFor = (block: DiagramBlock, theme: DiagramTheme, key: string): Entry => {
+  const keyFor = (block: DiagramBlock, theme: DiagramTheme) =>
+    `${block.language}\u0000${theme}\u0000${block.source}`;
+  const entryFor = (
+    block: DiagramBlock,
+    theme: DiagramTheme,
+    key: string,
+    remember = true,
+  ): Entry => {
     const cached = cache.get(key);
     if (cached) return cached;
     const renderer = rendererFor(block.language);
@@ -115,7 +132,7 @@ export function createDiagramPainter(renderers: readonly DiagramRenderer[]): Dia
       if (!result.ok && result.transient && cache.get(key) === entry) cache.delete(key);
       return result;
     });
-    cache.set(key, entry);
+    if (remember) cache.set(key, entry);
     return entry;
   };
 
@@ -135,7 +152,7 @@ export function createDiagramPainter(renderers: readonly DiagramRenderer[]): Dia
       elements.forEach((el, i) => {
         const block = blocks[i];
         if (!block) return;
-        const key = `${block.language}\u0000${theme}\u0000${block.source}`;
+        const key = keyFor(block, theme);
         used.add(key);
         const entry = entryFor(block, theme, key);
         const old = previous[i];
@@ -164,6 +181,25 @@ export function createDiagramPainter(renderers: readonly DiagramRenderer[]): Dia
         });
       });
       for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);
+    },
+    paintCopy(content, blocks, theme) {
+      const targets = Array.from(
+        content.querySelectorAll<HTMLElement>(`.${DIAGRAM_CLASS}`),
+      ).flatMap((el, i) => {
+        const block = blocks[i];
+        return block
+          ? [{ el, block, entry: entryFor(block, theme, keyFor(block, theme), false) }]
+          : [];
+      });
+      const paintAll = () => {
+        for (const { el, block, entry } of targets)
+          if (entry.result) fill(el, entry.result, block.source);
+      };
+      if (targets.every(({ entry }) => entry.result)) {
+        paintAll();
+        return null;
+      }
+      return Promise.all(targets.map(({ entry }) => entry.promise)).then(paintAll);
     },
     retry() {
       for (const renderer of renderers) renderer.retry?.();

@@ -660,7 +660,12 @@ export async function mountDocumentTab({
     rename,
     printSource() {
       if (mode === "table" && tableView) return { kind: "table", table: tableView.table };
-      if (markdown && preview.mode === "only") return { kind: "preview", pane: preview.pane };
+      if (markdown && preview.mode === "only")
+        return {
+          kind: "preview",
+          pane: preview.pane,
+          paintDiagrams: (copy) => preview.paintLightDiagrams(copy),
+        };
       return { kind: "text", text: editor.view.state.doc.toString() };
     },
     sessionState() {

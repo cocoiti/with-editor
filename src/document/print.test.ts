@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseTable } from "../table/table";
 import { createPrintRoot, PRINT_ROOT_CLASS, renderPrintContent } from "./print";
 
@@ -64,5 +64,45 @@ describe("createPrintRoot", () => {
     expect(root.element.textContent).toBe("二");
     root.clear();
     expect(root.element.childElementCount).toBe(0);
+  });
+
+  it("描き直すものがなければすぐに、プレビューの図を描き直すなら描き終えてから ready を呼ぶ（EDIT-022）", async () => {
+    const root = createPrintRoot();
+    const ready = vi.fn();
+    root.show({ kind: "text", text: "一" }, ready);
+    expect(ready).toHaveBeenCalledTimes(1);
+
+    const pane = document.createElement("div");
+    pane.innerHTML = '<div class="preview-content"><div class="preview-diagram">暗い図</div></div>';
+    let finish = () => {};
+    const paintDiagrams = vi.fn(
+      (copy: ParentNode) =>
+        new Promise<void>((resolve) => {
+          finish = () => {
+            copy.querySelector(".preview-diagram")!.textContent = "明るい図";
+            resolve();
+          };
+        }),
+    );
+    const previewReady = vi.fn();
+    root.show({ kind: "preview", pane, paintDiagrams }, previewReady);
+    expect(paintDiagrams).toHaveBeenCalledWith(root.element.firstElementChild);
+    expect(root.element.textContent).toBe("暗い図");
+    await Promise.resolve();
+    expect(previewReady).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(previewReady).toHaveBeenCalledTimes(1));
+    expect(root.element.textContent).toBe("明るい図");
+    expect(pane.textContent).toBe("暗い図");
+
+    // 描き終える前に入れ替え直したら、前の ready は呼ばない。
+    const stale = vi.fn();
+    root.show({ kind: "preview", pane, paintDiagrams }, stale);
+    const next = vi.fn();
+    root.show({ kind: "text", text: "二" }, next);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(stale).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
   });
 });
