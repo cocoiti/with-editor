@@ -33,7 +33,7 @@ use with_editor_core::{
 
 use crate::{
     tabs::{self, TabState},
-    windows::{self, AppWindow},
+    windows,
 };
 
 /// macOS の「ウィンドウを残す設定」が「残す」か（`NSQuitAlwaysKeepsWindows` が `true`）。値がない・macOS でないときは
@@ -263,13 +263,10 @@ pub fn reopen_on_launch<R: Runtime>(app: &AppHandle<R>, record: SessionRecord) {
     });
 }
 
-/// 開き直したウィンドウも控えの文書もなければ開始ウィンドウを出す。
+/// 開き直したあとに、起動の途中に届いた開く頼みを開き、開き直したウィンドウも控えの文書も開いたものもなければ
+/// 開始ウィンドウを出す（`crate::opening::finish_launch`）。
 fn finish_launch<R: Runtime>(app: &AppHandle<R>) {
-    if app.state::<TabState>().lock().is_empty()
-        && let Err(e) = AppWindow::Start.show(app)
-    {
-        eprintln!("開始ウィンドウを開けない: {e}");
-    }
+    crate::opening::finish_launch(app);
 }
 
 /// 記録 `record` のウィンドウを開き直す（`docs/spec/app.md` の「開き直す」）。タブの文書を開いて控え `backups` と

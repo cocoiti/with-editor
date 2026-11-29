@@ -76,6 +76,17 @@ describe("mountApp", () => {
     );
   });
 
+  it("開始ウィンドウは、ファイルをドラッグして入れている間だけドロップの枠の印を付ける（FILE-215）", async () => {
+    const root = document.createElement("div");
+    const fake = fakeBackend();
+    await mountApp(root, { label: "main", backend: fake.backend });
+
+    fake.dropTarget(true);
+    expect(root.dataset.dropTarget).toBe("true");
+    fake.dropTarget(false);
+    expect(root.dataset.dropTarget).toBeUndefined();
+  });
+
   it("MCP の接続情報のウィンドウは接続情報だけを出す", async () => {
     const root = document.createElement("div");
     await mountApp(root, { label: "connection", backend: fakeBackend().backend });

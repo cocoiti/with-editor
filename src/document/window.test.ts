@@ -20,6 +20,7 @@ import type { WindowRestoreState, WindowSessionBackend, WindowSessionState } fro
 import { restoredPosition } from "./tab";
 import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
 import { MENU_RENAME } from "./backend";
+import { DROP_TARGET } from "../app/backend";
 import { MENU_PRINT } from "./print";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
 import {
@@ -1240,6 +1241,18 @@ describe("プリント", () => {
     menu.send(MENU_PRINT, { documentId: "doc-1" });
     expect(printed().querySelector("table")).toBeNull();
     expect(printed().querySelector("pre.print-text")?.textContent).toBe(content);
+  });
+});
+
+describe("ドロップの枠", () => {
+  it("本体が送るファイルのドラッグの出入りで、エディタの場所の枠を出し入れする（FILE-215）", async () => {
+    const { menu, win } = await setup("一\n");
+
+    menu.send(DROP_TARGET, { active: true });
+    expect(win.layout.element.dataset.dropTarget).toBe("true");
+
+    menu.send(DROP_TARGET, { active: false });
+    expect(win.layout.element.dataset.dropTarget).toBeUndefined();
   });
 });
 

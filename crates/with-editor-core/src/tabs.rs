@@ -329,9 +329,9 @@ impl Tabs {
     /// 文書 `document` のタブを 1 つだけ持つ新しい文書のウィンドウ（ラベル `window-{連番}`）を作り、前に出す。
     /// すでにタブがあれば、[`Tabs::place`] と同じくそのタブを選ぶ。
     ///
-    /// アプリの操作で 2 つ目の文書のウィンドウができるのはフォルダを開いたときだけ（[`Tabs::open_folder`]）。
-    /// 複数の文書のウィンドウでの振る舞いを確かめる受け入れテストが、フォルダのウィンドウでない 2 つ目のウィンドウを
-    /// 作るのに使う。
+    /// 2 つ以上を一度に開くときに文書のウィンドウがなかったら、最初に開けたファイルをこれで新しいウィンドウに置き、
+    /// 残りもそのウィンドウのタブにする（`crate::opening::open_paths`）。複数の文書のウィンドウでの振る舞いを確かめる
+    /// 受け入れテストが、フォルダのウィンドウでない 2 つ目のウィンドウを作るのにも使う。
     pub fn place_in_new_window(&mut self, document: &str) -> Placement {
         if let Some(window) = self.window_of(document).map(str::to_owned) {
             self.select(document);

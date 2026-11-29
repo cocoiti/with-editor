@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Tauri が作る Info.plist に足す。Markdown の UTI（net.daringfireball.markdown）を import し、.md・.markdown を
+	  テキスト（public.plain-text）として macOS に知らせる。macOS もほかのアプリも宣言していないときでも、
+	  tauri.conf.json の bundle.fileAssociations（public.text）で Finder の「このアプリケーションで開く」に出るように
+	  するため。export はしない（with-editor はこの種類の持ち主ではない）。
+	  docs/adr/2026-11-29-document-types-text-alternate.md
+	-->
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>net.daringfireball.markdown</string>
+			<key>UTTypeDescription</key>
+			<string>Markdown Document</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>md</string>
+					<string>markdown</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>text/markdown</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

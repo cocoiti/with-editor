@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** MCP サーバの状態（本体の `ServerStatus`）。 */
 export type ServerStatus =
@@ -23,6 +24,18 @@ export interface ConnectionInfo {
 /** 接続情報が変わったときに本体が送るイベント（src-tauri/src/commands/app.rs）。 */
 export const CONNECTION_INFO_CHANGED = "connection-info-changed";
 
+/**
+ * ファイルをドラッグしてウィンドウの上に入れている間（`active: true`）と、出した・ドロップした・取り消したとき
+ * （`active: false`）に、本体がそのウィンドウに送るイベント（src-tauri/src/opening.rs。docs/spec/files.md の
+ * 「ドロップの印」）。文字のドラッグでは送らない。
+ */
+export const DROP_TARGET = "drop-target";
+
+/** {@link DROP_TARGET} の中身から、ファイルをドラッグしてウィンドウの上に入れているかを読む。 */
+export function dropTargetActive(payload: unknown): boolean {
+  return (payload as { active?: unknown } | null)?.active === true;
+}
+
 /** 画面から本体への呼び出し。単体テストでは模したものを渡す。 */
 export interface AppBackend {
   connectionInfo(): Promise<ConnectionInfo>;
@@ -37,6 +50,11 @@ export interface AppBackend {
   newFile(): Promise<void>;
   /** フォルダを選ぶ画面を出す（docs/spec/folders.md の「フォルダを開く」）。画面を出したら戻る。 */
   openFolder(): Promise<void>;
+  /**
+   * このウィンドウの上にファイルをドラッグして入れた（`true`）・出した（`false`）たびに呼ばれる（{@link DROP_TARGET}）。
+   * 戻り値で受け取るのをやめる。
+   */
+  onDropTarget(handler: (active: boolean) => void): Promise<() => void>;
 }
 
 /** Tauri の IPC で本体を呼ぶ。 */
@@ -49,6 +67,10 @@ export const tauriBackend: AppBackend = {
   openFile: () => invoke<void>("open_file_dialog"),
   newFile: () => invoke<void>("new_file_dialog"),
   openFolder: () => invoke<void>("open_folder_dialog"),
+  onDropTarget: (handler) =>
+    getCurrentWebviewWindow().listen(DROP_TARGET, (event) =>
+      handler(dropTargetActive(event.payload)),
+    ),
 };
 
 /** 本体が返した失敗を、画面に出す文にする。 */

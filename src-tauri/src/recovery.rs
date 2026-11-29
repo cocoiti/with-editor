@@ -15,14 +15,17 @@ use with_editor_core::{
 
 use crate::{commands::document::present, files::show_notice, tabs};
 
-/// 起動のとき（開始ウィンドウを出したあと）に、読める控えがあれば復元のダイアログを出す。読めない控えは消す。
-/// 答えるまで文書は開かない。main thread で呼ぶ。
-pub fn offer<R: Runtime>(app: &AppHandle<R>) {
+/// 起動のとき（開始ウィンドウを出したあと。ファイルを渡されて起動したときは出さずに）に、読める控えがあれば復元の
+/// ダイアログを出す。読めない控えは消す。答えるまで文書は開かない。答えて「復元」なら控えの文書を開いたあとに、控えが
+/// なければすぐに、main thread で `then` を呼ぶ。main thread で呼ぶ。
+pub fn offer<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce(&AppHandle<R>) + Send + 'static) {
     let Some(backups) = app.state::<DocumentWindows>().backups().cloned() else {
+        then(app);
         return;
     };
     let found = backups.dir().scan();
     if found.is_empty() {
+        then(app);
         return;
     }
     let dialog = recovery::prompt(&found);
@@ -35,6 +38,7 @@ pub fn offer<R: Runtime>(app: &AppHandle<R>) {
             } else if let Err(e) = backups.dir().discard_all() {
                 eprintln!("控えを消せない: {e}");
             }
+            then(&app);
         };
         if let Err(e) = handle.run_on_main_thread(run) {
             eprintln!("復元の続きを始められない: {e}");

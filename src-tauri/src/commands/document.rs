@@ -124,7 +124,30 @@ pub(crate) fn present_in<R: Runtime>(
         .state::<TabState>()
         .lock()
         .place_in(target, &opened.label);
-    let label = placement.window().to_owned();
+    show_placed(app, placement.window(), opened)
+}
+
+/// [`present`] と同じだが、文書のウィンドウがあっても新しい文書のウィンドウを開いてタブにする（すでにタブがあれば
+/// そのタブを選ぶ）。2 つ以上を一度に開くとき、文書のウィンドウがなかったときの最初のファイル
+/// （`crate::opening`）。
+pub(crate) fn present_in_new_window<R: Runtime>(
+    app: &AppHandle<R>,
+    opened: &OpenedWindow,
+) -> tauri::Result<WebviewWindow<R>> {
+    let placement = app
+        .state::<TabState>()
+        .lock()
+        .place_in_new_window(&opened.label);
+    show_placed(app, placement.window(), opened)
+}
+
+/// 文書 `opened` のタブを置いた文書のウィンドウ `label` を出す。なければ作る。出したら開始ウィンドウを閉じる。
+fn show_placed<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    opened: &OpenedWindow,
+) -> tauri::Result<WebviewWindow<R>> {
+    let label = label.to_owned();
     let window = match app.get_webview_window(&label) {
         Some(window) => {
             tabs::refresh(app, &label);

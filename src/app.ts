@@ -66,6 +66,11 @@ export async function mountApp(
     if (label === WINDOW_LABELS.start) {
       // 「ファイルを開く」「新規作成」のボタン（docs/spec/files.md）。
       root.append(createStartActions(backend));
+      // ファイルをドラッグして入れている間は、ウィンドウの中身の全体の内側に枠を出す（docs/spec/files.md の「ドロップの印」）。
+      await backend.onDropTarget((active) => {
+        if (active) root.dataset.dropTarget = "true";
+        else delete root.dataset.dropTarget;
+      });
     }
     update = view.update;
   } else if (label === WINDOW_LABELS.settings) {

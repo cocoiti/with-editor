@@ -265,6 +265,41 @@ html:has(#app[data-kind="document"]) body,
   grid-column: 3;
 }
 
+/*
+ * ドロップの枠（docs/spec/files.md の「ドロップの印」）: ファイルをドラッグして入れている間、エディタの場所（タブの列の
+ * 下から下端の欄の上まで。サイドバーと右の欄を除き、プレビューの欄を含む）の内側に 2px の macOS のアクセントの色の枠を
+ * 出す。開始ウィンドウでは中身の全体の内側に出す。押す・ドラッグを邪魔しない。
+ */
+.document-drop-frame {
+  display: none;
+  grid-column: 1;
+  grid-row: 2 / 4;
+  z-index: 10;
+  box-sizing: border-box;
+  border: 2px solid AccentColor;
+  border-color: -apple-system-control-accent;
+  pointer-events: none;
+}
+
+.document-window[data-folder] > .document-drop-frame {
+  grid-column: 2;
+}
+
+.document-window[data-drop-target] > .document-drop-frame {
+  display: block;
+}
+
+#app[data-window="main"][data-drop-target]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  box-sizing: border-box;
+  border: 2px solid AccentColor;
+  border-color: -apple-system-control-accent;
+  pointer-events: none;
+}
+
 /* タブが 0 個のときは右の欄を出さず、エディタの場所の中央に薄い色で案内を出す。 */
 .document-window[data-empty] > .document-side {
   display: none;

@@ -474,3 +474,92 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 7: 開いているタブはそのまま残り、サブメニューには押せない「メニューを消去」だけが出る。`recent.json` の `paths` は `[]` で、起動し直してもサブメニューは押せない「メニューを消去」だけ（FILE-201）
 - 手順 8: アプリは起動して開始ウィンドウが出て、ダイアログは出ず、サブメニューは押せない「メニューを消去」だけ。`a.md` を開いたあと、`recent.json` が `{"version": 1, "paths": ["/private/tmp/we-recent/a.md"]}` の形に書き直され、権限が `600` になる（FILE-202）
 - 手順 9: ダイアログ・帯・知らせは出ず、サブメニューに `b.md`・`a.md` が出て、`a.md` を選ぶと `a.md` が開く（FILE-206）
+
+## FILE-207〜FILE-216・APP-084〜APP-086・FOLDER-030: 複数選択・Finder・Dock・`open -a`・ドロップで開く
+
+開く順・開く先のウィンドウ・すでに開いているパス・まとめたダイアログの題名と本文・最近使った項目に足す順・起動の途中の頼みを控えることは `crates/with-editor-core/tests/acceptance/opening.rs` で、ドロップの枠の出し入れは `src/document/layout.test.ts`・`src/app.test.ts` でも確かめる。ここでは、Tauri のアプリを `.app` にしないと確かめられない書類の種類の登録（Finder・Dock・`open -a`）と、OS の画面での複数選択・ウィンドウへのドロップを確かめる。
+
+準備
+- `npm run tauri build -- --debug --bundles app` で `.app` を作り、`A=target/debug/bundle/macos/with-editor.app` とする。`/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes' -c 'Print :UTImportedTypeDeclarations' "$A/Contents/Info.plist"` を実行する
+- `open "$A"` で一度起動してから Cmd+Q で終える（macOS にアプリを知らせる）。以後の `open -a with-editor` は `open -a "$A"` でもよい
+- `mkdir -p /tmp/we-open/notes` を実行し、`printf 'a\n' > /tmp/we-open/a.md`、`printf 'b\n' > /tmp/we-open/b.md`、`printf 'c\n' > /tmp/we-open/c.md`、`printf 'x\n' > /tmp/we-open/x.md`、`printf 't\n' > /tmp/we-open/a.txt`、`printf 'x,y\n' > /tmp/we-open/a.csv`、`printf '{}' > /tmp/we-open/a.json`、`printf 'n\n' > /tmp/we-open/notes/n.md` と、`for i in $(seq -w 1 12); do printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > /tmp/we-open/$i.png; done`・`cp /tmp/we-open/01.png /tmp/we-open/d.png` でファイルを作る
+- 手を付ける前に、Finder で `a.md` を選んで「情報を見る」の「このアプリケーションで開く」に出ているアプリ（`.md` の既定のアプリ）を控える
+- `D="$HOME/Library/Application Support/local.with-editor.app"` とする
+
+### 書類の種類の宣言（tauri.conf.json の bundle.fileAssociations と src-tauri/Info.plist）
+
+期待する結果
+- `CFBundleDocumentTypes` が 2 つあり、1 つ目は `CFBundleTypeName` が `Text`・`CFBundleTypeRole` が `Editor`・`LSHandlerRank` が `Alternate`・`LSItemContentTypes` が `public.text` と `net.daringfireball.markdown`、2 つ目は `Folder`・`Editor`・`Alternate`・`public.folder`。どちらにも `CFBundleTypeExtensions` はない
+- `UTImportedTypeDeclarations` に `net.daringfireball.markdown`（`UTTypeConformsTo` が `public.plain-text`、拡張子 `md`・`markdown`）がある。`UTExportedTypeDeclarations` はない
+
+### FILE-212: Finder の「このアプリケーションで開く」と既定のアプリ
+
+操作
+1. Finder で `/tmp/we-open/` を開き、`a.md`・`a.txt`・`a.csv`・`a.json` をそれぞれ右クリックして「このアプリケーションで開く」を見る。`a.md` のサブメニューで with-editor を選ぶ
+2. `notes` のフォルダを右クリックして「このアプリケーションで開く」を見る
+3. `a.md` を Finder でダブルクリックする。続けて「情報を見る」の「このアプリケーションで開く」を見る
+
+期待する結果
+- 手順 1: どのファイルのサブメニューにも with-editor が出る。選ぶと with-editor が起動し、`a.md` のタブが開く
+- 手順 2: with-editor が出る
+- 手順 3: 控えておいた `.md` の既定のアプリで開く（with-editor ではない）。「情報を見る」の既定のアプリも控えたもののまま（with-editor を入れても既定は変わらない）
+
+### APP-084・APP-085・APP-086: アプリが動いていないときに渡す
+
+操作
+1. アプリを終えた状態で、システム設定の「デスクトップと Dock」の「アプリケーションを終了するときにウィンドウを閉じる」を入にする（開き直さない）。`open -a with-editor /tmp/we-open/a.md` を実行し、`list_documents` を呼ぶ
+2. Cmd+Q で終え、`open -a with-editor /tmp/we-open/d.png` を実行する。出たダイアログで「OK」を押す
+3. Cmd+Q で終え、設定を切にする（開き直す）。`open -a with-editor /tmp/we-open/x.md` で起動して `x.md` のウィンドウだけにして Cmd+Q で終え、`open -a with-editor /tmp/we-open/a.md` を実行する
+4. Cmd+Q で終え、もう一度 `open -a with-editor /tmp/we-open/x.md` を実行する
+5. 設定を入に戻し、ウィンドウを閉じる。`open -a with-editor /tmp/we-open/b.md` で起動して `b.md` に `控え` と打ち、1 秒待ってから `pkill -9 with-editor` で強制終了する。`open -a with-editor /tmp/we-open/a.md` を実行し、復元のダイアログで「復元」を押す
+6. 終えた状態で Dock に `$A` を入れておき、`a.md` と `notes` を Dock の with-editor のアイコンに 1 つずつドロップして起動する（終えてから次をドロップする）
+7. 終えた状態で `open -a with-editor /tmp/we-open/notes` を実行する
+
+期待する結果
+- 手順 1: 開始ウィンドウは出ず（一瞬も出ない）、`a.md` の文書のウィンドウが開く。`list_documents` は `a.md` の 1 件（APP-084）
+- 手順 2: 開始ウィンドウは出ずに題名 `開けません`・本文 `テキストのファイルではないため開けません` のダイアログが出て、「OK」を押すと開始ウィンドウが出る（APP-084）
+- 手順 3: 開始ウィンドウは出ず、`x.md` のウィンドウが開き直され、そのウィンドウに `x.md`・`a.md` のタブが並んで `a.md` が選ばれる（APP-085）
+- 手順 4: タブは `x.md` の 1 つだけで、それが選ばれている（APP-085）
+- 手順 5: 開始ウィンドウは出ずに復元のダイアログが出て、「復元」を押すと 1 つの文書のウィンドウに `b.md`・`a.md` のタブがこの順に並び、`a.md` が選ばれる。`b.md` には `控え` がある（APP-086）
+- 手順 6: `a.md` では開始ウィンドウが出ずに `a.md` のウィンドウが開く。`notes` では開始ウィンドウが出ずに題名が `notes` のフォルダのウィンドウ（タブ 0 個）が開く（APP-084・FOLDER-030）
+- 手順 7: 題名が `notes` のフォルダのウィンドウが開く（FOLDER-030）
+
+### FILE-207〜FILE-211・FILE-213・FILE-216: 動いているときに渡す・複数を選ぶ
+
+操作
+1. アプリを起動し、Cmd+O の画面で `b.md` を選んでから Cmd を押して `a.md` も選び、「開く」を押す。`list_documents` を呼ぶ
+2. Cmd+Shift+O で `notes` を開き、そのフォルダのウィンドウ W2 を前にしておく（`a.md`・`b.md` のウィンドウを W1 とする）。Cmd+O の画面で `a.md` と `c.md` を選んで「開く」を押す。続けて W2 の `c.md` のタブを閉じ、W2 を前にしたまま `open -a with-editor /tmp/we-open/c.md /tmp/we-open/a.md` を実行する
+3. Cmd+O の画面で `c.md` と `d.png` を選んで「開く」を押す。続けて `d.png` だけを選んで「開く」を押す
+4. Cmd+O の画面で `01.png`〜`12.png` を Shift で選んで「開く」を押す。続けて `x.md`・`01.png`・`02.png` を選んで「開く」を押す
+5. 文書のウィンドウを前にしたまま、ターミナルで `open -a with-editor /tmp/we-open/x.md` を実行する。続けて `open -a with-editor /tmp/we-open/a.txt /tmp/we-open/a.json` を実行し、メニューの「最近使った項目を開く」を見る
+6. Finder で `a.md` を Dock の with-editor のアイコンにドロップする。続けて `a.csv` をドロップする
+7. 文書のウィンドウをすべて閉じ（開始ウィンドウだけにする）、`open -a with-editor /tmp/we-open/b.md` を実行する
+
+期待する結果
+- 手順 1: 1 つの文書のウィンドウに `a.md`・`b.md` のタブがこの順で左から開き、`b.md` が選ばれる。`list_documents` は 2 件（FILE-207）
+- 手順 2: 「開く」では `a.md` のタブは増えず、W2 に `c.md` のタブができて選ばれ、W2 が前に出る。`open -a` では W2 に `c.md` のタブができ、W1 の `a.md` のタブが選ばれて W1 が前に出る（FILE-208）
+- 手順 3: `c.md` のタブが選ばれ、題名 `一部のファイルを開けません`・本文 `d.png: テキストのファイルではありません` のダイアログが 1 つだけ出る。`d.png` だけのときは題名 `開けません`・本文 `テキストのファイルではないため開けません`（FILE-209）
+- 手順 4: 12 個のときは題名 `ファイルを開けません` のダイアログが 1 つだけ出て、本文は `01.png: テキストのファイルではありません` から `10.png: …` の 10 行と最後の行 `ほか 2 個`。タブもウィンドウも増えない。3 つのときは `x.md` が開き、題名 `一部のファイルを開けません`・本文 2 行（`01.png: …`・`02.png: …`）（FILE-210）
+- 手順 5: 前にあった文書のウィンドウに `x.md` のタブができて選ばれ、そのウィンドウが前に出る。続けて `a.txt`・`a.json` のタブがこの順で並んで `a.json` が選ばれ、「最近使った項目を開く」の先頭が `a.json`・`a.txt` の順（FILE-211・FILE-216）
+- 手順 6: `a.md` ではタブは増えず、`a.md` のタブが選ばれてそのウィンドウが前に出る。`a.csv` では最後に前面にあった文書のウィンドウに `a.csv` のタブができる（FILE-213）
+- 手順 7: `b.md` の文書のウィンドウが開き、開始ウィンドウが閉じる（FILE-211）
+
+### FILE-214・FILE-215・FOLDER-030: ウィンドウへのドロップとドロップの枠
+
+操作
+1. `a.md` のウィンドウ W1 と、Cmd+Shift+O で `notes` を開いたフォルダのウィンドウ W2 を並べ、W2 を前にしておく。Finder から `c.md` を W1 のエディタにドロップする
+2. Finder から `b.md` を W1 の上にドラッグし、エディタ・プレビューの欄（Markdown のタブを「エディタとプレビュー」にして）・右の欄・タブの列の上を動かしてから、ウィンドウの外に出す。もう一度入れて Esc を押す。もう一度入れて右の欄の上でドロップする
+3. W2（タブ 0 個に戻しておく）の上に `b.md` をドラッグして枠を見て、サイドバーの上でドロップする
+4. Finder から `notes` のフォルダを W1 にドロップする。続けて `/tmp/we-open` のフォルダを W1 にドロップする
+5. W1 のエディタで 1 行目の文字を選び、3 行目へドラッグしてドロップする。ほかのアプリ（テキストエディット）で選んだ文字を W1 のエディタにドラッグしてドロップする
+6. メニューの「with-editor」の「設定…」・「MCP の接続情報」と、Ctrl+Cmd+I でチャットのウィンドウを出し、それぞれに Finder から `c.md` をドロップする
+7. 文書のウィンドウをすべて閉じ、開始ウィンドウの上に `c.md` をドラッグしてからドロップする
+
+期待する結果
+- 手順 1: W1 に `c.md` のタブができて選ばれ、W1 が前に出る（W2 にはできない）。`list_documents` に `c.md` が出る（FILE-214）
+- 手順 2: ドラッグを入れている間、エディタの場所（タブの列の下から下端の欄の上まで。右の欄を除き、プレビューの欄を含む）の内側に 2px の macOS のアクセントの色の枠が出る。ウィンドウの外に出す・Esc・ドロップで枠が消える。右の欄の上でドロップしても W1 に `b.md` のタブができる（FILE-214・FILE-215）
+- 手順 3: 枠は空のエディタの場所（サイドバーを除く）に出る。W2 に `b.md` のタブができる（FILE-214・FILE-215）
+- 手順 4: `notes` では W1 のタブは増えず、ウィンドウも増えず、W2 が前に出る。`/tmp/we-open` では W1 のタブは増えず、題名が `we-open` の新しいフォルダのウィンドウが開いて前に出る（FOLDER-030）
+- 手順 5: 枠は出ず、タブは増えず、文字がドロップした位置に動く（入る）（FILE-215）
+- 手順 6: どちらのウィンドウでも枠は出ず、何も開かない（FILE-214 の受けないウィンドウ）
+- 手順 7: 開始ウィンドウの中身の全体の内側に枠が出て、ドロップすると `c.md` の文書のウィンドウが開き、開始ウィンドウが閉じる（FILE-214・FILE-215）

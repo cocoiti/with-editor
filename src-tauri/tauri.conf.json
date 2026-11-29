@@ -18,6 +18,22 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"]
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns"],
+    "fileAssociations": [
+      {
+        "name": "Text",
+        "ext": [],
+        "contentTypes": ["public.text", "net.daringfireball.markdown"],
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "name": "Folder",
+        "ext": [],
+        "contentTypes": ["public.folder"],
+        "role": "Editor",
+        "rank": "Alternate"
+      }
+    ]
   }
 }

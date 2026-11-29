@@ -153,14 +153,15 @@ pub fn open_folder<R: Runtime>(app: &AppHandle<R>) {
 /// `chosen` のフォルダを、新しいフォルダのウィンドウで開く。同じフォルダ（シンボリックリンクを解いた先）をすでに
 /// 開いていれば、そのウィンドウを最小化から戻して前に出す。読めなければ `開けません: {理由}` のダイアログを出す。
 pub fn open_folder_at<R: Runtime>(app: &AppHandle<R>, chosen: &Path) {
-    let folder = match folders::resolve(chosen) {
-        Ok(folder) => folder,
-        Err(e) => {
-            show_notice(app, &folders::open_error_notice(&e));
-            return;
-        }
-    };
-    let placement = app.state::<TabState>().lock().open_folder(&folder);
+    if let Err(e) = folders::resolve(chosen).and_then(|folder| show_folder(app, &folder)) {
+        show_notice(app, &folders::open_error_notice(&e));
+    }
+}
+
+/// フォルダ `folder`（シンボリックリンクを解いた先。`folders::resolve`）を、新しいフォルダのウィンドウで開く。同じ
+/// フォルダをすでに開いていれば、そのウィンドウを最小化から戻して前に出す。ウィンドウを作れなければ理由を返す。
+pub fn show_folder<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> std::io::Result<()> {
+    let placement = app.state::<TabState>().lock().open_folder(folder);
     let label = placement.window().to_owned();
     if let FolderPlacement::Existing { .. } = placement
         && let Some(window) = app.get_webview_window(&label)
@@ -172,19 +173,17 @@ pub fn open_folder_at<R: Runtime>(app: &AppHandle<R>, chosen: &Path) {
         if let Err(e) = shown {
             eprintln!("{label} を前に出せない: {e}");
         }
-        return;
+        return Ok(());
     }
-    match windows::build_document_window(app, &label, &folder_name(&folder), FOLDER_WINDOW_SIZE) {
+    match windows::build_document_window(app, &label, &folder_name(folder), FOLDER_WINDOW_SIZE) {
         Ok(_) => {
             tabs::refresh(app, &label);
             windows::close_start_window(app);
+            Ok(())
         }
         Err(e) => {
             app.state::<TabState>().lock().remove_window(&label);
-            show_notice(
-                app,
-                &folders::open_error_notice(&std::io::Error::other(e.to_string())),
-            );
+            Err(std::io::Error::other(e.to_string()))
         }
     }
 }

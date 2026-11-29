@@ -44,6 +44,7 @@ import {
   tauriFolderBackend,
 } from "../folders/backend";
 import { createFolderSidebar, type FolderSidebar } from "../folders/sidebar";
+import { DROP_TARGET, dropTargetActive } from "../app/backend";
 import { type PreviewBackend, tauriPreviewBackend } from "../preview/backend";
 import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT, type PreviewMode } from "../preview/preview";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU, tauriContextMenu } from "../table/context-menu";
@@ -614,6 +615,7 @@ export async function mountDocumentWindow(
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
     listen(MENU_RENAME, (payload) => openRename(documentIdOf(payload))),
     listen(MENU_PRINT, (payload) => startPrint(documentIdOf(payload))),
+    listen(DROP_TARGET, (payload) => layout.setDropTarget(dropTargetActive(payload))),
     ...(sidebar
       ? [
           listen(FOLDER_CHANGED, (payload) => {
