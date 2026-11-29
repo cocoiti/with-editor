@@ -2057,7 +2057,7 @@ async fn mcp_095_hook_script_falls_back_to_the_legacy_settings_file() -> anyhow:
 const BUNDLED_HOOK_SCRIPT: &str = "scripts/claude-code/pre-tool-use.sh";
 
 #[tokio::test]
-async fn mcp_096_hook_script_is_bundled_and_usage_points_to_it() -> anyhow::Result<()> {
+async fn mcp_096_hook_script_is_bundled_and_manual_points_to_it() -> anyhow::Result<()> {
     // Tauri の設定が、リポジトリのスクリプトをバンドルの `Contents/Resources/scripts/claude-code/` に写す。
     let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
         repo_root().join("src-tauri/tauri.conf.json"),
@@ -2070,12 +2070,12 @@ async fn mcp_096_hook_script_is_bundled_and_usage_points_to_it() -> anyhow::Resu
     );
     assert_eq!(config["productName"], json!("with-editor"));
 
-    // 利用者向けの使い方の設定例の `command` が `/Applications` に入れたアプリの同梱のパスを指す。
-    let usage = std::fs::read_to_string(repo_root().join("docs/usage.md"))?;
+    // マニュアルのフックのページの設定例の `command` が `/Applications` に入れたアプリの同梱のパスを指す。
+    let usage = std::fs::read_to_string(repo_root().join("docs/manual/ja/claude-code-hook.md"))?;
     let bundled = format!("/Applications/with-editor.app/Contents/Resources/{BUNDLED_HOOK_SCRIPT}");
     assert!(
         usage.contains(&format!("\"command\": \"{bundled}\"")),
-        "docs/usage.md の設定例の command が {bundled} でない"
+        "docs/manual/ja/claude-code-hook.md の設定例の command が {bundled} でない"
     );
 
     // ビルドしたバンドルを確かめる（`npx tauri build --debug --bundles app` のあと、

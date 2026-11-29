@@ -222,7 +222,7 @@
 - 見出しのパスの親は、その前にある、よりレベルの小さい見出しのうち最も近いもの。レベルが飛んでもよい（`# A` の次の `### C` のパスは `A > C`）
 
 ### Claude Code のフック
-Claude Code の PreToolUse のフックから、開いている文書をファイルとして書き換えようとしているかを問い合わせる口。止めるかどうかと理由の文は本体が決め、Claude Code のフックの出力の形で返す。設定の手順は [利用者向けの使い方の「Claude Code のフック」](../usage.md#claude-code-のフック)。
+Claude Code の PreToolUse のフックから、開いている文書をファイルとして書き換えようとしているかを問い合わせる口。止めるかどうかと理由の文は本体が決め、Claude Code のフックの出力の形で返す。設定の手順は [マニュアルの「Claude Code のフック」](../manual/ja/claude-code-hook.md)。
 
 #### 問い合わせ
 - `POST /hooks/claude-code/pre-tool-use`。検査は上の「接続」と同じ順と応答（403 `Forbidden: Host`・`Forbidden: Origin`、401 `Unauthorized`）。POST 以外のメソッドは HTTP 405、ヘッダ `Allow: POST`、本文 `Method Not Allowed`（`text/plain`）
@@ -240,7 +240,7 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 
 #### フックのスクリプト
 - リポジトリの `scripts/claude-code/pre-tool-use.sh`（実行できる権限付き）。POSIX sh と macOS に標準で入っている `cat`・`curl`・`sed` だけを使う
-- アプリのバンドルに同じスクリプトを同梱する。置き場所はバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh`（実行できる権限付き。中身はリポジトリのスクリプトと同じ）で、アプリを `/Applications` に入れたときのパスは `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`。利用者向けの使い方の `.claude/settings.json` の設定例は、このパスを指す。ソースから動かすとき（`npm run tauri dev` など）は、リポジトリのパスを使う
+- アプリのバンドルに同じスクリプトを同梱する。置き場所はバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh`（実行できる権限付き。中身はリポジトリのスクリプトと同じ）で、アプリを `/Applications` に入れたときのパスは `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`。マニュアルの「Claude Code のフック」のページの `.claude/settings.json` の設定例は、このパスを指す。ソースから動かすとき（`npm run tauri dev` など）は、リポジトリのパスを使う
 - 設定ファイルの場所: 環境変数 `WITH_EDITOR_SETTINGS` があれば（空でなければ）それ。なければ [app.md](app.md) の「設定ファイル」の場所（`~/Library/Application Support/local.with-editor.desktop/settings.json`）で、そこにファイルがなく、以前のデータのフォルダ（[app.md](app.md) の「アプリのデータのフォルダ」）の `settings.json`（`~/Library/Application Support/local.with-editor.app/settings.json`）があるときはそちら（以前のデータを引き継げなかった起動の間、アプリはそちらのトークン・ポートを使う）
 - 設定ファイルから `"port"` の数と `"token"` の 64 文字の 16 進数を取り出す。キーと値の間の空白・改行の有無に依らない。取り出せない（ファイルがない・形が違う）ときは止めない
 - 標準入力をそのまま本文にして、`http://127.0.0.1:{port}/hooks/claude-code/pre-tool-use` に `Content-Type: application/json` で POST する。接続は 1 秒、全体は 2 秒で打ち切る。トークンはコマンドの引数に置かない（`ps` でほかのプロセスから見えないようにする）
@@ -381,4 +381,4 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-093**: `名称未設定` を開いているとき、`list_documents` がその文書について `path: null`・`name: "名称未設定"`・`kind: "text"` と `documentId` を返す。その `documentId` で `insert_text` を `at: "end"`・`text: "追記\n"` で呼ぶと成功し、`read_document` を同じ `documentId` で呼ぶと `content` に `追記` があり、`path: null`・`unsaved: true` が返る。タブに `●` が出て、エージェントの編集の一覧（[agent-edits.md](agent-edits.md)）にその編集が出る。どのフォルダにもファイルは作られない
 - **MCP-094**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素の `path` と、`read_document` の `outputSchema` の `path` が、`string` か `null` の型で必須になっている。`名称未設定` を開いているとき、その `documentId` で `read_table` を呼ぶと、text が `UNSUPPORTED_DOCUMENT: {documentId} は表の文書ではありません` で始まるエラーになる。`名称未設定` を最初の保存で `n.md` にしたあと、`read_document` を同じ `documentId` で呼ぶと、`path` が `n.md` のパスになり、`path` に `n.md` のパスを渡しても同じ文書が返る
 - **MCP-095**: `WITH_EDITOR_SETTINGS` を付けずに `HOME` を空のフォルダにして `scripts/claude-code/pre-tool-use.sh` を起動し、MCP-060 の `Edit` の入力を標準入力に渡したとき、`$HOME/Library/Application Support/local.with-editor.desktop/settings.json` がなく `$HOME/Library/Application Support/local.with-editor.app/settings.json` に今のポートとトークンがあれば、標準出力に `permissionDecision` が `deny` の JSON が出て終了コード 0 になる。両方にあり、`local.with-editor.desktop` の方に今のポートとトークン、`local.with-editor.app` の方に違うトークンがあるときも `deny` の JSON が出る（新しい場所を先に読む）。`local.with-editor.desktop` の方に違うトークン、`local.with-editor.app` の方に今のポートとトークンがあるときは、標準出力が空で終了コード 0 になる
-- **MCP-096**: `npx tauri build --debug --bundles app` で作ったアプリのバンドル（`with-editor.app`）の `Contents/Resources/scripts/claude-code/pre-tool-use.sh` があり、実行できる権限が付き、中身がリポジトリの `scripts/claude-code/pre-tool-use.sh` と同じになる。`WITH_EDITOR_SETTINGS` に今のポートとトークンの設定ファイルを渡し、開いている文書への MCP-060 の `Edit` の入力を標準入力に渡してそのファイルを起動すると、標準出力に `permissionDecision` が `deny` の JSON が出て終了コード 0 になる。利用者向けの使い方（`docs/usage.md`）の `.claude/settings.json` の設定例の `command` は `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` になる
+- **MCP-096**: `npx tauri build --debug --bundles app` で作ったアプリのバンドル（`with-editor.app`）の `Contents/Resources/scripts/claude-code/pre-tool-use.sh` があり、実行できる権限が付き、中身がリポジトリの `scripts/claude-code/pre-tool-use.sh` と同じになる。`WITH_EDITOR_SETTINGS` に今のポートとトークンの設定ファイルを渡し、開いている文書への MCP-060 の `Edit` の入力を標準入力に渡してそのファイルを起動すると、標準出力に `permissionDecision` が `deny` の JSON が出て終了コード 0 になる。マニュアルの「Claude Code のフック」のページ（`docs/manual/ja/claude-code-hook.md`）の `.claude/settings.json` の設定例の `command` は `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` になる

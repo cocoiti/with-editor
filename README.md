@@ -2,7 +2,7 @@
 
 MCP サーバと人間が同時編集できるエディタ。人間がデスクトップアプリ（macOS）で開いている Markdown／テキスト／CSV・TSV のファイルを、AI エージェント（Claude Code など）が MCP のツールで同時に読み書きできる。エージェントの編集は誰が書いたか分かる形で現れ、1 件ずつ取り消せる。
 
-**使う人は [使い方（`docs/usage.md`）](docs/usage.md) を読む**（できること・入れ方・MCP の接続・Claude Code のフック・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
+**使う人は [マニュアル（`docs/manual/ja/`）](docs/manual/ja/README.md) を読む**（はじめに・入れ方・MCP の接続・チャット・Claude Code のフック・設定とデータ・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
 
 - 構成: Tauri。画面は TypeScript（CodeMirror 6・Yjs）、本体は Rust（yrs・rmcp）
 - 企画: `docs/design/concept.md`
@@ -36,10 +36,10 @@ Yjs と yrs の更新の互換のテストのデータ（`crates/with-editor-cor
 
 ## Claude Code のフック
 
-PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.sh`。アプリのバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh` に同じものを同梱する（`src-tauri/tauri.conf.json` の `bundle.resources`）。利用者向けの設定の手順は [`docs/usage.md` の「Claude Code のフック」](docs/usage.md#claude-code-のフック)、振る舞いは `docs/spec/mcp.md` の「Claude Code のフック」。
+PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.sh`。アプリのバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh` に同じものを同梱する（`src-tauri/tauri.conf.json` の `bundle.resources`）。利用者向けの設定の手順は マニュアルの [「Claude Code のフック」（`docs/manual/ja/claude-code-hook.md`）](docs/manual/ja/claude-code-hook.md)、振る舞いは `docs/spec/mcp.md` の「Claude Code のフック」。
 
 - ソースから動かすとき（`npm run tauri dev`）は、設定例の `command` をこのリポジトリの `scripts/claude-code/pre-tool-use.sh` の絶対パスに読み替える
-- ビルドしたバンドルに同梱できているかは、`npx tauri build --debug --bundles app` のあとに `WITH_EDITOR_APP_BUNDLE="$PWD/target/debug/bundle/macos/with-editor.app" cargo test -p with-editor-core --test acceptance mcp_096` で確かめる（MCP-096。環境変数がなければバンドルの確かめは飛ばし、設定と使い方の文書だけを確かめる）
+- ビルドしたバンドルに同梱できているかは、`npx tauri build --debug --bundles app` のあとに `WITH_EDITOR_APP_BUNDLE="$PWD/target/debug/bundle/macos/with-editor.app" cargo test -p with-editor-core --test acceptance mcp_096` で確かめる（MCP-096。環境変数がなければバンドルの確かめは飛ばし、設定とマニュアルのフックのページだけを確かめる）
 
 ## 版と CHANGELOG
 

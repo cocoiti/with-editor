@@ -2,7 +2,7 @@
 status: accepted
 domain: mcp
 summary: Claude Code のフックのスクリプトは、Tauri の bundle.resources でアプリのバンドルの Contents/Resources/scripts/claude-code/pre-tool-use.sh にリポジトリと同じ中身で同梱し、利用者の設定例はその /Applications のパスを指す（リポジトリを取ってくる・起動のときにデータのフォルダや ~/.local/bin に書き出す・Homebrew で別に入れる・アプリの実行ファイルにフックの口を持たせるは却下）
-related: [docs/spec/mcp.md, docs/usage.md, src-tauri/tauri.conf.json, scripts/claude-code/pre-tool-use.sh, crates/with-editor-core/tests/acceptance/mcp.rs]
+related: [docs/spec/mcp.md, docs/manual/ja/claude-code-hook.md, src-tauri/tauri.conf.json, scripts/claude-code/pre-tool-use.sh, crates/with-editor-core/tests/acceptance/mcp.rs]
 ---
 
 # フックのスクリプトはアプリのバンドルの Resources に同梱し、設定例はそのパスを指す
@@ -14,9 +14,9 @@ related: [docs/spec/mcp.md, docs/usage.md, src-tauri/tauri.conf.json, scripts/cl
 
 ## 決定
 - `src-tauri/tauri.conf.json` の `bundle.resources` で `../scripts/claude-code/pre-tool-use.sh` を `scripts/claude-code/pre-tool-use.sh` に写す。バンドルの中の場所は `Contents/Resources/scripts/claude-code/pre-tool-use.sh` で、実行できる権限はリポジトリのファイルのものを引き継ぐ
-- 利用者向けの設定例（`docs/usage.md`）は `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` を指す。ほかの場所に置いたときは読み替える
+- 利用者向けの設定例（マニュアルの `docs/manual/ja/claude-code-hook.md`）は `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` を指す。ほかの場所に置いたときは読み替える
 - 正本はリポジトリのスクリプト 1 つ。同梱は写すだけで、中身を変えない
-- バンドルの中身の確かめ（MCP-096）は、ビルドしたバンドルのパスを `WITH_EDITOR_APP_BUNDLE` で渡したときだけ行う。CI（Linux）は Tauri のクレートをビルドしない（[CI の ADR](2026-11-28-ci-excludes-tauri-crate.md)）ので、CI では設定と使い方の文書だけを確かめる
+- バンドルの中身の確かめ（MCP-096）は、ビルドしたバンドルのパスを `WITH_EDITOR_APP_BUNDLE` で渡したときだけ行う。CI（Linux）は Tauri のクレートをビルドしない（[CI の ADR](2026-11-28-ci-excludes-tauri-crate.md)）ので、CI では設定とマニュアルのフックのページだけを確かめる
 
 ## 却下した案
 - リポジトリを取ってきてそのパスを使う: アプリだけを入れた人が使えない。アプリとスクリプトの版がずれる
@@ -25,5 +25,5 @@ related: [docs/spec/mcp.md, docs/usage.md, src-tauri/tauri.conf.json, scripts/cl
 - アプリの実行ファイルにフックの口（`with-editor --hook` など）を持たせる: フックのたびに Tauri のアプリを起動することになり重い。POSIX sh と curl だけのスクリプトの方が速く、アプリが落ちていても止めない側にすぐ倒れる
 
 ## 影響
-- MCP-096。`docs/spec/mcp.md` の「フックのスクリプト」、`docs/usage.md` の「Claude Code のフック」
-- アプリの名前（`productName`）やバンドルの中の場所を変えると、利用者の設定が壊れる。変えるときは古いパスにも置くか、CHANGELOG と使い方で知らせる
+- MCP-096。`docs/spec/mcp.md` の「フックのスクリプト」、マニュアルの `docs/manual/ja/claude-code-hook.md`
+- アプリの名前（`productName`）やバンドルの中の場所を変えると、利用者の設定が壊れる。変えるときは古いパスにも置くか、CHANGELOG とマニュアルで知らせる
