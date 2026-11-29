@@ -213,6 +213,13 @@ test("TABLE-022: 10,000 行×20 列の CSV を開くと、2 秒以内に表が�
   const big = Array.from({ length: 10_000 }, (_, i) => row(i + 1)).join("\n") + "\n";
 
   await fake.open({ name: "big.csv", content: big });
+  // 中身（約 1.4MB の更新を数の配列にしたもの）の受け渡しは、並行で動くテストの負荷で 5 秒を超えることがある。
+  // 数えない時間なので、ページに届くまでは長めに待つ。
+  await page.waitForFunction(
+    () => (window as unknown as { __bigArrived?: number }).__bigArrived !== undefined,
+    null,
+    { timeout: 30_000 },
+  );
   await expectCell(page, "A1", "r1c1");
   await expect(grid(page).getByRole("rowheader").first()).toHaveText("1");
 
