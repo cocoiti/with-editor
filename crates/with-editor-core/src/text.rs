@@ -84,7 +84,9 @@ impl Charset {
     }
 
     /// `text` をこの文字コードで書いたバイト列（BOM を含まない）。表せない文字があれば、最初のその文字と `text` の中の
-    /// バイトの位置を返す（`?` や数値文字参照に置き換えない）。
+    /// バイトの位置を返す（`?` や数値文字参照に置き換えない）。encoding_rs のエンコーダが黙って別の文字のバイトに
+    /// 書き換える文字（Shift_JIS・EUC-JP の `¥`・`‾`・`−`、ISO-2022-JP の半角カナなど）も、読み戻すと元の文字に
+    /// ならないので表せない文字とする。
     pub fn write(self, text: &str) -> Result<Vec<u8>, Unmappable> {
         if self == Self::UTF_8 {
             return Ok(text.as_bytes().to_vec());
@@ -109,7 +111,7 @@ impl Charset {
             );
             read += n;
             match result {
-                EncoderResult::InputEmpty => return Ok(bytes),
+                EncoderResult::InputEmpty => return self.check_round_trip(text, bytes),
                 EncoderResult::OutputFull => bytes.reserve(text.len() - read + 16),
                 EncoderResult::Unmappable(ch) => {
                     return Err(Unmappable {
@@ -119,6 +121,26 @@ impl Charset {
                 }
             }
         }
+    }
+}
+
+impl Charset {
+    /// 書いた `bytes` を同じ文字コードで読み戻し、`text` と同じなら `bytes` を返す。違えば最初に違う `text` の文字を
+    /// 表せない文字として返す。
+    fn check_round_trip(self, text: &str, bytes: Vec<u8>) -> Result<Vec<u8>, Unmappable> {
+        let back = self.read(&bytes).unwrap_or_default();
+        if back == text {
+            return Ok(bytes);
+        }
+        let mut theirs = back.chars();
+        for (offset, ch) in text.char_indices() {
+            if theirs.next() != Some(ch) {
+                return Err(Unmappable { offset, ch });
+            }
+        }
+        // `text` が読み戻した文字列の先頭と同じで、読み戻した方が長い（起きないはず）。最後の文字とする。
+        let (offset, ch) = text.char_indices().last().unwrap_or((0, '\u{FFFD}'));
+        Err(Unmappable { offset, ch })
     }
 }
 
@@ -540,6 +562,51 @@ mod tests {
         );
         let first = encode("日本語😀", LineEnding::Lf, Charset::SHIFT_JIS, false).unwrap_err();
         assert_eq!((first.line, first.column), (1, 4));
+    }
+
+    #[test]
+    fn 書き換えられて読み戻すと元に戻らない文字は表せない文字とする() {
+        for charset in [Charset::SHIFT_JIS, Charset::EUC_JP] {
+            for (text, column, ch) in [("a¥100", 2, '¥'), ("1 − 2", 3, '−'), ("x‾", 2, '‾')]
+            {
+                assert_eq!(
+                    encode(text, LineEnding::Lf, charset, false).unwrap_err(),
+                    Unrepresentable {
+                        charset,
+                        line: 1,
+                        column,
+                        ch,
+                    },
+                    "{charset} {text}"
+                );
+            }
+        }
+        assert_eq!(
+            encode("日本\nｱｲ", LineEnding::Lf, Charset::ISO_2022_JP, false).unwrap_err(),
+            Unrepresentable {
+                charset: Charset::ISO_2022_JP,
+                line: 2,
+                column: 1,
+                ch: 'ｱ',
+            }
+        );
+        // 読み戻して同じになる文字はそのまま書く（バックスラッシュ・全角のマイナス・CP932 の拡張文字）。
+        let sjis = encode("\\ － 纊 ≒", LineEnding::Lf, Charset::SHIFT_JIS, false).unwrap();
+        assert_eq!(
+            decode_as(sjis, Charset::SHIFT_JIS, false).unwrap(),
+            "\\ － 纊 ≒"
+        );
+    }
+
+    #[test]
+    fn cp932_の同じ文字の別のバイト列は標準の形で書く() {
+        // NEC 選定 IBM 拡張文字 `ED 40`（纊）と NEC 特殊文字 `87 90`（≒）。
+        let text = decode_as(b"\xED\x40\x87\x90".to_vec(), Charset::SHIFT_JIS, false).unwrap();
+        assert_eq!(text, "纊≒");
+        assert_eq!(
+            encode(&text, LineEnding::Lf, Charset::SHIFT_JIS, false).unwrap(),
+            b"\xFA\x5C\x81\xE0"
+        );
     }
 
     #[test]
