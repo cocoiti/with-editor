@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除ができる。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -20,12 +20,12 @@
 
 ### 接続
 - 待ち受けるのは 127.0.0.1 だけ。ほかのマシンからは接続できない
-- `/mcp` へのすべてのリクエスト（POST・GET・DELETE）を、MCP として扱う前に `Host` → `Origin` → `Authorization` の順に検査し、最初に外れたもので応答する。`{ポート}` は、そのとき実際に待ち受けているポート
+- `/mcp` へのすべてのリクエスト（POST・GET・DELETE）と `/events`（[chat.md](chat.md) の「イベントの流れ」）へのすべてのリクエストを、MCP・イベントの流れとして扱う前に `Host` → `Origin` → `Authorization` の順に検査し、最初に外れたもので応答する。`{ポート}` は、そのとき実際に待ち受けているポート
   - `Host` ヘッダが `127.0.0.1:{ポート}`・`localhost:{ポート}` のどちらでもない（ない場合を含む）ときは、HTTP 403、本文 `Forbidden: Host`（`text/plain`）を返す。ホスト名の大文字・小文字は区別しない
   - `Origin` ヘッダがあり、それが `http://127.0.0.1:{ポート}`・`http://localhost:{ポート}` のどちらとも完全に一致しないときは、HTTP 403、本文 `Forbidden: Origin`（`text/plain`）を返す（ブラウザのページからの接続を防ぐ）。`Origin: null` や `https://` で始まるものも拒否する。`Origin` がないリクエストは受け付ける
   - `Authorization: Bearer {トークン}`（[app.md](app.md)）が要る。ない・`Bearer ` の形でない・トークンが違うときは、HTTP 401、ヘッダ `WWW-Authenticate: Bearer`、本文 `Unauthorized`（`text/plain`）を返す。トークンの比較にかかる時間は、トークンのどこが違うかに依らない
 - 検査はリクエストのたびに今のトークンで行う。トークンを作り直したら（[app.md](app.md)）、その直後のリクエストから新しいトークンだけを受け付ける
-- `/mcp` 以外のパスは、上の検査を通った後に HTTP 404 を返す
+- `/mcp`・`/events` 以外のパスは、上の検査を通った後に HTTP 404 を返す
 - 複数のセッションが同時に接続できる
 
 ### セッション
@@ -64,6 +64,8 @@
 | `delete_rows` | `path`・`rows`（`[{"row", "values"}]`、1〜1000 個） | `{"editId", "deletedCount"}`。`deletedCount` は消した行の数 |
 | `insert_columns` | `path`・`columns`（列ごとの上から下への値の配列を並べた配列、1〜100 列）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"column", "firstRowValue"}`）のちょうど 1 つ） | `{"editId", "startColumn", "endColumn"}`。入れたあとの表での、入れた列の範囲 |
 | `delete_columns` | `path`・`columns`（`[{"column", "firstRowValue"}]`、1〜100 個） | `{"editId", "deletedCount"}`。`deletedCount` は消した列の数 |
+| `read_chat_messages` | 任意で `includeReceived`（真偽、既定 `false`） | `{"messages", "hasMore"}`。人がアプリから送ったメッセージ。細部は [chat.md](chat.md) の「MCP のツール」 |
+| `post_chat_message` | `text` | `{"messageId", "sentAt"}`。チャットに返事を書く。細部は [chat.md](chat.md) の「MCP のツール」 |
 
 - `read_document` の範囲: `startLine`・`endLine` は 1 以上の整数。`startLine` だけなら末尾まで、`endLine` だけなら 1 行目から。`startLine` が `endLine` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startLine` が `lineCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `lineCount` を入れる。`endLine` が `lineCount` より大きいときは `lineCount` までに切り詰めて返す
 - 空の文書の `read_document` の `content` は `1\t`
@@ -79,7 +81,7 @@
 - `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が空でなく改行で終わらず、置き換えた後ろに見出しが続くときは、改行を 1 つ足す
 - `sectionEnd` の見出しの指定は `replace_section` の `heading` と同じ規則
 - 入力のテキストの CRLF は LF にしてから扱う
-- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツールとエラーになった呼び出しは記録しない
+- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツール・チャットのツール（`read_chat_messages`・`post_chat_message`）とエラーになった呼び出しは記録しない
 
 ### 編集のツールの細部
 - 入力のテキスト（`oldText`・`newText`・`text`・`before`・`after`・`content`・`heading`・`sectionEnd`）は、`\r\n` を `\n` にしてから一致を探し、文書に入れる
@@ -222,8 +224,9 @@
 - **MCP-050**: MCP-045 の `a.csv` に `insert_columns` を `after: {column: 1, firstRowValue: "名前"}`・`columns: [["色", "赤"]]` で呼んだとき、文書が `名前,色,数\nりんご,赤,3\nみかん,,5\n` になり、`startColumn: 2`・`endColumn: 2` が返る。続けて `delete_columns` を `columns: [{column: 2, firstRowValue: "色"}]` で呼ぶと、文書が `名前,数\nりんご,3\nみかん,5\n` に戻り、`deletedCount: 1` が返る
 - **MCP-051**: MCP-045 の `a.csv` に `set_cells` で `row: 10` を指したとき説明に今の `rowCount` の `3` を含む `OUT_OF_RANGE`、`a.md` に `set_cells` を呼んだとき `UNSUPPORTED_DOCUMENT`、`a.csv` に `delete_rows` で同じ行を 2 回指したとき `INVALID_ARGUMENT` のエラーになり、どれも文書は変わらない
 - **MCP-052**: MCP-045 の `a.csv` に `set_cells` で 2 行 1 列（`oldValue: "りんご"`）の値を `a,"b"` にしたとき、そのセルのテキストが `"a,""b"""` になり、`read_table` の 2 行 1 列が `a,"b"` になる。ほかのセルのテキストは変わらない
-- **MCP-053**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` の 12 個が出て、どれにも説明と `outputSchema` が付く
 - **MCP-054**: MCP-045 の `a.csv` で、人間が（ウィンドウから）2 行 1 列の `りんご` を `青りんご` に書き換えるのと同時に、エージェントが `set_cells` で 3 行 2 列（`oldValue: "5"`）を `6` に書き換えたとき、収束したあとの文書が `名前,数\n青りんご,3\nみかん,6\n` になる
 - **MCP-055**: `/Users/u/a.md` と `/Users/u/b.md` を開き、人間が `a.md` にだけ文字を打って保存していないとき、`list_documents` が `a.md` に `unsaved: true`、`b.md` に `unsaved: false` を返す。人間が `a.md` で Cmd+S を押して保存を書き終えたあとは、`a.md` も `unsaved: false` になる
 - **MCP-056**: 中身が `一\n二\n三\n` の保存済みの文書 `a.md` で、エージェントが `replace_text` を `oldText: "三"`・`newText: "参"` で呼んだ直後に `read_document` を `startLine: 1`・`endLine: 1` で呼んだとき、`content` が `1\t一`、`unsaved` が `true` になる。人間がそのエージェントの編集を取り消して本文が `一\n二\n三\n` に戻ったあとは、`read_document` の `unsaved` が `false` になる
 - **MCP-057**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に、`read_document` の `outputSchema` の最上位に、`unsaved`（`boolean`、必須）があり、2 つのツールの `description` に `unsaved` と、保存は人間が行うことの説明がある
+- **MCP-058**: `/events` に正しいトークンなしで GET したとき HTTP 401・ヘッダ `WWW-Authenticate: Bearer`・本文 `Unauthorized` になる。正しいトークンでも `Origin: https://example.com` を付けたとき HTTP 403・本文 `Forbidden: Origin`、`Host: example.com:{ポート}` を付けたとき HTTP 403・本文 `Forbidden: Host` になる。正しいトークンでの POST は HTTP 405・ヘッダ `Allow: GET`・本文 `Method Not Allowed` になる
+- **MCP-059**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`read_chat_messages`・`post_chat_message` の 14 個が出て、どれにも説明と `outputSchema` が付く。`read_chat_messages` の説明に、そのとき待ち受けているポートの `http://127.0.0.1:{ポート}/events` が入る
