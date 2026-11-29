@@ -33,7 +33,7 @@ use yrs::{
 use crate::{
     document::{Document, OpenError, Opened, Registry},
     files::{self, CreateError, SaveAsError},
-    save::{self, Checked, SaveError, SaveStatus, Saved, Saver},
+    save::{self, Checked, SaveError, SaveStatus, Saved, SavedUnsaved, Saver},
 };
 
 /// 文書の ID の頭（ID は `doc-{連番}`。画面の `src/document/window.ts` も同じ形で受け取る）。
@@ -439,6 +439,19 @@ impl DocumentWindows {
             Some(saver) => saver.save(),
             None => Ok(Saved::Written),
         }
+    }
+
+    /// メニューの「すべて保存」: `documents`（文書の ID。ウィンドウの前から順に、ウィンドウの中はタブの左から順に並べて
+    /// 渡す）のうち未保存の文書を、この順に 1 つずつ書く（[`Saver::save_unsaved`]）。書けなかった・飛ばした文書が
+    /// あっても残りを書き続け、文書ごとの結果を返す。開いていない文書は飛ばす（結果に入れない）。
+    pub fn save_all(&self, documents: &[String]) -> Vec<(String, SavedUnsaved)> {
+        documents
+            .iter()
+            .filter_map(|label| {
+                let saver = self.saver(label)?;
+                Some((label.clone(), saver.save_unsaved()))
+            })
+            .collect()
     }
 
     /// ウィンドウ `label` の文書を、上書きの確かめをせずに書く（上書きの確かめの「上書き保存」）。そのウィンドウがなければ
@@ -1149,6 +1162,47 @@ mod tests {
 
         assert_eq!(*got.lock().unwrap(), ["doc-1"]);
         assert_eq!(registry.list()[0].content(), "b\n");
+    }
+
+    #[test]
+    fn save_all_writes_unsaved_documents_and_continues_past_skipped_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new();
+        let windows = DocumentWindows::new().without_watching();
+        let paths: Vec<PathBuf> = ["a.md", "b.md", "c.md"]
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                fs::write(&path, "本文\n").unwrap();
+                windows.open(&registry, &path).unwrap();
+                path
+            })
+            .collect();
+        let documents: Vec<String> = windows.labels();
+        // doc-1 は外で変わり、doc-2 は変更なし、doc-3 は編集した。
+        agent_insert(&windows.document("doc-1").unwrap(), 0, "前");
+        agent_insert(&windows.document("doc-3").unwrap(), 0, "前");
+        fs::write(&paths[0], "外\n").unwrap();
+        let unchanged = fs::metadata(&paths[1]).unwrap().modified().unwrap();
+
+        let saved = windows.save_all(&[documents.clone(), vec!["doc-9".to_owned()]].concat());
+
+        assert_eq!(
+            saved,
+            [
+                ("doc-1".to_owned(), SavedUnsaved::ExternalChange),
+                ("doc-2".to_owned(), SavedUnsaved::NotUnsaved),
+                ("doc-3".to_owned(), SavedUnsaved::Written),
+            ]
+        );
+        assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "外\n");
+        assert_eq!(
+            fs::metadata(&paths[1]).unwrap().modified().unwrap(),
+            unchanged
+        );
+        assert_eq!(fs::read_to_string(&paths[2]).unwrap(), "前本文\n");
+        assert!(windows.save_status("doc-1").unwrap().external_change);
+        assert!(!windows.save_status("doc-3").unwrap().dirty);
     }
 
     #[test]

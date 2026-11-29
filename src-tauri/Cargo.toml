@@ -24,7 +24,8 @@ with-editor-core = { path = "../crates/with-editor-core" }
 [dev-dependencies]
 serde_json = { workspace = true }
 
-# 確かめのダイアログ（NSAlert）と、Dock の「終了」・ログアウトの終了の要求（applicationShouldTerminate:）を本体から扱う
+# 確かめのダイアログ（NSAlert）と、Dock の「終了」・ログアウトの終了の要求（applicationShouldTerminate:）と、閉じるボタンの
+# 未保存の点（setDocumentEdited:）を本体から扱う
 # （docs/adr/2026-11-29-explicit-save-only.md）。どれも Tauri（tao・rfd）がすでに使っている版。
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
