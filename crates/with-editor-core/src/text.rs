@@ -5,7 +5,7 @@
 //! 文字コード」。開くとき・控えから復元するときは文字コードを推測し（[`decode`]）、外部の変更・上書きの確かめ・
 //! 戻ってきたファイルでは文書の文字コードで読む（[`decode_as`]）。文字コードを指定して開き直すときと、控えの
 //! `encoding` で復元するときは、指定した文字コードで読み、BOM はその文字コードの BOM があるかで決める
-//! （[`decode_with`]）。推測の順と読み書きのしかたは `docs/adr/2026-11-29-detect-encoding-on-open.md`。
+//! （[`decode_with`]）。推測の順と読み書きのしかたは `docs/adr/2026-11-29-detect-encoding-and-reopen-by-choice.md`。
 
 use std::fmt;
 

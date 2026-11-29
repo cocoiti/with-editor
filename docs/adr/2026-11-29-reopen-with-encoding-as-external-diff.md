@@ -8,7 +8,7 @@ related: [docs/spec/files.md, docs/spec/agent-edits.md, docs/spec/editor.md, cra
 # 開き直しは今の本文からの差分を外部の変更と同じ出どころで入れ、記録と履歴は残す
 
 ## 背景
-- 推測は短い中身で外れる（Shift_JIS の `日本語\n` は windows-1250）。2026-11-29-detect-encoding-on-open では文書の文字コードを閉じるまで変えないとしたが、#76 で人が指定して読み直せるようにする
+- 推測は短い中身で外れる（Shift_JIS の `日本語\n` は windows-1250）。開き直す操作を持つこと・控えの encoding での復元・UTF-16 の文書でバイナリの判定をしないことは 2026-11-29-detect-encoding-and-reopen-by-choice（2026-11-29-detect-encoding-on-open を置き換え）で決めた。ここでは開き直すときに文書へどう入れるかを決める
 - 開き直すと本文がほぼ丸ごと替わる。その文書には、エージェントの編集の記録・強調、コメントの範囲、画面の Yjs の取り消しの履歴（人間の編集だけを戻す）、MCP の版の記録がある
 - 開き直している間も MCP の編集と外部の変更は入り続ける。保存・外部の変更の取り込みは書き込みのロックの中で 1 つずつにしている
 
@@ -29,4 +29,4 @@ related: [docs/spec/files.md, docs/spec/agent-edits.md, docs/spec/editor.md, cra
 ## 影響
 - SPEC: `docs/spec/files.md` の「開き直す」・FILE-143〜FILE-153、`docs/spec/agent-edits.md` の「記録の寿命」、`docs/spec/editor.md` の「人間の取り消し」
 - パス: `crates/with-editor-core/src/save.rs`（`Saver::reopen`・`SaveStatus` の `encoding`・`bom`）、`crates/with-editor-core/src/text.rs`（`decode_with`）、`crates/with-editor-core/src/document.rs`（`decode_backup`）、`src-tauri/src/reopen.rs`
-- 2026-11-29-detect-encoding-on-open の「指定し直して開き直す操作は持たない」は、この決定で変わる（推測の順・読み書きのしかたは変えない）
+- 開き直す操作を持つ・控えの `encoding` で復元する・UTF-16 の文書でバイナリの判定をしない決定は 2026-11-29-detect-encoding-and-reopen-by-choice（2026-11-29-detect-encoding-on-open を置き換える）
