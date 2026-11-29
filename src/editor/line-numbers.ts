@@ -1,16 +1,11 @@
-import type { EditorState, Extension } from "@codemirror/state";
+import type { Extension } from "@codemirror/state";
 import { lineNumbers } from "@codemirror/view";
 
 /**
- * 行番号に出す文字。MCP の `read_document` と同じ数え方にするため、
- * 末尾が改行で終わる文書の最後の空の行には出さない（docs/spec/editor.md の「表示」）。
- * 空の文書は 1 行目に `1` を出す。
+ * 行番号に出す文字。改行で区切った行ごとに 1 から数え、末尾が改行で終わる文書の最後の空の行にも出す
+ * （docs/spec/editor.md の「表示」。下端の欄の `行 {n}` と同じ数え方）。空の文書は 1 行目に `1` を出す。
  */
-export function formatLineNumber(lineNo: number, state: EditorState): string {
-  const doc = state.doc;
-  if (lineNo > 1 && lineNo === doc.lines && doc.line(lineNo).length === 0) {
-    return "";
-  }
+export function formatLineNumber(lineNo: number): string {
   return String(lineNo);
 }
 

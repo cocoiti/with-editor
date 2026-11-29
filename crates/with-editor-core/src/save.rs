@@ -72,7 +72,7 @@ use crate::{
     relocate::Relocated,
     reopen::ReopenError,
     revert::RevertError,
-    text::{self, Charset, NotText, Unrepresentable},
+    text::{self, Charset, MixedLineEndings, NotText, Unrepresentable},
     watch::{self, FileWatcher},
 };
 
@@ -90,6 +90,22 @@ pub fn invalid_encoding_message(name: &str) -> String {
 /// アプリの外でテキストでない内容（バイナリ。`docs/spec/files.md` の「バイナリの判定」）に変わったときの帯の文言。
 pub const NOT_TEXT_MESSAGE: &str =
     "アプリの外でテキストでない内容に変わったため、取り込みませんでした";
+
+/// 読んだファイルの LF と CRLF が混ざっていたときの帯の文言（`docs/spec/files.md` の「混ざっているとき」）。
+/// `line_ending` は文書の改行コード（保存のときにそろえる先）。
+pub fn mixed_line_endings_message(mixed: MixedLineEndings, line_ending: LineEnding) -> String {
+    let to = match line_ending {
+        LineEnding::Lf => "LF",
+        LineEnding::CrLf => "CRLF",
+    };
+    format!(
+        "改行コードが混ざっています（LF {} 行・CRLF {} 行）。保存すると、すべて {to} にそろえます。",
+        mixed.lf, mixed.crlf
+    )
+}
+
+/// 改行コードが混ざっていることの帯の、帯を消すボタン。
+pub const DISMISS: &str = "閉じる";
 
 /// 未保存の変更がある文書のファイルがアプリの外で変わったときの帯の文言。
 pub const EXTERNAL_CHANGE_MESSAGE: &str =
@@ -345,6 +361,9 @@ pub struct SaveStatus {
     pub bom: bool,
     /// 保存するときに書く改行コード（下端の欄の改行コードの要素）。
     pub line_ending: LineEnding,
+    /// 読んだファイルの LF と CRLF が混ざっていたときの、その数（[`mixed_line_endings_message`] の帯を出す）。
+    /// 保存を書き終えたとき・「閉じる」で消したとき・数え直して混ざっていなかったときは `None`。
+    pub mixed_line_endings: Option<MixedLineEndings>,
 }
 
 impl Default for SaveStatus {
@@ -359,6 +378,7 @@ impl Default for SaveStatus {
             encoding: Charset::UTF_8.name().to_owned(),
             bom: false,
             line_ending: LineEnding::Lf,
+            mixed_line_endings: None,
         }
     }
 }
@@ -475,11 +495,18 @@ struct State {
     charset: Charset,
     bom: bool,
     line_ending: LineEnding,
+    /// 改行コードが混ざっていることの帯に出す数（帯が出ていなければ `None`）。
+    mixed: Option<MixedLineEndings>,
+    /// 最後に数えたときの数（混ざっていなければ `None`）。読んだファイルが最後に書いた内容と同じだったときは、
+    /// これと数が変わったときだけ帯を出し直す（同じファイルを読み直しても「閉じる」で消した帯を出し直さない）。
+    counted: Option<MixedLineEndings>,
     /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。上書きの確かめの
     /// シートで尋ねている間も持つ（`confirming`）。
     disk: Option<String>,
     /// `disk` は帯が出ていないときに上書きの確かめで読んだもので、シートの答えを待っている（帯はまだ出さない）。
     confirming: bool,
+    /// `disk` を読んだときに数えた、LF と CRLF が混ざった数（「ディスクの内容にする」で帯に出す）。
+    disk_mixed: Option<MixedLineEndings>,
     /// 最後に開いた・書いた・読めたときのファイルの手がかり（追いかけるとき）。
     bookmark: Option<Bookmark>,
     stopped: bool,
@@ -508,6 +535,22 @@ impl State {
             encoding: self.charset.name().to_owned(),
             bom: self.bom,
             line_ending: self.line_ending,
+            mixed_line_endings: self.mixed,
+        }
+    }
+
+    /// 読んだ内容を文書に入れたので、数えた `mixed` で改行コードが混ざっていることの帯を出し直す（混ざっていなければ
+    /// 消す。「閉じる」で消したあとでも出す）。
+    fn count(&mut self, mixed: Option<MixedLineEndings>) {
+        self.mixed = mixed;
+        self.counted = mixed;
+    }
+
+    /// 読んだファイルが文書に入れた内容と同じだった（文書は変えない）ときに数えた `mixed`。前に数えたときと数が
+    /// 変わったときだけ帯を出し直す。
+    fn recount(&mut self, mixed: Option<MixedLineEndings>) {
+        if mixed != self.counted {
+            self.count(mixed);
         }
     }
 
@@ -575,6 +618,7 @@ impl Saver {
             let written = state.last_written().to_owned();
             let changed = state.content() != written;
             let (charset, bom, line_ending) = (state.charset(), state.bom(), state.line_ending());
+            let mixed = state.mixed_line_endings();
             let text: TextRef = state.doc().get_or_insert_text(CONTENT);
             let shared = Arc::new(Shared {
                 document: Arc::clone(&document),
@@ -589,8 +633,11 @@ impl Saver {
                     charset,
                     bom,
                     line_ending,
+                    mixed,
+                    counted: mixed,
                     disk: None,
                     confirming: false,
+                    disk_mixed: None,
                     bookmark,
                     stopped: false,
                 }),
@@ -600,6 +647,7 @@ impl Saver {
                     encoding: charset.name().to_owned(),
                     bom,
                     line_ending,
+                    mixed_line_endings: mixed,
                     ..SaveStatus::default()
                 }),
                 listeners,
@@ -699,6 +747,12 @@ impl Saver {
     /// 帯が出ていないときは何もしない。
     pub fn keep_mine(&self) {
         self.shared.resolve(false);
+    }
+
+    /// 改行コードが混ざっていることの帯の「閉じる」: 帯を消す。文書・ファイル・未保存の印は変えない。
+    pub fn dismiss_mixed_line_endings(&self) {
+        self.shared.state().mixed = None;
+        self.shared.publish(false);
     }
 
     /// 上書きの確かめのシートの「キャンセル」: 何も書かない。シートを出す前に帯が出ていなかったら、シートのために
@@ -925,6 +979,8 @@ impl Shared {
                     state.not_text = false;
                     state.disk = None;
                     state.confirming = false;
+                    // ファイルの改行が文書の改行コードにそろった。
+                    state.count(None);
                 }
                 self.backup(changed);
                 drop(document);
@@ -1029,12 +1085,13 @@ impl Shared {
             if !std::mem::take(&mut state.confirming) {
                 return None;
             }
-            state.disk.take()
+            let disk_mixed = state.disk_mixed.take();
+            state.disk.take().map(|disk| (disk, disk_mixed))
         }?;
         if missing {
             return None;
         }
-        Some(self.external(disk, Reading::Watch))
+        Some(self.external(disk.0, disk.1, Reading::Watch))
     }
 
     /// 上書きの確かめ（書き込みのロックの中で呼ぶ）。ファイルを文書の文字コードで読み、最後に書いた内容か今の本文と
@@ -1057,10 +1114,10 @@ impl Shared {
                 return Err(error);
             }
         };
-        let Ok(theirs) = self.decode(bytes) else {
+        let Ok((theirs, mixed)) = self.decode(bytes) else {
             return Ok(true);
         };
-        let checked = self.external(theirs, reading);
+        let checked = self.external(theirs, mixed, reading);
         self.publish(false);
         match checked {
             Checked::Asked => Ok(false),
@@ -1082,6 +1139,7 @@ impl Shared {
                 return;
             };
             self.state().confirming = false;
+            let disk_mixed = self.state().disk_mixed.take();
             // 入れる変更の通知（`changed`）で比べる相手を先にディスクの内容にし、途中の状態を知らせない。
             self.state().written = disk.clone();
             if use_disk {
@@ -1094,6 +1152,9 @@ impl Shared {
                 let mut state = self.state();
                 state.changed = changed;
                 state.written = disk;
+                if use_disk {
+                    state.count(disk_mixed);
+                }
             }
             self.backup(changed);
         }
@@ -1267,7 +1328,7 @@ impl Shared {
                     NotText::Invalid => Checked::InvalidEncoding,
                 }
             }
-            Ok(content) => self.external(content, Reading::Watch),
+            Ok((content, mixed)) => self.external(content, mixed, Reading::Watch),
         }
     }
 
@@ -1379,6 +1440,7 @@ impl Shared {
                 state.charset = decoded.charset;
                 state.bom = decoded.bom;
                 state.line_ending = decoded.line_ending;
+                state.count(decoded.mixed);
                 state.error = None;
                 state.invalid_encoding = None;
                 state.not_text = false;
@@ -1390,18 +1452,24 @@ impl Shared {
         self.publish(false);
     }
 
-    /// 読んだファイルの中身を、文書の文字コードで読む（推測し直さない）。
-    fn decode(&self, bytes: Vec<u8>) -> Result<String, NotText> {
+    /// 読んだファイルの中身を、文書の文字コードで読む（推測し直さない）。LF と CRLF が混ざっていれば、その数も返す。
+    fn decode(&self, bytes: Vec<u8>) -> Result<(String, Option<MixedLineEndings>), NotText> {
         let (charset, bom) = {
             let document = self.document.lock();
             (document.charset(), document.bom())
         };
-        text::decode_as(bytes, charset, bom)
+        text::decode_counting(bytes, charset, bom)
     }
 
     /// 読んだ内容 `theirs`（文書の文字コードで読み、改行は LF にしたもの）を、読んだ時点の文書が未保存かどうかと、未保存なら `reading` で扱う
-    /// （書き込みのロックの中で呼ぶ）。知らせはしない。
-    fn external(&self, theirs: String, reading: Reading) -> Checked {
+    /// （書き込みのロックの中で呼ぶ）。知らせはしない。`mixed` は読んだ内容の LF と CRLF が混ざった数で、取り込んだら
+    /// 改行コードが混ざっていることの帯を出し直す。
+    fn external(
+        &self,
+        theirs: String,
+        mixed: Option<MixedLineEndings>,
+        reading: Reading,
+    ) -> Checked {
         // 文書のロックの中で比べ、重なるかを決めて入れ、最後に書いた内容と未保存かをそろえる。決めてから入れ終える
         // までロックを離さないので、間にほかの変更は割り込まない。入れた変更の通知（`changed`）も、このロックの中で届く。
         let mut document = self.document.lock();
@@ -1414,7 +1482,9 @@ impl Shared {
             if theirs == state.written {
                 // 帯が出ていれば、ファイルが元に戻ったので消す。未保存の印はそのまま。
                 state.disk = None;
+                state.disk_mixed = None;
                 state.confirming = false;
+                state.recount(mixed);
                 return Checked::Unchanged;
             }
             if theirs == content {
@@ -1423,7 +1493,9 @@ impl Shared {
                 state.written = theirs;
                 state.changed = false;
                 state.disk = None;
+                state.disk_mixed = None;
                 state.confirming = false;
+                state.recount(mixed);
                 drop(state);
                 self.backup(false);
                 return Checked::Unchanged;
@@ -1432,6 +1504,7 @@ impl Shared {
                 if state.disk.is_some() {
                     // 帯が出ている（シートで尋ねている）間は、重ならなくなっても取り込まずにディスクの内容を差し替える。
                     state.disk = Some(theirs);
+                    state.disk_mixed = mixed;
                     return Checked::Asked;
                 }
                 let ask = match reading {
@@ -1442,13 +1515,16 @@ impl Shared {
                 if ask {
                     state.confirming = reading == Reading::Sheet;
                     state.disk = Some(theirs);
+                    state.disk_mixed = mixed;
                     return Checked::Asked;
                 }
             }
             // 取り込みの通知で比べる相手を先に読んだ内容にし、途中の状態（未保存）を知らせない。
             state.written = theirs.clone();
             state.disk = None;
+            state.disk_mixed = None;
             state.confirming = false;
+            state.count(mixed);
         }
         document.import_external(self.document.path().as_deref(), &theirs);
         let written = document.last_written().to_owned();
@@ -1948,6 +2024,107 @@ mod tests {
     /// 監視せずに保存を始める（監視の知らせは `check_file` を呼ぶことに差し替える）。
     fn unwatched(document: &Arc<Document>, listeners: Listeners) -> Saver {
         Saver::start_with(Arc::clone(document), listeners, false)
+    }
+
+    fn mixed(lf: usize, crlf: usize) -> Option<MixedLineEndings> {
+        Some(MixedLineEndings { lf, crlf })
+    }
+
+    #[test]
+    fn 混ざった改行は開いたときに数え_保存を書き終えたら消し_書けなければ残す() {
+        let (_dir, path, document) = open(b"a\r\nb\n");
+        let saver = unwatched(&document, Listeners::default());
+        assert_eq!(saver.status().mixed_line_endings, mixed(1, 1));
+        assert_eq!(
+            serde_json::to_value(saver.status()).unwrap()["mixedLineEndings"],
+            serde_json::json!({ "lf": 1, "crlf": 1 })
+        );
+        assert_eq!(
+            mixed_line_endings_message(MixedLineEndings { lf: 1, crlf: 1 }, LineEnding::CrLf),
+            "改行コードが混ざっています（LF 1 行・CRLF 1 行）。保存すると、すべて CRLF にそろえます。"
+        );
+
+        // 編集しても数え直さない。
+        append(&document, "c");
+        assert_eq!(saver.status().mixed_line_endings, mixed(1, 1));
+        // 表せない文字で書けなかったときは残す。
+        let (_sjis_dir, _, sjis) = open(b"\x93\xFA\r\n\x96\x7B\n");
+        let sjis_saver = unwatched(&sjis, Listeners::default());
+        append(&sjis, "😀");
+        assert!(sjis_saver.save().is_err());
+        assert_eq!(sjis_saver.status().mixed_line_endings, mixed(1, 1));
+
+        saver.save().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a\r\nb\r\nc");
+        assert_eq!(saver.status().mixed_line_endings, None);
+    }
+
+    #[test]
+    fn 閉じたら消し_同じファイルを読み直しても出さず_数が変われば出す() {
+        let (_dir, path, document) = open(b"a\r\nb\n");
+        let saver = unwatched(&document, Listeners::default());
+
+        saver.dismiss_mixed_line_endings();
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                line_ending: LineEnding::CrLf,
+                ..SaveStatus::default()
+            }
+        );
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert_eq!(saver.status().mixed_line_endings, None);
+
+        // 文書に入れた内容は同じでも、ファイルの混ざり方が変われば出し直す。
+        fs::write(&path, b"a\r\nb\r\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert_eq!(saver.status().mixed_line_endings, None);
+        fs::write(&path, b"a\nb\r\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert_eq!(saver.status().mixed_line_endings, mixed(1, 1));
+        // 取り込んだら、閉じたあとでも出す。
+        saver.dismiss_mixed_line_endings();
+        fs::write(&path, b"a\nb\r\nc\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Imported);
+        assert_eq!(saver.status().mixed_line_endings, mixed(2, 1));
+    }
+
+    #[test]
+    fn 外部の変更の帯のディスクの内容にするでは読んだときの数で出し_自分の内容を残すでは変えない() {
+        let (_dir, path, document) = open("一\n二\n三\n".as_bytes());
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "四\n");
+        fs::write(&path, "一\r\n二\n外の変更\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
+        assert_eq!(
+            saver.status().mixed_line_endings,
+            None,
+            "取り込むまでは出さない"
+        );
+
+        saver.keep_mine();
+        assert_eq!(saver.status().mixed_line_endings, None);
+
+        fs::write(&path, "一\r\n二\n別の変更\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
+        saver.use_disk();
+        assert_eq!(document.content(), "一\n二\n別の変更\n");
+        assert_eq!(saver.status().mixed_line_endings, mixed(2, 1));
+    }
+
+    #[test]
+    fn 開き直したとき_最後に保存した版に戻したときに数え直す() {
+        let (_dir, path, document) = open(b"a\nb\n");
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, b"a\r\nb\nc\r\n").unwrap();
+
+        saver.reopen(Charset::UTF_8).unwrap();
+        assert_eq!(saver.status().mixed_line_endings, mixed(1, 2));
+        assert_eq!(saver.status().line_ending, LineEnding::CrLf);
+
+        fs::write(&path, b"a\r\nb\r\n").unwrap();
+        saver.revert().unwrap();
+        assert_eq!(saver.status().mixed_line_endings, None);
     }
 
     fn asking() -> SaveStatus {

@@ -17,7 +17,7 @@ use with_editor_core::{
     document::{LineEnding, Registry},
     files::{CANNOT_CREATE_TITLE, Notice, cannot_open_notice},
     sync::{DocumentWindows, OpenedWindow, Relocation, SyncError},
-    text::Charset,
+    text::{Charset, MixedLineEndings},
 };
 
 use crate::{
@@ -53,6 +53,8 @@ pub struct DocumentWindowInfo {
     pub bom: bool,
     /// 保存するときに書く改行コード（下端の欄の改行コードの要素。`"LF"`・`"CRLF"`）。
     pub line_ending: LineEnding,
+    /// 読んだファイルの LF と CRLF が混ざっていたときの、その数（改行コードが混ざっていることの帯）。
+    pub mixed_line_endings: Option<MixedLineEndings>,
     /// 控えから復元した文書で、画面が初めてつないだ（知らせ `保存されていなかった変更を復元しました` を出す。
     /// `docs/spec/files.md` の「復元」）。
     pub restored: bool,
@@ -218,6 +220,7 @@ pub fn document_sync_connect<R: Runtime>(
         encoding: status.encoding,
         bom: status.bom,
         line_ending: status.line_ending,
+        mixed_line_endings: status.mixed_line_endings,
         restored: document_windows.take_restored(&document_id),
     })
 }
@@ -285,6 +288,19 @@ pub fn document_keep_mine<R: Runtime>(
 ) -> Result<(), String> {
     check_tab(&window, &document_id)?;
     document_windows.keep_mine(&document_id);
+    Ok(())
+}
+
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` の、改行コードが混ざっていることの帯を消す（帯の「閉じる」。
+/// `docs/spec/files.md` の「混ざっているとき」）。文書・ファイル・未保存の印は変えない。
+#[tauri::command]
+pub fn document_dismiss_line_endings<R: Runtime>(
+    window: WebviewWindow<R>,
+    document_windows: State<'_, DocumentWindows>,
+    document_id: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    document_windows.dismiss_mixed_line_endings(&document_id);
     Ok(())
 }
 

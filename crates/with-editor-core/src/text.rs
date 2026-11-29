@@ -222,6 +222,33 @@ pub struct Decoded {
     pub charset: Charset,
     /// BOM があった（`UTF-8`・`UTF-16 LE`・`UTF-16 BE` のときだけ）。
     pub bom: bool,
+    /// LF と CRLF が混ざっていれば、その数（[`mixed_line_endings`]）。
+    pub mixed: Option<MixedLineEndings>,
+}
+
+/// LF と CRLF が混ざった改行の数（`docs/spec/files.md` の「改行コード」の「混ざっているとき」）。画面へは
+/// `{ "lf": …, "crlf": … }` で渡す（帯の文言）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct MixedLineEndings {
+    /// 前に `\r` の付かない `\n` の数。
+    pub lf: usize,
+    /// `\r\n` の数。
+    pub crlf: usize,
+}
+
+/// 読んだ内容 `text`（文書の文字コードで読み、BOM を除いたもの。`\r\n` を `\n` にする前）の改行を、`\r\n` と、
+/// 前に `\r` の付かない `\n` に分けて数え、両方 1 つ以上あればその数を返す。単独の `\r` は数えない。
+pub fn mixed_line_endings(text: &str) -> Option<MixedLineEndings> {
+    let bytes = text.as_bytes();
+    let (mut lf, mut crlf) = (0, 0);
+    for (i, _) in text.match_indices('\n') {
+        if i > 0 && bytes[i - 1] == b'\r' {
+            crlf += 1;
+        } else {
+            lf += 1;
+        }
+    }
+    (lf > 0 && crlf > 0).then_some(MixedLineEndings { lf, crlf })
 }
 
 /// 中身がバイナリか。先頭の [`BINARY_CHECK_LEN`] バイト（短ければ全体）に `00` があればバイナリ。ただし先頭が
@@ -261,6 +288,7 @@ fn decode_guessing(
     .ok_or(NotText::Invalid)?;
     Ok(Decoded {
         line_ending: line_ending_of(&text),
+        mixed: mixed_line_endings(&text),
         content: to_lf(text),
         charset,
         bom,
@@ -300,6 +328,16 @@ fn guess_legacy(bytes: &[u8]) -> &'static Encoding {
 /// [`NotText::Binary`]、文書の文字コードとして正しくなければ [`NotText::Invalid`]。UTF-16 の文書ではバイナリの
 /// 判定をしない（BOM のない UTF-16 は `00` を含む）。
 pub fn decode_as(bytes: Vec<u8>, charset: Charset, bom: bool) -> Result<String, NotText> {
+    decode_counting(bytes, charset, bom).map(|(content, _)| content)
+}
+
+/// [`decode_as`] と同じに読み、LF と CRLF が混ざっていればその数（[`mixed_line_endings`]）も返す（外部の変更・
+/// 上書きの確かめ・戻ってきたファイル）。
+pub fn decode_counting(
+    bytes: Vec<u8>,
+    charset: Charset,
+    bom: bool,
+) -> Result<(String, Option<MixedLineEndings>), NotText> {
     if !charset.is_utf16() && is_binary(&bytes) {
         return Err(NotText::Binary);
     }
@@ -307,7 +345,9 @@ pub fn decode_as(bytes: Vec<u8>, charset: Charset, bom: bool) -> Result<String, 
         Some(rest) if bom => rest,
         _ => &bytes[..],
     };
-    charset.read(body).map(to_lf).ok_or(NotText::Invalid)
+    let text = charset.read(body).ok_or(NotText::Invalid)?;
+    let mixed = mixed_line_endings(&text);
+    Ok((to_lf(text), mixed))
 }
 
 /// 読んだファイルの中身を、指定した文字コード `charset` で読む（文字コードを指定して開き直すとき・控えの
@@ -323,6 +363,7 @@ pub fn decode_with(bytes: Vec<u8>, charset: Charset) -> Result<Decoded, NotText>
     let text = charset.read(body).ok_or(NotText::Invalid)?;
     Ok(Decoded {
         line_ending: line_ending_of(&text),
+        mixed: mixed_line_endings(&text),
         content: to_lf(text),
         charset,
         bom,
@@ -434,6 +475,7 @@ mod tests {
                 line_ending: LineEnding::Lf,
                 charset: Charset::UTF_8,
                 bom: false,
+                mixed: None,
             }
         );
     }
@@ -473,11 +515,40 @@ mod tests {
                 line_ending: LineEnding::CrLf,
                 charset: Charset::UTF_8,
                 bom: true,
+                mixed: None,
             }
         );
         assert_eq!(
             decode(b"a\nb\r\n".to_vec()).unwrap().line_ending,
             LineEnding::Lf
+        );
+    }
+
+    #[test]
+    fn lf_と_crlf_が混ざっていれば数え_単独の_cr_は数えない() {
+        assert_eq!(
+            mixed_line_endings("a\r\nb\r\nc\n"),
+            Some(MixedLineEndings { lf: 1, crlf: 2 })
+        );
+        assert_eq!(mixed_line_endings("a\r\nb\r\n"), None);
+        assert_eq!(mixed_line_endings("a\nb\n"), None);
+        assert_eq!(mixed_line_endings("a\rb\nc\n"), None);
+        assert_eq!(
+            mixed_line_endings("\r\r\n\n"),
+            Some(MixedLineEndings { lf: 1, crlf: 1 })
+        );
+        assert_eq!(mixed_line_endings(""), None);
+        let decoded = decode(b"\xEF\xBB\xBFa\r\nb\n".to_vec()).unwrap();
+        assert_eq!(decoded.mixed, Some(MixedLineEndings { lf: 1, crlf: 1 }));
+        // UTF-16 でも、読んだあとの文字で数える。
+        let le = decode_with(b"a\0\r\0\n\0b\0\n\0".to_vec(), Charset::UTF_16_LE).unwrap();
+        assert_eq!(le.mixed, Some(MixedLineEndings { lf: 1, crlf: 1 }));
+        assert_eq!(
+            decode_counting(b"a\r\nb\nc\n".to_vec(), Charset::UTF_8, false).unwrap(),
+            (
+                "a\nb\nc\n".to_owned(),
+                Some(MixedLineEndings { lf: 2, crlf: 1 })
+            )
         );
     }
 
@@ -589,6 +660,7 @@ mod tests {
                 line_ending: LineEnding::CrLf,
                 charset: Charset::SHIFT_JIS,
                 bom: false,
+                mixed: None,
             }
         );
         // バイナリの判定をしない（BOM のない UTF-16 LE）。
@@ -614,6 +686,7 @@ mod tests {
                 line_ending: LineEnding::Lf,
                 charset: Charset::UTF_16_LE,
                 bom: false,
+                mixed: None,
             })
         );
     }

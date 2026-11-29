@@ -10,6 +10,7 @@ export const DOCUMENT_SAVE_IN_PLACE = "document_save_in_place";
 export const DOCUMENT_SAVE_AS = "document_save_as";
 export const DOCUMENT_USE_DISK = "document_use_disk";
 export const DOCUMENT_KEEP_MINE = "document_keep_mine";
+export const DOCUMENT_DISMISS_LINE_ENDINGS = "document_dismiss_line_endings";
 export const DOCUMENT_REOPEN = "document_reopen";
 export const DOCUMENT_RENAME = "document_rename";
 export const DOCUMENT_WINDOW_TABS = "document_window_tabs";
@@ -119,7 +120,7 @@ export async function tauriPreviewMenu(mode: "editor" | "split" | "only" | null)
 }
 
 /**
- * 帯のボタン（「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」）と、下端の欄の
+ * 帯のボタン（「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」「閉じる」）と、下端の欄の
  * 文字コードの要素で本体に頼むこと。
  */
 export interface FileActions {
@@ -127,6 +128,8 @@ export interface FileActions {
   saveAs(): Promise<void>;
   useDisk(): Promise<void>;
   keepMine(): Promise<void>;
+  /** 改行コードが混ざっていることの帯の「閉じる」（帯を消す。文書・ファイルは変えない）。 */
+  dismissLineEndings(): Promise<void>;
   /** 文字コードの名前が `encoding` の文字コードで開き直す（確かめ・知らせは本体が出す）。 */
   reopen(encoding: string): Promise<void>;
 }
@@ -148,6 +151,9 @@ export function tauriFileActions(documentId: string): FileActions {
     },
     async keepMine() {
       await invoke(DOCUMENT_KEEP_MINE, { documentId });
+    },
+    async dismissLineEndings() {
+      await invoke(DOCUMENT_DISMISS_LINE_ENDINGS, { documentId });
     },
     async reopen(encoding) {
       await invoke(DOCUMENT_REOPEN, { documentId, encoding });

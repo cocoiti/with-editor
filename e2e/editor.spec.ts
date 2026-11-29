@@ -37,7 +37,7 @@ async function visibleLineNumbers(page: Page): Promise<string[]> {
         return style.visibility !== "hidden" && style.display !== "none" && rect.height > 0;
       })
       .map((el) => (el.textContent ?? "").trim())
-      // 番号の入っていない欄（末尾の改行の後の空の行など）は、行番号が出ていないものとみなす。
+      // 番号の入っていない欄は、行番号が出ていないものとみなす。
       .filter((label) => label !== ""),
   );
 }
@@ -64,20 +64,16 @@ test("EDIT-001: 同じ内容の a.txt では見出しと強調が本文と同じ
   expect(await styleOf(page, "強調")).toEqual(body);
 });
 
-for (const content of ["一\n二\n三\n", "一\n二\n三"]) {
-  test(`EDIT-002: 3 行の文書 ${JSON.stringify(content)} では左に 1・2・3 の行番号が出る`, async ({
-    page,
-  }) => {
-    await openEditor(page, "a.md", content);
-    await expect.poll(() => visibleLineNumbers(page)).toEqual(["1", "2", "3"]);
-    // 行番号は本文の左に出る。
-    const [gutter, text] = await Promise.all([
-      page.locator(".cm-lineNumbers").boundingBox(),
-      page.locator(".cm-content").boundingBox(),
-    ]);
-    expect(gutter!.x + gutter!.width).toBeLessThanOrEqual(text!.x + 1);
-  });
-}
+test("EDIT-002: 一\\n二\\n三 の 3 行の文書では左に 1・2・3 の行番号が出る", async ({ page }) => {
+  await openEditor(page, "a.md", "一\n二\n三");
+  await expect.poll(() => visibleLineNumbers(page)).toEqual(["1", "2", "3"]);
+  // 行番号は本文の左に出る。
+  const [gutter, text] = await Promise.all([
+    page.locator(".cm-lineNumbers").boundingBox(),
+    page.locator(".cm-content").boundingBox(),
+  ]);
+  expect(gutter!.x + gutter!.width).toBeLessThanOrEqual(text!.x + 1);
+});
 
 test("EDIT-003: あいう と打って Cmd+Z で消え、Cmd+Shift+Z で戻る", async ({ page }) => {
   await openEditor(page, "a.txt", "");
@@ -184,14 +180,29 @@ test("FILE-120: a.json はその内容がハイライトなしで出る（Markdo
   expect(await styleOf(page, "見出し2")).toEqual(body);
 });
 
-test("EDIT-009: 一\\n二\\n三\\n の文書では行番号は 1・2・3 だけで、4 は出ない", async ({
+test("EDIT-048: 一\\n二\\n三\\n の文書では行番号 1・2・3・4 が出て、末尾（4 行目の空の行）にカーソルを置くと下端の欄が 行 4、列 1 になる", async ({
   page,
 }) => {
-  await openEditor(page, "a.md", "一\n二\n三\n");
+  const tabs = new FakeTabs([{ name: "a.md", content: "一\n二\n三\n" }]);
+  await tabs.attach(page);
+  await page.goto("/");
+  await expect(page.locator(".cm-content")).toContainText("三");
+  await expect.poll(() => visibleLineNumbers(page)).toEqual(["1", "2", "3", "4"]);
+
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await expect(
+    page.locator(".document-status").getByText("行 4、列 1", { exact: true }),
+  ).toBeVisible();
+  // MCP の `read_document` の `lineCount` が 3 になることは crates/with-editor-core/tests/acceptance/mcp.rs で確かめる。
+});
+
+test("EDIT-048: 一\\n二\\n三 の文書では行番号は 1・2・3 だけが出る", async ({ page }) => {
+  await openEditor(page, "a.md", "一\n二\n三");
   await expect.poll(() => visibleLineNumbers(page)).toEqual(["1", "2", "3"]);
 });
 
-test("EDIT-009: 空の文書では行番号 1 だけが出る", async ({ page }) => {
+test("EDIT-048: 空の文書では行番号 1 だけが出る", async ({ page }) => {
   await openEditor(page, "a.md", "");
   await expect.poll(() => visibleLineNumbers(page)).toEqual(["1"]);
 });

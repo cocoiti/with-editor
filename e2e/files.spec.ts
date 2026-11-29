@@ -1299,3 +1299,110 @@ test("FILE-243: 名称未設定 に打って ● が出ているとき、下端�
   await expect(statusBar.getByText("行 1、列 4", { exact: true })).toBeVisible();
   await expect(statusBar.getByText("LF", { exact: true })).toBeVisible();
 });
+
+// ---- 改行コードが混ざっているとき（docs/spec/files.md の「改行コード」の「混ざっているとき」）の文書のウィンドウの側 ----
+// 本体が読んだファイルの LF と CRLF の数は、つないだとき（`document_sync_connect` の `mixedLineEndings`）と
+// `document-save-status` の `mixedLineEndings` で知らせる。帯の「閉じる」は本体のコマンド
+// `document_dismiss_line_endings` を呼ぶことに読み替え、本体が帯を消した状態を `document-save-status` で送る。
+// ファイルの中身・更新日時・保存で改行がそろうこと・外部の変更で数え直すことは本体の側
+// crates/with-editor-core/tests/acceptance/files.rs で確かめる。
+
+const MIXED_CRLF =
+  "改行コードが混ざっています（LF 1 行・CRLF 2 行）。保存すると、すべて CRLF にそろえます。";
+const MIXED_LF =
+  "改行コードが混ざっています（LF 2 行・CRLF 1 行）。保存すると、すべて LF にそろえます。";
+const DISMISS_LINE_ENDINGS = "document_dismiss_line_endings";
+
+/** 画面が本体に頼んだコマンドのうち、名前が `name` のものの数。 */
+async function callCount(page: Page, name: string): Promise<number> {
+  return page.evaluate(
+    (cmd) =>
+      (window as unknown as { __IPC_CALLS__: { cmd: string }[] }).__IPC_CALLS__.filter(
+        (c) => c.cmd === cmd,
+      ).length,
+    name,
+  );
+}
+
+test("FILE-259: a\\r\\nb\\r\\nc\\n の mixed.md を開くと、閉じるのボタンのある改行コードの帯が出て下端の欄が CRLF。d を打って保存すると帯が消える", async ({
+  page,
+}) => {
+  const tabs = await openTabsWindow(page, [
+    {
+      name: "mixed.md",
+      content: "a\nb\nc\n",
+      lineEnding: "CRLF",
+      mixedLineEndings: { lf: 1, crlf: 2 },
+    },
+  ]);
+  const banner = page.locator(".banner").filter({ hasText: MIXED_CRLF });
+  await expect(banner).toBeVisible();
+  await expect(banner.getByRole("button")).toHaveText(["閉じる"]);
+  await expect(page.locator(".document-status").getByText("CRLF", { exact: true })).toBeVisible();
+
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("d");
+  await expect.poll(() => tabs.content(tabs.ids()[0])).toBe("a\nb\nc\nd");
+  // 本体が保存を書き終え、帯を消した状態を知らせる。
+  await emitEvent(page, "document-save-status", { ...saveStatus({}), lineEnding: "CRLF" });
+  await expect(page.getByText(MIXED_CRLF, { exact: true })).toHaveCount(0);
+});
+
+test("FILE-260: mixed.md の改行コードの帯の閉じるを押すと、本体に帯を消すよう頼み、帯が消えてタブに ● は出ない", async ({
+  page,
+}) => {
+  await openTabsWindow(page, [
+    {
+      name: "mixed.md",
+      content: "a\nb\nc\n",
+      lineEnding: "CRLF",
+      mixedLineEndings: { lf: 1, crlf: 2 },
+    },
+  ]);
+  const banner = page.locator(".banner").filter({ hasText: MIXED_CRLF });
+  await banner.getByRole("button", { name: "閉じる" }).click();
+  await expect.poll(() => callCount(page, DISMISS_LINE_ENDINGS)).toBe(1);
+  await emitEvent(page, "document-save-status", { ...saveStatus({}), lineEnding: "CRLF" });
+
+  await expect(page.getByText(MIXED_CRLF, { exact: true })).toHaveCount(0);
+  await expect(documentTab(page, "mixed.md")).not.toHaveAttribute("aria-label", /未保存/);
+  await expect(page.locator(".cm-content")).toHaveText(/a\s*b\s*c/);
+});
+
+test("FILE-261: 混ざっていない crlf.md と cr.txt を開いても改行コードの帯は出ない", async ({
+  page,
+}) => {
+  await openTabsWindow(page, [
+    { name: "cr.txt", content: "a\rb\nc\n" },
+    { name: "crlf.md", content: "a\nb\n", lineEnding: "CRLF" },
+  ]);
+  await expect(page.getByText(/^改行コードが混ざっています/)).toHaveCount(0);
+  await documentTab(page, "cr.txt").click();
+  await expect(documentTab(page, "cr.txt")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".cm-content")).toContainText("c");
+  await expect(page.getByText(/^改行コードが混ざっています/)).toHaveCount(0);
+});
+
+test("FILE-262: lf.md が外で a\\r\\nb\\nc\\n に書き換えられて本体が取り込むと LF にそろえる帯が出て、a\\nb\\nc\\n に戻ると消える", async ({
+  page,
+}) => {
+  await openTabsWindow(page, [{ name: "lf.md", content: "a\nb\n" }]);
+  await expect(page.getByText(/^改行コードが混ざっています/)).toHaveCount(0);
+
+  await emitEvent(page, "document-save-status", {
+    ...saveStatus({}),
+    lineEnding: "LF",
+    mixedLineEndings: { lf: 2, crlf: 1 },
+  });
+  const banner = page.locator(".banner").filter({ hasText: MIXED_LF });
+  await expect(banner).toBeVisible();
+  await expect(banner.getByRole("button")).toHaveText(["閉じる"]);
+
+  await emitEvent(page, "document-save-status", {
+    ...saveStatus({}),
+    lineEnding: "LF",
+    mixedLineEndings: null,
+  });
+  await expect(page.getByText(MIXED_LF, { exact: true })).toHaveCount(0);
+});

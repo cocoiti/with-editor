@@ -31,6 +31,8 @@ export interface FakeFile {
   encoding?: string;
   bom?: boolean;
   lineEnding?: "LF" | "CRLF";
+  /** 本体が読んだファイルの LF と CRLF が混ざっていたときの数（改行コードが混ざっていることの帯。省略すると出ない）。 */
+  mixedLineEndings?: { lf: number; crlf: number } | null;
 }
 
 /** 画面から届いた更新を正本に入れるときの出どころ（送り返さない）。 */
@@ -51,6 +53,7 @@ class FakeDocument {
   encoding = "UTF-8";
   bom = false;
   lineEnding: "LF" | "CRLF" = "LF";
+  mixedLineEndings: { lf: number; crlf: number } | null = null;
 
   constructor(
     readonly id: string,
@@ -185,6 +188,7 @@ export class FakeTabs {
         window_restore_state: () => null,
         document_use_disk: () => null,
         document_keep_mine: () => null,
+        document_dismiss_line_endings: () => null,
         // 表の行の番号・列の見出しのメニュー。項目は window.__IPC_CALLS__ に残り、選んだことはイベント
         // `table-context-menu` で送る。
         table_context_menu: () => null,
@@ -322,6 +326,7 @@ export class FakeTabs {
     if (file.encoding) d.encoding = file.encoding;
     if (file.bom) d.bom = file.bom;
     if (file.lineEnding) d.lineEnding = file.lineEnding;
+    if (file.mixedLineEndings) d.mixedLineEndings = file.mixedLineEndings;
     this.nextId += 1;
     d.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === FROM_WINDOW) return;
@@ -412,6 +417,7 @@ export class FakeTabs {
             encoding: d.encoding,
             bom: d.bom,
             lineEnding: d.lineEnding,
+            mixedLineEndings: d.mixedLineEndings,
           },
         };
       }

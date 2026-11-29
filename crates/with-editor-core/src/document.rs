@@ -25,7 +25,7 @@ use crate::{
     recovery::Backup,
     save::Copied,
     table::Change,
-    text::{self, Charset, Decoded, NotText},
+    text::{self, Charset, Decoded, MixedLineEndings, NotText},
     versions::{Conflict, VersionLog, Versions},
 };
 
@@ -184,6 +184,9 @@ pub struct DocumentState {
     /// ときだけ変える。
     charset: Charset,
     bom: bool,
+    /// 開いたときに読んだファイルの LF と CRLF が混ざっていれば、その数（`docs/spec/files.md` の「混ざっているとき」）。
+    /// 保存を始めるときに保存の状態に移す。
+    mixed_line_endings: Option<MixedLineEndings>,
     last_written: String,
     agent_edits: Vec<AgentEdit>,
     agent_edit_events: broadcast::Sender<AgentEdit>,
@@ -212,6 +215,7 @@ impl Document {
         line_ending: LineEnding,
         charset: Charset,
         bom: bool,
+        mixed_line_endings: Option<MixedLineEndings>,
     ) -> Self {
         let id = registry.document_ids.next();
         let external_edit_ids = registry.external_edit_ids.clone();
@@ -236,6 +240,7 @@ impl Document {
                 line_ending,
                 charset,
                 bom,
+                mixed_line_endings,
                 last_written: content.to_owned(),
                 agent_edits: Vec::new(),
                 agent_edit_events: broadcast::channel(AGENT_EDIT_EVENT_CAPACITY).0,
@@ -326,6 +331,12 @@ impl DocumentState {
 
     pub fn line_ending(&self) -> LineEnding {
         self.line_ending
+    }
+
+    /// 開いたときに読んだファイルの LF と CRLF が混ざっていれば、その数（名称未設定・複製の文書と、ファイルがなかった
+    /// 復元では `None`）。
+    pub fn mixed_line_endings(&self) -> Option<MixedLineEndings> {
+        self.mixed_line_endings
     }
 
     /// 文書の文字コード。
@@ -699,6 +710,7 @@ impl Registry {
             line_ending,
             charset,
             bom,
+            mixed,
         } = decoded.map_err(|reason| OpenError::not_text(path, reason))?;
 
         let mut documents = self.documents();
@@ -713,6 +725,7 @@ impl Registry {
             line_ending,
             charset,
             bom,
+            mixed,
         ));
         documents.push(Arc::clone(&document));
         Ok((document, Opened::New))
@@ -733,6 +746,7 @@ impl Registry {
             copied.line_ending,
             copied.charset,
             copied.bom,
+            None,
         ));
         documents.push(Arc::clone(&document));
         (document, Opened::New)
@@ -754,6 +768,7 @@ impl Registry {
             LineEnding::Lf,
             Charset::UTF_8,
             false,
+            None,
         ));
         documents.push(Arc::clone(&document));
         document
@@ -784,13 +799,14 @@ impl Registry {
         }
         let mine = &backup.content;
         let base = &backup.last_written;
-        let (content, last_written, line_ending, charset, bom, restored) = match bytes {
+        let (content, last_written, line_ending, charset, bom, mixed, restored) = match bytes {
             None => (
                 mine.clone(),
                 base.clone(),
                 backup.line_ending.into(),
                 backup.charset(),
                 backup.bom,
+                None,
                 Restored::Missing,
             ),
             Some(bytes) => {
@@ -799,6 +815,7 @@ impl Registry {
                     line_ending,
                     charset,
                     bom,
+                    mixed,
                 } = decode_preferring(bytes, backup.charset())
                     .map_err(|reason| OpenError::not_text(&path, reason))?;
                 if disk == *mine {
@@ -808,11 +825,20 @@ impl Registry {
                         line_ending,
                         charset,
                         bom,
+                        mixed,
                         Restored::Merged,
                     )
                 } else if disk == *base || !merge::overlaps(base, mine, &disk) {
                     let merged = merge::apply(&disk, &merge::rebase(base, &disk, mine));
-                    (merged, disk, line_ending, charset, bom, Restored::Merged)
+                    (
+                        merged,
+                        disk,
+                        line_ending,
+                        charset,
+                        bom,
+                        mixed,
+                        Restored::Merged,
+                    )
                 } else {
                     (
                         mine.clone(),
@@ -820,6 +846,7 @@ impl Registry {
                         line_ending,
                         charset,
                         bom,
+                        mixed,
                         Restored::Overlapping,
                     )
                 }
@@ -837,6 +864,7 @@ impl Registry {
             line_ending,
             charset,
             bom,
+            mixed,
         ));
         document.lock().set_last_written(last_written);
         documents.push(Arc::clone(&document));

@@ -44,6 +44,7 @@ import {
   DOCUMENT_FOLLOWED,
   DOCUMENT_IMPORTED,
   DOCUMENT_SAVE_STATUS,
+  DISMISS_LABEL,
   type DocumentWindow,
   type DocumentWindowOptions,
   EXTERNAL_CHANGE_BANNER_ID,
@@ -54,6 +55,8 @@ import {
   IMPORTED_NOTICE_MS,
   MISSING_BANNER_ID,
   MISSING_MESSAGE,
+  MIXED_LINE_ENDINGS_BANNER_ID,
+  mixedLineEndingsMessage,
   RESTORED_MESSAGE,
   RESTORED_NOTICE_MS,
   NOT_TEXT_BANNER_ID,
@@ -102,6 +105,7 @@ async function setup(
     saveAs: vi.fn(async () => {}),
     useDisk: vi.fn(async () => {}),
     keepMine: vi.fn(async () => {}),
+    dismissLineEndings: vi.fn(async () => {}),
     reopen: vi.fn(async (_encoding: string) => {}),
   };
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
@@ -332,6 +336,52 @@ describe("mountDocumentWindow", () => {
 
     menu.send(DOCUMENT_SAVE_STATUS, { ...status, externalChange: false });
     expect(win.layout.banners.childElementCount).toBe(0);
+  });
+
+  it("改行コードが混ざっていれば数と改行コードの帯を閉じるのボタンとともに出し、数が変われば文を変え、消えたら消す", async () => {
+    const { menu, win, fileActions } = await setup("a\nb\nc\n");
+    const status = { dirty: false, error: null, missing: false, lineEnding: "CRLF" as const };
+
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, mixedLineEndings: { lf: 1, crlf: 2 } });
+    const mixed = banner(win, MIXED_LINE_ENDINGS_BANNER_ID);
+    expect(mixed?.querySelector("span")?.textContent).toBe(
+      "改行コードが混ざっています（LF 1 行・CRLF 2 行）。保存すると、すべて CRLF にそろえます。",
+    );
+    const buttons = Array.from(mixed?.querySelectorAll("button") ?? []);
+    expect(buttons.map((b) => b.textContent)).toEqual([DISMISS_LABEL]);
+    buttons[0].click();
+    expect(fileActions.dismissLineEndings).toHaveBeenCalledTimes(1);
+    // 同じ状態がまた届いても作り直さない。
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, mixedLineEndings: { lf: 1, crlf: 2 } });
+    expect(banner(win, MIXED_LINE_ENDINGS_BANNER_ID)).toBe(mixed);
+
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      ...status,
+      lineEnding: "LF",
+      mixedLineEndings: { lf: 2, crlf: 1 },
+    });
+    expect(banner(win, MIXED_LINE_ENDINGS_BANNER_ID)?.querySelector("span")?.textContent).toBe(
+      mixedLineEndingsMessage({ lf: 2, crlf: 1 }, "LF"),
+    );
+    expect(mixedLineEndingsMessage({ lf: 2, crlf: 1 }, "LF")).toBe(
+      "改行コードが混ざっています（LF 2 行・CRLF 1 行）。保存すると、すべて LF にそろえます。",
+    );
+
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, mixedLineEndings: null });
+    expect(win.layout.banners.childElementCount).toBe(0);
+  });
+
+  it("つないだときに改行コードが混ざっている状態なら帯を出す", async () => {
+    const { win } = await setup("a\nb\n", {
+      name: "a.md",
+      path: "/tmp/a.md",
+      lineEnding: "CRLF",
+      mixedLineEndings: { lf: 1, crlf: 1 },
+    });
+
+    expect(banner(win, MIXED_LINE_ENDINGS_BANNER_ID)?.querySelector("span")?.textContent).toBe(
+      mixedLineEndingsMessage({ lf: 1, crlf: 1 }, "CRLF"),
+    );
   });
 
   it("つないだときに外部の変更の帯の状態なら帯を出す", async () => {
@@ -599,6 +649,7 @@ async function setupTabs(
       saveAs: async () => {},
       useDisk: async () => {},
       keepMine: async () => {},
+      dismissLineEndings: async () => {},
       reopen: async () => {},
     }),
     agentEdits: () => agentEdits,
@@ -1750,6 +1801,7 @@ describe("フォルダのウィンドウ", () => {
         saveAs: async () => {},
         useDisk: async () => {},
         keepMine: async () => {},
+        dismissLineEndings: async () => {},
         reopen: async () => {},
       }),
       agentEdits: () => ({ connect: vi.fn(async () => ({ sessions: [], edits: [] })) }),

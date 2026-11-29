@@ -37,8 +37,18 @@ export interface DocumentWindowInfo {
   bom?: boolean;
   /** 保存するときに書く改行コード（docs/spec/files.md の「改行コード」）。 */
   lineEnding?: "LF" | "CRLF";
+  /** 読んだファイルの LF と CRLF が混ざっていたときの、その数（docs/spec/files.md の「混ざっているとき」）。 */
+  mixedLineEndings?: MixedLineEndings | null;
   /** 控えから復元した文書で、初めてつないだ（知らせを出す。docs/spec/files.md の「復元」）。 */
   restored?: boolean;
+}
+
+/** LF と CRLF が混ざった改行の数（本体の `with_editor_core::text::MixedLineEndings`）。 */
+export interface MixedLineEndings {
+  /** 前に `\r` の付かない `\n` の数。 */
+  lf: number;
+  /** `\r\n` の数。 */
+  crlf: number;
 }
 
 /**

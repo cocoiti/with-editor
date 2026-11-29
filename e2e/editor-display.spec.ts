@@ -330,7 +330,8 @@ test("EDIT-040: a.md で Cmd++ を 2 回押すと本文 16px・行の高さ 25.6
   expect(body.lineHeight).toBeCloseTo(25.6, 1);
   await expect.poll(() => sizeOf(page, "見出し")).toBeCloseTo(25.6, 1);
   const numbers = await lineNumbers(page);
-  expect(numbers.map((n) => n.label)).toEqual(["1", "2"]);
+  // 末尾の改行の後の空の行にも行番号が出る（EDIT-048）。
+  expect(numbers.map((n) => n.label)).toEqual(["1", "2", "3"]);
   for (const n of numbers) expect(n.size).toBe(16);
   expect(backend.file.editorFontSize).toBe(16);
   await expect(lineColumn(page)).toHaveText("行 2、列 3");
@@ -407,7 +408,8 @@ test("EDIT-041: 大きさが 36 のとき Cmd++ を押しても本文は 36px �
 });
 
 const longLine = "あいうえおかきくけこ".repeat(20);
-const wrapDoc = `${longLine}\n二\n`;
+// 末尾に改行のない 2 行（EDIT-042）。
+const wrapDoc = `${longLine}\n二`;
 
 test("EDIT-042: 折り返す設定では 200 文字の行が折り返されて横のスクロールが出ず、行を折り返すを切り替えると開き直さずに折り返さなくなり保存され、戻すと折り返す", async ({
   context,
@@ -450,10 +452,9 @@ test("EDIT-043: 折り返していても折り返していなくても行番号�
   const labels = async () => (await lineNumbers(page)).map((n) => n.label);
 
   await expect.poll(labels).toEqual(["1", "2"]);
-  // 折り返していると ArrowDown は見た目の行で動くので、文書の末尾（3 行目の空の行）から 1 つ戻る。
+  // 折り返していると ArrowDown は見た目の行で動くので、文書の末尾（2 行目の `二` の後ろ）に移る。
   await editor(page).click();
   await page.keyboard.press("ControlOrMeta+End");
-  await page.keyboard.press("ArrowLeft");
   await expect(lineColumn(page)).toHaveText("行 2、列 2");
 
   await backend.menu("line-wrapping");
