@@ -783,7 +783,7 @@ test("FILE-147: 開き直しで本文が入れ替わったあとに Cmd+Z を押
   expect(canonical.content()).toBe("日本語\n");
 });
 
-// ---- 最後に保存した版に戻す（FILE-185・FILE-186 の画面の側） ----
+// ---- 最後に保存した版に戻す（FILE-186・FILE-187 の画面の側） ----
 // メニューの項目と確かめのシートは本体が出すので、「戻す」は本体が今の本文から読んだ内容への差分を出どころが外部の変更
 // として正本に入れ（FakeCanonical.externalReplace）、保存の状態を知らせることで模す。「キャンセル」は本体が何もしない
 // こと。読み直す内容・ファイル・シートの文言は crates/with-editor-core/tests/acceptance/revert.rs と
@@ -814,7 +814,7 @@ async function typeAppendedText(page: Page, canonical: FakeCanonical): Promise<v
   await expect(documentTab(page, "a.md")).toHaveAttribute("aria-label", /未保存/);
 }
 
-test("FILE-185: 「戻す」で本体が最後に保存した版にすると、追記 が消え、タブの ● が消え、続けて Cmd+Z を押しても 追記 は戻らない", async ({
+test("FILE-186: 「戻す」で本体が最後に保存した版にすると、追記 が消え、タブの ● が消え、続けて Cmd+Z を押しても 追記 は戻らない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n");
@@ -835,7 +835,7 @@ test("FILE-185: 「戻す」で本体が最後に保存した版にすると、�
   expect(canonical.content()).toBe("一\n");
 });
 
-test("FILE-186: 確かめで「キャンセル」を押して本体が何もしないとき、本文に 追記 が残り、タブの ● も残る", async ({
+test("FILE-187: 確かめで「キャンセル」を押して本体が何もしないとき、本文に 追記 が残り、タブの ● も残る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n");

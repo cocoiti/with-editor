@@ -28,5 +28,5 @@ related: [docs/spec/files.md, docs/spec/agent-edits.md, docs/spec/editor.md, doc
 - 文字コードを推測し直して読む: 指定して開き直した文書が文字化けする。文字コードを変えたいときは開き直す
 
 ## 影響
-- SPEC: `docs/spec/files.md` の「最後に保存した版に戻す」・FILE-185〜FILE-194、`docs/spec/agent-edits.md` の「記録の寿命」、`docs/spec/editor.md` の「人間の取り消し」、`docs/spec/mcp.md` の版と「誰」
+- SPEC: `docs/spec/files.md` の「最後に保存した版に戻す」・FILE-186〜FILE-195、`docs/spec/agent-edits.md` の「記録の寿命」、`docs/spec/editor.md` の「人間の取り消し」、`docs/spec/mcp.md` の版と「誰」
 - パス: `crates/with-editor-core/src/revert.rs`（文言・`RevertError`）、`crates/with-editor-core/src/save.rs`（`Saver::revert`・`take_reloaded`）、`src-tauri/src/revert.rs`、`src-tauri/src/menu.rs`・`src-tauri/src/tabs.rs`（項目と押せるか）

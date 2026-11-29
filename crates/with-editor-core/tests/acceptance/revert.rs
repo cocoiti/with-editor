@@ -1,5 +1,5 @@
-//! 受け入れテスト: `docs/spec/files.md` の「最後に保存した版に戻す」の本体の側（FILE-185〜FILE-189・FILE-191〜FILE-193。
-//! FILE-194 は `recovery.rs`）。
+//! 受け入れテスト: `docs/spec/files.md` の「最後に保存した版に戻す」の本体の側（FILE-186〜FILE-190・FILE-192〜FILE-194。
+//! FILE-195 は `recovery.rs`）。
 //!
 //! 人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につなぐ（`files.rs` と同じ読み替え）。
 //! メニューの「最後に保存した版に戻す」を選んで確かめのシートの「戻す」を押すことは `DocumentWindows::revert` を呼ぶことに、
@@ -10,8 +10,8 @@
 //! 編集の一覧の状態 `変更済み` は、エージェントの編集の範囲（記録の相対位置をウィンドウで解いたもの）のテキストが
 //! 入れたテキストと違うこととする。
 //!
-//! シートが OS の画面に出ること（ボタンの並び・既定のボタン・Return・Esc）、メニューの並びと押せるか（FILE-187 の
-//! 画面の側・FILE-190）、Cmd+Z（FILE-185 の後半）は `e2e/files.spec.ts` と `docs/manual-tests/files.md` の手順で確かめる。
+//! シートが OS の画面に出ること（ボタンの並び・既定のボタン・Return・Esc）、メニューの並びと押せるか（FILE-188 の
+//! 画面の側・FILE-191）、Cmd+Z（FILE-186 の後半）は `e2e/files.spec.ts` と `docs/manual-tests/files.md` の手順で確かめる。
 
 use std::{
     fs,
@@ -118,7 +118,7 @@ const SJIS: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\n\x93\xF1\x8D\x73\x96\xDA\n";
 const SJIS_CRLF: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\r\n\x93\xF1\x8D\x73\x96\xDA\r\n";
 
 #[tokio::test]
-async fn file_185_revert_asks_and_discards_the_unsaved_text_without_writing() -> anyhow::Result<()>
+async fn file_186_revert_asks_and_discards_the_unsaved_text_without_writing() -> anyhow::Result<()>
 {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
@@ -150,7 +150,7 @@ async fn file_185_revert_asks_and_discards_the_unsaved_text_without_writing() ->
 }
 
 #[tokio::test]
-async fn file_186_cancel_on_the_confirmation_keeps_the_text_and_the_mark() -> anyhow::Result<()> {
+async fn file_187_cancel_on_the_confirmation_keeps_the_text_and_the_mark() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
     let observed = Observed::default();
@@ -172,7 +172,7 @@ async fn file_186_cancel_on_the_confirmation_keeps_the_text_and_the_mark() -> an
 }
 
 #[tokio::test]
-async fn file_187_revert_is_available_only_while_unsaved_and_not_missing() -> anyhow::Result<()> {
+async fn file_188_revert_is_available_only_while_unsaved_and_not_missing() -> anyhow::Result<()> {
     // メニューの項目が押せるかは、選んでいるタブの文書の保存の状態（未保存で、ファイルが見つからない帯が出ていない）。
     let available = |windows: &DocumentWindows, label: &str| {
         let status = windows.save_status(label).expect("開いている");
@@ -203,7 +203,7 @@ async fn file_187_revert_is_available_only_while_unsaved_and_not_missing() -> an
 }
 
 #[tokio::test]
-async fn file_188_revert_while_the_external_change_banner_is_shown_reads_the_disk()
+async fn file_189_revert_while_the_external_change_banner_is_shown_reads_the_disk()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n二\n三\n四\n五\n")?;
@@ -279,7 +279,7 @@ fn base64_decode(text: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn file_189_revert_after_an_agent_insert_removes_it_and_the_edit_becomes_modified()
+async fn file_190_revert_after_an_agent_insert_removes_it_and_the_edit_becomes_modified()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
@@ -335,7 +335,7 @@ async fn file_189_revert_after_an_agent_insert_removes_it_and_the_edit_becomes_m
 }
 
 #[tokio::test]
-async fn file_191_revert_of_a_deleted_file_shows_the_missing_banner_and_keeps_the_text()
+async fn file_192_revert_of_a_deleted_file_shows_the_missing_banner_and_keeps_the_text()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
@@ -365,7 +365,7 @@ async fn file_191_revert_of_a_deleted_file_shows_the_missing_banner_and_keeps_th
 }
 
 #[tokio::test]
-async fn file_191_revert_of_an_unreadable_file_shows_the_cannot_revert_sheet_with_the_reason()
+async fn file_192_revert_of_an_unreadable_file_shows_the_cannot_revert_sheet_with_the_reason()
 -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let server = TestServer::start().await?;
@@ -407,7 +407,7 @@ async fn file_191_revert_of_an_unreadable_file_shows_the_cannot_revert_sheet_wit
 }
 
 #[tokio::test]
-async fn file_192_revert_of_invalid_shift_jis_shows_the_cannot_revert_sheet_and_keeps_everything()
+async fn file_193_revert_of_invalid_shift_jis_shows_the_cannot_revert_sheet_and_keeps_everything()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let sjis = server.dir().join("sjis.txt");
@@ -438,7 +438,7 @@ async fn file_192_revert_of_invalid_shift_jis_shows_the_cannot_revert_sheet_and_
 }
 
 #[tokio::test]
-async fn file_193_revert_of_a_crlf_shift_jis_file_keeps_the_encoding_and_the_line_ending()
+async fn file_194_revert_of_a_crlf_shift_jis_file_keeps_the_encoding_and_the_line_ending()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let sjis = server.dir().join("sjis.txt");

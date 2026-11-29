@@ -904,7 +904,7 @@ async fn file_181_rename_removes_the_old_backup_and_backs_up_the_new_path() -> a
 }
 
 #[tokio::test]
-async fn file_194_revert_to_saved_removes_the_backup() -> anyhow::Result<()> {
+async fn file_195_revert_to_saved_removes_the_backup() -> anyhow::Result<()> {
     let data = Data::new()?;
     let app = App::launch(&data).await?;
     let (a, window) = typed_and_backed_up(&app, &data, "a.md", "一\n", "二").await?;
