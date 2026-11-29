@@ -1567,6 +1567,29 @@ mod tests {
                 .unwrap()
                 .contains(&json!("unsaved"))
         );
+        // chat.md: read_chat_messages の openDocuments の要素は list_documents の要素から version を除き、
+        // documentId を足したもの。
+        let chat = tools
+            .iter()
+            .find(|t| t.name == "read_chat_messages")
+            .unwrap();
+        let chat_schema = serde_json::Value::Object(chat.output_schema.as_deref().unwrap().clone());
+        let chat_defs = chat_schema
+            .get("$defs")
+            .or_else(|| chat_schema.get("definitions"))
+            .expect("read_chat_messages の outputSchema の定義");
+        let open_document = &chat_defs["OpenDocument"];
+        let mut open_keys: Vec<&str> = open_document["properties"]
+            .as_object()
+            .expect("OpenDocument の properties")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        open_keys.sort_unstable();
+        assert_eq!(
+            open_keys,
+            ["documentId", "kind", "lineCount", "name", "path", "unsaved"]
+        );
         let read_schema = serde_json::Value::Object(read.output_schema.as_deref().unwrap().clone());
         assert_eq!(read_schema["properties"]["unsaved"]["type"], "boolean");
         assert!(

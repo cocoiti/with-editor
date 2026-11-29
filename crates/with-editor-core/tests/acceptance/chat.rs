@@ -155,11 +155,15 @@ async fn chat_001_message_has_text_author_open_documents_focus_and_times() -> an
         .zip([&a_id, &b_id])
         .map(|(document, id)| {
             let mut document = document.clone();
+            document.as_object_mut().unwrap().remove("version");
             document["documentId"] = json!(id);
             document
         })
         .collect();
     assert_eq!(message["openDocuments"], json!(expected));
+    for document in message["openDocuments"].as_array().unwrap() {
+        assert!(document.get("version").is_none(), "{document}");
+    }
     assert_eq!(message["openDocuments"][0]["name"], "a.md");
     assert_eq!(message["openDocuments"][1]["name"], "b.md");
     assert_eq!(message["focusedDocumentId"], json!(b_id));
