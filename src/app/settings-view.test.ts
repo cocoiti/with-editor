@@ -1,18 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { createSettingsView } from "./settings-view";
-import { connectionInfo, fakeBackend } from "./test-support";
+import { connectionInfo, fakeBackend, fakeEditorDisplayBackend } from "./test-support";
 
 function setup() {
   const fake = fakeBackend();
-  const view = createSettingsView(fake.backend);
+  const display = fakeEditorDisplayBackend();
+  const view = createSettingsView(fake.backend, display.backend);
   document.body.replaceChildren(view.element);
   view.update(fake.current());
   fake.backend.onConnectionInfo(view.update);
+  view.updateDisplay(display.current());
+  display.backend.onChange(view.updateDisplay);
   const input = view.element.querySelector<HTMLInputElement>("#port-input")!;
   const error = view.element.querySelector<HTMLElement>(".port-error")!;
   const form = view.element.querySelector<HTMLFormElement>("form")!;
   const token = view.element.querySelector<HTMLElement>(".settings-token")!;
-  return { fake, view, input, error, form, token };
+  const font = view.element.querySelector<HTMLSelectElement>("#editor-font-family")!;
+  const size = view.element.querySelector<HTMLInputElement>("#editor-font-size")!;
+  const sizeError = view.element.querySelector<HTMLElement>(".font-size-error")!;
+  const up = view.element.querySelector<HTMLButtonElement>(
+    'button[aria-label="大きさを大きくする"]',
+  )!;
+  const down = view.element.querySelector<HTMLButtonElement>(
+    'button[aria-label="大きさを小さくする"]',
+  )!;
+  return { fake, display, view, input, error, form, token, font, size, sizeError, up, down };
 }
 
 describe("createSettingsView", () => {
@@ -73,5 +85,84 @@ describe("createSettingsView", () => {
     const { view, token } = setup();
     view.element.querySelector<HTMLButtonElement>(".regenerate-token")!.click();
     await expect.poll(() => token.textContent).toBe("b".repeat(64));
+  });
+
+  it("ポートの欄の下にフォントのポップアップと大きさの欄が並び、今の値を出す", () => {
+    const { view, font, size, up, down } = setup();
+    const rows = [...view.element.querySelectorAll(".port-form, .settings-row, .token-section")];
+    expect(rows.map((row) => row.querySelector("label, h2")?.textContent)).toEqual([
+      "ポート",
+      "フォント",
+      "大きさ",
+      "トークン",
+    ]);
+    expect([...font.options].map((o) => o.textContent)).toEqual([
+      "SF Mono",
+      "Menlo",
+      "Monaco",
+      "Courier New",
+      "Osaka−等幅",
+      "ヒラギノ角ゴシック",
+      "システムのフォント",
+    ]);
+    expect(font.selectedOptions[0].textContent).toBe("SF Mono");
+    expect(size.value).toBe("14");
+    expect(view.element.querySelector(".font-size-unit")?.textContent).toBe("pt");
+    expect(up).not.toBeNull();
+    expect(down).not.toBeNull();
+    expect(view.element.querySelector('label[for="editor-font-family"]')?.textContent).toBe(
+      "フォント",
+    );
+    expect(view.element.querySelector('label[for="editor-font-size"]')?.textContent).toBe("大きさ");
+  });
+
+  it("フォントを選んだら「保存」を押さずに本体に頼む", async () => {
+    const { font, display } = setup();
+    font.value = "Menlo";
+    font.dispatchEvent(new Event("change"));
+    await expect.poll(() => display.current().editorFontFamily).toBe("Menlo");
+  });
+
+  it("範囲の外の大きさで Enter を押すと理由を出して欄は入れた値のまま、範囲の中ならフォーカスが離れたときに保存して理由を消す", async () => {
+    const { size, sizeError, display } = setup();
+    size.value = "40";
+    size.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+
+    await expect.poll(() => sizeError.hidden).toBe(false);
+    expect(sizeError.textContent).toBe("9〜36 の整数を入れてください");
+    expect(size.value).toBe("40");
+    expect(size.getAttribute("aria-invalid")).toBe("true");
+    expect(display.current().editorFontSize).toBe(14);
+
+    size.value = "18";
+    size.dispatchEvent(new Event("blur"));
+    await expect.poll(() => sizeError.hidden).toBe(true);
+    expect(display.current().editorFontSize).toBe(18);
+    expect(size.value).toBe("18");
+  });
+
+  it("増減のボタンは 1 ずつ変え、理由の文を消す", async () => {
+    const { size, sizeError, up, down, display } = setup();
+    size.value = "x";
+    size.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await expect.poll(() => sizeError.hidden).toBe(false);
+
+    up.click();
+    await expect.poll(() => size.value).toBe("15");
+    expect(sizeError.hidden).toBe(true);
+    down.click();
+    down.click();
+    await expect.poll(() => size.value).toBe("13");
+    expect(display.calls.filter((c) => c.startsWith("step:"))).toEqual([
+      "step:1",
+      "step:-1",
+      "step:-1",
+    ]);
+  });
+
+  it("メニューの拡大などで変わったら、開き直さずに大きさの欄を出し直す", () => {
+    const { size, display } = setup();
+    display.emit({ ...display.current(), editorFontSize: 15 });
+    expect(size.value).toBe("15");
   });
 });

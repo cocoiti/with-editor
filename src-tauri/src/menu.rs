@@ -36,6 +36,11 @@
 //! 項目ごとのイベントを送り、画面が選んでいるタブのエディタのカーソルに効かせる。押せるかは前にある文書のウィンドウが
 //! 知らせたもの（`commands::agent_edits::agent_edit_target`）に合わせる（[`set_agent_edit_items`]。
 //! `docs/spec/agent-edits.md` の「メニューとキー」）。
+//! 「表示」の「拡大」「縮小」「実際のサイズ」「行を折り返す」は、前にどのウィンドウがあっても（なくても）アプリで
+//! 1 つのエディタの表示の設定を変える（`commands::app::change_editor_settings`。`docs/spec/editor.md` の「拡大と
+//! 縮小」「折り返し」）。押せるかとチェックは、設定が変わるたびに [`set_editor_display_items`] で合わせる。
+//! メニューのキーは 1 つしか付けられないので「拡大」は Cmd+= にし、Cmd++（Cmd+Shift+=）は画面が受けて同じく大きく
+//! する（`src/editor/display.ts`）。
 
 use tauri::{
     AppHandle, Emitter, Manager, Runtime,
@@ -45,7 +50,12 @@ use tauri::{
     },
 };
 
-use with_editor_core::{relaunch, reopen, revert, text::Charset};
+use with_editor_core::{
+    relaunch, reopen, revert,
+    server::EditorSettingsChange,
+    settings::{EditorSettings, MAX_EDITOR_FONT_SIZE, MIN_EDITOR_FONT_SIZE},
+    text::Charset,
+};
 
 use crate::{
     closing::{front_document, front_document_label},
@@ -86,6 +96,10 @@ pub mod id {
     pub const NEXT_TAB: &str = "next-tab";
     pub const PREVIOUS_TAB: &str = "previous-tab";
     pub const CHAT: &str = "chat";
+    pub const ZOOM_IN: &str = "zoom-in";
+    pub const ZOOM_OUT: &str = "zoom-out";
+    pub const ACTUAL_SIZE: &str = "actual-size";
+    pub const LINE_WRAPPING: &str = "line-wrapping";
     pub const FIND_MENU: &str = "find-menu";
     pub const FIND: &str = "find";
     pub const FIND_REPLACE: &str = "find-replace";
@@ -304,6 +318,39 @@ pub const VIEW_ITEMS: [(&str, &str, &str); 2] = [
     ("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E"),
     ("コメント", id::COMMENTS, "CmdOrCtrl+Alt+Shift+A"),
 ];
+
+/// 「表示」の、プレビューの項目のあとの、エディタの文字の大きさの項目（名前, ID, ショートカット）。この順に並べる
+/// （docs/spec/editor.md の「拡大と縮小」）。
+pub const ZOOM_ITEMS: [(&str, &str, &str); 3] = [
+    ("拡大", id::ZOOM_IN, "CmdOrCtrl+="),
+    ("縮小", id::ZOOM_OUT, "CmdOrCtrl+-"),
+    ("実際のサイズ", id::ACTUAL_SIZE, "CmdOrCtrl+0"),
+];
+
+/// 「表示」の、大きさの項目のあとの、行の折り返しを切り替えるチェックの項目（名前, ID, ショートカット）
+/// （docs/spec/editor.md の「折り返し」）。
+pub const LINE_WRAPPING_ITEM: (&str, &str, &str) = ("行を折り返す", id::LINE_WRAPPING, "Alt+Z");
+
+/// 大きさが `size` のときの「拡大」「縮小」「実際のサイズ」を押せるか（[`ZOOM_ITEMS`] の順）。36 では「拡大」を、
+/// 9 では「縮小」を押せない。「実際のサイズ」はいつも押せる。
+pub fn zoom_item_states(size: u8) -> [bool; 3] {
+    [
+        size < MAX_EDITOR_FONT_SIZE,
+        size > MIN_EDITOR_FONT_SIZE,
+        true,
+    ]
+}
+
+/// 大きさと折り返しの項目が選ばれたときの、エディタの表示の設定の変え方。
+pub fn editor_display_change(item_id: &str) -> Option<EditorSettingsChange> {
+    match item_id {
+        id::ZOOM_IN => Some(EditorSettingsChange::StepFontSize(1)),
+        id::ZOOM_OUT => Some(EditorSettingsChange::StepFontSize(-1)),
+        id::ACTUAL_SIZE => Some(EditorSettingsChange::ActualSize),
+        id::LINE_WRAPPING => Some(EditorSettingsChange::ToggleLineWrapping),
+        _ => None,
+    }
+}
 
 /// 「表示」の最後の、チャットのウィンドウを開く項目（名前, ID, ショートカット）。前にどのウィンドウがあっても押せる
 /// （docs/spec/chat.md の「チャットのウィンドウ」）。
@@ -618,8 +665,8 @@ fn find_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
 }
 
 /// 先頭に「サイドバーを隠す」（[`set_sidebar_item`]。開いたときは「サイドバーを表示」で押せない）、区切りのあとに
-/// 「表で表示」「テキストで表示」、区切りのあとに「プレビューを横に表示」「プレビューだけを表示」、区切りの
-/// あとに文書の表示の項目（docs/spec/agent-edits.md の「エージェントの編集」など）、区切りのあとに「チャット」を
+/// 「表で表示」「テキストで表示」、区切りのあとに「プレビューを横に表示」「プレビューだけを表示」、区切りのあとに
+/// 「拡大」「縮小」「実際のサイズ」、区切りのあとに「行を折り返す」、区切りのあとに文書の表示の項目（docs/spec/agent-edits.md の「エージェントの編集」など）、区切りのあとに「チャット」を
 /// 置く。表の出し方の項目は、前にある文書のウィンドウの選んでいるタブが表の文書のときだけ押せる
 /// （[`set_view_mode_items`]）。プレビューの項目は、Markdown の文書のときだけ押せる（[`set_preview_mode_items`]）。
 /// 開いたときはどちらも押せない。
@@ -651,6 +698,22 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         }
         menu = menu.item(&item.build(app)?);
     }
+    menu = menu.separator();
+    // 押せるかとチェックは、設定を読んだあとに合わせる（set_editor_display_items）。
+    for (text, item_id, accelerator) in ZOOM_ITEMS {
+        menu = menu.item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .build(app)?,
+        );
+    }
+    let (text, item_id, accelerator) = LINE_WRAPPING_ITEM;
+    menu = menu.separator().item(
+        &CheckMenuItemBuilder::with_id(item_id, text)
+            .accelerator(accelerator)
+            .checked(true)
+            .build(app)?,
+    );
     menu = menu.separator();
     for (text, item_id, accelerator) in VIEW_ITEMS {
         menu = menu.item(
@@ -698,6 +761,12 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::SETTINGS => show(app, AppWindow::Settings),
         id::CONNECTION => show(app, AppWindow::Connection),
         id::CHAT => show(app, AppWindow::Chat),
+        // macOS はチェックの項目を押すとチェックを変えるが、設定が変わったら set_editor_display_items で合わせ直す。
+        other if editor_display_change(other).is_some() => {
+            if let Some(change) = editor_display_change(other) {
+                crate::commands::app::change_editor_settings(app, change);
+            }
+        }
         // 終了の前に未保存を確かめる（docs/spec/app.md の「起動と終了」）。
         id::QUIT => crate::closing::request_quit(app),
         // 「終了してウィンドウを保持」「終了してすべてのウィンドウを閉じる」（docs/spec/app.md の「開き直すかどうか」）。
@@ -1062,6 +1131,33 @@ pub fn set_add_comment_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     }
 }
 
+/// 「拡大」「縮小」「実際のサイズ」を押せるかと「行を折り返す」のチェックを、エディタの表示の設定 `settings` に合わせる。
+pub fn set_editor_display_items<R: Runtime>(app: &AppHandle<R>, settings: EditorSettings) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    let states = zoom_item_states(settings.editor_font_size);
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        for ((_, item_id, _), enabled) in ZOOM_ITEMS.into_iter().zip(states) {
+            if let Some(item) = submenu.get(item_id)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+        if let Some(item) = submenu.get(id::LINE_WRAPPING)
+            && let Some(item) = item.as_check_menuitem()
+            && let Err(e) = item.set_checked(settings.line_wrapping)
+        {
+            eprintln!("{} を切り替えられない: {e}", id::LINE_WRAPPING);
+        }
+    }
+}
+
 /// 「表で表示」「テキストで表示」のチェックと押せるかを、前にある文書のウィンドウの出し方 `mode` に合わせる。
 pub fn set_view_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<ViewMode>) {
     let Some(menu) = app.menu() else {
@@ -1304,6 +1400,52 @@ mod tests {
     }
 
     #[test]
+    fn 表示の大きさの項目は拡大_縮小_実際のサイズの順で_折り返しは_option_z() {
+        let items: Vec<_> = ZOOM_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(
+            items,
+            [
+                ("拡大", "CmdOrCtrl+="),
+                ("縮小", "CmdOrCtrl+-"),
+                ("実際のサイズ", "CmdOrCtrl+0")
+            ]
+        );
+        assert_eq!(
+            LINE_WRAPPING_ITEM,
+            ("行を折り返す", id::LINE_WRAPPING, "Alt+Z")
+        );
+    }
+
+    #[test]
+    fn 拡大は_36_で_縮小は_9_で押せず_実際のサイズはいつも押せる() {
+        // EDIT-041
+        assert_eq!(zoom_item_states(36), [false, true, true]);
+        assert_eq!(zoom_item_states(9), [true, false, true]);
+        assert_eq!(zoom_item_states(14), [true, true, true]);
+    }
+
+    #[test]
+    fn 大きさと折り返しの項目は設定の変え方に対応する() {
+        assert_eq!(
+            editor_display_change(id::ZOOM_IN),
+            Some(EditorSettingsChange::StepFontSize(1))
+        );
+        assert_eq!(
+            editor_display_change(id::ZOOM_OUT),
+            Some(EditorSettingsChange::StepFontSize(-1))
+        );
+        assert_eq!(
+            editor_display_change(id::ACTUAL_SIZE),
+            Some(EditorSettingsChange::ActualSize)
+        );
+        assert_eq!(
+            editor_display_change(id::LINE_WRAPPING),
+            Some(EditorSettingsChange::ToggleLineWrapping)
+        );
+        assert_eq!(editor_display_change(id::CHAT), None);
+    }
+
+    #[test]
     fn 編集のエージェントの編集には_4_つの項目がこの順で並ぶ() {
         // APP-097: 「次のエージェントの編集」・「前のエージェントの編集」・区切り・「確認済みにする」・「取り消す」。
         assert_eq!(AGENT_EDIT_MENU_LABEL, "エージェントの編集");
@@ -1521,6 +1663,10 @@ mod tests {
             id::NEXT_TAB,
             id::PREVIOUS_TAB,
             id::CHAT,
+            id::ZOOM_IN,
+            id::ZOOM_OUT,
+            id::ACTUAL_SIZE,
+            id::LINE_WRAPPING,
             id::FIND_MENU,
             id::FIND,
             id::FIND_REPLACE,

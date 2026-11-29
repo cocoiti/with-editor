@@ -161,6 +161,7 @@ body {
 .server-status[data-state="failed"],
 .save-error,
 .port-error,
+.font-size-error,
 .token-error {
   color: var(--system-red);
 }
@@ -187,6 +188,77 @@ body {
 
 .port-error,
 .token-error {
+  margin: 6px 0 0;
+}
+
+/* 設定のウィンドウのエディタの「フォント」のポップアップと「大きさ」の欄（docs/spec/app.md の「設定のウィンドウ」）。 */
+.editor-display-settings {
+  margin-top: 20px;
+  display: grid;
+  gap: 12px;
+}
+
+.settings-row label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.settings-row select {
+  min-width: 14em;
+  font: inherit;
+}
+
+.font-size-field {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.font-size-field input {
+  width: 4em;
+  font-size: 14px;
+}
+
+/* macOS のステッパー: 上下に重ねた小さな矢印のボタン。 */
+.stepper {
+  display: inline-flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.stepper button {
+  width: 18px;
+  height: 11px;
+  padding: 0;
+  border: 0;
+  background: var(--panel);
+  color: var(--fg);
+  font-size: 7px;
+  line-height: 11px;
+  cursor: default;
+}
+
+.stepper button + button {
+  border-top: 1px solid var(--border);
+}
+
+.stepper button:active {
+  filter: brightness(0.9);
+}
+
+.stepper button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.font-size-unit {
+  color: var(--secondary-label);
+}
+
+.font-size-error {
   margin: 6px 0 0;
 }
 

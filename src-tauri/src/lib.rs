@@ -69,6 +69,10 @@ pub fn run() {
             commands::app::connection_info,
             commands::app::change_port,
             commands::app::regenerate_token,
+            commands::app::editor_settings,
+            commands::app::set_editor_font_family,
+            commands::app::set_editor_font_size,
+            commands::app::step_editor_font_size,
             commands::document::open_document_window,
             commands::files::open_file_dialog,
             commands::files::new_document,
@@ -201,6 +205,7 @@ pub fn run() {
                 settings_path,
             ))?;
             commands::app::forward_connection_info(app.handle().clone(), &controller);
+            commands::app::forward_editor_settings(app.handle().clone(), &controller);
             commands::agent_edits::forward_sessions(app.handle().clone(), &controller);
             commands::chat::forward_chat(app.handle().clone(), &controller);
             commands::comments::forward_comments(app.handle().clone(), &controller);

@@ -4,18 +4,19 @@ import type { EditorView } from "@codemirror/view";
 import { type Tag, tags } from "@lezer/highlight";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { DEFAULT_EDITOR_DISPLAY, type EditorDisplay } from "./display";
 import { type EditorHandle, mountEditor } from "./editor";
 import { listMarkTag, markdownHighlightStyle } from "./markdown";
 
 const handles: EditorHandle[] = [];
 
-function setup(content: string, fileName = "a.md") {
+function setup(content: string, fileName = "a.md", display?: EditorDisplay) {
   const doc = new Y.Doc();
   const ytext = doc.getText("content");
   ytext.insert(0, content);
   const root = document.createElement("div");
   document.body.append(root);
-  const handle = mountEditor(root, { ytext, fileName });
+  const handle = mountEditor(root, { ytext, fileName, display });
   handles.push(handle);
   return { doc, ytext, root, handle, view: handle.view };
 }
@@ -114,6 +115,34 @@ describe("mountEditor の表示", () => {
   it("長い行を折り返す", () => {
     const { root } = setup("長い行", "c.txt");
     expect(root.querySelector(".cm-lineWrapping")).not.toBeNull();
+  });
+
+  it("lineWrapping が false なら折り返さず、当て直すとカーソルと内容を変えずに切り替わる", () => {
+    const { root, handle, view } = setup("一\n二\n", "c.txt", {
+      ...DEFAULT_EDITOR_DISPLAY,
+      lineWrapping: false,
+    });
+    expect(root.querySelector(".cm-lineWrapping")).toBeNull();
+    view.dispatch({ selection: { anchor: 3 } });
+
+    handle.setDisplay(DEFAULT_EDITOR_DISPLAY);
+    expect(root.querySelector(".cm-lineWrapping")).not.toBeNull();
+    handle.setDisplay({ ...DEFAULT_EDITOR_DISPLAY, lineWrapping: false });
+    expect(root.querySelector(".cm-lineWrapping")).toBeNull();
+    expect(view.state.selection.main.head).toBe(3);
+    expect(view.state.doc.toString()).toBe("一\n二\n");
+  });
+
+  it("本文の文字の種類と大きさは設定に従い、当て直すと変わる。行の高さは 1.6 倍", () => {
+    const { handle, view } = setup("本文\n", "c.txt");
+    expect(getComputedStyle(view.dom).fontSize).toBe("14px");
+    expect(getComputedStyle(view.scrollDOM).fontFamily).toBe("ui-monospace, monospace");
+
+    handle.setDisplay({ ...DEFAULT_EDITOR_DISPLAY, editorFontFamily: "Menlo", editorFontSize: 16 });
+
+    expect(getComputedStyle(view.dom).fontSize).toBe("16px");
+    expect(getComputedStyle(view.scrollDOM).lineHeight).toBe("25.6px");
+    expect(getComputedStyle(view.scrollDOM).fontFamily).toBe("Menlo, monospace");
   });
 });
 

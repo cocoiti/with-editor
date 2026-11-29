@@ -1,11 +1,6 @@
 import { Compartment, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
-/** 本文の文字（docs/spec/editor.md の「表示」）。 */
-export const EDITOR_FONT_FAMILY = "ui-monospace, Menlo, monospace";
-export const EDITOR_FONT_SIZE = "14px";
-export const EDITOR_LINE_HEIGHT = "1.6";
-
 /** macOS の外観がダークかを調べる問い合わせ。 */
 export const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
@@ -35,16 +30,15 @@ const SELECTION = "&.cm-editor .cm-selectionLayer .cm-selectionBackground";
 const FOCUSED_SELECTION =
   "&.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground";
 
+// 本文の文字の種類・大きさ・行の高さは設定に従う（src/editor/display.ts の editorFontTheme）。
 const baseTheme = EditorView.theme({
   "&": {
     height: "100%",
-    fontSize: EDITOR_FONT_SIZE,
     color: COLOR_VARS.text,
     backgroundColor: COLOR_VARS.background,
   },
   // フォーカスの輪は強調の色（システム設定のアクセントカラー）にする。
   "&.cm-focused": { outline: `2px solid ${COLOR_VARS.focusRing}`, outlineOffset: "-2px" },
-  ".cm-scroller": { fontFamily: EDITOR_FONT_FAMILY, lineHeight: EDITOR_LINE_HEIGHT },
   ".cm-gutters": {
     color: COLOR_VARS.secondaryLabel,
     backgroundColor: COLOR_VARS.panel,

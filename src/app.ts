@@ -5,6 +5,11 @@ import { createSettingsView } from "./app/settings-view";
 import { createStartActions } from "./app/start-actions";
 import type { ChatBackend } from "./chat/backend";
 import { mountChatWindow } from "./chat/window";
+import {
+  type EditorDisplayBackend,
+  loadEditorDisplay,
+  tauriEditorDisplayBackend,
+} from "./editor/display";
 import { type DocumentWindowOptions, mountDocumentWindow } from "./document/window";
 
 /** ウィンドウのラベル（src-tauri/src/windows.rs）。文書のウィンドウは `window-` で始まる。 */
@@ -27,6 +32,8 @@ export interface MountOptions {
   documentWindow?: DocumentWindowOptions;
   /** チャットのウィンドウの本体とのやりとり。単体テストでは模したものを渡す。 */
   chat?: ChatBackend;
+  /** エディタの表示の設定（設定のウィンドウの「フォント」「大きさ」）の本体とのやりとり。単体テストでは模したものを渡す。 */
+  editorDisplay?: EditorDisplayBackend;
 }
 
 /**
@@ -38,7 +45,14 @@ export interface MountOptions {
  */
 export async function mountApp(
   root: HTMLElement,
-  { label, backend = tauriBackend, writeText, documentWindow, chat }: MountOptions,
+  {
+    label,
+    backend = tauriBackend,
+    writeText,
+    documentWindow,
+    chat,
+    editorDisplay = tauriEditorDisplayBackend,
+  }: MountOptions,
 ): Promise<void> {
   root.replaceChildren();
   root.dataset.window = label;
@@ -46,7 +60,7 @@ export async function mountApp(
   if (label.startsWith(DOCUMENT_LABEL_PREFIX)) {
     // 文書のウィンドウは、選んでいるタブの文書の正本の内容が届いてから準備ができた印を付ける。
     root.dataset.kind = "document";
-    const mounted = await mountDocumentWindow(root, documentWindow);
+    const mounted = await mountDocumentWindow(root, { editorDisplay, ...documentWindow });
     await mounted.synced;
     root.dataset.ready = "true";
     return;
@@ -74,9 +88,19 @@ export async function mountApp(
     }
     update = view.update;
   } else if (label === WINDOW_LABELS.settings) {
-    const view = createSettingsView(backend);
+    const view = createSettingsView(backend, editorDisplay);
     root.append(view.element);
     update = view.update;
+    // メニューの「拡大」などで変わったら、開き直さずに「大きさ」の欄を出し直す（docs/spec/app.md の「設定のウィンドウ」）。
+    let displayChanged = false;
+    await editorDisplay
+      .onChange((display) => {
+        displayChanged = true;
+        view.updateDisplay(display);
+      })
+      .catch(() => {});
+    const display = await loadEditorDisplay(editorDisplay);
+    if (!displayChanged) view.updateDisplay(display);
   }
 
   if (update) {

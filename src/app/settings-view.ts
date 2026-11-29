@@ -1,16 +1,32 @@
+import {
+  DEFAULT_EDITOR_DISPLAY,
+  EDITOR_FONT_FAMILIES,
+  type EditorDisplay,
+  type EditorDisplayBackend,
+  type EditorFontFamily,
+  tauriEditorDisplayBackend,
+} from "../editor/display";
 import { type AppBackend, type ConnectionInfo, errorMessage } from "./backend";
 
-/** 設定のウィンドウの中身。`update` で今のポート・トークンを出し直す。 */
+/**
+ * 設定のウィンドウの中身。`update` で今のポート・トークンを、`updateDisplay` で今のエディタの文字の種類と大きさを
+ * 出し直す。
+ */
 export interface SettingsView {
   readonly element: HTMLElement;
   update(info: ConnectionInfo): void;
+  updateDisplay(display: EditorDisplay): void;
 }
 
 /**
- * 設定のウィンドウ（docs/spec/app.md の「設定のウィンドウ」）: ポートの欄と「保存」、今のトークンと
- * 「トークンを作り直す」。変更できなかったときは欄の下に理由の文を出し、欄は入れた値のままにする。
+ * 設定のウィンドウ（docs/spec/app.md の「設定のウィンドウ」）: ポートの欄と「保存」、エディタの「フォント」の
+ * ポップアップと「大きさ」の欄（増減のボタンと `pt`）、今のトークンと「トークンを作り直す」。変更できなかったときは
+ * 欄の下に理由の文を出し、欄は入れた値のままにする。フォントと大きさは「保存」を押さずに、決めたらすぐに保存する。
  */
-export function createSettingsView(backend: AppBackend): SettingsView {
+export function createSettingsView(
+  backend: AppBackend,
+  editorDisplay: EditorDisplayBackend = tauriEditorDisplayBackend,
+): SettingsView {
   const element = document.createElement("section");
   element.className = "settings";
 
@@ -58,7 +74,9 @@ export function createSettingsView(backend: AppBackend): SettingsView {
   tokenError.hidden = true;
   tokenSection.append(tokenHeading, token, regenerate, tokenError);
 
-  element.append(form, tokenSection);
+  const display = createEditorDisplaySettings(editorDisplay);
+
+  element.append(form, display.element, tokenSection);
 
   const showError = (message: string | null) => {
     error.textContent = message ?? "";
@@ -95,6 +113,7 @@ export function createSettingsView(backend: AppBackend): SettingsView {
   let initialized = false;
   return {
     element,
+    updateDisplay: display.update,
     update(info) {
       update(info);
       // 欄は開いたときの今のポートにし、以後は人間の入力を上書きしない（変更できたときだけ書き換える）。
@@ -104,4 +123,108 @@ export function createSettingsView(backend: AppBackend): SettingsView {
       }
     },
   };
+}
+
+/**
+ * 設定のウィンドウの「フォント」のポップアップと「大きさ」の欄（docs/spec/app.md の「設定のウィンドウ」）。
+ * 大きさの欄は Enter とフォーカスが離れたときに確かめ、増減のボタンは 1 ずつ変える（9〜36 の端で本体が止める）。
+ */
+function createEditorDisplaySettings(backend: EditorDisplayBackend): {
+  element: HTMLElement;
+  update(display: EditorDisplay): void;
+} {
+  const element = document.createElement("div");
+  element.className = "editor-display-settings";
+
+  const fontRow = document.createElement("div");
+  fontRow.className = "settings-row";
+  const fontLabel = document.createElement("label");
+  fontLabel.htmlFor = "editor-font-family";
+  fontLabel.textContent = "フォント";
+  const font = document.createElement("select");
+  font.id = "editor-font-family";
+  for (const [value, text] of EDITOR_FONT_FAMILIES) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    font.append(option);
+  }
+  fontRow.append(fontLabel, font);
+
+  const sizeRow = document.createElement("div");
+  sizeRow.className = "settings-row";
+  const sizeLabel = document.createElement("label");
+  sizeLabel.htmlFor = "editor-font-size";
+  sizeLabel.textContent = "大きさ";
+  const size = document.createElement("input");
+  size.id = "editor-font-size";
+  size.type = "text";
+  size.inputMode = "numeric";
+  size.autocomplete = "off";
+  size.spellcheck = false;
+  // macOS のステッパー（上下の矢印の小さなボタン）。
+  const stepper = document.createElement("div");
+  stepper.className = "stepper";
+  const stepButton = (label: string, delta: number) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = delta > 0 ? "stepper-up" : "stepper-down";
+    button.setAttribute("aria-label", label);
+    button.textContent = delta > 0 ? "▲" : "▼";
+    button.addEventListener("click", () => {
+      void apply(backend.stepFontSize(delta));
+    });
+    return button;
+  };
+  stepper.append(stepButton("大きさを大きくする", 1), stepButton("大きさを小さくする", -1));
+  const unit = document.createElement("span");
+  unit.className = "font-size-unit";
+  unit.textContent = "pt";
+  const sizeField = document.createElement("div");
+  sizeField.className = "font-size-field";
+  sizeField.append(size, stepper, unit);
+  const error = document.createElement("p");
+  error.className = "font-size-error";
+  error.id = "font-size-error";
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  size.setAttribute("aria-describedby", error.id);
+  sizeRow.append(sizeLabel, sizeField, error);
+
+  element.append(fontRow, sizeRow);
+
+  const showError = (message: string | null) => {
+    error.textContent = message ?? "";
+    error.hidden = message == null;
+    size.setAttribute("aria-invalid", String(message != null));
+  };
+  const update = (display: EditorDisplay) => {
+    font.value = display.editorFontFamily;
+    size.value = String(display.editorFontSize);
+  };
+  /** 本体に頼んだ変更の結果を出す。断られたら理由の文を出し、欄は入れた値のままにする。 */
+  const apply = async (request: Promise<EditorDisplay>) => {
+    try {
+      const display = await request;
+      showError(null);
+      update(display);
+    } catch (e) {
+      showError(errorMessage(e));
+    }
+  };
+
+  font.addEventListener("change", () => {
+    void apply(backend.setFontFamily(font.value as EditorFontFamily));
+  });
+  size.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    void apply(backend.setFontSize(size.value));
+  });
+  size.addEventListener("blur", () => {
+    void apply(backend.setFontSize(size.value));
+  });
+
+  update(DEFAULT_EDITOR_DISPLAY);
+  return { element, update };
 }
