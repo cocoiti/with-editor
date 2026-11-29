@@ -221,6 +221,23 @@ describe("セルの編集", () => {
     expect(second.cell("A2")?.textContent).toBe("赤い 甘い");
   });
 
+  it("ダブルクリックの 2 回目の押し下げで、描き直したセルでも今の値を残したまま編集を始める（TABLE-014）", () => {
+    const { cell, input, type, view } = setup();
+    const press = (detail: number) =>
+      cell("A2")!.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, cancelable: true, detail }),
+      );
+    press(1);
+    expect(view.editing).toBe(false);
+    press(2);
+    expect(view.editing).toBe(true);
+    expect(input.value).toBe("りんご");
+    // 行き先がセルでない dblclick は何もしない。
+    view.element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    type("x");
+    expect(input.value).toBe("りんごx");
+  });
+
   it("ダブルクリック・F2・Enter は今の値を残したまま始める。Esc でやめると文書は変わらない（TABLE-014）", () => {
     const { cell, input, key, type, text, view } = setup();
     cell("A2")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
@@ -351,6 +368,13 @@ describe("同時の変更", () => {
     agent(() => ytext.insert(0, "x,y\n"));
     expect(selectedAddress()).toBe("A3");
     expect(view.selected).toEqual({ row: 2, column: 0 });
+  });
+
+  it("空の表を開いたあとに内容が届いても A1 を選んだまま（TABLE-011）", () => {
+    const { view, agent, ytext, selectedAddress } = setup("");
+    agent(() => ytext.insert(0, FRUITS));
+    expect(view.selected).toEqual({ row: 0, column: 0 });
+    expect(selectedAddress()).toBe("A1");
   });
 
   it("編集しているセルが書き換えられても入力は残り、確定で人間の値、Esc でほかの変更のあとの値（TABLE-018）", () => {

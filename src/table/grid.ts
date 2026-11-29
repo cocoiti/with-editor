@@ -540,12 +540,21 @@ export function createTableView({
     event.preventDefault();
     const position = cellOf(event.target);
     if (position) {
+      // ダブルクリックの 2 回目の押し下げで編集を始める。1 回目でセルを描き直しているため、dblclick の
+      // 行き先はセルにならないことがある。
+      const sameCell = position.row === selected.row && position.column === selected.column;
+      if (event.detail >= 2 && sameCell && !editing) {
+        beginEditing(true);
+        focusInput();
+        return;
+      }
       commit();
       select(position);
     }
     focusInput();
   };
   const onDoubleClick = (event: MouseEvent) => {
+    if (editing) return;
     const position = cellOf(event.target);
     if (!position) return;
     select(position);
@@ -608,7 +617,9 @@ export function createTableView({
         notify(EDITED_ROW_DELETED_MESSAGE, EDITED_ROW_DELETED_MS);
       } else editing = { row, column: editing.column };
     }
-    const row = mapRow(selected.row);
+    // 空の表（行が 1 つもない）に内容が入ったとき（開いた直後に内容が届いたときなど）は、追う行がないので
+    // 同じ位置（開いたときは A1）を選んだままにする。
+    const row = before.rows.length === 0 ? selected.row : mapRow(selected.row);
     selected = clampPosition({
       row: row === "deleted" ? fallback(selected.row) : row,
       column: selected.column,
