@@ -184,7 +184,7 @@ enum Scope {
 
 impl Scope {
     /// 閉じる対象の今の文書。確かめのダイアログ・閉じられないときのダイアログを出す順に並べる（ウィンドウの中は
-    /// タブの左から。終了ではいちばん前のウィンドウから）。名前はタブの名前と同じにする。
+    /// タブの左から。終了ではいちばん前のウィンドウから）。名前はタブの名前と同じにし、ファイル名も持たせる。
     fn targets<R: Runtime>(&self, app: &AppHandle<R>) -> Vec<Target> {
         let tab_state = app.state::<TabState>();
         let windows: Vec<Vec<String>> = {
@@ -211,18 +211,22 @@ impl Scope {
         let document_windows = app.state::<DocumentWindows>();
         let mut targets = Vec::new();
         for documents in windows {
-            let opened: Vec<(String, std::path::PathBuf)> = documents
+            let opened: Vec<(String, std::path::PathBuf, String)> = documents
                 .into_iter()
-                .filter_map(|id| Some((id.clone(), document_windows.document(&id)?.path())))
+                .filter_map(|id| {
+                    let document = document_windows.document(&id)?;
+                    Some((id, document.path(), document.name()))
+                })
                 .collect();
-            let paths: Vec<&std::path::Path> = opened.iter().map(|(_, p)| p.as_path()).collect();
+            let paths: Vec<&std::path::Path> = opened.iter().map(|(_, p, _)| p.as_path()).collect();
             let names = tab_names(&paths);
             targets.extend(
                 opened
                     .iter()
                     .zip(names)
-                    .map(|((document, _), name)| Target {
+                    .map(|((document, _, file_name), name)| Target {
                         document: document.clone(),
+                        file_name: file_name.clone(),
                         name,
                     }),
             );

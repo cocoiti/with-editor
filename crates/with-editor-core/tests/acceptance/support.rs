@@ -516,6 +516,7 @@ pub fn targets(windows: &DocumentWindows, labels: &[&str]) -> Vec<Target> {
         .zip(tab_names(&refs))
         .map(|(label, name)| Target {
             document: (*label).to_owned(),
+            file_name: windows.document(label).expect("開いている").name(),
             name,
         })
         .collect()

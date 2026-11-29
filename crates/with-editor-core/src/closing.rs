@@ -52,17 +52,19 @@ pub struct Confirmation {
     pub cancel: &'static str,
 }
 
-/// 未保存の文書の名前（タブの名前）から、確かめのダイアログを作る。名前は出す順に並べて渡す。
-pub fn confirmation(names: &[String]) -> Confirmation {
-    if let [name] = names {
+/// 未保存の文書 `targets`（出す順に並べて渡す）から、確かめのダイアログを作る。1 個のときの題名にはファイル名
+/// （同じ名前のタブがあってもフォルダの名前を足さない）を、2 個以上のときの本文にはタブの名前を出す。
+pub fn confirmation(targets: &[Target]) -> Confirmation {
+    if let [target] = targets {
         return Confirmation {
-            title: format!("“{name}” への変更を保存しますか？"),
+            title: format!("“{}” への変更を保存しますか？", target.file_name),
             body: CONFIRM_BODY.to_owned(),
             save: SAVE,
             dont_save: DONT_SAVE,
             cancel: CANCEL,
         };
     }
+    let names: Vec<String> = targets.iter().map(|t| t.name.clone()).collect();
     let mut lines: Vec<String> = Vec::new();
     if names.len() > LISTED_NAMES {
         lines.extend(names.iter().take(LISTED_NAMES).cloned());
@@ -104,7 +106,9 @@ impl CannotClose {
 pub struct Target {
     /// 文書の ID。
     pub document: String,
-    /// タブの名前（確かめのダイアログに出す。同じ名前のタブがあればフォルダの名前を足したもの）。
+    /// ファイル名（1 個の文書の確かめのダイアログの題名に出す）。
+    pub file_name: String,
+    /// タブの名前（2 個以上の文書の確かめのダイアログの本文に出す。同じ名前のタブがあればフォルダの名前を足したもの）。
     pub name: String,
 }
 
@@ -177,17 +181,17 @@ impl CloseFlow {
         if let Some(waiting) = &self.waiting {
             return match waiting.clone() {
                 Waiting::Confirm(documents) => {
-                    let names = names_of(targets, &documents);
+                    let shown = targets_of(targets, &documents);
                     Step::Confirm {
                         documents,
-                        dialog: confirmation(&names),
+                        dialog: confirmation(&shown),
                     }
                 }
                 Waiting::CannotClose(document) => self.cannot_close(windows, document),
             };
         }
         // ファイルが見つからない文書は数えず、閉じられないときのダイアログに回す。
-        let unsaved: Vec<&Target> = targets
+        let unsaved: Vec<Target> = targets
             .iter()
             .filter(|t| !self.confirmed.contains(&t.document))
             .filter(|t| {
@@ -195,14 +199,14 @@ impl CloseFlow {
                     !status.missing && (status.dirty || self.unsynced.contains(&t.document))
                 })
             })
+            .cloned()
             .collect();
         if !unsaved.is_empty() {
             let documents: Vec<String> = unsaved.iter().map(|t| t.document.clone()).collect();
-            let names: Vec<String> = unsaved.iter().map(|t| t.name.clone()).collect();
             self.waiting = Some(Waiting::Confirm(documents.clone()));
             return Step::Confirm {
                 documents,
-                dialog: confirmation(&names),
+                dialog: confirmation(&unsaved),
             };
         }
         let problem = targets.iter().find(|t| {
@@ -281,14 +285,19 @@ impl CloseFlow {
     }
 }
 
-fn names_of(targets: &[Target], documents: &[String]) -> Vec<String> {
+fn targets_of(targets: &[Target], documents: &[String]) -> Vec<Target> {
     documents
         .iter()
         .map(|document| {
             targets
                 .iter()
                 .find(|t| &t.document == document)
-                .map_or_else(|| document.clone(), |t| t.name.clone())
+                .cloned()
+                .unwrap_or_else(|| Target {
+                    document: document.clone(),
+                    file_name: document.clone(),
+                    name: document.clone(),
+                })
         })
         .collect()
 }
@@ -301,6 +310,19 @@ mod tests {
 
     use super::*;
     use crate::document::{CONTENT, Document, Registry};
+    use crate::tabs::tab_names;
+
+    fn target(name: &str) -> Target {
+        Target {
+            document: name.to_owned(),
+            file_name: name.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    fn targets(names: &[String]) -> Vec<Target> {
+        names.iter().map(|name| target(name)).collect()
+    }
 
     fn append(document: &Document, chunk: &str) {
         let state = document.lock();
@@ -321,14 +343,25 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let registry = Registry::new();
             let windows = DocumentWindows::new();
-            let targets = names
+            let paths: Vec<std::path::PathBuf> = names
                 .iter()
                 .map(|name| {
                     let path = dir.path().join(name);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
                     fs::write(&path, "a").unwrap();
+                    path
+                })
+                .collect();
+            let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+            let targets = paths
+                .iter()
+                .zip(tab_names(&refs))
+                .map(|(path, name)| {
+                    let document = windows.open(&registry, path).unwrap().label;
                     Target {
-                        document: windows.open(&registry, &path).unwrap().label,
-                        name: (*name).to_owned(),
+                        file_name: windows.document(&document).unwrap().name(),
+                        document,
+                        name,
                     }
                 })
                 .collect();
@@ -361,7 +394,7 @@ mod tests {
 
     #[test]
     fn 確かめのダイアログの文言() {
-        let one = confirmation(&["a.md".into()]);
+        let one = confirmation(&[target("a.md")]);
         assert_eq!(one.title, "“a.md” への変更を保存しますか？");
         assert_eq!(one.body, "保存しないと、変更は失われます。");
         assert_eq!(
@@ -369,7 +402,7 @@ mod tests {
             ("保存", "保存しない", "キャンセル")
         );
 
-        let two = confirmation(&["a.md".into(), "b.md".into()]);
+        let two = confirmation(&[target("a.md"), target("b.md")]);
         assert_eq!(two.title, "保存していない変更のある文書が 2 個あります");
         assert_eq!(two.body, "保存しないと、変更は失われます。\n\na.md\nb.md");
         assert_eq!(two.save, "すべて保存");
@@ -378,7 +411,7 @@ mod tests {
     #[test]
     fn 名前は_10_個まで出し_それより多ければ_ほか_k_個_にする() {
         let names: Vec<String> = (1..=12).map(|i| format!("{i}.md")).collect();
-        let dialog = confirmation(&names);
+        let dialog = confirmation(&targets(&names));
         let lines: Vec<&str> = dialog.body.lines().collect();
         assert_eq!(dialog.title, "保存していない変更のある文書が 12 個あります");
         assert_eq!(lines.len(), 2 + 10 + 1);
@@ -386,7 +419,35 @@ mod tests {
         assert_eq!(lines[11], "10.md");
         assert_eq!(lines[12], "ほか 2 個");
         let ten: Vec<String> = (1..=10).map(|i| format!("{i}.md")).collect();
-        assert!(!confirmation(&ten).body.contains("ほか"));
+        assert!(!confirmation(&targets(&ten)).body.contains("ほか"));
+    }
+
+    #[test]
+    fn 同じ名前のタブがあっても_1_個の題名はファイル名だけ_2_個以上の本文はタブの名前() {
+        let f = Fixture::new(&["x/a.md", "y/a.md"]);
+        assert_eq!(f.targets[0].name, "a.md — x");
+        f.edit(0, "1");
+        let mut flow = CloseFlow::new([]);
+        let Step::Confirm { documents, dialog } = flow.next(&f.windows, &f.targets) else {
+            panic!("確かめる");
+        };
+        assert_eq!(documents, [f.id(0)]);
+        assert_eq!(dialog.title, "“a.md” への変更を保存しますか？");
+        let again = flow.next(&f.windows, &f.targets);
+        assert!(
+            matches!(again, Step::Confirm { dialog, .. } if dialog.title == "“a.md” への変更を保存しますか？")
+        );
+        flow.confirmed(&f.windows, Answer::Cancel);
+
+        f.edit(1, "2");
+        let mut flow = CloseFlow::new([]);
+        let Step::Confirm { dialog, .. } = flow.next(&f.windows, &f.targets) else {
+            panic!("確かめる");
+        };
+        assert_eq!(
+            dialog.body,
+            "保存しないと、変更は失われます。\n\na.md — x\na.md — y"
+        );
     }
 
     #[test]
