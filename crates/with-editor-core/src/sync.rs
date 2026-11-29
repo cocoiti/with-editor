@@ -336,6 +336,7 @@ impl DocumentWindows {
         let mut windows = self.lock();
         windows.next += 1;
         let label = format!("{DOCUMENT_ID_PREFIX}{}", windows.next);
+        document.set_id(&label);
         let saver = Arc::new(self.start_saver(&label, &document));
         windows.windows.insert(
             label.clone(),

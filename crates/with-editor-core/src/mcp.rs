@@ -3,7 +3,8 @@
 //! ツールは読み取りの `list_documents`・`read_document`・`get_outline`・`read_table` と、編集の `replace_text`・
 //! `insert_text`・`replace_section`、表のツール（編集）の `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・
 //! `delete_columns`、チャットのツールの `read_chat_messages`・`post_chat_message`（`docs/spec/chat.md`。履歴は
-//! [`crate::chat`]）。表の文書の読み方は [`crate::table`]、表のツールの検査と照合は [`table_tools`]。
+//! [`crate::chat`]）、コメントのツールの `list_comments`・`add_comment`・`reply_comment`・`resolve_comment`
+//! （`docs/spec/comments.md`。スレッドは [`crate::comments`]、入力の検査は [`comment_tools`]）。表の文書の読み方は [`crate::table`]、表のツールの検査と照合は [`table_tools`]。
 //! 編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]、版と `baseVersion` の重なりの確かめは
 //! [`crate::versions`]。
 //! 起動・ポートの変更は [`crate::server`] が受け持つ。
@@ -16,6 +17,7 @@
 //! ツールの結果で返す（`docs/adr/2026-11-28-mcp-tool-argument-validation.md`）。
 
 mod access;
+mod comment_tools;
 pub mod events;
 pub mod hook;
 mod session_manager;
@@ -55,6 +57,7 @@ use crate::{
     agent_edits::{EditTool, Editor},
     chat::{Chat, ChatMessage, TextError},
     clock::{Clock, SystemClock},
+    comments::Comments,
     document::{Document, Registry},
     edit::{self, Edit, EditError, HeadingQuery, Position},
     lines, outline,
@@ -63,6 +66,11 @@ use crate::{
     versions::Conflict,
 };
 use access::Access;
+use comment_tools::{AddCommentArgs, ListCommentsArgs, ReplyCommentArgs, thread_id_arg};
+pub use comment_tools::{
+    AddCommentInput, AddCommentOutput, ListCommentsInput, ListCommentsOutput, ReplyCommentInput,
+    ReplyCommentOutput, ResolveCommentInput, ResolveCommentOutput, list_comments_description,
+};
 use session_manager::TrackedSessionManager;
 pub use table_tools::{
     CellInput, ColumnRefInput, ColumnsEditOutput, DeleteColumnsInput, DeleteEditOutput,
@@ -91,6 +99,7 @@ pub enum ErrorCode {
     UnsupportedDocument,
     OutOfRange,
     ValueMismatch,
+    ThreadNotFound,
     Conflict,
 }
 
@@ -106,6 +115,7 @@ impl ErrorCode {
             Self::UnsupportedDocument => "UNSUPPORTED_DOCUMENT",
             Self::OutOfRange => "OUT_OF_RANGE",
             Self::ValueMismatch => "VALUE_MISMATCH",
+            Self::ThreadNotFound => "THREAD_NOT_FOUND",
             Self::Conflict => "CONFLICT",
         }
     }
@@ -144,7 +154,7 @@ fn not_a_table(path: &str) -> ToolError {
 }
 
 /// 位置が見つからない・1 つに決まらないことを、ツールのエラーにする。`heading` は指定された見出し。
-fn edit_error(error: EditError, heading: &str) -> ToolError {
+pub(crate) fn edit_error(error: EditError, heading: &str) -> ToolError {
     match error {
         EditError::NotFound { input } => tool_error(
             ErrorCode::NotFound,
@@ -775,21 +785,33 @@ pub struct WithEditorServer {
     registry: Registry,
     sessions: Sessions,
     chat: Chat,
+    comments: Comments,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router(router = tool_router)]
 impl WithEditorServer {
-    /// `port` で待ち受けているサーバのハンドラ（`read_chat_messages` の説明に `port` の `/events` を入れる）。
-    pub fn new(registry: Registry, sessions: Sessions, chat: Chat, port: u16) -> Self {
+    /// `port` で待ち受けているサーバのハンドラ（`read_chat_messages`・`list_comments` の説明に `port` の `/events` を
+    /// 入れる）。
+    pub fn new(
+        registry: Registry,
+        sessions: Sessions,
+        chat: Chat,
+        comments: Comments,
+        port: u16,
+    ) -> Self {
         let mut tool_router = Self::tool_router();
         if let Some(route) = tool_router.map.get_mut("read_chat_messages") {
             route.attr.description = Some(read_chat_messages_description(port).into());
+        }
+        if let Some(route) = tool_router.map.get_mut("list_comments") {
+            route.attr.description = Some(list_comments_description(port).into());
         }
         Self {
             registry,
             sessions,
             chat,
+            comments,
             tool_router,
         }
     }
@@ -1320,6 +1342,93 @@ impl WithEditorServer {
             sent_at: message.sent_at,
         }))
     }
+
+    // 説明は待ち受けているポートを入れたものに `new` で差し替える。
+    #[tool(
+        description = "開いている文書の本文の範囲に付いたコメントのスレッドを返します。",
+        input_schema = schema_for_input::<ListCommentsInput>().expect("list_comments の inputSchema"),
+        annotations(read_only_hint = true)
+    )]
+    fn list_comments(&self, args: JsonObject) -> Result<Json<ListCommentsOutput>, ToolError> {
+        let args = ListCommentsArgs::parse(&args)?;
+        let document = args
+            .path
+            .as_deref()
+            .map(|path| self.find(path))
+            .transpose()?;
+        Ok(Json(ListCommentsOutput {
+            threads: self.comments.list(document.as_ref(), args.include_resolved),
+        }))
+    }
+
+    #[tool(
+        description = "開いている文書の本文で anchorText にちょうど 1 か所一致した範囲に、text を最初のコメントとして呼んだエージェントの名前でコメントのスレッドを付けます。本文は変えず（version も進まず）、エージェントの編集としても記録しません。",
+        input_schema = schema_for_input::<AddCommentInput>().expect("add_comment の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    fn add_comment(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<AddCommentOutput>, ToolError> {
+        let args = AddCommentArgs::parse(&args)?;
+        let document = self.find(&args.path)?;
+        let name = self.editor(&extensions).name;
+        let added = self
+            .comments
+            .add_agent(&document, &args.anchor_text, &args.text, &name)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(AddCommentOutput {
+            thread_id: added.thread.thread_id,
+            comment_id: added.comment_id,
+            start_line: added.thread.start_line,
+            end_line: added.thread.end_line,
+        }))
+    }
+
+    #[tool(
+        description = "threadId のコメントのスレッドの最後に、text を呼んだエージェントの名前で返信として足します（本文は変えません）。解決済みのスレッドは返信で開き直ります。",
+        input_schema = schema_for_input::<ReplyCommentInput>().expect("reply_comment の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    fn reply_comment(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<ReplyCommentOutput>, ToolError> {
+        let args = ReplyCommentArgs::parse(&args)?;
+        let name = self.editor(&extensions).name;
+        let replied = self
+            .comments
+            .reply_agent(&args.thread_id, &args.text, &name)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(ReplyCommentOutput {
+            comment_id: replied.comment_id,
+            state: replied.thread.state,
+        }))
+    }
+
+    #[tool(
+        description = "threadId のコメントのスレッドを解決します（本文は変えません。解決済みなら何も変えずに成功します）。解決済みのスレッドは list_comments の includeResolved: true で読めます。",
+        input_schema = schema_for_input::<ResolveCommentInput>().expect("resolve_comment の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true)
+    )]
+    fn resolve_comment(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<ResolveCommentOutput>, ToolError> {
+        let thread_id = thread_id_arg(&args)?;
+        let name = self.editor(&extensions).name;
+        let thread = self
+            .comments
+            .resolve_agent(&thread_id, &name)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(ResolveCommentOutput {
+            thread_id: thread.thread_id,
+            state: thread.state,
+        }))
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1348,7 +1457,7 @@ impl Default for McpOptions {
     }
 }
 
-/// MCP サーバ。開いている文書の登録簿・今のトークン・接続中のセッション・チャットを持つ。複製しても同じものを指す。
+/// MCP サーバ。開いている文書の登録簿・今のトークン・接続中のセッション・チャット・コメントを持つ。複製しても同じものを指す。
 #[derive(Debug, Clone)]
 pub struct McpServer {
     registry: Registry,
@@ -1356,6 +1465,7 @@ pub struct McpServer {
     sessions: Sessions,
     session_manager: Arc<TrackedSessionManager>,
     chat: Chat,
+    comments: Comments,
 }
 
 impl McpServer {
@@ -1385,12 +1495,15 @@ impl McpServer {
         let sessions = Sessions::new();
         let mut local = LocalSessionManager::default();
         local.session_config.keep_alive = Some(options.idle_timeout);
+        let chat = Chat::new(options.clock);
+        let comments = Comments::new(registry.clone(), chat.clone());
         Self {
             registry,
             token: Arc::new(RwLock::new(token.into())),
             session_manager: Arc::new(TrackedSessionManager::new(local, sessions.clone())),
             sessions,
-            chat: Chat::new(options.clock),
+            chat,
+            comments,
         }
     }
 
@@ -1402,6 +1515,11 @@ impl McpServer {
     /// チャットの履歴とイベントの流れ。
     pub fn chat(&self) -> &Chat {
         &self.chat
+    }
+
+    /// コメントのスレッドの操作の入口（人の操作と MCP のツール）。
+    pub fn comments(&self) -> &Comments {
+        &self.comments
     }
 
     /// トークンを `token` に替え、その時点のすべてのセッションとイベントの流れの接続を終える。
@@ -1427,6 +1545,7 @@ impl McpServer {
         let hook_registry = self.registry.clone();
         let sessions = self.sessions.clone();
         let chat = self.chat.clone();
+        let comments = self.comments.clone();
         let events_chat = self.chat.clone();
         let events_shutdown = cancellation_token.clone();
         let service: StreamableHttpService<WithEditorServer, TrackedSessionManager> =
@@ -1436,6 +1555,7 @@ impl McpServer {
                         registry.clone(),
                         sessions.clone(),
                         chat.clone(),
+                        comments.clone(),
                         port,
                     ))
                 },
@@ -1501,14 +1621,19 @@ mod tests {
         )))
     }
 
+    /// `registry`・`sessions`・`chat` のハンドラ。コメントは `registry` と `chat` で作る。
+    fn test_server(registry: Registry, sessions: Sessions, chat: Chat) -> WithEditorServer {
+        let comments = Comments::new(registry.clone(), chat.clone());
+        WithEditorServer::new(registry, sessions, chat, comments, TEST_PORT)
+    }
+
     fn object(value: Value) -> JsonObject {
         value.as_object().cloned().unwrap()
     }
 
     #[test]
     fn get_info_names_the_server_and_enables_tools() {
-        let info = WithEditorServer::new(Registry::new(), Sessions::new(), test_chat(), TEST_PORT)
-            .get_info();
+        let info = test_server(Registry::new(), Sessions::new(), test_chat()).get_info();
 
         assert_eq!(info.server_info.name, SERVER_NAME);
         assert!(info.capabilities.tools.is_some());
@@ -1530,7 +1655,7 @@ mod tests {
         let sessions = Sessions::new();
         sessions.start("a", Some("claude-code"));
         let b = sessions.start("b", Some("claude-code"));
-        let server = WithEditorServer::new(Registry::new(), sessions, test_chat(), TEST_PORT);
+        let server = test_server(Registry::new(), sessions, test_chat());
 
         assert_eq!(
             server.caller(&extensions_with_session_id(Some("b"))),
@@ -1549,7 +1674,7 @@ mod tests {
 
     #[test]
     fn tools_have_descriptions_and_output_schemas() {
-        let tools = WithEditorServer::new(Registry::new(), Sessions::new(), test_chat(), TEST_PORT)
+        let tools = test_server(Registry::new(), Sessions::new(), test_chat())
             .tool_router
             .list_all();
         let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
@@ -1558,12 +1683,14 @@ mod tests {
         assert_eq!(
             names,
             [
+                "add_comment",
                 "delete_columns",
                 "delete_rows",
                 "get_outline",
                 "insert_columns",
                 "insert_rows",
                 "insert_text",
+                "list_comments",
                 "list_documents",
                 "post_chat_message",
                 "read_chat_messages",
@@ -1571,9 +1698,15 @@ mod tests {
                 "read_table",
                 "replace_section",
                 "replace_text",
+                "reply_comment",
+                "resolve_comment",
                 "set_cells"
             ]
         );
+        let list_comments = tools.iter().find(|t| t.name == "list_comments").unwrap();
+        let list_comments_text = list_comments.description.as_deref().unwrap();
+        assert!(list_comments_text.contains("http://127.0.0.1:39217/events"));
+        assert!(list_comments_text.contains("comment.added"));
         let chat = tools
             .iter()
             .find(|t| t.name == "read_chat_messages")
@@ -1606,6 +1739,9 @@ mod tests {
         assert_eq!(required("insert_text"), ["path", "text"]);
         assert_eq!(required("replace_section"), ["content", "heading", "path"]);
         assert_eq!(required("post_chat_message"), ["text"]);
+        assert_eq!(required("add_comment"), ["anchorText", "path", "text"]);
+        assert_eq!(required("reply_comment"), ["text", "threadId"]);
+        assert_eq!(required("resolve_comment"), ["threadId"]);
         let table = tools.iter().find(|t| t.name == "read_table").unwrap();
         assert_eq!(table.input_schema["required"], json!(["path"]));
         assert!(table.input_schema["properties"]["startRow"].is_object());
@@ -1944,8 +2080,7 @@ mod tests {
     #[test]
     fn edit_records_only_successful_calls_and_numbers_them() {
         let (_dir, registry, path) = open("古い文\n");
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
         let extensions = Extensions::new();
         let plan = |old: &'static str| {
             move |content: &str| {
@@ -2074,7 +2209,7 @@ mod tests {
     #[test]
     fn read_table_follows_the_range_rules() {
         let (_dir, registry, path) = open_named("a.csv", "a,1\nb,2\nc,3\n");
-        let server = WithEditorServer::new(registry, Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry, Sessions::new(), test_chat());
         let read = |extra: Value| {
             let mut args = object(json!({"path": path}));
             args.extend(object(extra));
@@ -2107,8 +2242,7 @@ mod tests {
     fn table_tools_record_one_edit_spanning_every_change() {
         let content = "名前,数\nりんご,3\nみかん,5\n";
         let (_dir, registry, path) = open_named("a.csv", content);
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
 
         let output = server
             .set_cells(
@@ -2139,8 +2273,7 @@ mod tests {
     fn deleting_one_row_is_a_delete_only_edit() {
         let content = "名前,数\nりんご,3\nみかん,5\n";
         let (_dir, registry, path) = open_named("a.csv", content);
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
 
         let output = server
             .delete_rows(
@@ -2163,9 +2296,8 @@ mod tests {
         let content = "名前,数\nりんご,3\n";
         let (_dir, registry, path) = open_named("a.csv", content);
         let (_md_dir, md_registry, md) = open_named("a.md", "# a\n");
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
-        let md_server = WithEditorServer::new(md_registry, Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
+        let md_server = test_server(md_registry, Sessions::new(), test_chat());
         let cells = |path: &str, row: u64| {
             object(
                 json!({"path": path, "cells": [{"row": row, "column": 1, "oldValue": "x", "value": "y"}]}),
@@ -2201,8 +2333,7 @@ mod tests {
     fn replace_section_on_a_table_is_unsupported_and_keeps_the_document() {
         let content = "名前,数\nりんご,3\n";
         let (_dir, registry, path) = open_named("a.csv", content);
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
 
         let result = server.replace_section(
             Extensions::new(),
@@ -2250,8 +2381,7 @@ mod tests {
     #[test]
     fn base_version_checks_overlap_with_changes_after_it() {
         let (_dir, registry, path) = open("一\n古い文\n三\n");
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
         let base = version_of(&registry, &path);
         // 「古い」と「文」の間に打つ。
         human_types(&registry, &path, 4, "とても");
@@ -2290,8 +2420,7 @@ mod tests {
     #[test]
     fn base_version_beyond_the_current_number_is_invalid_and_checked_before_not_found() {
         let (_dir, registry, path) = open("一\n");
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
         let version = version_of(&registry, &path);
 
         let message = server
@@ -2315,8 +2444,7 @@ mod tests {
     fn insert_and_section_conflicts_name_the_target() {
         let content = "# 企画\n## 目的\n本文\n## リスク\n```\n# コード\n```\n";
         let (_dir, registry, path) = open(content);
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
         let base = version_of(&registry, &path);
         let len = content.encode_utf16().count() as u32;
         human_types(&registry, &path, len, "末");
@@ -2388,8 +2516,7 @@ mod tests {
     fn table_tools_check_base_version_after_value_checks_and_name_the_target() {
         let content = "名前,数\nりんご,3\nみかん,5\n";
         let (_dir, registry, path) = open_named("a.csv", content);
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
         let base = version_of(&registry, &path);
         human_replaces(&registry, &path, "3", "4");
         let now = version_of(&registry, &path);
@@ -2488,8 +2615,7 @@ mod tests {
     #[test]
     fn table_tools_reject_too_large_base_version_before_out_of_range() {
         let (_dir, registry, path) = open_named("a.csv", "a,b\n");
-        let server =
-            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
         let version = version_of(&registry, &path);
 
         let message = server
@@ -2549,8 +2675,7 @@ mod tests {
     #[test]
     fn chat_tools_read_and_post_through_the_chat() {
         let chat = test_chat();
-        let server =
-            WithEditorServer::new(Registry::new(), Sessions::new(), chat.clone(), TEST_PORT);
+        let server = test_server(Registry::new(), Sessions::new(), chat.clone());
         chat.send_human("見て", crate::chat::ChatContext::default())
             .unwrap();
 
@@ -2584,5 +2709,88 @@ mod tests {
             )
         );
         assert_eq!(chat.messages().len(), 2);
+    }
+
+    #[test]
+    fn comment_tools_follow_the_spec_order_of_errors() {
+        let (_dir, registry, path) = open("一\n古い文\n三\n");
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
+        let added = server
+            .add_comment(
+                Extensions::new(),
+                object(json!({"path": path, "anchorText": "古い文", "text": "言い換えたい"})),
+            )
+            .unwrap()
+            .0;
+        assert_eq!(added.thread_id, "thread-1");
+        assert_eq!(added.comment_id, "comment-1");
+        assert_eq!((added.start_line, added.end_line), (2, 2));
+        let document = registry.find(&path).unwrap();
+        assert_eq!(document.content(), "一\n古い文\n三\n");
+        assert!(document.lock().agent_edits().is_empty());
+
+        // 入力の形 → NOT_OPEN → NOT_FOUND の順。
+        let bad_text = server
+            .add_comment(
+                Extensions::new(),
+                object(json!({"path": "/nope.md", "anchorText": "x", "text": " "})),
+            )
+            .err()
+            .unwrap();
+        assert!(bad_text.starts_with("INVALID_ARGUMENT: text"), "{bad_text}");
+        let not_open = server
+            .add_comment(
+                Extensions::new(),
+                object(json!({"path": "/nope.md", "anchorText": "x", "text": "a"})),
+            )
+            .err()
+            .unwrap();
+        assert!(not_open.starts_with("NOT_OPEN: "), "{not_open}");
+        let not_found = server
+            .add_comment(
+                Extensions::new(),
+                object(json!({"path": path, "anchorText": "ない", "text": "a"})),
+            )
+            .err()
+            .unwrap();
+        assert!(
+            not_found.starts_with("NOT_FOUND: anchorText に一致する箇所がありません。"),
+            "{not_found}"
+        );
+
+        let replied = server
+            .reply_comment(
+                Extensions::new(),
+                object(json!({"threadId": "thread-1", "text": "はい"})),
+            )
+            .unwrap()
+            .0;
+        assert_eq!(replied.comment_id, "comment-2");
+        assert_eq!(replied.state, crate::comments::ThreadState::Open);
+        let resolved = server
+            .resolve_comment(Extensions::new(), object(json!({"threadId": "thread-1"})))
+            .unwrap()
+            .0;
+        assert_eq!(resolved.state, crate::comments::ThreadState::Resolved);
+        assert!(
+            server
+                .list_comments(object(json!({})))
+                .unwrap()
+                .0
+                .threads
+                .is_empty()
+        );
+        let all = server
+            .list_comments(object(json!({"path": path, "includeResolved": true})))
+            .unwrap()
+            .0;
+        assert_eq!(all.threads.len(), 1);
+        assert_eq!(
+            server
+                .resolve_comment(Extensions::new(), object(json!({"threadId": "thread-9"})))
+                .err()
+                .unwrap(),
+            "THREAD_NOT_FOUND: thread-9 はありません。list_comments で今のスレッドを確かめてください。"
+        );
     }
 }

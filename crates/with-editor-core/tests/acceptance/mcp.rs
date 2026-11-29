@@ -607,7 +607,8 @@ fn edit_ids(server: &TestServer, path: &std::path::Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn mcp_059_tools_list_has_fourteen_tools_and_chat_points_to_events() -> anyhow::Result<()> {
+async fn mcp_080_tools_list_has_eighteen_tools_and_chat_and_comments_point_to_events()
+-> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
 
@@ -618,12 +619,14 @@ async fn mcp_059_tools_list_has_fourteen_tools_and_chat_points_to_events() -> an
     assert_eq!(
         names,
         [
+            "add_comment",
             "delete_columns",
             "delete_rows",
             "get_outline",
             "insert_columns",
             "insert_rows",
             "insert_text",
+            "list_comments",
             "list_documents",
             "post_chat_message",
             "read_chat_messages",
@@ -631,6 +634,8 @@ async fn mcp_059_tools_list_has_fourteen_tools_and_chat_points_to_events() -> an
             "read_table",
             "replace_section",
             "replace_text",
+            "reply_comment",
+            "resolve_comment",
             "set_cells"
         ]
     );
@@ -646,16 +651,50 @@ async fn mcp_059_tools_list_has_fourteen_tools_and_chat_points_to_events() -> an
             tool.name
         );
     }
-    let chat = tools
-        .iter()
-        .find(|t| t.name == "read_chat_messages")
-        .unwrap();
+    let description = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.description.as_deref())
+            .unwrap()
+            .to_owned()
+    };
     let events = format!("http://127.0.0.1:{}/events", server.port());
+    for name in ["read_chat_messages", "list_comments"] {
+        assert!(description(name).contains(&events), "{name} の説明");
+    }
+    assert!(description("list_comments").contains("comment.added"));
+    let add = description("add_comment");
+    assert!(add.contains("本文は変えず"), "{add}");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_081_add_comment_anchor_text_must_match_exactly_once() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "目標 目標 目標\n")?;
+    let client = server.connect().await?;
+    let add = |anchor: &str| json!({"path": path_str(&a), "anchorText": anchor, "text": "見て"});
+
+    let missing = error_text(&call(&client, "add_comment", add("ない文")).await?);
+    let repeated = error_text(&call(&client, "add_comment", add("目標")).await?);
+    let empty = error_text(&call(&client, "add_comment", add("")).await?);
+
     assert!(
-        chat.description.as_deref().unwrap().contains(&events),
-        "{:?}",
-        chat.description
+        missing.starts_with("NOT_FOUND: anchorText に一致する箇所がありません。"),
+        "{missing}"
     );
+    assert!(repeated.starts_with("AMBIGUOUS: "), "{repeated}");
+    assert!(
+        repeated.contains('3') && repeated.contains("anchorText"),
+        "{repeated}"
+    );
+    assert!(empty.starts_with("INVALID_ARGUMENT: "), "{empty}");
+    let threads =
+        structured(&call(&client, "list_comments", json!({"includeResolved": true})).await?);
+    assert_eq!(threads, json!({"threads": []}));
+    assert_eq!(content(&server, &a), "目標 目標 目標\n");
     client.cancel().await?;
     server.stop().await
 }

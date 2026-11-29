@@ -15,8 +15,8 @@ use std::{
 };
 
 use schemars::JsonSchema;
-use serde::Serialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -52,8 +52,8 @@ pub const MESSAGE_ID_PREFIX: &str = "msg-";
 /// 人のメッセージのイベントの種類。
 pub const CHAT_MESSAGE_EVENT: &str = "chat.message";
 
-/// メッセージを書いた人。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+/// メッセージを書いた人（コメントの書き手も同じ形。`docs/spec/comments.md`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Author {
     /// 人間がアプリから送った。
@@ -284,6 +284,25 @@ impl State {
         self.history.iter_mut().find(|r| r.number == number)
     }
 
+    /// `event` を覚えているイベントに足し、接続に送る。詰まった（送れていないものが上限を超えた）接続と、もう読まれない
+    /// 接続は切る。接続の数が変わったら、変わったあとの数を返す。
+    fn broadcast(&mut self, event: Event) -> Option<usize> {
+        self.events.push_back(event.clone());
+        while self.events.len() > MAX_EVENTS {
+            self.events.pop_front();
+        }
+        let before = self.connections.len();
+        self.connections.retain(|c| {
+            let sent = c.sender.try_send(event.clone()).is_ok();
+            if !sent {
+                c.cancel.cancel();
+            }
+            sent
+        });
+        let after = self.connections.len();
+        (after != before).then_some(after)
+    }
+
     fn push(&mut self, record: Record) {
         self.history.push_back(record);
         while self.history.len() > MAX_HISTORY {
@@ -383,26 +402,33 @@ impl Chat {
             message: message.clone(),
             event: Some(event.clone()),
         });
-        state.events.push_back(event.clone());
-        while state.events.len() > MAX_EVENTS {
-            state.events.pop_front();
-        }
-        let before = state.connections.len();
-        // 詰まった（送れていないものが上限を超えた）接続と、もう読まれない接続は切る。
-        state.connections.retain(|c| {
-            let sent = c.sender.try_send(event.clone()).is_ok();
-            if !sent {
-                c.cancel.cancel();
-            }
-            sent
-        });
-        let after = state.connections.len();
+        let changed = state.broadcast(event);
         drop(state);
         self.notify(ChatNotice::Added(message.clone()));
-        if after != before {
-            self.notify(ChatNotice::Connections(after));
+        if let Some(count) = changed {
+            self.notify(ChatNotice::Connections(count));
         }
         Ok(message)
+    }
+
+    /// ほかの領域のイベント（`comment.added` など。`docs/spec/chat.md` の「イベントの流れ」の種類の表）を出す。
+    /// `data` は振ったイベントの番号から `data` の JSON を作る。覚えているイベントに入れて `Last-Event-ID` での
+    /// 送り直しに使うが、`Last-Event-ID` なしでつないだときには送らない（チャットの「受け取り」は当てない）。
+    pub fn publish(&self, kind: &'static str, data: impl FnOnce(u64) -> Value) {
+        let mut state = self.lock();
+        state.next_event += 1;
+        let id = state.next_event;
+        let event = Event {
+            id,
+            kind,
+            data: data(id).to_string().into(),
+            message: None,
+        };
+        let changed = state.broadcast(event);
+        drop(state);
+        if let Some(count) = changed {
+            self.notify(ChatNotice::Connections(count));
+        }
     }
 
     /// エージェント `name` が `text` を書いた。文を整えて履歴に入れる（イベントの流れには出さない）。
@@ -845,6 +871,33 @@ mod tests {
         assert_eq!(notices.recv().await.unwrap(), ChatNotice::Connections(1));
         drop(subscription);
         assert_eq!(notices.recv().await.unwrap(), ChatNotice::Connections(0));
+    }
+
+    #[tokio::test]
+    async fn published_events_are_replayed_only_after_last_event_id() {
+        let (chat, _) = chat();
+        let root = CancellationToken::new();
+        let mut live = chat.connect(None, &root).unwrap();
+        chat.publish(
+            "comment.added",
+            |id| json!({"eventId": id, "type": "comment.added"}),
+        );
+        let event = live.next().await.unwrap();
+        assert_eq!(event.id, 1);
+        assert_eq!(event.kind, "comment.added");
+        assert_eq!(&*event.data, r#"{"eventId":1,"type":"comment.added"}"#);
+        chat.delivered(&event);
+        drop(live);
+
+        // Last-Event-ID なしでは送り直さない。
+        let mut fresh = chat.connect(None, &root).unwrap();
+        send(&chat, "後");
+        assert_eq!(fresh.next().await.unwrap().kind, CHAT_MESSAGE_EVENT);
+        drop(fresh);
+        // Last-Event-ID があれば送り直す。
+        let mut again = chat.connect(Some(0), &root).unwrap();
+        assert_eq!(again.next().await.unwrap().id, 1);
+        assert_eq!(again.next().await.unwrap().id, 2);
     }
 
     #[test]

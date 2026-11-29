@@ -7,6 +7,7 @@ pub mod agent_edits;
 pub mod chat;
 pub mod clock;
 pub mod closing;
+pub mod comments;
 pub mod document;
 pub mod edit;
 pub mod files;
