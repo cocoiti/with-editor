@@ -1,15 +1,18 @@
 //! ウィンドウへのファイルのドラッグとドロップを、文字のドラッグと分けて受ける（`docs/spec/files.md` の「ほかの開く手段」
-//! 「ドロップの印」、`docs/adr/2026-11-29-file-drop-split-from-text-drag.md`）。
+//! 「ドロップの印」、`docs/adr/2026-11-30-file-drop-replace-webview-methods.md`）。
 //!
 //! Tauri のドラッグとドロップの受け口（`WindowEvent::DragDrop`）は、ファイルを含まないドラッグも含めてすべてを
 //! 受けたことにし、WebView（WebKit）に渡さない（tauri-runtime-wry の受け口が常に `true` を返し、wry はそのとき
 //! WKWebView の元のメソッドを呼ばない）。そのままではエディタの中の文字のドラッグ・ほかのアプリからの文字の
-//! ドロップが効かない。そこでどのウィンドウでも Tauri の受け口を切り（[`disable`]）、WebView の実体のクラスを、
-//! ドラッグのメソッドだけを差し替えた子のクラスに替える（[`watch`]）。ドラッグの中身にファイルがあればここで受けて
-//! [`crate::opening::drag_drop`] に渡し、なければ元のメソッド（WebKit）に渡す。
+//! ドロップが効かない。そこでどのウィンドウでも Tauri の受け口を切り（[`disable`]）、WebView のクラス（wry の
+//! `WryWebView`）のドラッグの 4 つのメソッドの実装をその場で差し替える（[`watch`]）。ドラッグの中身にファイルがあれば
+//! ここで受けて [`crate::opening::drag_drop`] に渡し、なければ元の実装（wry から WebKit）に渡す。
+//!
+//! WebView の実体のクラスは替えない（`object_setClass` で子のクラスに替えると、AppKit がウィンドウを前にするときに
+//! `NSDynamicProperties` の `Assertion failed: (imp != NULL)` で落ちる。Issue #150）。
 //!
 //! wry（0.57）の WebView のクラス `WryWebView` が `draggingEntered:` などを持つ形に頼るので、Tauri の版を上げるときに
-//! `docs/manual-tests/files.md` の FILE-214・FILE-215 の手順で確かめ直す。
+//! `docs/manual-tests/files.md` の FILE-214・FILE-215 の手順と、起動のテスト（`make check-launch`）で確かめ直す。
 
 use std::path::PathBuf;
 
@@ -71,8 +74,8 @@ mod macos {
     };
 
     use objc2::{
-        ClassType, msg_send,
-        runtime::{AnyClass, AnyObject, Bool, ClassBuilder, ProtocolObject, Sel},
+        ClassType, ffi,
+        runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel},
         sel,
     };
     use objc2_app_kit::NSDraggingInfo;
@@ -87,6 +90,13 @@ mod macos {
     /// `NSDragOperationCopy`。
     const DRAG_COPY: usize = 1;
 
+    /// `draggingEntered:`・`draggingUpdated:` の実装の型。
+    type DragOperationFn = unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize;
+    /// `draggingExited:` の実装の型。
+    type DragExitedFn = unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject);
+    /// `performDragOperation:` の実装の型。
+    type PerformDragFn = unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> Bool;
+
     /// 差し替えた WebView（ポインタ）ごとの受け方。WebView は main thread でだけ触る。
     struct Watched {
         /// ファイルのドロップを受けるウィンドウか。
@@ -94,15 +104,25 @@ mod macos {
         handler: Handler,
     }
 
+    /// ドラッグの 4 つのメソッドの、差し替える前の実装。
+    #[derive(Clone, Copy)]
+    pub(super) struct Originals {
+        entered: Imp,
+        updated: Imp,
+        exited: Imp,
+        perform: Imp,
+    }
+
     static WATCHED: OnceLock<Mutex<HashMap<usize, Watched>>> = OnceLock::new();
-    /// 差し替える前の WebView のクラス（wry の `WryWebView`）と、差し替えた子のクラス。
-    static CLASSES: OnceLock<(&'static AnyClass, &'static AnyClass)> = OnceLock::new();
+    /// メソッドを差し替えた WebView のクラス（wry の `WryWebView`）と、差し替える前の実装。
+    static REPLACED: OnceLock<(&'static AnyClass, Originals)> = OnceLock::new();
 
     fn watched() -> &'static Mutex<HashMap<usize, Watched>> {
         WATCHED.get_or_init(Default::default)
     }
 
-    /// WKWebView `webview` のクラスを子のクラスに替える。main thread で呼ぶ。
+    /// WKWebView `webview` へのファイルのドラッグを受ける。最初に呼ばれたときに、その WebView のクラスのドラッグの
+    /// メソッドを差し替える。main thread で呼ぶ。
     pub fn watch(webview: *mut c_void, accepts: bool, handler: Handler) {
         let webview = webview.cast::<AnyObject>();
         if webview.is_null() {
@@ -111,8 +131,10 @@ mod macos {
         // SAFETY: Tauri の `PlatformWebview::inner` は生きている WKWebView を指す。
         let object: &AnyObject = unsafe { &*webview };
         let class = object.class();
-        let (parent, child) = *CLASSES.get_or_init(|| (class, subclass(class)));
-        if class != parent && class != child {
+        // SAFETY: WKWebView のクラスは NSDraggingDestination の 4 つのメソッドを持ち（wry の `WryWebView` は自分で
+        // 持つ）、ここで 1 回だけ差し替える。
+        let (replaced, _) = *REPLACED.get_or_init(|| (class, unsafe { replace_methods(class) }));
+        if class != replaced {
             eprintln!(
                 "WebView のクラス {} が想定と違うので、ファイルのドロップを受けられない",
                 class.name().to_string_lossy()
@@ -123,45 +145,71 @@ mod macos {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(webview as usize, Watched { accepts, handler });
-        if class == parent {
-            // SAFETY: 子のクラスは `parent` を継ぎ、インスタンス変数を足さないので、同じ実体をそのまま使える。
-            unsafe {
-                AnyObject::set_class(object, child);
+    }
+
+    /// `class` のドラッグの 4 つのメソッドの実装を差し替え、差し替える前の実装を返す。`class` が継いでいるだけの
+    /// メソッドは `class` に足し、親のクラスの実装は替えない。
+    ///
+    /// # Safety
+    ///
+    /// `class` は 4 つのメソッドを（継いだものも含めて）NSDraggingDestination の型で持つ。1 つのクラスには 1 回だけ
+    /// 呼び、差し替えたメソッドが呼ばれる前に、返した実装を [`REPLACED`] に入れる（テストを除く）。
+    pub(super) unsafe fn replace_methods(class: &'static AnyClass) -> Originals {
+        // SAFETY: 各関数の型は NSDraggingDestination の該当するメソッドの型に合う（呼び出しの規約は Imp と同じ）。
+        unsafe {
+            Originals {
+                entered: replace(
+                    class,
+                    sel!(draggingEntered:),
+                    std::mem::transmute::<DragOperationFn, Imp>(dragging_entered),
+                ),
+                updated: replace(
+                    class,
+                    sel!(draggingUpdated:),
+                    std::mem::transmute::<DragOperationFn, Imp>(dragging_updated),
+                ),
+                exited: replace(
+                    class,
+                    sel!(draggingExited:),
+                    std::mem::transmute::<DragExitedFn, Imp>(dragging_exited),
+                ),
+                perform: replace(
+                    class,
+                    sel!(performDragOperation:),
+                    std::mem::transmute::<PerformDragFn, Imp>(perform_drag_operation),
+                ),
             }
         }
     }
 
-    /// `parent` を継ぎ、ドラッグの 4 つのメソッドだけを差し替えた子のクラスを作る。
-    pub(super) fn subclass(parent: &'static AnyClass) -> &'static AnyClass {
-        let name = c"WithEditorFileDropWebView";
-        if let Some(class) = AnyClass::get(name) {
-            return class;
-        }
-        let mut builder = ClassBuilder::new(name, parent).expect("クラスの名前がほかと重ならない");
-        // SAFETY: 各関数の型は NSDraggingDestination の該当するメソッドの型に合う。
+    /// `class` の `sel` の実装を `imp` にし、前の実装（継いでいたなら親のクラスの実装）を返す。
+    ///
+    /// # Safety
+    ///
+    /// `imp` は `class` の `sel` のメソッドと同じ型の関数。
+    unsafe fn replace(class: &'static AnyClass, sel: Sel, imp: Imp) -> Imp {
+        let method = class
+            .instance_method(sel)
+            .expect("WebView のクラスがドラッグのメソッドを持つ");
+        let original = method.implementation();
+        // SAFETY: `method` は登録済みのクラスのメソッド。
+        let types = unsafe { ffi::method_getTypeEncoding(method) };
+        // SAFETY: `class` は登録済みのクラスで、`types` は元のメソッドの型。`class` 自身のメソッドなら実装だけを替え、
+        // 継いだメソッドなら `class` に同じ型で足す。
         unsafe {
-            builder.add_method(
-                sel!(draggingEntered:),
-                dragging_entered as extern "C-unwind" fn(_, _, _) -> _,
-            );
-            builder.add_method(
-                sel!(draggingUpdated:),
-                dragging_updated as extern "C-unwind" fn(_, _, _) -> _,
-            );
-            builder.add_method(
-                sel!(draggingExited:),
-                dragging_exited as extern "C-unwind" fn(_, _, _),
-            );
-            builder.add_method(
-                sel!(performDragOperation:),
-                perform_drag_operation as extern "C-unwind" fn(_, _, _) -> _,
-            );
+            ffi::class_replaceMethod(std::ptr::from_ref(class).cast_mut(), sel, imp, types);
         }
-        builder.register()
+        original
     }
 
-    fn parent() -> &'static AnyClass {
-        CLASSES.get().expect("子のクラスを作ってから呼ばれる").0
+    fn originals() -> Originals {
+        REPLACED.get().expect("メソッドを差し替えてから呼ばれる").1
+    }
+
+    /// テストで、差し替えた実装が元の実装を呼べるかを確かめるために、[`REPLACED`] を入れる。
+    #[cfg(test)]
+    pub(super) fn set_replaced_for_test(class: &'static AnyClass, originals: Originals) {
+        assert!(REPLACED.set((class, originals)).is_ok());
     }
 
     /// `this` の受け方。差し替えていない WebView なら `None`。
@@ -201,7 +249,11 @@ mod macos {
             .collect()
     }
 
-    extern "C-unwind" fn dragging_entered(this: &AnyObject, _: Sel, info: *mut AnyObject) -> usize {
+    extern "C-unwind" fn dragging_entered(
+        this: &AnyObject,
+        cmd: Sel,
+        info: *mut AnyObject,
+    ) -> usize {
         match find(this) {
             Some((accepts, handler)) if !file_paths(info).is_empty() => {
                 if !accepts {
@@ -210,12 +262,18 @@ mod macos {
                 handler(FileDrag::Enter);
                 DRAG_COPY
             }
-            // SAFETY: 親のクラスは同じ型の `draggingEntered:` を持つ。
-            _ => unsafe { msg_send![super(this, parent()), draggingEntered: info] },
+            // SAFETY: 元の実装は同じ型の `draggingEntered:`。
+            _ => unsafe {
+                std::mem::transmute::<Imp, DragOperationFn>(originals().entered)(this, cmd, info)
+            },
         }
     }
 
-    extern "C-unwind" fn dragging_updated(this: &AnyObject, _: Sel, info: *mut AnyObject) -> usize {
+    extern "C-unwind" fn dragging_updated(
+        this: &AnyObject,
+        cmd: Sel,
+        info: *mut AnyObject,
+    ) -> usize {
         match find(this) {
             Some((accepts, _)) if !file_paths(info).is_empty() => {
                 if accepts {
@@ -224,26 +282,30 @@ mod macos {
                     DRAG_NONE
                 }
             }
-            // SAFETY: 親のクラスは同じ型の `draggingUpdated:` を持つ。
-            _ => unsafe { msg_send![super(this, parent()), draggingUpdated: info] },
+            // SAFETY: 元の実装は同じ型の `draggingUpdated:`。
+            _ => unsafe {
+                std::mem::transmute::<Imp, DragOperationFn>(originals().updated)(this, cmd, info)
+            },
         }
     }
 
-    extern "C-unwind" fn dragging_exited(this: &AnyObject, _: Sel, info: *mut AnyObject) {
+    extern "C-unwind" fn dragging_exited(this: &AnyObject, cmd: Sel, info: *mut AnyObject) {
         match find(this) {
             Some((accepts, handler)) if !file_paths(info).is_empty() => {
                 if accepts {
                     handler(FileDrag::Leave);
                 }
             }
-            // SAFETY: 親のクラスは同じ型の `draggingExited:` を持つ。
-            _ => unsafe { msg_send![super(this, parent()), draggingExited: info] },
+            // SAFETY: 元の実装は同じ型の `draggingExited:`。
+            _ => unsafe {
+                std::mem::transmute::<Imp, DragExitedFn>(originals().exited)(this, cmd, info)
+            },
         }
     }
 
     extern "C-unwind" fn perform_drag_operation(
         this: &AnyObject,
-        _: Sel,
+        cmd: Sel,
         info: *mut AnyObject,
     ) -> Bool {
         let paths = file_paths(info);
@@ -255,8 +317,10 @@ mod macos {
                 handler(FileDrag::Drop(paths));
                 Bool::YES
             }
-            // SAFETY: 親のクラスは同じ型の `performDragOperation:` を持つ。
-            _ => unsafe { msg_send![super(this, parent()), performDragOperation: info] },
+            // SAFETY: 元の実装は同じ型の `performDragOperation:`。
+            _ => unsafe {
+                std::mem::transmute::<Imp, PerformDragFn>(originals().perform)(this, cmd, info)
+            },
         }
     }
 }
@@ -264,33 +328,117 @@ mod macos {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use objc2::{
-        runtime::{AnyClass, Sel},
+        ClassType, msg_send,
+        runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel},
         sel,
     };
 
-    /// 差し替えるメソッドの型が WKWebView のメソッドの型に合う（合わなければ objc2 がクラスを作るときに止まる）。
-    #[test]
-    fn webview_のドラッグのメソッドを差し替えた子のクラスを作れる() {
-        let Some(webview) = AnyClass::get(c"WKWebView") else {
-            panic!("WebKit が読み込まれていない");
-        };
-        let child = super::macos::subclass(webview);
-        assert_eq!(child.superclass(), Some(webview));
-        let selectors: [Sel; 4] = [
+    fn selectors() -> [Sel; 4] {
+        [
             sel!(draggingEntered:),
             sel!(draggingUpdated:),
             sel!(draggingExited:),
             sel!(performDragOperation:),
-        ];
-        for selector in selectors {
-            let own = child
-                .instance_method(selector)
-                .map(|m| m.implementation() as usize);
-            let parent = webview
-                .instance_method(selector)
-                .map(|m| m.implementation() as usize);
-            assert!(own.is_some());
-            assert_ne!(own, parent);
+        ]
+    }
+
+    /// 元の実装の印。差し替えた実装から元の実装に渡ったかを見分ける。
+    const ORIGINAL_OPERATION: usize = 7;
+
+    extern "C-unwind" fn original_operation(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+        ORIGINAL_OPERATION
+    }
+
+    extern "C-unwind" fn original_exited(_: &AnyObject, _: Sel, _: *mut AnyObject) {}
+
+    extern "C-unwind" fn original_perform(_: &AnyObject, _: Sel, _: *mut AnyObject) -> Bool {
+        Bool::YES
+    }
+
+    /// wry の `WryWebView` のように、ドラッグの 4 つのメソッドを自分で持つクラス。
+    fn drag_destination_class(name: &std::ffi::CStr) -> &'static AnyClass {
+        let mut builder = ClassBuilder::new(name, NSObject::class()).expect("名前が重ならない");
+        // SAFETY: 各関数の型は NSDraggingDestination の該当するメソッドの型に合う。
+        unsafe {
+            builder.add_method(
+                sel!(draggingEntered:),
+                original_operation as extern "C-unwind" fn(_, _, _) -> _,
+            );
+            builder.add_method(
+                sel!(draggingUpdated:),
+                original_operation as extern "C-unwind" fn(_, _, _) -> _,
+            );
+            builder.add_method(
+                sel!(draggingExited:),
+                original_exited as extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
+                sel!(performDragOperation:),
+                original_perform as extern "C-unwind" fn(_, _, _) -> _,
+            );
+        }
+        builder.register()
+    }
+
+    fn own_implementation(class: &AnyClass, selector: Sel) -> Option<usize> {
+        class
+            .instance_methods()
+            .iter()
+            .find(|m| m.name() == selector)
+            .map(|m| m.implementation() as usize)
+    }
+
+    /// 差し替えはクラスを替えずにメソッドの実装だけを替え、差し替えていない実体へのドラッグは元の実装に渡す。
+    #[test]
+    fn webview_のクラスのドラッグのメソッドをその場で差し替え_受けない実体は元の実装に渡す() {
+        let class = drag_destination_class(c"WithEditorTestDragDestination");
+        let before = selectors().map(|s| own_implementation(class, s));
+        // SAFETY: テストのクラスは 4 つのメソッドを NSDraggingDestination の型で持ち、1 回だけ差し替える。
+        let originals = unsafe { super::macos::replace_methods(class) };
+        super::macos::set_replaced_for_test(class, originals);
+        for (selector, before) in selectors().iter().zip(before) {
+            assert!(before.is_some());
+            assert_ne!(own_implementation(class, *selector), before);
+        }
+        // SAFETY: テストのクラスは NSObject を継ぎ、インスタンス変数を持たない。
+        let object: objc2::rc::Retained<AnyObject> = unsafe { msg_send![class, new] };
+        assert_eq!(object.class(), class);
+        let info: *mut AnyObject = std::ptr::null_mut();
+        // SAFETY: 差し替えた実装は空の `sender` でファイルなしとして扱う。
+        let entered: usize = unsafe { msg_send![&*object, draggingEntered: info] };
+        let updated: usize = unsafe { msg_send![&*object, draggingUpdated: info] };
+        let performed: Bool = unsafe { msg_send![&*object, performDragOperation: info] };
+        let (): () = unsafe { msg_send![&*object, draggingExited: info] };
+        assert_eq!(entered, ORIGINAL_OPERATION);
+        assert_eq!(updated, ORIGINAL_OPERATION);
+        assert!(performed.as_bool());
+    }
+
+    /// 差し替えるクラスが継いでいるだけのメソッドは、そのクラスに足し、親のクラス（WKWebView）の実装は替えない。
+    #[test]
+    fn 継いだドラッグのメソッドは子のクラスに足し_親のクラスの実装は替えない() {
+        let parent = drag_destination_class(c"WithEditorTestDragParent");
+        let builder =
+            ClassBuilder::new(c"WithEditorTestDragChild", parent).expect("名前が重ならない");
+        let child = builder.register();
+        let before = selectors().map(|s| own_implementation(parent, s));
+        // SAFETY: 子のクラスは親のクラスから 4 つのメソッドを継ぐ。差し替えた実装は呼ばない。
+        let _ = unsafe { super::macos::replace_methods(child) };
+        for (selector, before) in selectors().iter().zip(before) {
+            assert_eq!(own_implementation(parent, *selector), before);
+            assert!(own_implementation(child, *selector).is_some());
+            assert_ne!(own_implementation(child, *selector), before);
+        }
+    }
+
+    /// WKWebView に 4 つのメソッドがある（ないと差し替えられず、[`super::macos::watch`] が止まる）。
+    #[test]
+    fn webview_のクラスがドラッグのメソッドを持つ() {
+        let Some(webview) = AnyClass::get(c"WKWebView") else {
+            panic!("WebKit が読み込まれていない");
+        };
+        for selector in selectors() {
+            assert!(webview.instance_method(selector).is_some());
         }
     }
 }

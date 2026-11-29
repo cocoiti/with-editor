@@ -3,14 +3,14 @@
 
 CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
 
-.PHONY: check check-ci check-web check-rust check-rust-ci e2e fmt install proptest
+.PHONY: check check-ci check-web check-rust check-rust-ci check-launch e2e fmt install proptest
 
 ## 依存を入れる
 install:
 	npm ci
 
-## 手元で全部を確かめる（画面 → 本体の順。Tauri のクレートは画面のビルド dist/ を埋め込む）
-check: check-web check-rust
+## 手元で全部を確かめる（画面 → 本体 → 起動の順。Tauri のクレートは画面のビルド dist/ を埋め込む）
+check: check-web check-rust check-launch
 
 ## CI で全部を確かめる（Tauri のクレートを除く）
 check-ci: check-web check-rust-ci
@@ -29,6 +29,11 @@ check-rust-ci:
 	cargo fmt --all --check
 	cargo clippy $(CARGO_EXCLUDE_TAURI) --all-targets -- -D warnings
 	cargo test $(CARGO_EXCLUDE_TAURI)
+
+## 起動のテスト（APP-127。src-tauri/tests/launch.rs）。手元の macOS だけで流す（ウィンドウを出してキーにする）。
+## アプリを 2 回起動して 10 秒ずつ待つ。画面のビルド（dist/）を埋め込むため tauri/custom-protocol を付け、check-web のあとに流す
+check-launch:
+	cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --test-threads=1
 
 ## 画面の受け入れテスト（Playwright。E2E_PORT で待ち受けのポートを変えられる。既定 3100）
 e2e:
