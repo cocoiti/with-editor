@@ -11,6 +11,7 @@ export const DOCUMENT_SAVE_AS = "document_save_as";
 export const DOCUMENT_USE_DISK = "document_use_disk";
 export const DOCUMENT_KEEP_MINE = "document_keep_mine";
 export const DOCUMENT_REOPEN = "document_reopen";
+export const DOCUMENT_RENAME = "document_rename";
 export const DOCUMENT_WINDOW_TABS = "document_window_tabs";
 export const TAB_SELECT = "tab_select";
 export const TAB_SELECT_NUMBER = "tab_select_number";
@@ -152,6 +153,20 @@ export function tauriFileActions(documentId: string): FileActions {
       await invoke(DOCUMENT_REOPEN, { documentId, encoding });
     },
   };
+}
+
+/**
+ * メニューの「名称変更…」を選んだら本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs の
+ * `MENU_RENAME`）。中身は `{ documentId }`。
+ */
+export const MENU_RENAME = "menu-rename";
+
+/**
+ * 文書 `documentId` のファイルの名前を `name` に変えるよう本体に頼む（名称変更の枠の「名称変更」。
+ * docs/spec/files.md の「名称変更と移動」）。変えた・同じ名前だったら `null`、変えなかったら入力欄の下に出す理由の文。
+ */
+export function tauriRenameDocument(documentId: string, name: string): Promise<string | null> {
+  return invoke<string | null>(DOCUMENT_RENAME, { documentId, name });
 }
 
 /** 本体から Channel で届いたもの（生のバイト列は ArrayBuffer、模したものは配列のこともある）をバイト列にする。 */

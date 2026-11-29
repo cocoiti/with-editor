@@ -20,12 +20,14 @@ import {
 } from "../comments/backend";
 import {
   type FileActions,
+  MENU_RENAME,
   notifyFlushed,
   notifyUnsent,
   type TabInfo,
   type TabsBackend,
   type TabsState,
   tauriFileActions,
+  tauriRenameDocument,
   tauriSyncTransport,
   tauriTabsBackend,
   tauriPreviewMenu,
@@ -51,6 +53,7 @@ import {
   type ViewMode,
 } from "./tab";
 import { agentEditMark, createTabBar, type TabBar } from "./tab-bar";
+import { openRenameDialog, type RenameDialog } from "./rename-dialog";
 import { createToast } from "./toast";
 
 export {
@@ -143,6 +146,11 @@ export interface DocumentWindowOptions {
   previewBackend?: (documentId: string) => PreviewBackend;
   /** フォルダのウィンドウのサイドバーのために本体とやりとりする。単体テストでは模したものを渡す。 */
   folders?: FolderBackend;
+  /**
+   * 名称変更の枠の「名称変更」で、文書のファイルの名前を変えるよう本体に頼む。変えた・同じ名前だったら `null`、
+   * 変えなかったら理由の文。単体テストでは模したものを渡す。
+   */
+  renameDocument?: (documentId: string, name: string) => Promise<string | null>;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -180,6 +188,8 @@ export interface DocumentWindow {
    * 開いたフォルダの中身を初めて読み終えるのも待つ）。
    */
   readonly synced: Promise<void>;
+  /** 出ている名称変更の枠（docs/spec/files.md の「名称変更の枠」）。出ていなければ `null`。 */
+  readonly renameDialog: RenameDialog | null;
   /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
   applyTabs(state: TabsState): Promise<void>;
   destroy(): void;
@@ -197,7 +207,11 @@ function documentIdOf(payload: unknown): string | null {
  * イベントはその文書のタブだけに、「取り消す」「やり直す」は選んでいるタブだけに、ほか（セッションの変化など）は
  * すべてのタブに届ける。イベントごとに本体からは 1 回だけ受け取る。
  */
-function createEventRouter(listen: WindowListen, selected: () => string | null) {
+function createEventRouter(
+  listen: WindowListen,
+  selected: () => string | null,
+  blocked: () => boolean,
+) {
   const handlers = new Map<string, Map<string, Set<(payload: unknown) => void>>>();
   const subscriptions = new Map<string, Promise<() => void>>();
   let stopped = false;
@@ -205,6 +219,8 @@ function createEventRouter(listen: WindowListen, selected: () => string | null) 
   const deliver = (event: string, payload: unknown) => {
     const byDocument = handlers.get(event);
     if (!byDocument) return;
+    // 名称変更の枠が出ている間は、選んでいるタブの文書を操作するメニューの項目を効かせない。
+    if (TO_SELECTED_TAB.has(event) && blocked()) return;
     const target = TO_SELECTED_TAB.has(event) ? selected() : documentIdOf(payload);
     for (const [documentId, set] of byDocument) {
       if (target !== null && documentId !== target) continue;
@@ -288,6 +304,7 @@ export async function mountDocumentWindow(
     contextMenu = tauriContextMenu,
     previewBackend = tauriPreviewBackend,
     folders = tauriFolderBackend,
+    renameDocument = tauriRenameDocument,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
@@ -313,7 +330,14 @@ export async function mountDocumentWindow(
   let shown: DocumentTab | null = null;
   let revision = -1;
   let destroyed = false;
-  const router = createEventRouter(listen, () => shown?.documentId ?? null);
+  /** 出ている名称変更の枠と、その枠で名前を変える文書。 */
+  let renameDialog: RenameDialog | null = null;
+  let renaming: string | null = null;
+  const router = createEventRouter(
+    listen,
+    () => shown?.documentId ?? null,
+    () => renameDialog !== null,
+  );
   const reportViewMode = (tab: DocumentTab | null) => {
     viewMenu(tab?.viewMode ?? null).catch((error: unknown) =>
       console.error("表示の切り替えを本体に知らせられません", error),
@@ -418,6 +442,8 @@ export async function mountDocumentWindow(
     for (const [documentId, entry] of entries) {
       if (ids.has(documentId)) continue;
       entries.delete(documentId);
+      // 名前を変えようとしている文書のタブが閉じたら、枠も閉じる。
+      if (renaming === documentId) renameDialog?.close();
       if (shown && shown.documentId === documentId) shown = null;
       entry.tab?.destroy();
     }
@@ -455,6 +481,8 @@ export async function mountDocumentWindow(
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // 名称変更の枠が出ている間は、タブの列を操作できない。
+    if (renameDialog) return;
     const shortcut = tabShortcut(event);
     if (!shortcut) return;
     event.preventDefault();
@@ -467,6 +495,25 @@ export async function mountDocumentWindow(
   };
   window.addEventListener("keydown", onKeyDown, true);
 
+  /** メニューの「名称変更…」: 選んでいるタブの文書の名称変更の枠を出す（docs/spec/files.md の「名称変更の枠」）。 */
+  const openRename = (documentId: string | null) => {
+    const tab = shown;
+    if (renameDialog || destroyed || !tab || (documentId !== null && documentId !== tab.documentId))
+      return;
+    const name = order.find((info) => info.documentId === tab.documentId)?.name ?? tab.info.name;
+    renaming = tab.documentId;
+    renameDialog = openRenameDialog({
+      container: layout.element,
+      name,
+      submit: (next) => renameDocument(tab.documentId, next),
+      onClose: () => {
+        renameDialog = null;
+        renaming = null;
+        if (!destroyed && shown === tab) tab.focus();
+      },
+    });
+  };
+
   const initial = await tabsBackend.current();
   // フォルダのウィンドウなら、左端にサイドバーを置く（docs/spec/folders.md）。
   const sidebar = initial.folder
@@ -477,6 +524,7 @@ export async function mountDocumentWindow(
     listen(DOCUMENT_TABS, (payload) => void enqueue(payload as TabsState)),
     listen(MENU_AGENT_EDITS, () => layout.toggleSide("agent-edits")),
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
+    listen(MENU_RENAME, (payload) => openRename(documentIdOf(payload))),
     ...(sidebar
       ? [
           listen(FOLDER_CHANGED, (payload) => {
@@ -548,9 +596,13 @@ export async function mountDocumentWindow(
       return selected().editor;
     },
     synced,
+    get renameDialog() {
+      return renameDialog;
+    },
     applyTabs: enqueue,
     destroy() {
       destroyed = true;
+      renameDialog?.close();
       window.removeEventListener("keydown", onKeyDown, true);
       unlisten.forEach((stop) => stop());
       for (const entry of entries.values()) entry.tab?.destroy();

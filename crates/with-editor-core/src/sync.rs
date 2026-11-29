@@ -34,10 +34,20 @@ use crate::{
     document::{Document, OpenError, Opened, Registry, Restored},
     files::{self, CreateError, DuplicateError, SaveAsError},
     recovery::{Backup, Backups},
+    relocate::{self, MoveError, Relocated, RenameError},
     reopen::ReopenError,
     save::{self, Checked, SaveError, SaveStatus, Saved, SavedUnsaved, Saver},
     text::Charset,
 };
+
+/// 名称変更・移動の結果（[`DocumentWindows::rename`]・[`DocumentWindows::move_to`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Relocation {
+    /// 名前・場所が同じだったので、何もしなかった。
+    Unchanged,
+    /// 動かして、文書を新しいパスの文書にした。
+    Relocated(Relocated),
+}
 
 /// 文書の ID の頭（ID は `doc-{連番}`。画面の `src/document/window.ts` も同じ形で受け取る）。
 pub const DOCUMENT_ID_PREFIX: &str = "doc-";
@@ -656,6 +666,88 @@ impl DocumentWindows {
             return Err(DuplicateError::AlreadyOpen { path });
         }
         Ok(Some(self.add(document).0))
+    }
+
+    /// ウィンドウ `label` の文書のファイルの名前を、名称変更の枠に入れた `input` に変える（メニューの「名称変更…」。
+    /// `docs/spec/files.md` の「名称変更と移動」）。入力の前後の空白を除き、使えない名前なら
+    /// [`RenameError::InvalidName`]、今のファイル名と同じなら何もせずに [`Relocation::Unchanged`]、同じフォルダに同じ
+    /// 名前のファイル・フォルダがあれば（大文字・小文字だけが違う今のファイル自身は除く）[`RenameError::Exists`]、
+    /// 新しいパスをアプリで開いているほかの文書のパスなら [`RenameError::AlreadyOpen`]。動かせなかったときは
+    /// [`RenameError::Io`]。どの場合も、変えなかったときはファイルと文書を変えない。そのウィンドウがなければ何もしない。
+    pub fn rename(
+        &self,
+        registry: &Registry,
+        label: &str,
+        input: &str,
+    ) -> Result<Relocation, RenameError> {
+        let Some(saver) = self.saver(label) else {
+            return Ok(Relocation::Unchanged);
+        };
+        let name = relocate::rename_name(input)?;
+        let current = saver.document().path();
+        if current.file_name() == Some(std::ffi::OsStr::new(name)) {
+            return Ok(Relocation::Unchanged);
+        }
+        let target = current.with_file_name(name);
+        if fs::symlink_metadata(&target).is_ok() && !relocate::same_file(&current, &target) {
+            return Err(RenameError::Exists {
+                name: name.to_owned(),
+            });
+        }
+        if let Some(open) = registry.find(&target)
+            && !Arc::ptr_eq(&open, saver.document())
+        {
+            return Err(RenameError::AlreadyOpen { path: target });
+        }
+        match saver.relocate(&target).map_err(RenameError::Io)? {
+            Some(relocated) => Ok(Relocation::Relocated(relocated)),
+            None => Ok(Relocation::Unchanged),
+        }
+    }
+
+    /// ウィンドウ `label` の文書のファイルを、フォルダを選ぶ画面で選んだ `folder` に動かす（メニューの「移動…」。
+    /// `docs/spec/files.md` の「名称変更と移動」）。`folder` はシンボリックリンクを解いた先にし、今のファイルのフォルダ
+    /// なら何もせずに [`Relocation::Unchanged`]。そこに同じ名前のファイル・フォルダがあれば [`MoveError::Exists`]、
+    /// 移動先のパスをアプリで開いているほかの文書のパスなら [`MoveError::AlreadyOpen`]、動かせなかったときは
+    /// [`MoveError::Io`]。どの場合も、動かさなかったときはファイルと文書を変えない。元のファイルを消せなかったとき
+    /// （別のボリューム）は移動先に付け替えて [`Relocated::OriginalLeft`]。そのウィンドウがなければ何もしない。
+    pub fn move_to(
+        &self,
+        registry: &Registry,
+        label: &str,
+        folder: impl AsRef<Path>,
+    ) -> Result<Relocation, MoveError> {
+        let Some(saver) = self.saver(label) else {
+            return Ok(Relocation::Unchanged);
+        };
+        let folder = crate::document::resolve(folder.as_ref());
+        let current = saver.document().path();
+        if current.parent() == Some(folder.as_path()) {
+            return Ok(Relocation::Unchanged);
+        }
+        let Some(name) = current.file_name() else {
+            return Ok(Relocation::Unchanged);
+        };
+        let target = folder.join(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(MoveError::Exists {
+                folder: folder
+                    .file_name()
+                    .unwrap_or(folder.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+                name: name.to_string_lossy().into_owned(),
+            });
+        }
+        if let Some(open) = registry.find(&target)
+            && !Arc::ptr_eq(&open, saver.document())
+        {
+            return Err(MoveError::AlreadyOpen { path: target });
+        }
+        match saver.relocate(&target).map_err(MoveError::Io)? {
+            Some(relocated) => Ok(Relocation::Relocated(relocated)),
+            None => Ok(Relocation::Unchanged),
+        }
     }
 
     /// ウィンドウ `label` のファイルを読んで確かめ、外部の変更があれば取り込むか帯を出す（ファイルの監視と同じ処理を、

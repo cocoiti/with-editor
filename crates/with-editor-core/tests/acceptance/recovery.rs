@@ -879,6 +879,31 @@ async fn file_167_save_as_removes_the_old_backup_and_duplicate_keeps_it() -> any
 }
 
 #[tokio::test]
+async fn file_181_rename_removes_the_old_backup_and_backs_up_the_new_path() -> anyhow::Result<()> {
+    let data = Data::new()?;
+    let app = App::launch(&data).await?;
+    let a = data.write("a.md", "一\n")?;
+    let window = FakeWindow::open(&app.windows, &app.server, &a)?;
+    window.type_at_end(&app.windows, "二")?;
+    app.wait(TWO_SECONDS);
+    assert!(eventually(WITHIN, || data.backup_of(&a).is_some()).await);
+
+    // メニューの「名称変更…」で b.md にする。
+    app.windows
+        .rename(&app.server.registry, &window.label, "b.md")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let b = fs::canonicalize(data.files())?.join("b.md");
+    tokio::time::sleep(SETTLE).await;
+    app.wait(TWO_SECONDS);
+    assert!(eventually(WITHIN, || data.backup_of(&a).is_none()).await);
+    assert!(eventually(WITHIN, || data.backup_of(&b).is_some()).await);
+    let backup = data.backup_of(&b).expect("b.md の控え");
+    assert_eq!(backup["content"], "一\n二");
+    assert_eq!(fs::read_to_string(&b)?, "一\n", "ファイルの中身は変えない");
+    app.quit(Answer::DontSave).await
+}
+
+#[tokio::test]
 async fn file_118_backup_failure_shows_nothing_and_editing_and_saving_continue()
 -> anyhow::Result<()> {
     let data = Data::new()?;

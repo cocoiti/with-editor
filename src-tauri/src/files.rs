@@ -1,5 +1,5 @@
-//! ファイルを開く・新しく作る・別名で保存する・複製する（`docs/spec/files.md` の「開く」「新しく作る」
-//! 「知らせのダイアログ」「別名で保存と複製」）の OS の画面。
+//! ファイルを開く・新しく作る・別名で保存する・複製する・移動する（`docs/spec/files.md` の「開く」「新しく作る」
+//! 「知らせのダイアログ」「別名で保存と複製」「名称変更と移動」）の OS の画面。
 //!
 //! メニューの「開く…」「新規作成」「別名で保存…」「複製…」と、開始ウィンドウのボタン（`commands::files`）、帯の
 //! 「別の場所に保存」（`commands::document`）から呼ぶ。OS のファイルを選ぶ画面・
@@ -17,8 +17,9 @@ use tauri_plugin_dialog::{
 use with_editor_core::{
     document::Registry,
     files::{CANNOT_CREATE_TITLE, DEFAULT_NEW_FILE_NAME, Notice, copy_name},
+    relocate::MOVE_PROMPT,
     save::Saved,
-    sync::DocumentWindows,
+    sync::{DocumentWindows, Relocation},
 };
 
 use crate::{
@@ -174,6 +175,52 @@ pub fn duplicate<R: Runtime>(app: &AppHandle<R>, label: String) {
             eprintln!("複製した文書を出せない: {e}");
         }
     });
+}
+
+/// 文書 `label`（文書の ID）のファイルを、フォルダを選ぶ画面で選んだフォルダに動かし、文書をそのパスの文書にする
+/// （メニューの「移動…」。`docs/spec/files.md` の「名称変更と移動」）。画面はその文書のウィンドウのシートで出し、決める
+/// ボタンは `移動`、既定の場所は今のファイルのフォルダ。取り消したとき・今のファイルのフォルダを選んだときは何もしない。
+/// 動かせなかったとき・元のファイルを消せなかったときはダイアログで知らせる。ファイルの中身は書かないので、送り切らせない。
+pub fn move_document<R: Runtime>(app: &AppHandle<R>, label: String) {
+    let Some(document) = app.state::<DocumentWindows>().document(&label) else {
+        return;
+    };
+    let path = document.path();
+    let directory = path.parent().filter(|dir| dir.is_dir());
+    let owner = app.state::<TabState>().window_of(&label);
+    let handle = app.clone();
+    crate::folder_panel::pick_folder(
+        app,
+        owner.as_deref(),
+        MOVE_PROMPT,
+        directory,
+        move |chosen| {
+            let Some(folder) = chosen else {
+                return;
+            };
+            // 別のボリュームへは中身を写すので、main thread をふさがないよう別のスレッドで動かす。
+            let spawned = std::thread::Builder::new()
+                .name("move".into())
+                .spawn(move || {
+                    let moved = handle.state::<DocumentWindows>().move_to(
+                        &handle.state::<Registry>(),
+                        &label,
+                        &folder,
+                    );
+                    let notice = match moved {
+                        Ok(Relocation::Relocated(relocated)) => relocated.notice(),
+                        Ok(Relocation::Unchanged) => None,
+                        Err(e) => Some(e.notice()),
+                    };
+                    if let Some(notice) = notice {
+                        show_notice(&handle, &notice);
+                    }
+                });
+            if let Err(e) = spawned {
+                eprintln!("移動を始められない: {e}");
+            }
+        },
+    );
 }
 
 /// 選んだファイルのパス。デスクトップの dialog のプラグインは、いつもローカルのパスを返す。

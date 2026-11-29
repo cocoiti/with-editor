@@ -5,6 +5,7 @@ mod alert;
 mod closing;
 mod commands;
 mod files;
+mod folder_panel;
 mod folders;
 mod menu;
 mod recovery;
@@ -68,6 +69,7 @@ pub fn run() {
             commands::document::document_unsent,
             commands::document::document_save_in_place,
             commands::document::document_save_as,
+            commands::document::document_rename,
             commands::document::document_use_disk,
             commands::document::document_keep_mine,
             commands::document::document_reopen,

@@ -60,6 +60,7 @@ use crate::{
     document::{CONTENT, Document, LineEnding},
     merge,
     recovery::{Backups, DocumentBackup},
+    relocate::Relocated,
     reopen::ReopenError,
     text::{self, Charset, NotText, Unrepresentable},
     watch::{self, FileWatcher},
@@ -645,6 +646,20 @@ impl Saver {
         Ok(())
     }
 
+    /// 文書のファイルを `to`（新しいパス）に動かし、文書をそのパスの文書にする（メニューの「名称変更…」「移動…」。
+    /// `docs/spec/files.md` の「名称変更と移動」）。ファイルの中身は書かない。最後に書いた内容・未保存の印・帯はそのまま
+    /// にし、ウィンドウの題名・監視の先が変わる。控えは、元のパスの控えを消し、未保存なら 1 秒後に新しいパスの控えを書く。
+    /// 動かせなかったときは何も変えない。やめたあとは動かさずに `None`。
+    pub fn relocate(&self, to: &Path) -> Result<Option<Relocated>, SaveError> {
+        let relocated = self.shared.relocate(to)?;
+        if relocated.is_some()
+            && let Some(watcher) = &*self.watcher.lock().unwrap_or_else(|e| e.into_inner())
+        {
+            watcher.set_path(&self.shared.document.path());
+        }
+        Ok(relocated)
+    }
+
     /// 今の内容を `path`（シンボリックリンクを解決したパス）に、文書の改行コード・文字コード・BOM で書く（メニューの
     /// 「複製…」）。文書は変えない（パス・最後に書いた内容・帯・未保存の印はそのまま）。上書きの確かめはしない。書いた
     /// 内容を返す。やめたあとは書かずに `None`。
@@ -1019,6 +1034,27 @@ impl Shared {
         // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
         self.publish(result.is_ok());
         result
+    }
+
+    /// 文書のファイルを `to` に動かし、動かせたら文書のパスを変える。動かしたことによるファイルの変化は、書き込みの
+    /// ロックの中でパスを変えるので、監視の知らせで読むときには新しいパスを読む（外部の変更とも、なくなったこととも
+    /// 扱わない）。
+    fn relocate(&self, to: &Path) -> Result<Option<Relocated>, SaveError> {
+        let _writing = self.writing();
+        if self.state().stopped {
+            return Ok(None);
+        }
+        let relocated = crate::relocate::relocate_file(&self.document.path(), to)?;
+        {
+            let document = self.document.lock();
+            self.document.set_path(to.to_owned());
+            // 控えの書き先を新しいパスにする（未保存なら待ってから新しいパスに書き、元のパスの控えを消す）。
+            let changed = document.content() != self.state().written;
+            self.backup(changed || self.state().unsent);
+        }
+        // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
+        self.publish(true);
+        Ok(Some(relocated))
     }
 
     /// 今の内容を `path` に書き、文書は変えない。
@@ -2510,6 +2546,38 @@ mod tests {
         assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
         assert!(saver.status().dirty);
         assert_eq!(saver.status().error, None);
+    }
+
+    #[test]
+    fn 動かすと中身は書かずに文書のパスだけを変え_未保存と帯は残す() {
+        let (dir, path, document) = open(b"a\n");
+        let saver = Saver::start_with(Arc::clone(&document), Listeners::default(), false);
+        append(&document, "b");
+        fs::write(&path, "theirs\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
+        let to = fs::canonicalize(dir.path()).unwrap().join("b.md");
+
+        let relocated = saver.relocate(&to).unwrap();
+
+        assert_eq!(relocated, Some(Relocated::Moved));
+        assert_eq!(document.path(), to);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs\n");
+        assert!(!path.exists());
+        let status = saver.status();
+        assert!(status.dirty);
+        assert!(status.external_change, "外部の変更の帯は残る");
+    }
+
+    #[test]
+    fn 動かせなければ文書を変えない() {
+        let (dir, path, document) = open(b"a");
+        let saver = Saver::start_with(Arc::clone(&document), Listeners::default(), false);
+
+        let error = saver.relocate(&dir.path().join("none/b.md")).unwrap_err();
+
+        assert!(!error.reason().is_empty());
+        assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+        assert_eq!(saver.status(), SaveStatus::default());
     }
 
     #[test]

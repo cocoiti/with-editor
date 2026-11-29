@@ -300,6 +300,24 @@ pub fn document_save_as<R: Runtime>(
     Ok(())
 }
 
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` のファイルの名前を、名称変更の枠に入れた `name` に変える
+/// （メニューの「名称変更…」の枠の「名称変更」。`docs/spec/files.md` の「名称変更と移動」）。変えた・同じ名前だった
+/// ときは `None`（枠を閉じる）、変えなかったときは入力欄の下に出す理由の文を返す（枠は閉じない）。
+#[tauri::command]
+pub fn document_rename<R: Runtime>(
+    window: WebviewWindow<R>,
+    document_windows: State<'_, DocumentWindows>,
+    registry: State<'_, Registry>,
+    document_id: String,
+    name: String,
+) -> Result<Option<String>, String> {
+    check_tab(&window, &document_id)?;
+    Ok(document_windows
+        .rename(&registry, &document_id, &name)
+        .err()
+        .map(|e| e.message()))
+}
+
 /// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、タブの文書 `document_id` のまだ本体に送っていない変更を
 /// 送り切った（`crate::closing::DOCUMENT_FLUSH` への返事）。`complete` が偽なら、送れなかった変更が残っている
 /// （`docs/spec/sync.md` の「ウィンドウと正本の同期が途切れたとき」）。省いたら送り切れたとする。
