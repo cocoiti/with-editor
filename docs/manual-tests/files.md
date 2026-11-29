@@ -596,9 +596,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 「シート」は、ウィンドウの題名の下から降りてきて、そのウィンドウに付いて動く警告（ウィンドウを動かすと一緒に動き、そのウィンドウのほかの部分は押せない）。「アプリのダイアログ」は、どのウィンドウにも付かず画面の中央に浮く警告（出ている間はアプリのどのウィンドウも押せない）。
 
 準備
-- `printf 'a
-' > /tmp/we-files/a.md && printf 'b
-' > /tmp/we-files/b.md && printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > /tmp/we-files/x.png` を実行する
+- `printf 'a\n' > /tmp/we-files/a.md && printf 'b\n' > /tmp/we-files/b.md && printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > /tmp/we-files/x.png` を実行する
 - `.app` で確かめる手順（手順 5・6）は、上の「複数選択・Finder・Dock・`open -a`・ドロップで開く」の準備で作った `$A` を使う
 
 操作

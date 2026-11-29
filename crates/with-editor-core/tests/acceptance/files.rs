@@ -1431,3 +1431,46 @@ async fn app_070_app_071_choices_are_in_order_and_only_the_current_encoding_is_c
     assert!(!shown_choices(None).iter().any(|c| c.starts_with('✓')));
     server.stop().await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_255_cannot_close_names_the_unwritable_document_and_other_windows_keep_working()
+-> anyhow::Result<()> {
+    // 文書のウィンドウ `a.md`・`b.md` を別々に開く。シートで出ること・ほかのウィンドウとメニューを使えることの画面の
+    // 側は `docs/manual-tests/files.md` の手順で確かめ、ここでは閉じられないときのダイアログが `a.md` の文書に付くことと、
+    // 出ている間も `b.md` に打てて保存できることを見る。
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let b = server.write("b.md", "b\n")?;
+    if !remove_write_permission(&a)? {
+        eprintln!("権限を外しても書けるので確かめない（root で動いている）");
+        return server.stop().await;
+    }
+    let windows = DocumentWindows::new();
+    let mut tabs = Tabs::new();
+    let wa = FakeWindow::open(&windows, &server, &a)?;
+    let wb = FakeWindow::open(&windows, &server, &b)?;
+    tabs.place_in_new_window(&wa.label);
+    tabs.place_in_new_window(&wb.label);
+    wa.type_at_end(&windows, "追記")?;
+
+    let mut closer = Closer::new(&windows, &server.registry, &[&wa.label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    let Step::CannotClose { document, dialog } = closer.next() else {
+        panic!("閉じられないときのダイアログが出る");
+    };
+    assert_eq!(document, wa.label);
+    assert_eq!(dialog.title, "閉じられません");
+
+    // ダイアログが出ている間に `b.md` に打って保存できる。
+    wb.type_at_end(&windows, "x")?;
+    windows.save(&wb.label)?;
+    assert_eq!(read(&b), "b\nx");
+
+    closer.cannot_close(false);
+    assert_eq!(closer.next(), Step::Cancelled);
+    restore_write_permission(&a)?;
+    assert_eq!(windows.document(&wa.label).unwrap().content(), "一\n追記");
+    server.stop().await
+}
