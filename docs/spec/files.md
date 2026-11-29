@@ -217,7 +217,7 @@ macOS の HIG（Alerts・Sheets）と TextEdit にならい、ある文書のウ
 - 一覧が変わったら、すぐに記録を書く
 
 #### 記録
-- 場所は設定ファイルと同じフォルダの `recent.json`（macOS では `~/Library/Application Support/local.with-editor.app/recent.json`）。権限は 0600。同じフォルダの一時ファイルに書いてから置き換える
+- 場所はアプリのデータのフォルダ（[app.md](app.md) の「アプリのデータのフォルダ」）の `recent.json`（macOS では `~/Library/Application Support/local.with-editor.desktop/recent.json`）。権限は 0600。同じフォルダの一時ファイルに書いてから置き換える
 - 形は `{"version": 1, "paths": ["/abs/b.md", "/abs/a.md"]}`。`paths` は絶対パス（シンボリックリンクを解決した先）の文字列の配列で、新しい順
 - 起動したときに読む。記録がないときは空の一覧から始める
 - 記録が JSON として読めない・`version` が `1` でない・形が違う（`paths` がない・配列でない・文字列でない要素がある）ときは、空の一覧として扱い、アプリの記録（ログ）に残す。画面には何も出さない。次に一覧が変わって書くときに、正しい形で書き直す
@@ -619,7 +619,7 @@ LF と CRLF が混ざったファイルは、保存のときにすべての改�
 ### 未保存の変更の控え
 - 名称未設定の文書は控えない（控えの名前と復元の先をパスで決めるため。名称未設定の文書の未保存の変更は、アプリが正しく終わらなかったときに失われる）。以下はファイルのある文書の規則
 - 未保存の文書ごとに、本文の控えを書く。控えはアプリが正しく終わらなかったとき（強制終了・異常終了・OS の停止など）に次の起動で戻すためのもので、ファイル（正本）には書かない（[ADR](../adr/2026-11-29-crash-recovery-backup.md)）
-- 場所は設定ファイル（[app.md](app.md) の「設定ファイル」）と同じアプリのデータのフォルダの下の `recovery/`（macOS では `~/Library/Application Support/local.with-editor.app/recovery/`）。フォルダがなければ権限 0700 で作る
+- 場所はアプリのデータのフォルダ（[app.md](app.md) の「アプリのデータのフォルダ」）の下の `recovery/`（macOS では `~/Library/Application Support/local.with-editor.desktop/recovery/`）。フォルダがなければ権限 0700 で作る
 - ファイル名は、文書のパス（解決した先）の UTF-8 のバイト列の SHA-256 を小文字の 16 進数にしたものに `.json` を付けたもの。ファイルの権限は 0600
 - 中身は次の JSON のオブジェクト
   - `version`: `1`
