@@ -1495,3 +1495,447 @@ test("EDIT-005: アプリの外の編集として記録された外部の変更�
   await expect(row.getByText("未確認", { exact: true })).toBeVisible();
   await expect(highlight(page, "変更済み")).toHaveCSS("background-color", rgb(GRAY, 0.18));
 });
+
+// ---- キーボードと読み上げ（docs/spec/agent-edits.md の「キーボードと読み上げ」。AGENT-044〜AGENT-053 の画面の側） ----
+// メニューの「編集」の「エージェントの編集」の項目（Cmd+Option+]・Cmd+Option+[・Cmd+Option+Return・Cmd+Option+Delete）は
+// 本体のメニューなので、本体が前にある文書のウィンドウに送るイベント `menu-agent-edit-next`・`menu-agent-edit-previous`・
+// `menu-agent-edit-confirm`・`menu-agent-edit-revert` で模す。項目を押せるかは、画面が本体に知らせる
+// `agent_edit_target`（`target` の `next`・`confirm`・`revert`）で確かめる。OS のメニューの並び・灰色の見た目と、
+// VoiceOver が実際に読むことは docs/manual-tests/app.md・docs/manual-tests/agent-edits.md で手で確かめる。
+// 読み上げの要素に入った文は、要素の変化を見張って控える（同じ文を続けて入れても数えられる）。2 秒の待ちは
+// ページの時計を止めて進め、実時間では待たない。
+
+const NEXT = "menu-agent-edit-next";
+const PREVIOUS = "menu-agent-edit-previous";
+const MENU_CONFIRM = "menu-agent-edit-confirm";
+const MENU_REVERT = "menu-agent-edit-revert";
+
+/** 読み上げの要素（見えない `aria-live="polite"` の `status`）。 */
+const live = (page: Page): Locator => page.locator('[role="status"][aria-live="polite"]');
+
+/** 読み上げの要素に入った文を、ページの中で控え始める（空にしたときは数えない）。 */
+async function watchLive(page: Page): Promise<void> {
+  await expect(live(page)).toHaveCount(1);
+  await live(page).evaluate((el) => {
+    const w = window as unknown as { __LIVE_LOG__: string[] };
+    w.__LIVE_LOG__ = [];
+    let last = el.textContent ?? "";
+    new MutationObserver(() => {
+      const now = el.textContent ?? "";
+      if (now !== last && now !== "") w.__LIVE_LOG__.push(now);
+      last = now;
+    }).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+}
+
+/** 控え始めてから読み上げの要素に入った文（入った順）。 */
+function liveLog(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { __LIVE_LOG__: string[] }).__LIVE_LOG__);
+}
+
+/** 画面が本体に最後に知らせた、メニューの項目を押せるか。 */
+function menuTarget(page: Page): Promise<unknown> {
+  return page.evaluate(() => {
+    const calls = (
+      window as unknown as { __IPC_CALLS__: { cmd: string; args: unknown }[] }
+    ).__IPC_CALLS__.filter((c) => c.cmd === "agent_edit_target");
+    const last = calls[calls.length - 1];
+    return last === undefined ? null : (last.args as { target: unknown }).target;
+  });
+}
+
+async function menu(page: Page, event: string): Promise<void> {
+  await emitEvent(page, event, null);
+}
+
+const editorFocused = (page: Page): Promise<boolean> =>
+  page.evaluate(() => window.__documentWindow!.editor.view.hasFocus);
+
+test("AGENT-044: 追加の文 の中で Cmd+Option+Return を押すと強調が消えて 確認済み になり 確認済みにしました が入る。もう一度押しても何も変わらず、Cmd+Option+Delete では取り消せる", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await watchLive(page);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await toggleList(page);
+  const item = listItem(page, "追加の文");
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+
+  await placeHumanCaret(page, canonical.content().indexOf("追加の文") + 2);
+  await expect.poll(() => menuTarget(page)).toMatchObject({ confirm: true, revert: true });
+  await menu(page, MENU_CONFIRM);
+
+  await expect(item.getByText("確認済み", { exact: true })).toBeVisible();
+  await expect(highlight(page, "追加の文")).toHaveCount(0);
+  await expect(live(page)).toHaveText("確認済みにしました");
+  await expect.poll(() => liveLog(page)).toEqual(["確認済みにしました"]);
+
+  // 「確認済みにする」はもう押せない。押しても何も変わらない（読み上げも増えない）。
+  await expect.poll(() => menuTarget(page)).toMatchObject({ confirm: false, revert: true });
+  await menu(page, MENU_CONFIRM);
+  await expect(item.getByText("確認済み", { exact: true })).toBeVisible();
+  expect(canonical.content()).toBe("一\n二\n追加の文");
+  expect(await liveLog(page)).toEqual(["確認済みにしました"]);
+
+  // Cmd+Option+Delete では取り消せる。
+  await menu(page, MENU_REVERT);
+  await expect.poll(() => canonical.content()).toBe("一\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect.poll(() => liveLog(page)).toEqual(["確認済みにしました", "取り消しました"]);
+});
+
+test("AGENT-045: 新しい文 の中で Cmd+Option+Delete を押すと 古い文 に戻り 取り消し済み になって強調が消え 取り消しました が入る。Cmd+Z で 新しい文・未確認 に戻る", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page);
+  await watchLive(page);
+  const item = listItem(page, "新しい文");
+  await expect(highlight(page, "新しい文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+
+  await placeHumanCaret(page, canonical.content().indexOf("新しい文") + 1);
+  await expect.poll(() => menuTarget(page)).toMatchObject({ revert: true });
+  await menu(page, MENU_REVERT);
+
+  await expect.poll(() => canonical.content()).toBe("一\n古い文\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect(highlight(page, "新しい文")).toHaveCount(0);
+  await expect(highlight(page, "古い文")).toHaveCount(0);
+  await expect(live(page)).toHaveText("取り消しました");
+
+  await humanUndo(page);
+  await expect.poll(() => canonical.content()).toBe("一\n新しい文\n二\n");
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(highlight(page, "新しい文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+});
+
+test("AGENT-046: 3 行目と 10 行目の編集を Cmd+Option+] で前から順に回り、Cmd+Option+[ で後ろに回る。3 行目を確認済みにすると 10 行目だけを選ぶ", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 12 }, (_, i) => `行${i + 1}`);
+  const canonical = new FakeCanonical(`${lines.join("\n")}\n`);
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  // 10 行目を先に、3 行目を後に編集する（記録の順と本文の中の順を違えておく）。
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("行10"),
+    insert: "乙の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("行3"),
+    insert: "甲の文",
+    editId: "e2",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await expect.poll(() => canonical.content()).toContain("甲の文行3");
+  await expect.poll(() => canonical.content()).toContain("乙の文行10");
+  const content = canonical.content();
+  const third = { anchor: content.indexOf("甲の文"), head: content.indexOf("甲の文") + 3 };
+  const tenth = { anchor: content.indexOf("乙の文"), head: content.indexOf("乙の文") + 3 };
+
+  await placeHumanCaret(page, 0);
+  await expect.poll(() => menuTarget(page)).toMatchObject({ next: true });
+  await menu(page, NEXT);
+  await expect.poll(() => selectionOf(page)).toEqual(third);
+  expect(await editorFocused(page)).toBe(true);
+  await menu(page, NEXT);
+  await expect.poll(() => selectionOf(page)).toEqual(tenth);
+  await menu(page, NEXT);
+  await expect.poll(() => selectionOf(page)).toEqual(third);
+
+  await placeHumanCaret(page, 0);
+  await menu(page, PREVIOUS);
+  await expect.poll(() => selectionOf(page)).toEqual(tenth);
+  expect(await editorFocused(page)).toBe(true);
+
+  // 3 行目の編集を確認済みにする（強調が消え、次・前の対象から外れる）。
+  await placeHumanCaret(page, third.anchor + 1);
+  await menu(page, MENU_CONFIRM);
+  await expect(highlight(page, "甲の文")).toHaveCount(0);
+
+  await placeHumanCaret(page, 0);
+  await menu(page, NEXT);
+  await expect.poll(() => selectionOf(page)).toEqual(tenth);
+  await menu(page, NEXT);
+  await expect.poll(() => selectionOf(page)).toEqual(tenth);
+});
+
+test("AGENT-047: 変更済み の 新しい文 の中では「確認済みにする」「取り消す」を押せず、Cmd+Option+Delete で本文は変わらず 取り消せません が入る。編集のない行ではどちらも押せない", async ({
+  page,
+}) => {
+  const canonical = await openWithReplacedText(page, "一\n古い文\n二\n三\n");
+  await watchLive(page);
+  const item = listItem(page, "新しい文");
+
+  await placeHumanCaret(page, canonical.content().indexOf("新しい文") + "新しい".length);
+  await page.keyboard.insertText("とても");
+  await expect.poll(() => canonical.content()).toBe("一\n新しいとても文\n二\n三\n");
+  await expect(item.getByText("変更済み", { exact: true })).toBeVisible();
+
+  await placeHumanCaret(page, canonical.content().indexOf("とても"));
+  await expect.poll(() => menuTarget(page)).toMatchObject({ confirm: false, revert: false });
+
+  await menu(page, MENU_REVERT);
+  await expect(live(page)).toHaveText(CANNOT_REVERT);
+  expect(canonical.content()).toBe("一\n新しいとても文\n二\n三\n");
+  await expect(item.getByText("変更済み", { exact: true })).toBeVisible();
+
+  // どの編集の範囲にもない行（4 行目の 三）。
+  await placeHumanCaret(page, canonical.content().indexOf("三") + 1);
+  await expect.poll(() => menuTarget(page)).toMatchObject({ confirm: false, revert: false });
+});
+
+test("AGENT-048: claude-code の 一二三四 の中の 二三 を codex が 五六 にしたあと、五六 の中で Cmd+Option+Delete を押すと codex の編集だけが取り消されて 一二三四 に戻り、claude-code の編集は 未確認 に戻る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("前\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await emitEvent(page, SESSION_STARTED, session("s2", "codex", 2));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "一二三四",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("二三"),
+    remove: 2,
+    insert: "五六",
+    editId: "e2",
+    sessionId: "s2",
+    agentName: "codex",
+    tool: "replace_text",
+  });
+  await expect.poll(() => canonical.content()).toBe("前\n一五六四");
+  await toggleList(page);
+  const claude = side(page).getByRole("listitem").filter({ hasText: "claude-code" });
+  const codex = side(page).getByRole("listitem").filter({ hasText: "codex" });
+  await expect(claude.getByText("変更済み", { exact: true })).toBeVisible();
+  await expect(codex.getByText("未確認", { exact: true })).toBeVisible();
+
+  await placeHumanCaret(page, canonical.content().indexOf("五六") + 1);
+  await expect.poll(() => menuTarget(page)).toMatchObject({ revert: true });
+  await menu(page, MENU_REVERT);
+
+  await expect.poll(() => canonical.content()).toBe("前\n一二三四");
+  await expect(codex.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect(claude.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(claude.getByRole("button", { name: REVERT, exact: true })).toBeEnabled();
+});
+
+test("AGENT-049: 5 行目の始まりに 1 件入れると 1.9 秒後は空で 2 秒後に claude-code が 5 行目を編集しました が入る。1 秒の間の 3 件は 2 秒後に 3 件入りました を 1 回だけ、そのあとの 1 件は 1 行目の文を入れる", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n三\n四\n五\n六\n");
+  await page.clock.install();
+  await openWindow(page, canonical);
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await watchLive(page);
+  await expect(live(page)).toHaveText("");
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+
+  const edit = async (editId: string, index: number) => {
+    await agentEdit(page, canonical, {
+      index,
+      insert: "追加",
+      editId,
+      sessionId: "s1",
+      agentName: "claude-code",
+    });
+    await expect(highlight(page, "追加").first()).toBeVisible();
+  };
+
+  await edit("e1", canonical.content().indexOf("五"));
+  await page.clock.runFor(1_900);
+  await expect(live(page)).toHaveText("");
+  expect(await liveLog(page)).toEqual([]);
+  await page.clock.runFor(100);
+  await expect(live(page)).toHaveText("claude-code が 5 行目を編集しました");
+  expect(await liveLog(page)).toEqual(["claude-code が 5 行目を編集しました"]);
+
+  // 1 秒の間に 3 回。
+  await edit("e2", canonical.content().length);
+  await page.clock.runFor(500);
+  await edit("e3", canonical.content().length);
+  await page.clock.runFor(500);
+  await edit("e4", canonical.content().length);
+  await page.clock.runFor(999);
+  expect(await liveLog(page)).toEqual(["claude-code が 5 行目を編集しました"]);
+  await page.clock.runFor(1);
+  await expect
+    .poll(() => liveLog(page))
+    .toEqual(["claude-code が 5 行目を編集しました", "エージェントの編集が 3 件入りました"]);
+  // 1 回だけ（あとから 1 件ずつ読まない）。
+  await page.clock.runFor(5_000);
+  expect(await liveLog(page)).toEqual([
+    "claude-code が 5 行目を編集しました",
+    "エージェントの編集が 3 件入りました",
+  ]);
+
+  await edit("e5", 0);
+  await page.clock.runFor(1_999);
+  expect((await liveLog(page)).length).toBe(2);
+  await page.clock.runFor(1);
+  await expect
+    .poll(() => liveLog(page))
+    .toEqual([
+      "claude-code が 5 行目を編集しました",
+      "エージェントの編集が 3 件入りました",
+      "claude-code が 1 行目を編集しました",
+    ]);
+});
+
+test("AGENT-051: 9 時 5 分の claude-code の insert_text の行と浮かぶ枠の読み上げの名前が claude-code、09:05、insert_text、未確認 になり、確認済みにすると行が 確認済み になる", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  // 2026-11-28T00:05Z は Asia/Tokyo の 09:05。
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+    at: "2026-11-28T00:05:00.000Z",
+  });
+  await toggleList(page);
+  const unconfirmed = "claude-code、09:05、insert_text、未確認";
+  await expect(side(page).getByRole("listitem", { name: unconfirmed, exact: true })).toHaveCount(1);
+  // 行の中の文字として、テキストの 1 行目が読める。
+  await expect(side(page).getByRole("listitem", { name: unconfirmed, exact: true })).toContainText(
+    "追加の文",
+  );
+
+  await highlight(page, "追加の文").hover();
+  const group = page.getByRole("group", { name: unconfirmed, exact: true });
+  await expect(group).toBeVisible();
+  await expect(group.getByRole("button", { name: CONFIRM, exact: true })).toBeVisible();
+  await group.getByRole("button", { name: CONFIRM, exact: true }).focus();
+  await expect(group.getByRole("button", { name: CONFIRM, exact: true })).toBeFocused();
+  await group.getByRole("button", { name: CONFIRM, exact: true }).click();
+
+  await expect(
+    side(page).getByRole("listitem", {
+      name: "claude-code、09:05、insert_text、確認済み",
+      exact: true,
+    }),
+  ).toHaveCount(1);
+});
+
+test("AGENT-052: 編集が 2 件のとき Cmd+Shift+E で一覧が出て最初の行にフォーカスが移り、↓・Return・Esc で行を移って範囲を選びエディタに戻る。もう一度で隠れてエディタにフォーカスがある", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await agentEdit(page, canonical, {
+    index: 0,
+    insert: "古い方",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+    at: "2026-11-28T00:01:00.000Z",
+  });
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("二"),
+    insert: "新しい方",
+    editId: "e2",
+    sessionId: "s1",
+    agentName: "claude-code",
+    at: "2026-11-28T00:02:00.000Z",
+  });
+  await expect.poll(() => canonical.content()).toBe("古い方一\n新しい方二\n");
+  await placeHumanCaret(page, canonical.content().length);
+  expect(await editorFocused(page)).toBe(true);
+
+  await toggleList(page);
+  const list = side(page).getByRole("list", { name: "エージェントの編集", exact: true });
+  await expect(list).toBeVisible();
+  const items = list.getByRole("listitem");
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("新しい方");
+  await expect(items.nth(0)).toBeFocused();
+
+  await page.keyboard.press("ArrowDown");
+  await expect(items.nth(1)).toBeFocused();
+  await expect(items.nth(1)).toContainText("古い方");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => selectionOf(page)).toEqual({ anchor: 0, head: "古い方".length });
+  await expect(items.nth(1)).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect.poll(() => editorFocused(page)).toBe(true);
+  await expect(side(page)).toBeVisible();
+
+  await toggleList(page);
+  await expect(side(page)).toBeHidden();
+  await expect.poll(() => editorFocused(page)).toBe(true);
+});
+
+test("AGENT-052: 編集が 1 件もない文書で Cmd+Shift+E を押したときは、フォーカスはエディタのまま", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await placeHumanCaret(page, 1);
+  expect(await editorFocused(page)).toBe(true);
+
+  await toggleList(page);
+  await expect(side(page).getByText(EMPTY_LIST, { exact: true })).toBeVisible();
+  await expect.poll(() => editorFocused(page)).toBe(true);
+});
+
+test("AGENT-053: 未確認の行で Tab で「確認済みにする」に移り Return で 確認済み になって 確認済みにしました が入りフォーカスは行の中に残る。Tab で「取り消す」に移り Space で取り消して 取り消しました が入る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n");
+  await openWindow(page, canonical);
+  await watchLive(page);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await placeHumanCaret(page, 0);
+  await toggleList(page);
+  const item = listItem(page, "追加の文");
+  await expect(item).toBeFocused();
+  await expect(item.getByText("未確認", { exact: true })).toBeVisible();
+
+  await page.keyboard.press("Tab");
+  await expect(item.getByRole("button", { name: CONFIRM, exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(item.getByText("確認済み", { exact: true })).toBeVisible();
+  await expect(live(page)).toHaveText("確認済みにしました");
+  expect(
+    await item.evaluate(
+      (el) => el === document.activeElement || el.contains(document.activeElement),
+    ),
+  ).toBe(true);
+
+  await page.keyboard.press("Tab");
+  await expect(item.getByRole("button", { name: REVERT, exact: true })).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect.poll(() => canonical.content()).toBe("一\n二\n");
+  await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect.poll(() => liveLog(page)).toEqual(["確認済みにしました", "取り消しました"]);
+});

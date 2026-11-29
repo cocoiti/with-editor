@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { FakeTabs } from "./support/fake-tabs";
+import { FakeCanonical } from "./support/fake-canonical";
 
 // 人間の編集（docs/spec/editor.md）の受け入れテスト。
 // IPC を使わない入口 /e2e/fixtures/editor.html?name=...&content=... でエディタを開いて確かめる。
@@ -318,4 +319,50 @@ test("EDIT-034: Cmd+N で開いた 名称未設定 に # 見出し と打つと 
   await expect.poll(() => styleOf(page, "見出し")).toEqual(plain);
   expect((await styleOf(page, "見出し")).weight).toBeLessThan(600);
   await expect(page.locator(".cm-content")).toContainText("# 見出し");
+});
+
+// EDIT-035 は Tab でフォーカスがエディタの外へ出ないことも確かめるので、ほかの欄のある文書のウィンドウ
+// （e2e/fixtures/document-window.html。本体は e2e/support/fake-canonical.ts で模す）で確かめる。
+async function openDocumentWindow(page: Page, content: string): Promise<FakeCanonical> {
+  const canonical = new FakeCanonical(content);
+  await canonical.attach(page, "window-1");
+  await page.goto("/e2e/fixtures/document-window.html");
+  await expect(page.locator("#app")).toHaveAttribute("data-ready", "true");
+  await expect(page.locator(".cm-content")).toContainText(content.split("\n")[0]);
+  return canonical;
+}
+
+async function placeCaret(page: Page, anchor: number, head = anchor): Promise<void> {
+  await page.locator(".cm-content").click();
+  await page.evaluate(
+    ([anchor, head]) => {
+      const view = window.__documentWindow!.editor.view;
+      view.dispatch({ selection: { anchor, head } });
+      view.focus();
+    },
+    [anchor, head] as const,
+  );
+}
+
+const editorHasFocus = (page: Page): Promise<boolean> =>
+  page.evaluate(() => window.__documentWindow!.editor.view.hasFocus);
+
+test("EDIT-035: ab\\n の a の後ろで Tab を押すと a\\tb\\n になりフォーカスはエディタに残る。ab を選んで Tab を押すと \\t\\n になる", async ({
+  page,
+}) => {
+  const canonical = await openDocumentWindow(page, "ab\n");
+
+  await placeCaret(page, 1);
+  await page.keyboard.press("Tab");
+  await expect.poll(() => canonical.content()).toBe("a\tb\n");
+  expect(await editorHasFocus(page)).toBe(true);
+  await expect(page.locator(".cm-content")).toBeFocused();
+
+  // 元に戻して、ab を選んでから Tab。
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => canonical.content()).toBe("ab\n");
+  await placeCaret(page, 0, 2);
+  await page.keyboard.press("Tab");
+  await expect.poll(() => canonical.content()).toBe("\t\n");
+  expect(await editorHasFocus(page)).toBe(true);
 });
