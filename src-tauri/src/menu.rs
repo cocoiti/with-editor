@@ -78,6 +78,30 @@ pub fn view_mode_states(mode: Option<ViewMode>) -> [(bool, bool); 2] {
     ]
 }
 
+/// 表の行の番号・列の見出しのメニュー（`commands::table::table_context_menu`）の項目の ID の頭。アプリのメニューの
+/// 項目と区別する。
+pub const TABLE_CONTEXT_PREFIX: &str = "table-context:";
+
+/// 表のメニューで項目が選ばれたことを、前にある文書のウィンドウに送るイベント。中身は `{ id }`（画面が付けた項目の
+/// ID）。画面は選んでいるタブの表に効かせる。
+pub const TABLE_CONTEXT_MENU: &str = "table-context-menu";
+
+/// 画面が付けた表のメニューの項目の ID `id` を、メニューの項目の ID にする。
+pub fn table_context_item_id(id: &str) -> String {
+    format!("{TABLE_CONTEXT_PREFIX}{id}")
+}
+
+/// メニューの項目の ID が表のメニューのものなら、画面が付けた項目の ID。
+pub fn table_context_choice(item_id: &str) -> Option<&str> {
+    item_id.strip_prefix(TABLE_CONTEXT_PREFIX)
+}
+
+/// [`TABLE_CONTEXT_MENU`] の中身。
+#[derive(Debug, Clone, serde::Serialize)]
+struct TableContextChoice<'a> {
+    id: &'a str,
+}
+
 /// 「表示」のほかの項目（名前, ID, ショートカット）。前にある文書のウィンドウに効く（docs/spec/agent-edits.md の「編集の一覧」）。
 pub const VIEW_ITEMS: [(&str, &str, &str); 1] =
     [("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E")];
@@ -264,7 +288,18 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         }
         id::NEXT_TAB => step_tab(app, true),
         id::PREVIOUS_TAB => step_tab(app, false),
-        _ => {}
+        other => {
+            // 表のメニューは右クリックしたウィンドウ（前にある文書のウィンドウ）に出している。
+            if let Some(choice) = table_context_choice(other)
+                && let Some(label) = front_document_label(app)
+            {
+                let _ = app.emit_to(
+                    label.as_str(),
+                    TABLE_CONTEXT_MENU,
+                    TableContextChoice { id: choice },
+                );
+            }
+        }
     }
 }
 
@@ -413,6 +448,14 @@ mod tests {
         assert_eq!(read("\"table\""), Some(ViewMode::Table));
         assert_eq!(read("\"text\""), Some(ViewMode::Text));
         assert_eq!(read("null"), None);
+    }
+
+    #[test]
+    fn 表のメニューの項目の_id_は頭を付けて戻せる() {
+        let item = table_context_item_id("3:insert-row-below");
+        assert_eq!(item, "table-context:3:insert-row-below");
+        assert_eq!(table_context_choice(&item), Some("3:insert-row-below"));
+        assert_eq!(table_context_choice(id::UNDO), None);
     }
 
     #[test]

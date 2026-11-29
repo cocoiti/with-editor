@@ -63,6 +63,7 @@ pub fn run() {
             commands::tabs::tab_step,
             commands::tabs::tab_close,
             commands::tabs::document_view_mode,
+            commands::table::table_context_menu,
         ])
         .on_window_event(|window, event| {
             let app = window.app_handle();

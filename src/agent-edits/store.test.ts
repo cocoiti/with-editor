@@ -83,7 +83,14 @@ describe("createAgentEditsStore の編集", () => {
     expect(windowText.toString().slice(range.from, range.to)).toBe("追加の文");
     expect(edit.color).toBe("#2563eb");
     expect(store.cursors()).toEqual([
-      { sessionId: "s1", name: "claude-code", color: "#2563eb", pos: range.to, point: false },
+      {
+        sessionId: "s1",
+        name: "claude-code",
+        color: "#2563eb",
+        pos: range.to,
+        point: false,
+        order: 0,
+      },
     ]);
   });
 

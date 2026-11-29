@@ -654,3 +654,339 @@ test("TABLE-029: 列の見出しの A と B の境目を左へ 200px ドラッ�
   await drag(1000);
   await expect.poll(width).toBe(800);
 });
+
+// ---- 行・列の挿入と削除 ----
+// macOS の標準のコンテキストメニューは本体が出す（docs/adr/2026-11-29-table-context-menu-native.md）。画面が本体に渡す
+// 項目（コマンド `table_context_menu` の `items`）でメニューの中身を確かめ、選んだことは本体が送るイベント
+// `table-context-menu`（`{ id }`）で模す。OS のメニューそのものは docs/manual-tests/table.md で確かめる。
+
+interface MenuItem {
+  id: string;
+  label: string;
+  enabled: boolean;
+  separatorBefore: boolean;
+}
+
+async function menuCalls(page: Page): Promise<MenuItem[][]> {
+  return page.evaluate(() =>
+    (window as unknown as { __IPC_CALLS__: { cmd: string; args: unknown }[] }).__IPC_CALLS__
+      .filter((c) => c.cmd === "table_context_menu")
+      .map((c) => (c.args as { items: MenuItem[] }).items),
+  );
+}
+
+/** `target`（行の番号・列の見出し）を右クリックし、画面が本体に出させたメニューの項目を返す。 */
+async function openMenu(page: Page, target: Locator): Promise<MenuItem[]> {
+  const before = (await menuCalls(page)).length;
+  await target.click({ button: "right" });
+  await expect.poll(async () => (await menuCalls(page)).length).toBe(before + 1);
+  return (await menuCalls(page))[before];
+}
+
+/** 最後に出したメニュー `items` で `label` の項目を選んだことにする。 */
+async function chooseMenu(page: Page, items: MenuItem[], label: string): Promise<void> {
+  const item = items.find((i) => i.label === label);
+  if (!item) throw new Error(`メニューに ${label} がない`);
+  await emitEvent(page, "table-context-menu", { id: item.id });
+}
+
+const rowHeader = (page: Page, n: string): Locator =>
+  grid(page).getByRole("rowheader", { name: n, exact: true });
+const columnHeader = (page: Page, name: string): Locator =>
+  grid(page).getByRole("columnheader", { name, exact: true });
+
+/** 確かめの問い（ブラウザのダイアログ・画面の dialog）が出たら記録する。 */
+function watchDialogs(page: Page): () => Promise<number> {
+  let browserDialogs = 0;
+  page.on("dialog", (d) => {
+    browserDialogs += 1;
+    void d.dismiss();
+  });
+  return async () =>
+    browserDialogs +
+    (await page.getByRole("dialog").count()) +
+    (await page.getByRole("alertdialog").count());
+}
+
+test("TABLE-031: 行の番号 1 の「下に 1 行挿入」で確かめの問いなしに 名前,数\\n,\\nりんご,3\\n になって A2 が選ばれ、Cmd+Z 1 回で戻る", async ({
+  page,
+}) => {
+  const dialogs = watchDialogs(page);
+  const { fake, id } = await openFruits(page);
+
+  const items = await openMenu(page, rowHeader(page, "1"));
+  await chooseMenu(page, items, "下に 1 行挿入");
+
+  await expect.poll(() => fake.content(id)).toBe("名前,数\n,\nりんご,3\n");
+  await expectSelected(page, "A2");
+  expect(await dialogs()).toBe(0);
+
+  await emitEvent(page, "menu-undo", null);
+  await expect.poll(() => fake.content(id)).toBe(FRUITS);
+  await expectCell(page, "A2", "りんご");
+});
+
+test("TABLE-032: 列の見出し A の「列を削除」で 数\\n3\\n になって A1 が選ばれ、そのあと A の「列を削除」は押せない", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  const items = await openMenu(page, columnHeader(page, "A"));
+  await chooseMenu(page, items, "列を削除");
+
+  await expect.poll(() => fake.content(id)).toBe("数\n3\n");
+  await expectSelected(page, "A1");
+  await expectCell(page, "A1", "数");
+
+  const again = await openMenu(page, columnHeader(page, "A"));
+  const del = again.find((i) => i.label === "列を削除");
+  expect(del, "「列を削除」はメニューに出る").toBeDefined();
+  expect(del!.enabled).toBe(false);
+});
+
+test("TABLE-033: 列の見出し A の「右に 1 列挿入」で 名前,,数\\nりんご,,3\\n になって B1 が選ばれる", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  const items = await openMenu(page, columnHeader(page, "A"));
+  await chooseMenu(page, items, "右に 1 列挿入");
+
+  await expect.poll(() => fake.content(id)).toBe("名前,,数\nりんご,,3\n");
+  await expectSelected(page, "B1");
+});
+
+test("TABLE-034: 足すための行の番号 3 のメニューは挿入の 2 つだけで「行を削除」は出ず、「上に 1 行挿入」で 名前,数\\nりんご,3\\n,\\n になって A3 が選ばれる", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  const items = await openMenu(page, rowHeader(page, "3"));
+  expect(items.map((i) => i.label)).toEqual(["上に 1 行挿入", "下に 1 行挿入"]);
+  await chooseMenu(page, items, "上に 1 行挿入");
+
+  await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,3\n,\n");
+  await expectSelected(page, "A3");
+});
+
+test("TABLE-034: 足すための列の見出し C のメニューは「左に 1 列挿入」「右に 1 列挿入」だけで「列を削除」は出ない", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+
+  const items = await openMenu(page, columnHeader(page, "C"));
+  expect(items.map((i) => i.label)).toEqual(["左に 1 列挿入", "右に 1 列挿入"]);
+  expect(fake.content(id)).toBe(FRUITS);
+});
+
+test("TABLE-035: B2 を選んで行の番号 2 の「行を削除」で 名前,数\\n になって B1 が選ばれる", async ({
+  page,
+}) => {
+  const { fake, id } = await openFruits(page);
+  await cell(page, "B2").click();
+  await expectSelected(page, "B2");
+
+  const items = await openMenu(page, rowHeader(page, "2"));
+  await chooseMenu(page, items, "行を削除");
+
+  await expect.poll(() => fake.content(id)).toBe("名前,数\n");
+  await expectSelected(page, "B1");
+});
+
+// ---- エージェントの編集の見え方（表） ----
+// エージェントの編集は FakeTabs の agentEdit（正本に入れ、記録のイベントを送る）とセッションのイベントで模す。
+// 枠の見え方は画面のスクリーンショットの画素で確かめる（どの要素で描くかに依らない）。
+
+const AGENT_BLUE = "#2563eb";
+const AGENT_RED = "#dc2626";
+const HUMAN_FRAME = "#2563eb";
+
+function rgbOf(hex: string, alpha?: number): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return alpha === undefined ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function rgbTuple(hex: string): number[] {
+  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+}
+
+/** 画面の点ごとの色（[r, g, b]）。 */
+async function pixels(page: Page, points: [number, number][]): Promise<number[][]> {
+  const png = (await page.screenshot()).toString("base64");
+  return page.evaluate(
+    async ({ png, points }) => {
+      const blob = await (await fetch(`data:image/png;base64,${png}`)).blob();
+      const bitmap = await createImageBitmap(blob);
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      const scale = bitmap.width / window.innerWidth;
+      return points.map(([x, y]) =>
+        Array.from(
+          ctx.getImageData(Math.floor(x * scale), Math.floor(y * scale), 1, 1).data.slice(0, 3),
+        ),
+      );
+    },
+    { png, points },
+  );
+}
+
+function near(actual: number[], expected: number[], tolerance = 3): boolean {
+  return actual.every((v, i) => Math.abs(v - expected[i]) <= tolerance);
+}
+
+/** セル `addr` の四辺の、外から `inset` px 内側の点（上の辺は札を避けて右寄り）。 */
+async function edgePoints(page: Page, addr: string, inset: number): Promise<[number, number][]> {
+  const box = (await cell(page, addr).boundingBox())!;
+  const midY = box.y + box.height / 2;
+  const right = box.x + box.width - 1;
+  const bottom = box.y + box.height - 1;
+  return [
+    [box.x + inset, midY],
+    [right - inset, midY],
+    [box.x + box.width - 10, box.y + inset],
+    [box.x + box.width / 2, bottom - inset],
+  ];
+}
+
+async function startSession(page: Page, sessionId: string, name: string, minute: number) {
+  await emitEvent(page, "agent-session-started", {
+    sessionId,
+    name,
+    startedAt: `2026-11-28T00:${String(minute).padStart(2, "0")}:00.000Z`,
+  });
+}
+
+/** TABLE-036 の編集（claude-code が replace_text で りんご を みかん にする。Asia/Tokyo で 14:30）。 */
+async function replaceApple(fake: FakeTabs, id: string): Promise<void> {
+  await fake.agentEdit(id, fake.content(id).indexOf("りんご"), "りんご".length, "みかん", {
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+    tool: "replace_text",
+    at: "2026-11-28T05:30:00.000Z",
+  });
+}
+
+test.describe("エージェントの編集の見え方（表）", () => {
+  test.use({ timezoneId: "Asia/Tokyo" });
+
+  test("TABLE-036: replace_text で りんご を みかん にすると、A2 が強調され、2px の枠と名前の札が出て、ポインタを置くと浮かぶ枠が出る", async ({
+    page,
+  }) => {
+    const { fake, id } = await openFruits(page);
+    await startSession(page, "s1", "claude-code", 1);
+    await replaceApple(fake, id);
+
+    await expectCell(page, "A2", "みかん");
+    await expect(cell(page, "A2")).toHaveCSS("background-color", rgbOf(AGENT_BLUE, 0.18));
+
+    const label = grid(page).getByText("claude-code", { exact: true });
+    await expect(label).toBeVisible();
+    await expect(label).toHaveCSS("background-color", rgbOf(AGENT_BLUE));
+    await expect(label).toHaveCSS("color", "rgb(255, 255, 255)");
+
+    // 四辺の外側 2px がエージェントの色で、その内側は枠の色でない（強調の背景）。
+    const blue = rgbTuple(AGENT_BLUE);
+    await expect
+      .poll(async () => {
+        const outer = [
+          ...(await pixels(page, await edgePoints(page, "A2", 0))),
+          ...(await pixels(page, await edgePoints(page, "A2", 1))),
+        ];
+        return outer.every((p) => near(p, blue));
+      })
+      .toBe(true);
+    const inner = await pixels(page, await edgePoints(page, "A2", 3));
+    for (const p of inner) expect(near(p, blue), `枠の内側 ${p}`).toBe(false);
+
+    await expect(page.getByText("claude-code · 14:30 · replace_text", { exact: true })).toHaveCount(
+      0,
+    );
+    const box = (await cell(page, "A2").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 4);
+    await expect(
+      page.getByText("claude-code · 14:30 · replace_text", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "確認済みにする", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "取り消す", exact: true })).toBeVisible();
+  });
+
+  test("TABLE-037: TABLE-036 のあとに B1 を選び、編集の一覧で TABLE-036 の編集の行を押すと A2 が選ばれる", async ({
+    page,
+  }) => {
+    const { fake, id } = await openFruits(page);
+    await startSession(page, "s1", "claude-code", 1);
+    await replaceApple(fake, id);
+    await expectCell(page, "A2", "みかん");
+
+    await cell(page, "B1").click();
+    await expectSelected(page, "B1");
+    await emitEvent(page, "menu-agent-edits", null);
+    const side = page.getByLabel("エージェントの編集");
+    const row = side
+      .getByRole("button")
+      .filter({ hasText: "みかん" })
+      .filter({ hasText: "claude-code" });
+    await expect(row).toHaveCount(1);
+    await row.click();
+
+    await expectSelected(page, "A2");
+  });
+
+  test("TABLE-038: 人間が B2 を選んでいるときにエージェントが 3 を空にすると、B2 は強調されず、エージェントの枠と札の内側に人間の枠が出る", async ({
+    page,
+  }) => {
+    const { fake, id } = await openFruits(page);
+    // 人間の枠（#2563eb）と見分けるため、2 番目のセッション（#dc2626）のエージェントで編集する。
+    await startSession(page, "s0", "other-agent", 1);
+    await startSession(page, "s1", "claude-code", 2);
+    await cell(page, "B2").click();
+    await expectSelected(page, "B2");
+    // ポインタを表の外に出す（浮かぶ枠を出さない）。
+    await page.mouse.move(990, 690);
+
+    await fake.agentEdit(id, fake.content(id).indexOf("3"), 1, "", {
+      editId: "e1",
+      sessionId: "s1",
+      agentName: "claude-code",
+      tool: "replace_text",
+      at: "2026-11-28T05:30:00.000Z",
+    });
+    await expect.poll(() => fake.content(id)).toBe("名前,数\nりんご,\n");
+    await expectCell(page, "B2", "");
+    await expectSelected(page, "B2");
+
+    const label = grid(page).getByText("claude-code", { exact: true });
+    await expect(label).toBeVisible();
+    await expect(label).toHaveCSS("background-color", rgbOf(AGENT_RED));
+    await expect(cell(page, "B2")).not.toHaveCSS("background-color", rgbOf(AGENT_RED, 0.18));
+
+    const red = rgbTuple(AGENT_RED);
+    const human = rgbTuple(HUMAN_FRAME);
+    await expect
+      .poll(async () => {
+        const outer = [
+          ...(await pixels(page, await edgePoints(page, "B2", 0))),
+          ...(await pixels(page, await edgePoints(page, "B2", 1))),
+        ];
+        return outer.every((p) => near(p, red));
+      })
+      .toBe(true);
+    // エージェントの枠のすぐ内側に人間の枠。
+    const humanRing = [
+      ...(await pixels(page, await edgePoints(page, "B2", 2))),
+      ...(await pixels(page, await edgePoints(page, "B2", 3))),
+    ];
+    for (const p of humanRing) expect(near(p, human), `人間の枠 ${p}`).toBe(true);
+
+    // 背景は強調されない: 枠より内側の色が、強調されていない空のセル C2 の中と同じ。
+    const b2 = (await cell(page, "B2").boundingBox())!;
+    const c2 = (await cell(page, "C2").boundingBox())!;
+    const [inside, plain] = await pixels(page, [
+      [b2.x + b2.width - 8, b2.y + b2.height - 8],
+      [c2.x + c2.width - 8, c2.y + c2.height - 8],
+    ]);
+    expect(near(inside, plain), `B2 の中 ${inside}、C2 の中 ${plain}`).toBe(true);
+  });
+});

@@ -449,6 +449,59 @@ html:has(#app[data-kind="document"]) body,
   outline-offset: -2px;
 }
 
+/* エージェントのカーソルのあるセルでは、人間の選んでいるセルの枠をエージェントの枠の内側に出す。 */
+.table-cell[aria-selected="true"][data-agent-cursor] {
+  outline-offset: -4px;
+}
+
+/*
+ * エージェントのカーソルのあるセルの枠（2px）と、セルの上の縁の外の名前の札（docs/spec/table.md の
+ * 「エージェントの編集の見え方（表）」）。1 行目では札を列の見出しに隠れないようセルの内側の上端に出す。
+ */
+.table-agent-cursor {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  height: 28px;
+  border: 2px solid;
+  pointer-events: none;
+}
+
+.table-agent-cursor-label {
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  padding: 0 4px;
+  border-radius: 3px 3px 3px 0;
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.table-agent-cursor-label[data-inside] {
+  top: 0;
+  bottom: auto;
+  left: 0;
+  border-radius: 0 0 3px 0;
+}
+
+/* 強調したセルの浮かぶ枠。セルの上に、セルの左端にそろえて出す。 */
+.table-agent-tooltip {
+  position: absolute;
+  z-index: 10;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+.table-agent-tooltip[hidden] {
+  display: none;
+}
+
 /*
  * フォーカスを置く入力欄。編集していない間は選んでいるセルの上に見えないように重ね、編集している間は値の全体を出す。
  */

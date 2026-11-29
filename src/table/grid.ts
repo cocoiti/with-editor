@@ -1,4 +1,17 @@
 import type * as Y from "yjs";
+import { HIGHLIGHT_ALPHA, withAlpha } from "../agent-edits/colors";
+import { createTooltipContent } from "../agent-edits/decorations";
+import type { AgentCursor, AgentEdit, AgentEditsStore } from "../agent-edits/store";
+import { cursorCell, type EditSpan, editsOnCell } from "./agent-cells";
+import {
+  afterDelete,
+  CONTEXT_MENU_LABELS,
+  type ContextMenuAction,
+  type ContextMenuTarget,
+  contextMenuChanges,
+  contextMenuEntries,
+  type ShowContextMenu,
+} from "./context-menu";
 import { type DeltaOp, firstChange, mapPosition, rangeDeleted } from "./delta";
 import {
   type CellPosition,
@@ -45,6 +58,13 @@ export interface TableViewOptions {
   notify(message: string, ms: number): void;
   /** 閉じない引用符の行（なければ `null`）が変わったとき。 */
   onUnclosedQuoteChange?(line: number | null): void;
+  /**
+   * 行の番号・列の見出しのメニューを出す（docs/spec/table.md の「行・列の挿入と削除」）。選ばれた項目は
+   * {@link TableView.chooseContextMenuItem} で受け取る。渡さなければメニューを出さない。
+   */
+  showContextMenu?: ShowContextMenu;
+  /** エージェントの編集の強調・カーソル・浮かぶ枠を出す（docs/spec/table.md の「エージェントの編集の見え方（表）」）。 */
+  agentEdits?: { store: AgentEditsStore; revert(editId: string): void };
 }
 
 export interface TableView {
@@ -80,6 +100,8 @@ export interface TableView {
   /** 人間の取り消し。編集している間は入力欄の文字の取り消しにする。 */
   undo(): void;
   redo(): void;
+  /** 行の番号・列の見出しのメニューで選ばれた項目（`ContextMenuItem` の `id`）の操作をする。 */
+  chooseContextMenuItem(id: string): void;
   destroy(): void;
 }
 
@@ -119,6 +141,8 @@ export function createTableView({
   undoManager,
   notify,
   onUnclosedQuoteChange,
+  showContextMenu,
+  agentEdits,
 }: TableViewOptions): TableView {
   let delimiter = initialDelimiter;
   let table = parseTable(ytext.toString(), delimiter);
@@ -153,7 +177,9 @@ export function createTableView({
   input.setAttribute("autocapitalize", "off");
   canvas.append(headerRow, body, input);
   scroller.append(canvas);
-  element.append(scroller);
+  const tooltipElement = el("div", "table-agent-tooltip");
+  tooltipElement.hidden = true;
+  element.append(scroller, tooltipElement);
 
   const rowSlots = () => table.rows.length + 1;
   const columnSlots = () => table.columnCount + 1;
@@ -203,6 +229,59 @@ export function createTableView({
     input.style.height = `${clamp(input.scrollHeight, ROW_HEIGHT, max)}px`;
   };
 
+  /** 強調する編集の範囲。 */
+  const agentSpans = () => {
+    const spans: EditSpan<AgentEdit>[] = [];
+    if (!agentEdits) return spans;
+    const { store } = agentEdits;
+    for (const edit of store.highlighted()) {
+      const range = store.range(edit);
+      if (range && range.from < range.to) spans.push({ edit, ...range, order: edit.order });
+    }
+    return spans;
+  };
+
+  /** カーソルのあるセル（`行:列` ごとに、後で動いたものが後ろ）。 */
+  const agentCursors = () => {
+    const cursors = new Map<string, AgentCursor[]>();
+    if (!agentEdits) return cursors;
+    for (const cursor of [...agentEdits.store.cursors()].sort((a, b) => a.order - b.order)) {
+      const { row, column } = cursorCell(table, cursor.pos);
+      const key = `${row}:${column}`;
+      cursors.set(key, [...(cursors.get(key) ?? []), cursor]);
+    }
+    return cursors;
+  };
+
+  /** セルの背景を編集の色にする。複数の編集がかかるときは新しい編集の色を上に重ねる。 */
+  const paintHighlight = (cell: HTMLElement, edits: readonly EditSpan<AgentEdit>[]) => {
+    const colors = edits.map(({ edit }) => withAlpha(edit.color, HIGHLIGHT_ALPHA));
+    cell.style.backgroundColor = colors[0];
+    // 背景の画像は先に書いたものが上に来る。
+    const layers = colors
+      .slice(1)
+      .reverse()
+      .map((color) => `linear-gradient(${color}, ${color})`);
+    if (layers.length > 0) cell.style.backgroundImage = layers.join(", ");
+    cell.dataset.agentEdit = edits[edits.length - 1].edit.editId;
+  };
+
+  /** エージェントのカーソルの枠と名前の札。1 行目では札をセルの内側の上端に出す。 */
+  const cursorFrame = (cursor: AgentCursor, row: number, left: number, column: number) => {
+    const frame = el("div", "table-agent-cursor");
+    frame.setAttribute("aria-hidden", "true");
+    frame.dataset.cell = cellAddress(row, column);
+    frame.style.left = `${left}px`;
+    frame.style.width = `${columnWidth(column)}px`;
+    frame.style.borderColor = cursor.color;
+    const label = el("span", "table-agent-cursor-label");
+    label.textContent = cursor.name;
+    label.style.backgroundColor = cursor.color;
+    if (row === 0) label.dataset.inside = "true";
+    frame.append(label);
+    return frame;
+  };
+
   const render = () => {
     const rows = rowSlots();
     const columns = columnSlots();
@@ -237,6 +316,8 @@ export function createTableView({
       cx += columnWidth(c);
     }
     const shown = editing ?? selected;
+    const spans = agentSpans();
+    const cursors = agentCursors();
 
     const headers: HTMLElement[] = [corner];
     for (let c = firstColumn; c <= lastColumn; c += 1) {
@@ -288,12 +369,21 @@ export function createTableView({
         cell.style.left = `${lefts[c]}px`;
         cell.style.width = `${columnWidth(c)}px`;
         cell.textContent = displayValue(value);
+        const text = cells?.[c];
+        const edits = text && spans.length > 0 ? editsOnCell(spans, text.start, text.end) : [];
+        if (edits.length > 0) paintHighlight(cell, edits);
         rowElement.append(cell);
+        const here = cursors.get(`${r}:${c}`);
+        if (here) {
+          cell.dataset.agentCursor = "true";
+          for (const cursor of here) rowElement.append(cursorFrame(cursor, r, lefts[c], c));
+        }
       }
       rowElements.push(rowElement);
     }
     body.replaceChildren(...rowElements);
     positionInput();
+    refreshTooltip();
   };
 
   /** 選んでいるセルが見えるところまでスクロールする。 */
@@ -545,6 +635,147 @@ export function createTableView({
 
   const focusInput = () => input.focus({ preventScroll: true });
 
+  // 強調したセルの浮かぶ枠（docs/spec/table.md の「エージェントの編集の見え方（表）」）。
+  let tooltip: {
+    position: CellPosition;
+    edit: AgentEdit;
+    render(): void;
+  } | null = null;
+
+  /** セルにかかる、強調する編集のうちいちばん新しいもの。 */
+  const newestEditOn = (position: CellPosition): AgentEdit | null => {
+    const text = table.rows[position.row]?.cells[position.column];
+    if (!text) return null;
+    const edits = editsOnCell(agentSpans(), text.start, text.end);
+    return edits[edits.length - 1]?.edit ?? null;
+  };
+
+  const hideTooltip = () => {
+    tooltip = null;
+    tooltipElement.hidden = true;
+    tooltipElement.replaceChildren();
+  };
+
+  const showTooltip = (position: CellPosition, cell: HTMLElement) => {
+    if (!agentEdits) return;
+    const edit = newestEditOn(position);
+    if (!edit) {
+      hideTooltip();
+      return;
+    }
+    const same =
+      tooltip?.edit === edit &&
+      tooltip.position.row === position.row &&
+      tooltip.position.column === position.column;
+    if (same) return;
+    const { revert } = agentEdits;
+    const content = createTooltipContent(edit, {
+      onConfirm: () => {
+        agentEdits.store.confirm(edit.editId);
+        hideTooltip();
+      },
+      onRevert: () => {
+        revert(edit.editId);
+        hideTooltip();
+      },
+    });
+    content.dom.dataset.editId = edit.editId;
+    tooltipElement.replaceChildren(content.dom);
+    tooltipElement.hidden = false;
+    tooltip = { position, edit, render: content.render };
+    // セルの上に、セルの左端にそろえて出す。上に入らなければ下に出す。
+    const box = element.getBoundingClientRect();
+    const rect = cell.getBoundingClientRect();
+    const top = rect.top - box.top - tooltipElement.offsetHeight;
+    tooltipElement.style.left = `${Math.max(0, rect.left - box.left)}px`;
+    tooltipElement.style.top = `${top >= 0 ? top : rect.bottom - box.top}px`;
+  };
+
+  /** 描き直したあと、浮かぶ枠の編集がまだそのセルにかかっていれば中身を出し直し、かかっていなければ閉じる。 */
+  const refreshTooltip = () => {
+    if (!tooltip) return;
+    if (editing || newestEditOn(tooltip.position) !== tooltip.edit) hideTooltip();
+    else tooltip.render();
+  };
+
+  const onMouseMove = (event: MouseEvent) => {
+    if (!agentEdits || tooltipElement.contains(event.target as Node)) return;
+    const cell =
+      event.target instanceof Element ? event.target.closest<HTMLElement>(".table-cell") : null;
+    // 編集しているセルの入力欄の上（ポインタは入力欄に当たる）や、セルの外では出さない。
+    const position = cellOf(cell);
+    if (!cell || !position) {
+      if (tooltip) hideTooltip();
+      return;
+    }
+    showTooltip(position, cell);
+  };
+  const onMouseLeave = (event: MouseEvent) => {
+    if (!tooltip) return;
+    const to = event.relatedTarget;
+    if (to instanceof Node && (tooltipElement.contains(to) || scroller.contains(to))) return;
+    hideTooltip();
+  };
+
+  // 行の番号・列の見出しのメニュー（docs/spec/table.md の「行・列の挿入と削除」）。
+  let menuToken = 0;
+  let pendingMenu: { token: number; target: ContextMenuTarget } | null = null;
+
+  const headerTarget = (target: EventTarget | null): ContextMenuTarget | null => {
+    if (!(target instanceof Element)) return null;
+    const row = target.closest<HTMLElement>(".table-row-header");
+    if (row) return { kind: "row", index: Number(row.dataset.row) };
+    const column = target.closest<HTMLElement>(".table-column-header");
+    if (column) return { kind: "column", index: Number(column.dataset.column) };
+    return null;
+  };
+
+  const onContextMenu = (event: MouseEvent) => {
+    // セル・表のほかの場所では、WebView のメニューも出さない。
+    event.preventDefault();
+    const target = headerTarget(event.target);
+    if (!target || !showContextMenu || !visible) return;
+    commit();
+    if (target.kind === "row") select({ row: target.index, column: selected.column });
+    else select({ row: selected.row, column: target.index });
+    focusInput();
+    menuToken += 1;
+    pendingMenu = { token: menuToken, target };
+    const items = contextMenuEntries(table, target).map(({ action, enabled }) => ({
+      id: `${menuToken}:${action}`,
+      label: CONTEXT_MENU_LABELS[action],
+      enabled,
+      separatorBefore: action === "delete-row" || action === "delete-column",
+    }));
+    showContextMenu(items).catch((error: unknown) =>
+      console.error("表のメニューを出せません", error),
+    );
+  };
+
+  const chooseContextMenuItem = (id: string) => {
+    const separator = id.indexOf(":");
+    const token = Number(id.slice(0, separator));
+    const action = id.slice(separator + 1) as ContextMenuAction;
+    if (!pendingMenu || pendingMenu.token !== token || !visible) return;
+    const { target } = pendingMenu;
+    pendingMenu = null;
+    commit();
+    if (stale) readTable();
+    const result = contextMenuChanges(table, target, action);
+    if (!result) return;
+    applyChanges(result.changes);
+    const { index, deleted } = result;
+    if (target.kind === "row") {
+      const rows = table.rows.length;
+      if (deleted && rows === 0) select({ row: 0, column: 0 });
+      else select({ row: deleted ? afterDelete(index, rows) : index, column: selected.column });
+    } else {
+      const column = deleted ? afterDelete(index, table.columnCount) : index;
+      select({ row: selected.row, column });
+    }
+    focusInput();
+  };
+
   const onMouseDown = (event: MouseEvent) => {
     // 入力欄の中と、スクロールバー（表のスクロールの欄そのもの）は WebView に任せる。
     if (event.target === input || event.target === scroller) return;
@@ -607,6 +838,8 @@ export function createTableView({
 
   const onScroll = () => {
     scroll = { top: scroller.scrollTop, left: scroller.scrollLeft };
+    // 浮かぶ枠はセルの位置に合わせて出しているので、スクロールしたら閉じる。
+    hideTooltip();
     if (visible) render();
   };
 
@@ -646,6 +879,49 @@ export function createTableView({
     }
   };
 
+  /**
+   * メニューを出している間に届いた変更のあとも、右クリックした行・列（同じレコード・同じ列）を指すように
+   * メニューの行・列の番号を写す。その行・列が消えていたら、メニューの項目を効かなくする。
+   */
+  const followPendingMenu = (before: Table, delta: readonly DeltaOp[]) => {
+    if (!pendingMenu) return;
+    const { target } = pendingMenu;
+    const index =
+      target.kind === "row"
+        ? mapMenuRow(before, delta, target.index)
+        : mapMenuColumn(before, delta, target.index);
+    pendingMenu =
+      index === "deleted" ? null : { ...pendingMenu, target: { kind: target.kind, index } };
+  };
+  const mapMenuRow = (before: Table, delta: readonly DeltaOp[], row: number) => {
+    const record = before.rows[row];
+    // 足すための行（いちばん下の空の行）は、変更のあとも足すための行。
+    if (!record) return table.rows.length;
+    if (rangeDeleted(delta, record.start, record.next)) return "deleted";
+    return Math.min(cellAt(table, mapPosition(delta, record.start)).row, table.rows.length);
+  };
+  const mapMenuColumn = (before: Table, delta: readonly DeltaOp[], column: number) => {
+    // 足すための列（いちばん右の空の列）は、変更のあとも足すための列。
+    if (column >= before.columnCount) return table.columnCount;
+    // その列のセルがある行で、セルのテキストとそれに付く区切り文字（1 列目は後ろ、ほかは前）を見る。
+    // 値の入ったセルがあればそれで決める（空のセルだけだと、隣の列の削除と見分けられない）。
+    let reference: { from: number; to: number; start: number } | null = null;
+    for (const row of before.rows) {
+      const cell = row.cells[column];
+      if (!cell) continue;
+      const from = column === 0 ? cell.start : row.cells[column - 1].end;
+      const to = column === 0 ? (row.cells[1]?.start ?? cell.end) : cell.end;
+      if (cell.end > cell.start) {
+        reference = { from: cell.start, to: cell.end, start: cell.start };
+        break;
+      }
+      if (!reference && to > from) reference = { from, to, start: cell.start };
+    }
+    if (!reference) return column;
+    if (rangeDeleted(delta, reference.from, reference.to)) return "deleted";
+    return cellAt(table, mapPosition(delta, reference.start)).column;
+  };
+
   const observer = (event: Y.YTextEvent, transaction: Y.Transaction) => {
     if (!visible) {
       // テキストで表示している間は読み直さない（表で表示にするとき、カーソルの位置から選ぶ）。
@@ -655,6 +931,7 @@ export function createTableView({
     const before = table;
     readTable();
     const delta = event.delta as DeltaOp[];
+    followPendingMenu(before, delta);
     if (transaction.origin === undoManager) {
       // 戻した・やり直した範囲の始まりを含むセルを選ぶ。
       const at = firstChange(delta);
@@ -677,7 +954,14 @@ export function createTableView({
   scroller.addEventListener("mousedown", onMouseDown);
   scroller.addEventListener("dblclick", onDoubleClick);
   scroller.addEventListener("scroll", onScroll);
+  scroller.addEventListener("mousemove", onMouseMove);
+  scroller.addEventListener("mouseleave", onMouseLeave);
+  tooltipElement.addEventListener("mouseleave", onMouseLeave);
+  element.addEventListener("contextmenu", onContextMenu);
   headerRow.addEventListener("pointerdown", onPointerDown);
+  const unsubscribeAgentEdits = agentEdits?.store.subscribe(() => {
+    if (visible) render();
+  });
   element.hidden = true;
 
   return {
@@ -706,6 +990,8 @@ export function createTableView({
     },
     hide() {
       cancel();
+      hideTooltip();
+      pendingMenu = null;
       visible = false;
       element.hidden = true;
       onUnclosedQuoteChange?.(null);
@@ -737,8 +1023,10 @@ export function createTableView({
     setColumnWidth,
     undo,
     redo,
+    chooseContextMenuItem,
     destroy() {
       ytext.unobserve(observer);
+      unsubscribeAgentEdits?.();
       onPointerUp();
       undoManager.removeTrackedOrigin(TABLE_ORIGIN);
       element.remove();

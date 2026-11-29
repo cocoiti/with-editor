@@ -5,6 +5,7 @@ import { type AgentEditsUi, createAgentEditsUi } from "../agent-edits/agent-edit
 import type { AgentEditsBackend } from "../agent-edits/backend";
 import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
+import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { createTableView, type TableView } from "../table/grid";
 import { delimiterForName } from "../table/table";
 import type { FileActions } from "./backend";
@@ -91,6 +92,8 @@ export interface DocumentTabOptions {
   fileActions: FileActions;
   /** エージェントの編集の見え方のために本体とやりとりする。 */
   agentEdits: AgentEditsBackend;
+  /** 表の行の番号・列の見出しのメニューを出す。選ばれた項目はイベント `table-context-menu` で届く。 */
+  contextMenu?: ShowContextMenu;
   /** 外部の変更を取り込んだ知らせを出す（選んでいるタブのときだけ呼ぶ）。 */
   notify(message: string, ms: number): void;
   /** このタブを選んでいるか。 */
@@ -141,6 +144,7 @@ export async function mountDocumentTab({
   unsent,
   fileActions,
   agentEdits,
+  contextMenu,
   notify,
   isSelected,
   onViewModeChange,
@@ -279,6 +283,8 @@ export async function mountDocumentTab({
         if (isSelected()) notify(message, ms);
       },
       onUnclosedQuoteChange: showUnclosedBanner,
+      showContextMenu: contextMenu,
+      agentEdits: { store: agentEditsUi.store, revert: agentEditsUi.revert },
     });
     parts.editor.append(tableView.element);
     return tableView;
@@ -373,6 +379,10 @@ export async function mountDocumentTab({
     }),
     listen(MENU_VIEW_TABLE, () => setViewMode("table")),
     listen(MENU_VIEW_TEXT, () => setViewMode("text")),
+    listen(TABLE_CONTEXT_MENU, (payload) => {
+      const id = (payload as { id?: unknown } | null)?.id;
+      if (mode === "table" && typeof id === "string") tableView?.chooseContextMenuItem(id);
+    }),
   ]);
 
   return {
