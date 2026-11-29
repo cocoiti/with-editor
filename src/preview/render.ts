@@ -1,5 +1,12 @@
 import MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
+import {
+  fenceLanguage,
+  MAX_DIAGRAMS,
+  PLANTUML_UNSUPPORTED_MESSAGE,
+  TOO_MANY_DIAGRAMS_MESSAGE,
+  UNSUPPORTED_DIAGRAM_LANGUAGES,
+} from "./diagrams/language";
 
 /** 描かずに止める文書の長さ（UTF-16 の単位。docs/spec/preview.md の「描き方」）。これを超えたら止める。 */
 export const MAX_PREVIEW_LENGTH = 1_000_000;
@@ -11,6 +18,22 @@ export const RENDER_FAILED_MESSAGE = "プレビューを描けません";
 
 /** 描いたブロックの要素に付ける、文書の中の始まりの行（0 から）の属性。描き直したときのスクロールの位置に使う。 */
 export const SOURCE_LINE_ATTRIBUTE = "data-source-line";
+
+/** 図を描くコードブロックの要素の class。描き終わるまでは中にコードブロックを出しておく。 */
+export const DIAGRAM_CLASS = "preview-diagram";
+/** コードブロックの下に添える文の要素の class。 */
+export const DIAGRAM_NOTE_CLASS = "preview-diagram-note";
+
+/** 図に描くコードブロック。描いた中身の {@link DIAGRAM_CLASS} の要素と同じ順に並ぶ。 */
+export interface DiagramBlock {
+  language: string;
+  source: string;
+}
+
+/** 描くときに markdown-it の `env` で受け渡すもの。 */
+interface RenderEnv {
+  diagrams?: DiagramBlock[];
+}
 
 /** 画像の代わりの枠の文字。 */
 export const imageLabel = (alt: string) => `画像: ${alt}`;
@@ -56,6 +79,36 @@ function inlineText(token: Token): string {
 }
 
 const TASK_MARKER = /^\[([ xX])\][ \t]/;
+
+/**
+ * フェンスのコードブロックのうち、`diagramLanguages` の言語のものは図を描く要素で包み、上から
+ * {@link MAX_DIAGRAMS} 個までを `env.diagrams` に集める。それを超えたもの・PlantUML のものは、
+ * コードブロックの下に描かない理由を添える（docs/spec/preview.md の「図」）。
+ */
+function diagramFences(md: MarkdownIt, diagramLanguages: readonly string[]): void {
+  const fence =
+    md.renderer.rules.fence ??
+    ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+  const escape = md.utils.escapeHtml;
+  const note = (text: string) => `<div class="${DIAGRAM_NOTE_CLASS}">${escape(text)}</div>\n`;
+  md.renderer.rules.fence = (tokens, idx, options, env: RenderEnv, self) => {
+    const token = tokens[idx];
+    const html = fence(tokens, idx, options, env, self);
+    const language = fenceLanguage(md.utils.unescapeAll(token.info));
+    if (diagramLanguages.includes(language)) {
+      const diagrams = (env.diagrams ??= []);
+      if (diagrams.length >= MAX_DIAGRAMS) return html + note(TOO_MANY_DIAGRAMS_MESSAGE);
+      diagrams.push({ language, source: token.content });
+      const line = token.attrGet(SOURCE_LINE_ATTRIBUTE);
+      const lineAttr = line === null ? "" : ` ${SOURCE_LINE_ATTRIBUTE}="${escape(line)}"`;
+      return `<div class="${DIAGRAM_CLASS}"${lineAttr}>${html}</div>\n`;
+    }
+    if (UNSUPPORTED_DIAGRAM_LANGUAGES.includes(language)) {
+      return html + note(PLANTUML_UNSUPPORTED_MESSAGE);
+    }
+    return html;
+  };
+}
 
 /** 見出しの id・タスクリスト・ブロックの元の行を付ける。 */
 function decorate(md: MarkdownIt): void {
@@ -112,8 +165,9 @@ function decorate(md: MarkdownIt): void {
 /**
  * プレビューの描き方（docs/spec/preview.md の「描き方」、docs/adr/2026-11-29-markdown-preview-markdown-it-escaped-html.md）。
  * CommonMark に GitHub の表・取り消し線・URL の自動リンク・タスクリストを足し、HTML のタグは解釈せず文字のまま出す。
+ * `diagramLanguages`（小文字）の言語のコードブロックは、図を描く要素で包む。
  */
-export function createMarkdownRenderer(): MarkdownIt {
+export function createMarkdownRenderer(diagramLanguages: readonly string[] = []): MarkdownIt {
   const md = new MarkdownIt("default", {
     html: false,
     linkify: true,
@@ -121,19 +175,23 @@ export function createMarkdownRenderer(): MarkdownIt {
     breaks: false,
   });
   decorate(md);
+  diagramFences(md, diagramLanguages);
   return md;
 }
 
 /** 文書の中身をどう描くか。 */
 export type PreviewContent =
-  { kind: "html"; html: string } | { kind: "message"; message: string; error?: boolean };
+  | { kind: "html"; html: string; diagrams: DiagramBlock[] }
+  | { kind: "message"; message: string; error?: boolean };
 
 /** 文書の中身 `source` を描く。空・空白と改行だけ・大きすぎる・失敗したときは欄に出す文言にする。 */
 export function renderPreview(md: MarkdownIt, source: string): PreviewContent {
   if (source.length > MAX_PREVIEW_LENGTH) return { kind: "message", message: TOO_LARGE_MESSAGE };
   if (/^[ \t\r\n]*$/.test(source)) return { kind: "message", message: EMPTY_MESSAGE };
   try {
-    return { kind: "html", html: md.render(source) };
+    const env: RenderEnv = {};
+    const html = md.render(source, env);
+    return { kind: "html", html, diagrams: env.diagrams ?? [] };
   } catch (error) {
     console.error("プレビューを描けません", error);
     return { kind: "message", message: RENDER_FAILED_MESSAGE, error: true };

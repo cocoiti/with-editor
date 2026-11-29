@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_DIAGRAMS,
+  PLANTUML_UNSUPPORTED_MESSAGE,
+  TOO_MANY_DIAGRAMS_MESSAGE,
+} from "./diagrams/language";
+import {
   createMarkdownRenderer,
   createSlugger,
+  DIAGRAM_CLASS,
+  DIAGRAM_NOTE_CLASS,
   elementIndexForLine,
   EMPTY_MESSAGE,
   headingSlug,
@@ -151,5 +158,73 @@ describe("mapOffset", () => {
     expect(mapOffset(10, [{ retain: 2 }, { delete: 3 }])).toBe(7);
     expect(mapOffset(10, [{ retain: 8 }, { delete: 5 }])).toBe(8);
     expect(mapOffset(10, [{ retain: 10 }, { delete: 5 }])).toBe(10);
+  });
+});
+
+describe("図のコードブロック", () => {
+  const diagramMd = createMarkdownRenderer(["mermaid"]);
+  const render = (source: string) => {
+    const result = renderPreview(diagramMd, source);
+    if (result.kind !== "html") throw new Error(`描けません: ${result.message}`);
+    const el = document.createElement("div");
+    el.innerHTML = result.html;
+    return { el, diagrams: result.diagrams };
+  };
+
+  it("言語が mermaid のフェンスは、大文字と小文字を区別せず図の要素で包み、コードを集める（PREVIEW-019）", () => {
+    const { el, diagrams } = render(
+      "```mermaid\ngraph TD\n  A-->B\n```\n\n```MerMaid  title\ngraph LR\n```\n",
+    );
+    const wrappers = el.querySelectorAll(`.${DIAGRAM_CLASS}`);
+    expect(wrappers).toHaveLength(2);
+    expect(wrappers[0].getAttribute(SOURCE_LINE_ATTRIBUTE)).toBe("0");
+    expect(wrappers[0].querySelector("pre code")?.textContent).toBe("graph TD\n  A-->B\n");
+    expect(diagrams).toEqual([
+      { language: "mermaid", source: "graph TD\n  A-->B\n" },
+      { language: "mermaid", source: "graph LR\n" },
+    ]);
+  });
+
+  it("インデントのコードブロックと言語のないフェンスは図にしない", () => {
+    const { el, diagrams } = render(
+      "    mermaid\n    graph TD\n\n```\ngraph TD\n```\n\n```dot\na\n```\n",
+    );
+    expect(el.querySelector(`.${DIAGRAM_CLASS}`)).toBeNull();
+    expect(el.querySelectorAll("pre")).toHaveLength(3);
+    expect(el.querySelector(`.${DIAGRAM_NOTE_CLASS}`)).toBeNull();
+    expect(diagrams).toEqual([]);
+  });
+
+  it("PlantUML はコードのまま出し、対応していないと添える（PREVIEW-021）", () => {
+    for (const lang of ["plantuml", "PUML"]) {
+      const { el, diagrams } = render(`\`\`\`${lang}\n@startuml\nA -> B\n@enduml\n\`\`\`\n`);
+      expect(el.querySelector("pre code")?.textContent).toBe("@startuml\nA -> B\n@enduml\n");
+      const note = el.querySelector(`.${DIAGRAM_NOTE_CLASS}`);
+      expect(note?.textContent).toBe(PLANTUML_UNSUPPORTED_MESSAGE);
+      expect(note?.previousElementSibling?.tagName).toBe("PRE");
+      expect(el.querySelector(`.${DIAGRAM_CLASS}`)).toBeNull();
+      expect(diagrams).toEqual([]);
+    }
+  });
+
+  it("図にするのは上から 50 個までで、51 個目からはコードのまま出して添える（PREVIEW-023）", () => {
+    const source = Array.from(
+      { length: 51 },
+      (_, i) => `\`\`\`mermaid\ngraph TD\n  A${i + 1}-->B${i + 1}\n\`\`\`\n`,
+    ).join("\n");
+    const { el, diagrams } = render(source);
+    expect(diagrams).toHaveLength(MAX_DIAGRAMS);
+    expect(diagrams[49].source).toContain("A50-->B50");
+    expect(el.querySelectorAll(`.${DIAGRAM_CLASS}`)).toHaveLength(50);
+    const notes = el.querySelectorAll(`.${DIAGRAM_NOTE_CLASS}`);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].textContent).toBe(TOO_MANY_DIAGRAMS_MESSAGE);
+    expect(notes[0].previousElementSibling?.textContent).toContain("A51-->B51");
+  });
+
+  it("図の中のコードの HTML も文字のまま出す（PREVIEW-006）", () => {
+    const { el } = render('```mermaid\ngraph TD\n  A["<img src=x onerror=alert(1)>"]\n```\n');
+    expect(el.querySelector("img")).toBeNull();
+    expect(el.querySelector("pre code")?.textContent).toContain("<img src=x");
   });
 });
