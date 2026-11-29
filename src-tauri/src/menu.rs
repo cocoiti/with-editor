@@ -22,6 +22,8 @@
 //! 「ファイル」の最後の「文字コードを指定して開き直す」は、前にある文書のウィンドウの選んでいるタブの文書の文字コードに
 //! ✓ を付け、その文書がないとき・`ファイルが見つかりません` の帯が出ているときは押せない（[`set_reopen_items`]）。
 //! 選ばれたら `crate::reopen::request` に渡す（`docs/spec/files.md` の「開き直す」）。
+//! そのあとの区切りの後の最後の「プリント…」は `crate::print::request` に渡し、前にあるウィンドウが選んでいるタブのある
+//! 文書のウィンドウのときだけ押せる（[`set_print_item_enabled`]。`docs/spec/editor.md` の「プリント」）。
 //! 「編集」の最後の「コメントを追加」は、前にある文書のウィンドウの選んでいるタブで文字を選んでいる（表で表示して
 //! いない）ときだけ押せる（`commands::comments::comment_target`）。エディタのコンテキストメニューの
 //! 「コメントを追加」（[`EDITOR_ADD_COMMENT`]）と同じく、前にある文書のウィンドウに [`MENU_ADD_COMMENT`] を送る。
@@ -57,6 +59,7 @@ pub mod id {
     pub const RENAME: &str = "rename";
     pub const MOVE: &str = "move";
     pub const REVERT: &str = "revert-to-saved";
+    pub const PRINT: &str = "print";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
@@ -369,6 +372,17 @@ pub fn reopen_choice(item_id: &str) -> Option<Charset> {
     Charset::from_name(item_id.strip_prefix(REOPEN_PREFIX)?)
 }
 
+/// 「ファイル」の最後の、区切りのあとの項目（名前, ID, ショートカット）（docs/spec/app.md の「メニュー」・
+/// docs/spec/editor.md の「プリント」）。前にあるウィンドウが文書のウィンドウで、選んでいるタブがあるときだけ押せる
+/// （[`set_print_item_enabled`]）。
+pub const PRINT_ITEM: (&str, &str, &str) = ("プリント…", id::PRINT, "CmdOrCtrl+P");
+
+/// 前にある文書のウィンドウ（`front`。なければ `None`）と、そのウィンドウがタブが 0 個のフォルダのウィンドウか
+/// （`empty`）での、「プリント…」を押せるか。
+pub fn print_item_enabled(front: Option<&str>, empty: bool) -> bool {
+    front.is_some() && !empty
+}
+
 /// 「ウィンドウ」の先頭のタブの項目（名前, ID, ショートカット）。この順に並べる（docs/spec/app.md の「メニュー」）。
 /// Cmd+Shift+]・Cmd+Shift+[ でも同じ動きにする（画面がキーを受け取る）。
 pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
@@ -378,8 +392,8 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
 
 /// 「新規作成」「開く…」「フォルダを開く…」「最近使った項目を開く」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」
 /// 「すべて保存」「別名で保存…」「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」・区切り・「文字コードを指定して
-/// 開き直す」の順に置く（docs/spec/files.md）。「別名で保存…」から「最後に保存した版に戻す」までと開き直すサブメニューは、
-/// 開いたときは押せない。
+/// 開き直す」・区切り・「プリント…」の順に置く（docs/spec/files.md・docs/spec/app.md）。「別名で保存…」から「最後に保存した
+/// 版に戻す」までと開き直すサブメニューと「プリント…」は、開いたときは押せない。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -420,7 +434,17 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .build(app)?,
         );
     }
-    menu.separator().item(&reopen_menu.build()?).build()
+    let (text, item_id, accelerator) = PRINT_ITEM;
+    menu.separator()
+        .item(&reopen_menu.build()?)
+        .separator()
+        .item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .enabled(false)
+                .build(app)?,
+        )
+        .build()
 }
 
 fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
@@ -622,6 +646,11 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 crate::revert::request(app, document);
             }
         }
+        id::PRINT => {
+            if let Some(document) = front_document(app) {
+                crate::print::request(app, document);
+            }
+        }
         // macOS はチェックの項目を押すとチェックを変えるので、今の文字コードに戻してから開き直す。
         other if other.starts_with(REOPEN_PREFIX) => {
             tabs::update_menu(app, front_document_label(app).as_deref());
@@ -786,6 +815,24 @@ pub fn set_revert_item_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
             && let Err(e) = item.set_enabled(enabled)
         {
             eprintln!("{} を切り替えられない: {e}", id::REVERT);
+        }
+    }
+}
+
+/// 「プリント…」を押せるようにする・押せなくする。
+pub fn set_print_item_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if let Some(item) = submenu.get(id::PRINT)
+            && let Some(item) = item.as_menuitem()
+            && let Err(e) = item.set_enabled(enabled)
+        {
+            eprintln!("{} を切り替えられない: {e}", id::PRINT);
         }
     }
 }
@@ -996,6 +1043,20 @@ mod tests {
     }
 
     #[test]
+    fn ファイルの最後はプリントで_cmd_p() {
+        assert_eq!(PRINT_ITEM, ("プリント…", id::PRINT, "CmdOrCtrl+P"));
+    }
+
+    #[test]
+    fn プリントは前に選んでいるタブのある文書のウィンドウがあるときだけ押せる() {
+        // APP-084: 文書のウィンドウが前にあるときは押せ、開始ウィンドウ・チャットのウィンドウが前にあるとき
+        // （前にある文書のウィンドウがない）は押せない。タブが 0 個のフォルダのウィンドウでも押せない。
+        assert!(print_item_enabled(Some("window-1"), false));
+        assert!(!print_item_enabled(None, false));
+        assert!(!print_item_enabled(Some("window-1"), true));
+    }
+
+    #[test]
     fn 開き直す項目の_id_は文字コードの名前を付けて戻せる() {
         for charset in Charset::REOPEN_CHOICES {
             let item = reopen_item_id(charset);
@@ -1146,6 +1207,7 @@ mod tests {
             id::RENAME,
             id::MOVE,
             id::REVERT,
+            id::PRINT,
             id::SETTINGS,
             id::CONNECTION,
             id::QUIT,

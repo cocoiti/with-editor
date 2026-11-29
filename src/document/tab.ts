@@ -22,6 +22,7 @@ import { editorScroller } from "../preview/scroll-sync";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { createTableView, type TableView } from "../table/grid";
 import { delimiterForName } from "../table/table";
+import type { PrintSource } from "./print";
 import type { FileActions, TabSessionState, TabSessionView } from "./backend";
 import {
   createEncodingStatus,
@@ -192,6 +193,11 @@ export interface DocumentTab {
   setPreviewMode(mode: PreviewMode): void;
   /** 文書のファイル名が変わった（「別の場所に保存」）。表の文書かどうかと、ハイライトを決め直す。 */
   rename(name: string): void;
+  /**
+   * 印刷する中身（docs/spec/editor.md の「プリント」）。表で表示しているなら表、「プレビューだけ」ならプレビューの欄、
+   * ほかは画面の本文全体のソース。
+   */
+  printSource(): PrintSource;
   /**
    * ウィンドウの記録に書く表示の状態（docs/spec/app.md の「ウィンドウの記録」）。見えている範囲の一番上の行は、
    * 選んでいない間は最後に選んでいたときのもの。
@@ -652,6 +658,11 @@ export async function mountDocumentTab({
     preview,
     setPreviewMode,
     rename,
+    printSource() {
+      if (mode === "table" && tableView) return { kind: "table", table: tableView.table };
+      if (markdown && preview.mode === "only") return { kind: "preview", pane: preview.pane };
+      return { kind: "text", text: editor.view.state.doc.toString() };
+    },
     sessionState() {
       const state = editor.view.state;
       const head = state.selection.main.head;

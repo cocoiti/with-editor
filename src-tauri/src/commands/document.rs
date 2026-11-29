@@ -358,3 +358,16 @@ pub fn document_unsent<R: Runtime>(
     document_windows.set_unsent(&document_id, unsent);
     Ok(())
 }
+
+/// 呼んだ文書のウィンドウを、macOS のプリントのダイアログで印刷する（`docs/spec/editor.md` の「プリント」）。画面は
+/// メニューの「プリント…」で印刷の中身を整えてから呼ぶ。
+#[tauri::command]
+pub fn window_print<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+    if !windows::is_document_label(window.label()) {
+        return Err(format!(
+            "{} は文書のウィンドウではありません",
+            window.label()
+        ));
+    }
+    crate::print::run(&window).map_err(|e| e.to_string())
+}

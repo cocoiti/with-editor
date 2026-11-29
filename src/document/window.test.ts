@@ -20,12 +20,14 @@ import type { WindowRestoreState, WindowSessionBackend, WindowSessionState } fro
 import { restoredPosition } from "./tab";
 import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
 import { MENU_RENAME } from "./backend";
+import { MENU_PRINT } from "./print";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
 import {
   DOCUMENT_FLUSH,
   DOCUMENT_IMPORTED,
   DOCUMENT_SAVE_STATUS,
   type DocumentWindow,
+  type DocumentWindowOptions,
   EXTERNAL_CHANGE_BANNER_ID,
   EXTERNAL_CHANGE_MESSAGE,
   IMPORTED_MESSAGE,
@@ -456,6 +458,7 @@ async function setupTabs(
   contents: Record<string, string> = { "doc-1": "一\n", "doc-2": "二\n" },
   names = ["a.md", "b.md", "c.md"],
   session: WindowSessionBackend = { report: async () => {}, restore: async () => null },
+  extra: Partial<DocumentWindowOptions> = {},
 ) {
   const ids = Object.keys(contents);
   const backends = new Map(
@@ -504,6 +507,7 @@ async function setupTabs(
     contextMenu,
     session,
     setTimer: timers.setTimer,
+    ...extra,
   });
   windows.push(win);
   tabs.onChange((state) => void win.applyTabs(state));
@@ -1145,6 +1149,97 @@ describe("プレビュー", () => {
     await flush();
     expect(win.selected.previewMode).toBe("editor");
     expect(previewMenu).toHaveBeenLastCalledWith("editor");
+  });
+});
+
+describe("プリント", () => {
+  const setupPrint = async (contents: Record<string, string>, names: string[]) => {
+    const print = vi.fn(async () => {});
+    const frames: (() => void)[] = [];
+    const env = await setupTabs(
+      contents,
+      names,
+      { report: async () => {}, restore: async () => null },
+      { print, requestFrame: (callback) => frames.push(callback) },
+    );
+    const printed = () => env.win.printRoot;
+    const runFrames = () => frames.splice(0).forEach((callback) => callback());
+    return { ...env, print, printed, runFrames };
+  };
+
+  it("選んでいるタブの未保存の内容をソースのまま入れ、描いてから本体に印刷を頼む（EDIT-016）", async () => {
+    const { win, menu, print, printed, runFrames } = await setupPrint(
+      { "doc-1": "# 見出し\n**強調**\n", "doc-2": "べつ\n" },
+      ["a.md", "b.md"],
+    );
+    const view = win.editor.view;
+    view.dispatch({
+      changes: { from: view.state.doc.length, insert: "追記" },
+      userEvent: "input.type",
+    });
+
+    menu.send(MENU_PRINT, { documentId: "doc-1" });
+
+    const pre = printed().querySelector("pre.print-text");
+    expect(pre?.textContent).toBe("# 見出し\n**強調**\n追記");
+    expect(printed().textContent).not.toContain("べつ");
+    expect(printed().querySelector(".cm-line, .cm-gutters")).toBeNull();
+    expect(print).not.toHaveBeenCalled();
+    runFrames();
+    expect(print).toHaveBeenCalledTimes(1);
+  });
+
+  it("ほかのタブあての「プリント…」・名称変更の枠が出ているときは何もしない", async () => {
+    const { menu, print, printed, runFrames } = await setupPrint(
+      { "doc-1": "一\n", "doc-2": "二\n" },
+      ["a.md", "b.md"],
+    );
+    menu.send(MENU_PRINT, { documentId: "doc-2" });
+    runFrames();
+    expect(printed().childElementCount).toBe(0);
+
+    menu.send(MENU_RENAME, { documentId: "doc-1" });
+    menu.send(MENU_PRINT, { documentId: "doc-1" });
+    runFrames();
+    expect(printed().childElementCount).toBe(0);
+    expect(print).not.toHaveBeenCalled();
+  });
+
+  it("「プレビューだけ」はプレビューの中身を、「エディタとプレビュー」はソースだけを入れる（EDIT-019）", async () => {
+    const { menu, printed } = await setupPrint({ "doc-1": "# 見出し\n**強調**\n", "doc-2": "" }, [
+      "a.md",
+      "b.md",
+    ]);
+    menu.send(MENU_PREVIEW_ONLY);
+    menu.send(MENU_PRINT, { documentId: "doc-1" });
+    expect(printed().querySelector(".print-preview h1")?.textContent).toBe("見出し");
+    expect(printed().querySelector(".print-preview strong")?.textContent).toBe("強調");
+    expect(printed().textContent).not.toContain("#");
+
+    menu.send(MENU_PREVIEW_SPLIT);
+    menu.send(MENU_PRINT, { documentId: "doc-1" });
+    expect(printed().querySelector(".print-preview")).toBeNull();
+    expect(printed().querySelector("pre.print-text")?.textContent).toBe("# 見出し\n**強調**\n");
+  });
+
+  it("表で表示のタブはすべての行と列を表に、テキストで表示ならソースを入れる（EDIT-020）", async () => {
+    const extra = Array.from({ length: 100 }, (_, i) => `行${i},${i}\n`).join("");
+    const content = `名前,メモ\nりんご,"赤い\n果物"\n${extra}`;
+    const { menu, printed } = await setupPrint({ "doc-1": content, "doc-2": "" }, [
+      "t.csv",
+      "b.md",
+    ]);
+    menu.send(MENU_PRINT, { documentId: "doc-1" });
+    const rows = printed().querySelectorAll("table.print-table tr");
+    expect(rows.length).toBe(102);
+    expect([...rows].every((row) => row.querySelectorAll("td").length === 2)).toBe(true);
+    expect(rows[1].querySelectorAll("td")[1].textContent).toBe("赤い\n果物");
+    expect(printed().querySelector("th, .table-cell")).toBeNull();
+
+    menu.send(MENU_VIEW_TEXT);
+    menu.send(MENU_PRINT, { documentId: "doc-1" });
+    expect(printed().querySelector("table")).toBeNull();
+    expect(printed().querySelector("pre.print-text")?.textContent).toBe(content);
   });
 });
 

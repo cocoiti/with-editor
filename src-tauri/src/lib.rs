@@ -9,6 +9,7 @@ mod folder_panel;
 mod folders;
 mod menu;
 mod recent;
+mod print;
 mod recovery;
 mod relaunch;
 mod reopen;
@@ -76,6 +77,7 @@ pub fn run() {
             commands::document::document_use_disk,
             commands::document::document_keep_mine,
             commands::document::document_reopen,
+            commands::document::window_print,
             commands::agent_edits::agent_edits_connect,
             commands::tabs::document_window_tabs,
             commands::tabs::tab_select,
