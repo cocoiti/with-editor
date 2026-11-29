@@ -4,6 +4,7 @@ import {
   atStart,
   type BlockPosition,
   createEchoGuard,
+  createFollower,
   lineForPosition,
   positionForLine,
 } from "./scroll-sync";
@@ -131,5 +132,63 @@ describe("createEchoGuard", () => {
     expect(guard.isEcho(el)).toBe(false);
     (el as { scrollTop: number }).scrollTop = 100;
     expect(guard.isEcho(el)).toBe(false);
+  });
+});
+
+describe("createFollower", () => {
+  const setup = () => {
+    const frames: (() => void)[] = [];
+    const el = document.createElement("div");
+    const follower = createFollower(el, (callback) => frames.push(callback), {
+      stableFrames: 2,
+      maxFrames: 5,
+    });
+    const runFrame = () => frames.splice(0).forEach((f) => f());
+    const apply = () => {
+      el.scrollTop = 100;
+    };
+    return { el, follower, runFrame, apply };
+  };
+
+  it("見張っている間の知らせは動かした先に動かし直し、位置が続けて変わらなくなったらやめる", () => {
+    const { el, follower, runFrame, apply } = setup();
+    expect(follower.onScroll()).toBe(false);
+    follower.start(apply);
+    apply();
+    expect(follower.active).toBe(true);
+    el.scrollTop = 140;
+    expect(follower.onScroll()).toBe(true);
+    expect(el.scrollTop).toBe(100);
+    runFrame();
+    runFrame();
+    expect(follower.active).toBe(true);
+    runFrame();
+    expect(follower.active).toBe(false);
+    expect(follower.onScroll()).toBe(false);
+  });
+
+  it("位置が変わり続けても、決めたフレームの数でやめる", () => {
+    const { el, follower, runFrame, apply } = setup();
+    follower.start(apply);
+    for (let i = 0; i < 4; i++) {
+      el.scrollTop = i % 2 ? 0 : 50;
+      runFrame();
+      expect(follower.active).toBe(true);
+    }
+    runFrame();
+    expect(follower.active).toBe(false);
+  });
+
+  it("人が操作したらやめる。外したあとは操作で止まらない", () => {
+    const { el, follower, apply } = setup();
+    follower.start(apply);
+    el.dispatchEvent(new Event("wheel"));
+    expect(follower.active).toBe(false);
+    follower.start(apply);
+    el.dispatchEvent(new Event("keydown"));
+    expect(follower.active).toBe(false);
+    follower.start(apply);
+    follower.dispose();
+    expect(follower.active).toBe(false);
   });
 });

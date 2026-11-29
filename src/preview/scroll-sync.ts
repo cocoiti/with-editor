@@ -182,3 +182,65 @@ export function createEchoGuard(
     },
   };
 }
+
+/**
+ * 連動で動かしたエディタを、測り直しが落ち着くまで動かした先に留める見張り。CodeMirror は、見積もりの高さで
+ * スクロールしたあとの描画のフレームで行の高さを測り直し、スクロールの位置を自分で直す。その直しの知らせを
+ * 連動のもとにすると、もう一方を動かし返してしまう。見張っている間のスクロールの知らせは連動のもとにせず、
+ * 動かした先（`apply`）に動かし直す。スクロールの位置が続けて `stableFrames` フレームの間変わらなくなるか、
+ * `maxFrames` フレームたつか、人がその要素を操作（ホイール・ポインタ・キー・タッチ）したら見張りをやめる。
+ */
+export interface Follower {
+  /** 連動で動かした。`apply` は動かした先に動かし直す（同じ位置なら何もしない）。 */
+  start(apply: () => void): void;
+  /** スクロールの知らせ。見張っている間なら動かした先に動かし直し、true を返す（連動のもとにしない）。 */
+  onScroll(): boolean;
+  /** 見張りをやめる。 */
+  stop(): void;
+  readonly active: boolean;
+  /** 人の操作の知らせを外す。 */
+  dispose(): void;
+}
+
+const USER_INPUT_EVENTS = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
+
+export function createFollower(
+  el: HTMLElement,
+  requestFrame: (callback: () => void) => unknown = (callback) => requestAnimationFrame(callback),
+  { stableFrames = 3, maxFrames = 60 }: { stableFrames?: number; maxFrames?: number } = {},
+): Follower {
+  let current: { apply: () => void; last: number; quiet: number; frames: number } | null = null;
+  const tick = (entry: NonNullable<typeof current>) => {
+    if (current !== entry) return;
+    const top = el.scrollTop;
+    entry.quiet = Math.abs(top - entry.last) < 1 ? entry.quiet + 1 : 0;
+    entry.last = top;
+    entry.frames++;
+    if (entry.quiet >= stableFrames || entry.frames >= maxFrames) current = null;
+    else requestFrame(() => tick(entry));
+  };
+  const stop = () => {
+    current = null;
+  };
+  for (const type of USER_INPUT_EVENTS) el.addEventListener(type, stop, { passive: true });
+  return {
+    start(apply) {
+      const entry = { apply, last: el.scrollTop, quiet: 0, frames: 0 };
+      current = entry;
+      requestFrame(() => tick(entry));
+    },
+    onScroll() {
+      if (!current) return false;
+      current.apply();
+      return true;
+    },
+    stop,
+    get active() {
+      return current !== null;
+    },
+    dispose() {
+      stop();
+      for (const type of USER_INPUT_EVENTS) el.removeEventListener(type, stop);
+    },
+  };
+}

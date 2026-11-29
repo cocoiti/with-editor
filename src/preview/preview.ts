@@ -29,6 +29,7 @@ import {
   atStart,
   type BlockPosition,
   createEchoGuard,
+  createFollower,
   type EditorScroller,
   lineForPosition,
   positionForLine,
@@ -189,6 +190,8 @@ export function createPreview({
 
   // エディタとプレビューのスクロールの連動（docs/spec/preview.md の「連動」「合わせ直すとき」）。
   const guard = createEchoGuard(requestFrame);
+  /** 連動で動かしたエディタを、CodeMirror の測り直しが落ち着くまで動かした先に留める。 */
+  const follower = editorScroller ? createFollower(editorScroller.element, requestFrame) : null;
   /** エディタと欄のスクロールを連動させるか。「プレビューだけ」の間は、隠れているエディタに触れない。 */
   const linked = () =>
     active && mode === "split" && editorScroller !== undefined && starts !== null;
@@ -218,7 +221,8 @@ export function createPreview({
   };
   /** エディタの上端の小数の行番号に欄を合わせる。エディタは動かさない。 */
   const alignPaneToEditor = () => {
-    if (!linked() || !editorScroller) return;
+    // 欄から動かしたエディタが測り直しで落ち着くまでは、エディタの位置は欄に合わせている途中なので使わない。
+    if (!linked() || !editorScroller || follower?.active) return;
     const el = editorScroller.element;
     if (atStart(el)) scrollPaneTo(0);
     else if (atEnd(el)) scrollPaneTo(maxScroll(pane));
@@ -227,12 +231,17 @@ export function createPreview({
   /** エディタの上端を小数の行番号 `line`（先頭・末尾なら端）にする。欄は動かさない。 */
   const scrollEditorTo = (line: number | "start" | "end") => {
     if (!editorScroller) return;
-    const el = editorScroller.element;
-    const before = el.scrollTop;
-    if (line === "start") el.scrollTop = 0;
-    else if (line === "end") el.scrollTop = maxScroll(el);
-    else editorScroller.scrollToLine(line);
-    if (Math.abs(el.scrollTop - before) >= 1) guard.mark(el);
+    const scroller = editorScroller;
+    const el = scroller.element;
+    const apply = () => {
+      if (line === "start") el.scrollTop = 0;
+      else if (line === "end") el.scrollTop = maxScroll(el);
+      else scroller.scrollToLine(line);
+    };
+    apply();
+    // CodeMirror が行の高さを測り直してスクロールの位置を直しても、落ち着くまでは動かした先に動かし直し、
+    // その知らせで欄を動かし返さない。
+    follower?.start(apply);
   };
   /** 欄の上端の小数の行番号にエディタを合わせる。欄は動かさない。 */
   const alignEditorToPane = () => {
@@ -339,7 +348,7 @@ export function createPreview({
   // 片方をスクロールすると、もう一方を 1 回だけ動かす。描き直しを待っている間は、欄の中身が文書の今の内容と
   // 違うので連動させず、描き直したあとにエディタの上端の行に合わせ直す。
   const onEditorScroll = () => {
-    if (!editorScroller || guard.isEcho(editorScroller.element)) return;
+    if (!editorScroller || follower?.onScroll()) return;
     if (!scheduler.pending) alignPaneToEditor();
   };
   const onPaneScroll = () => {
@@ -517,6 +526,7 @@ export function createPreview({
       colorScheme?.removeEventListener("change", onColorScheme);
       images.reset();
       editorScroller?.element.removeEventListener("scroll", onEditorScroll);
+      follower?.dispose();
       resizeObserver?.disconnect();
       separator.remove();
       pane.remove();

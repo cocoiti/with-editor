@@ -727,6 +727,24 @@ describe("スクロールの連動", () => {
     expect(editor.scrollTop).toBe(headingLine(50) * LINE);
   });
 
+  it("欄から動かしたエディタが測り直しで位置を直しても、動かした先に戻し、欄を動かし返さない。人がエディタを操作したら欄を合わせる", () => {
+    const { editor, pane, scroller, preview, scroll, headingOffset } = setupLinked(sections());
+    preview.setMode("split");
+    scroll(pane, headingLine(50) * LINE);
+    expect(editor.scrollTop).toBe(headingLine(50) * LINE);
+    // CodeMirror が行の高さを測り直してスクロールの位置を直した（連動の見張りのフレームのあと）。
+    scroll(editor, headingLine(50) * LINE + 380);
+    expect(scroller.scrollToLine).toHaveBeenLastCalledWith(headingLine(50));
+    expect(editor.scrollTop).toBe(headingLine(50) * LINE);
+    expect(headingOffset("見出し50")).toBe(0);
+    expect(scroller.topLine).not.toHaveBeenCalled();
+
+    // 人がホイールでエディタを動かしたら、エディタの上端の行に欄を合わせる。
+    editor.dispatchEvent(new Event("wheel"));
+    scroll(editor, headingLine(60) * LINE);
+    expect(headingOffset("見出し60")).toBe(0);
+  });
+
   it("片方が先頭・末尾なら、もう一方も先頭・末尾にする", () => {
     const { editor, pane, preview, scroll, settle } = setupLinked(sections());
     preview.setMode("split");
