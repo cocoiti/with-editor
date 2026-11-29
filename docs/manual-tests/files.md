@@ -43,21 +43,23 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 3: ウィンドウもタブも増えず、最初の `a.md` のタブが選ばれてウィンドウが前に出る。`list_documents` の `/tmp/we-files/a.md`（`/private/tmp/...`）は 1 件のまま
 - 手順 4: 最小化したウィンドウが戻って前に出て、`a.md` のタブが選ばれる。ウィンドウもタブも増えない
 
-## FILE-003・FILE-023・FILE-121: 開けないファイル
+## FILE-023・FILE-121・FILE-132: 開けないファイルと Shift_JIS のファイル
 
 準備
-- `printf '\x93\xfa\x96\x7b\x8c\xea\n' > /tmp/we-files/sjis.txt`、`printf 'a' > /tmp/we-files/noread.md && chmod 000 /tmp/we-files/noread.md` を実行する
+- `printf '\x93\xfa\x96\x7b\x8c\xea\n\x93\xf1\x8d\x73\x96\xda\n' > /tmp/we-files/sjis.txt`（`日本語\n二行目\n` の Shift_JIS）、`printf '\xff\xfea' > /tmp/we-files/odd.txt`（BOM 付き UTF-16 で長さが奇数）、`printf 'a' > /tmp/we-files/noread.md && chmod 000 /tmp/we-files/noread.md` を実行する
 
 操作
-1. Cmd+O で `sjis.txt` を開く
+1. Cmd+O で `sjis.txt` を開く。末尾に `追記` と打って Cmd+S を押し、`xxd /tmp/we-files/sjis.txt` を実行する
 2. Cmd+O で `noread.md` を開く
 3. Cmd+O で `a.png` を開く
-4. 終わったら `chmod 644 /tmp/we-files/noread.md` を実行する
+4. Cmd+O で `odd.txt` を開く
+5. 終わったら `chmod 644 /tmp/we-files/noread.md` を実行する
 
 期待する結果
-- 手順 1: ウィンドウは開かず、題名 `開けません`・本文 `UTF-8 のテキストではないため開けません`・ボタン「OK」の警告のダイアログが出る。「OK」で閉じる。`list_documents` に `sjis.txt` は出ない
+- 手順 1: `sjis.txt` のタブが開き、本文が `日本語`・`二行目` の 2 行で文字化けしない。`xxd` の出力の末尾が `92c7 8b4c`（`追記` の Shift_JIS）で、ほかのバイトは元のまま（FILE-132）
 - 手順 2: ウィンドウは開かず、題名 `開けません`・本文 `開けません: ` に理由が続く警告のダイアログが出る
 - 手順 3: タブもウィンドウも開かず、題名 `開けません`・本文 `テキストのファイルではないため開けません`・ボタン「OK」の警告のダイアログが出る。`list_documents` に `a.png` は出ない（FILE-121）
+- 手順 4: タブもウィンドウも開かず、題名 `開けません`・本文 `文字コードを判別できないため開けません`・ボタン「OK」の警告のダイアログが出る。`list_documents` に `odd.txt` は出ない
 
 ## FILE-012・FILE-024・FILE-025・FILE-125・FILE-030・FILE-031: 新しく作る
 
@@ -276,7 +278,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 6: `保存できません: {理由}` の帯が出て、`ファイルが見つかりません` の帯も残る（FILE-047）
 - 手順 7: ウィンドウが閉じ、`x/c.md` は作られない（FILE-052）
 
-## FILE-107・FILE-108・FILE-109・FILE-111・FILE-112・FILE-113・FILE-114・APP-066: 強制終了のあとの復元のダイアログ
+## FILE-107・FILE-108・FILE-109・FILE-111・FILE-112・FILE-131・FILE-114・APP-066: 強制終了のあとの復元のダイアログ
 
 控えの中身・書く時点・消す時点・復元した本文は `crates/with-editor-core/tests/acceptance/recovery.rs` で確かめる。ここでは、実際にプロセスを強制終了して起動し直したときに OS のダイアログが出ることと、その文言・ボタン・キーを確かめる。
 
@@ -293,7 +295,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 5. `m.md` を開いて 1 行目の末尾に `人間` と打って 2 秒待ち、`o.md` を開いて 3 行目の末尾に `人間` と打って 2 秒待ってから強制終了する。`printf '一\n二\n三\n外の変更\n五\n' > /tmp/we-files/m.md; printf '一\n二\n外の変更\n四\n五\n' > /tmp/we-files/o.md` を実行してから起動し直し、ダイアログで「復元」を押す
 6. 2 つのタブを順に選ぶ。Cmd+Q を押して「保存しない」を押す
 7. `crlf.md` を開いて `二` と打ち、2 秒待って強制終了する。`rm /tmp/we-files/crlf.md` を実行してから起動し直し、「復元」を押す。帯の「元の場所に保存」を押し、`xxd /tmp/we-files/crlf.md | head -2` を実行する
-8. `r.md` を開いて `四` と打ち、2 秒待って強制終了する。`printf '\x93\xfa\x96\x7b\x8c\xea\n' > /tmp/we-files/r.md` を実行してから起動し直し、「復元」を押す。出たダイアログで「OK」を押し、Cmd+Q で終えてから起動し直す
+8. `r.md` を開いて `四` と打ち、2 秒待って強制終了する。`printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > /tmp/we-files/r.md` を実行してから起動し直し、「復元」を押す。出たダイアログで「OK」を押し、Cmd+Q で終えてから起動し直す
 9. 手順 8 で出たダイアログで「破棄」を押し、`ls "$R"` を実行してからもう一度起動し直す
 10. `for i in $(seq -w 1 12); do printf 'x\n' > /tmp/we-files/n$i.md; done` を実行し、`n01.md` から `n12.md` まで順に、開いて打ってから 2 秒待つ（控えの時刻を 1 個ずつずらす）。強制終了して起動し直す。ダイアログの本文を見て「破棄」を押す
 
@@ -305,6 +307,6 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 5: ダイアログの本文に 2 個の文書（`o.md`・`m.md` の順。あとで打ったほうが上）が出る。1 つの文書のウィンドウに `o.md`・`m.md` のタブがこの順に左から並び、`o.md` が選ばれている（FILE-114）
 - 手順 6: `m.md` は 1 行目が `一人間`、4 行目が `外の変更` で `●` が出て、帯は出ない（FILE-108）。`o.md` は 3 行目が `三人間` で、`●` と帯 `アプリの外でファイルが変更されました。保存していない変更があります。` が出る（FILE-109）
 - 手順 7: `crlf.md` のタブが本文 `一\n二` で開き、`●` と `ファイルが見つかりません` の帯が出る。「元の場所に保存」のあと、ファイルの先頭が `efbb bf` で、改行が `0d0a` になり、帯と `●` が消える（FILE-112）
-- 手順 8: `r.md` は開かず、題名 `開けません`・本文 `UTF-8 のテキストではないため開けません` のダイアログが出る。Cmd+Q で終えて起動し直すと、また `r.md` の行のある復元のダイアログが出る（FILE-113）
+- 手順 8: `r.md` は開かず、題名 `開けません`・本文 `テキストのファイルではないため開けません` のダイアログが出る。Cmd+Q で終えて起動し直すと、また `r.md` の行のある復元のダイアログが出る（FILE-131）
 - 手順 9: 文書は開かず、開始ウィンドウだけが残り、`$R` は空。起動し直してもダイアログは出ない（FILE-111）
 - 手順 10: 本文の 1 行目は `前回、with-editor が正しく終了しなかったため、次の 12 個の文書の変更が保存されていません。`、空行のあとに `n12.md` から `n03.md` までの 10 行と、最後の行 `ほか 2 個` が出る（FILE-114）

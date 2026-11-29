@@ -254,6 +254,7 @@ async fn file_104_typing_writes_a_0600_backup_after_two_seconds_and_cmd_s_remove
             "lastWritten": "一\n二\n",
             "lineEnding": "lf",
             "bom": false,
+            "encoding": "UTF-8",
             "updatedAt": backup["updatedAt"],
         })
     );
@@ -535,33 +536,87 @@ async fn file_112_missing_file_is_restored_with_the_backup_line_ending_and_bom()
     app.quit(Answer::Save).await
 }
 
+/// 「日本語\n二行目\n」を Shift_JIS で書いたもの。
+const SJIS: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\n\x93\xF1\x8D\x73\x96\xDA\n";
+
 #[tokio::test]
-async fn file_113_non_utf8_file_is_not_opened_and_the_backup_is_kept_for_the_next_launch()
+async fn file_141_shift_jis_backup_keeps_the_encoding_and_save_in_place_writes_shift_jis()
 -> anyhow::Result<()> {
     let data = Data::new()?;
     let app = App::launch(&data).await?;
-    let (a, _window) = typed_and_backed_up(&app, &data, "a.md", "一\n二\n", "三").await?;
+    let sjis = data.files().join("sjis.txt");
+    fs::write(&sjis, SJIS)?;
+    let window = FakeWindow::open(&app.windows, &app.server, &sjis)?;
+    window.type_at_end(&app.windows, "追記")?;
+    app.wait(TWO_SECONDS);
+    assert!(eventually(WITHIN, || data.backup_of(&sjis).is_some()).await);
+    let backup = data.backup_of(&sjis).unwrap();
+    assert_eq!(backup["encoding"], "Shift_JIS");
+    assert_eq!(backup["bom"], false);
+    assert_eq!(backup["content"], "日本語\n二行目\n追記");
     app.crash().await?;
-    replace_externally(&a, b"\x93\xfa\x96\x7b\x8c\xea\n")?;
+    fs::remove_file(&sjis)?;
 
     let app = App::launch(&data).await?;
     let (opened, notices) = app.restore(&mut Tabs::new());
-    assert!(opened.is_empty(), "a.md は開かない");
+    assert!(notices.is_empty(), "{notices:?}");
+    let label = &opened[0].label;
+    assert_eq!(app.content(label), "日本語\n二行目\n追記");
+    assert!(app.status(label).missing, "ファイルが見つかりません の帯");
+
+    // 帯の「元の場所に保存」
+    app.windows.save(label)?;
     assert_eq!(
-        notices,
-        [Notice {
-            title: "開けません",
-            body: "UTF-8 のテキストではないため開けません".into(),
-        }]
+        fs::read(&sjis)?,
+        [SJIS, b"\x92\xC7\x8B\x4C".as_slice()].concat()
     );
-    assert!(data.backup_of(&a).is_some(), "控えは残る");
-    // Cmd+Q で終えて起動し直す。
-    app.quit(Answer::Save).await?;
+    let status = app.status(label);
+    assert!(!status.missing && !status.dirty, "{status:?}");
+    app.quit(Answer::Save).await
+}
+
+/// 控えの `encoding` がないとき（文字コードを控える前に書いた控え）は `UTF-8` として読む。ファイルがあるときは
+/// 文字コードを推測して読み、控えの変更をその上に入れる（`docs/spec/files.md` の「未保存の変更の控え」「復元」）。
+#[tokio::test]
+async fn restore_reads_a_backup_without_encoding_as_utf8_and_guesses_an_existing_file()
+-> anyhow::Result<()> {
+    let data = Data::new()?;
+    let missing = app_path(&data, "old.md");
+    let present = data.files().join("sjis.txt");
+    fs::write(&present, SJIS)?;
+    let recovery = data.recovery();
+    for (path, content, last_written, updated_at) in [
+        (&missing, "あ", "", "2026-11-29T10:00:00+09:00"),
+        (
+            &present,
+            "日本語\n二行目\n追記",
+            "日本語\n二行目\n",
+            "2026-11-29T09:00:00+09:00",
+        ),
+    ] {
+        recovery.write(&Backup {
+            version: 1,
+            path: path_str(path),
+            content: content.into(),
+            last_written: last_written.into(),
+            line_ending: recovery::BackupLineEnding::Lf,
+            bom: false,
+            encoding: None,
+            updated_at: updated_at.into(),
+        })?;
+    }
 
     let app = App::launch(&data).await?;
-    let offered = app.offered();
-    assert_eq!(offered.len(), 1);
-    assert_eq!(offered[0].path, path_str(&a));
+    let (opened, notices) = app.restore(&mut Tabs::new());
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(opened.len(), 2);
+    app.windows.save(&opened[0].label)?;
+    assert_eq!(fs::read(&missing)?, "あ".as_bytes());
+    app.windows.save(&opened[1].label)?;
+    assert_eq!(
+        fs::read(&present)?,
+        [SJIS, b"\x92\xC7\x8B\x4C".as_slice()].concat()
+    );
     app.quit(Answer::Save).await
 }
 
@@ -650,6 +705,7 @@ async fn file_114_restored_tabs_are_newest_first_and_the_newest_is_selected_and_
             last_written: String::new(),
             line_ending: recovery::BackupLineEnding::Lf,
             bom: false,
+            encoding: Some("UTF-8".into()),
             updated_at: format!("2026-11-29T10:{i:02}:00+09:00"),
         })?;
     }
@@ -872,7 +928,7 @@ async fn app_009_a_file_opened_and_closed_is_not_reopened_after_quitting_and_rel
 }
 
 /// 復元した文書を開けないとき（ファイルがフォルダになっていた）も、その控えを残してほかの控えを開き続ける
-/// （FILE-113 と同じ扱いの、読めないとき）。
+/// （FILE-131 と同じ扱いの、読めないとき）。
 #[tokio::test]
 async fn restore_skips_a_path_that_became_a_folder_and_opens_the_rest() -> anyhow::Result<()> {
     let data = Data::new()?;

@@ -163,7 +163,7 @@ test("FILE-064: 送信が失敗してまだ正本に届いていない変更も�
 
 // ---- 外部の変更・ファイルがなくなったとき（docs/spec/files.md の「外部の変更」「ファイルがなくなったとき」）の文書のウィンドウの側 ----
 // 本体が外部の変更を取り込んだことは、正本の変更（FakeCanonical.externalReplace）とイベント `document-imported`、
-// 帯は `document-save-status` の `missing`（ファイルが見つかりません）・`notUtf8`（UTF-8 でない内容）・
+// 帯は `document-save-status` の `missing`（ファイルが見つかりません）・`invalidEncoding`（文書の文字コードとして正しくない内容。値は文字コードの名前）・
 // `externalChange`（未保存の間の外部の変更）・`error` で知らせる。
 // 帯の「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」は、本体のコマンド
 // `document_save_in_place`・`document_save_as`・`document_use_disk`・`document_keep_mine` を呼ぶことに読み替える
@@ -172,7 +172,7 @@ test("FILE-064: 送信が失敗してまだ正本に届いていない変更も�
 
 const IMPORTED = "アプリの外での変更を取り込みました";
 const MISSING = "ファイルが見つかりません";
-const NOT_UTF8 = "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
+const NOT_UTF8 = "アプリの外で UTF-8 として正しくない内容に変わったため、取り込みませんでした";
 const THREE_LINES = "既存の行\n二\n三\n";
 const SAVE_IN_PLACE = "document_save_in_place";
 const SAVE_AS = "document_save_as";
@@ -199,14 +199,14 @@ function saveStatus(status: {
   dirty?: boolean;
   error?: string | null;
   missing?: boolean;
-  notUtf8?: boolean;
+  invalidEncoding?: string | null;
   externalChange?: boolean;
 }): Record<string, unknown> {
   return {
     dirty: false,
     error: null,
     missing: false,
-    notUtf8: false,
+    invalidEncoding: null,
     externalChange: false,
     ...status,
   };
@@ -275,13 +275,13 @@ test("FILE-042: 外部の変更を取り込んだとき、右下に知らせが�
   await expect(toast).toBeHidden();
 });
 
-test("FILE-043: 本体が UTF-8 でない内容に変わったと知らせると、帯が出て、文書は変わらず、取り込みの知らせは出ない", async ({
+test("FILE-043: 本体が UTF-8 として正しくない内容に変わったと知らせると、帯が出て、文書は変わらず、取り込みの知らせは出ない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
   await openThreeLineWindow(page, canonical);
 
-  await emitEvent(page, "document-save-status", saveStatus({ notUtf8: true }));
+  await emitEvent(page, "document-save-status", saveStatus({ invalidEncoding: "UTF-8" }));
 
   await expect(page.getByText(NOT_UTF8, { exact: true })).toBeVisible();
   await expect(page.getByText(IMPORTED, { exact: true })).toBeHidden();
@@ -289,19 +289,23 @@ test("FILE-043: 本体が UTF-8 でない内容に変わったと知らせると
   expect(canonical.content()).toBe(THREE_LINES);
 });
 
-test("FILE-071: UTF-8 でない内容の帯が出たあとに人間が 1 文字打っても帯は残り、Cmd+S で本体が書けたと知らせると、帯が消える", async ({
+test("FILE-071: UTF-8 として正しくない内容の帯が出たあとに人間が 1 文字打っても帯は残り、Cmd+S で本体が書けたと知らせると、帯が消える", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
   await openThreeLineWindow(page, canonical);
-  await emitEvent(page, "document-save-status", saveStatus({ notUtf8: true }));
+  await emitEvent(page, "document-save-status", saveStatus({ invalidEncoding: "UTF-8" }));
   await expect(page.getByText(NOT_UTF8, { exact: true })).toBeVisible();
 
   await page.locator(".cm-content").click();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.insertText("字");
   await expect.poll(() => canonical.content()).toBe(`${THREE_LINES}字`);
-  await emitEvent(page, "document-save-status", saveStatus({ dirty: true, notUtf8: true }));
+  await emitEvent(
+    page,
+    "document-save-status",
+    saveStatus({ dirty: true, invalidEncoding: "UTF-8" }),
+  );
   await expect(page.getByText(NOT_UTF8, { exact: true })).toBeVisible();
   // Cmd+S で書けた。
   await emitEvent(page, "document-save-status", saveStatus({}));

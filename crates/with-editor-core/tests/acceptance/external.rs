@@ -2,7 +2,7 @@
 //!
 //! 人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につなぐ（`files.rs` と同じ読み替え）。
 //! 「別のプログラムが書き換える」はテストからファイルを書くこと、「知らせが出る」は本体が取り込んだことを知らせること
-//! （`DocumentWindows::with_imported_listener`）、「帯が出る」は本体が知らせる保存の状態（`missing`・`not_utf8`・
+//! （`DocumentWindows::with_imported_listener`）、「帯が出る」は本体が知らせる保存の状態（`missing`・`invalid_encoding`・
 //! `not_text`・`error`）に読み替える。「Cmd+S」と帯の「元の場所に保存」は `DocumentWindows::save`、「別の場所に保存」で決めた
 //! パスは `DocumentWindows::save_as` に渡すこと、「Cmd+W」は閉じる確かめを [`Closer`] で進めること、ダイアログは
 //! 本体が作る値で確かめる。タブ・題名の `●` は保存の状態の `dirty` とする。
@@ -33,8 +33,8 @@ use with_editor_core::{
     closing::{Answer, Step},
     files::{Notice, SaveAsError},
     save::{
-        Checked, MISSING_MESSAGE, OverwriteAnswer, SaveStatus, Saved, overwrite_confirmation,
-        window_title,
+        Checked, MISSING_MESSAGE, OverwriteAnswer, SaveStatus, Saved, invalid_encoding_message,
+        overwrite_confirmation, window_title,
     },
     sync::DocumentWindows,
 };
@@ -43,6 +43,10 @@ use crate::support::{
     Client, Closer, FakeWindow, TestServer, call, eventually, path_str, structured,
     without_versions_and_selection,
 };
+
+/// UTF-8 の文書で、文字コードとして正しくない内容の帯の文言。
+const UTF8_INVALID: &str =
+    "アプリの外で UTF-8 として正しくない内容に変わったため、取り込みませんでした";
 
 /// 外部の変更が文書に入るまでの長さ（SPEC の「2 秒以内」）。
 const WITHIN: Duration = Duration::from_secs(2);
@@ -260,12 +264,20 @@ async fn file_043_shift_jis_content_is_not_imported_nor_overwritten() -> anyhow:
 
     fs::write(&a, SJIS)?;
 
-    assert!(eventually(WITHIN, || observed.status().not_utf8).await);
+    assert!(eventually(WITHIN, || observed.status().invalid_encoding.is_some()).await);
+    assert_eq!(
+        observed
+            .status()
+            .invalid_encoding
+            .as_deref()
+            .map(invalid_encoding_message),
+        Some(UTF8_INVALID.to_owned())
+    );
     assert_eq!(observed.imports(), 0);
     tokio::time::sleep(WITHIN).await;
     assert_eq!(fs::read(&a)?, SJIS);
     assert_eq!(observed.imports(), 0);
-    assert!(observed.status().not_utf8);
+    assert!(observed.status().invalid_encoding.is_some());
     window.process(&windows)?;
     assert_eq!(window.content(), "本文\n");
     server.stop().await
@@ -280,7 +292,7 @@ async fn file_071_typing_after_shift_jis_keeps_the_file_until_cmd_s() -> anyhow:
     let window = FakeWindow::open(&windows, &server, &a)?;
     tokio::time::sleep(WATCH_STARTS).await;
     fs::write(&a, SJIS)?;
-    assert!(eventually(WITHIN, || observed.status().not_utf8).await);
+    assert!(eventually(WITHIN, || observed.status().invalid_encoding.is_some()).await);
 
     window.type_at_end(&windows, "字")?;
     tokio::time::sleep(QUIET).await;
@@ -289,7 +301,7 @@ async fn file_071_typing_after_shift_jis_keeps_the_file_until_cmd_s() -> anyhow:
     windows.save(&window.label)?;
 
     assert_eq!(read_utf8(&a).as_deref(), Some("本文\n字"));
-    assert!(!observed.status().not_utf8);
+    assert!(!observed.status().invalid_encoding.is_some());
     server.stop().await
 }
 
@@ -335,7 +347,10 @@ async fn file_127_binary_content_is_not_imported_nor_overwritten_and_text_again_
     let (server, a, observed, windows, window) = rewritten_to_png().await?;
 
     let status = observed.status();
-    assert!(!status.not_utf8, "UTF-8 でない内容の帯は出ない: {status:?}");
+    assert_eq!(
+        status.invalid_encoding, None,
+        "文字コードとして正しくない内容の帯は出ない: {status:?}"
+    );
     assert!(!status.dirty, "{status:?}");
     assert_eq!(observed.imports(), 0, "取り込みの知らせは出ない");
     assert_eq!(agent_edit_count(&windows, &window.label), 0);
@@ -354,7 +369,7 @@ async fn file_127_binary_content_is_not_imported_nor_overwritten_and_text_again_
     let status = observed.status();
     assert!(!status.not_text, "帯が消える: {status:?}");
     assert!(
-        !status.not_utf8 && !status.external_change && !status.dirty,
+        status.invalid_encoding.is_none() && !status.external_change && !status.dirty,
         "{status:?}"
     );
     window.process(&windows)?;
@@ -381,14 +396,25 @@ async fn file_128_typing_and_cmd_s_while_binary_writes_the_app_content() -> anyh
 }
 
 #[tokio::test]
-async fn file_129_shift_jis_after_binary_shows_only_the_not_utf8_banner() -> anyhow::Result<()> {
+async fn file_129_shift_jis_after_binary_shows_only_the_invalid_encoding_banner()
+-> anyhow::Result<()> {
     let (server, a, observed, windows, window) = rewritten_to_png().await?;
 
     replace_externally(&a, SJIS)?;
 
-    assert_eq!(windows.check_file(&window.label), Some(Checked::NotUtf8));
+    assert_eq!(
+        windows.check_file(&window.label),
+        Some(Checked::InvalidEncoding)
+    );
     let status = observed.status();
-    assert!(status.not_utf8, "UTF-8 でない内容の帯が出る: {status:?}");
+    assert_eq!(
+        status
+            .invalid_encoding
+            .as_deref()
+            .map(invalid_encoding_message),
+        Some(UTF8_INVALID.to_owned()),
+        "文字コードとして正しくない内容の帯が出る: {status:?}"
+    );
     assert!(
         !status.not_text,
         "テキストでない内容の帯は消える: {status:?}"
@@ -1568,6 +1594,103 @@ async fn mcp_087_document_id_stays_after_save_as_moves_the_document() -> anyhow:
         .find(|document| document["path"] == path_str(&b))
         .expect("y/b.md が一覧にある");
     assert_eq!(moved["documentId"], json!(d));
+    client.cancel().await?;
+    server.stop().await
+}
+
+/// 「日本語\n二行目\n」を Shift_JIS で書いたもの。
+const SJIS_TWO_LINES: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\n\x93\xF1\x8D\x73\x96\xDA\n";
+
+/// 本体が `path` の文書の `read_document` の `content` を `expected` にするまで待つ（SPEC の「2 秒以内」）。
+async fn wait_content(client: &Client, path: &Path, expected: &str) -> anyhow::Result<bool> {
+    let deadline = tokio::time::Instant::now() + WITHIN;
+    loop {
+        if read_document(client, path).await?["content"] == expected {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn file_138_shift_jis_external_change_is_read_in_shift_jis_and_imported() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let sjis = server.dir().join("sjis.txt");
+    fs::write(&sjis, SJIS_TWO_LINES)?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    FakeWindow::open(&windows, &server, &sjis)?;
+    let client = server.connect().await?;
+    tokio::time::sleep(WATCH_STARTS).await;
+
+    // 「日本語\n変更済み\n」の Shift_JIS。
+    fs::write(
+        &sjis,
+        b"\x93\xFA\x96\x7B\x8C\xEA\n\x95\xCF\x8D\x58\x8D\xCF\x82\xDD\n",
+    )?;
+
+    assert!(wait_content(&client, &sjis, "1\t日本語\n2\t変更済み").await?);
+    assert!(eventually(WITHIN, || observed.imports() == 1).await);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_139_invalid_shift_jis_is_not_imported_and_shows_the_banner() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let sjis = server.dir().join("sjis.txt");
+    fs::write(&sjis, SJIS_TWO_LINES)?;
+    let observed = Observed::default();
+    let windows = observed.unwatched_windows();
+    let window = FakeWindow::open(&windows, &server, &sjis)?;
+
+    replace_externally(&sjis, b"\x81\xFF\n")?;
+
+    assert_eq!(
+        windows.check_file(&window.label),
+        Some(Checked::InvalidEncoding)
+    );
+    let status = observed.status();
+    assert_eq!(
+        status
+            .invalid_encoding
+            .as_deref()
+            .map(invalid_encoding_message),
+        Some(
+            "アプリの外で Shift_JIS として正しくない内容に変わったため、取り込みませんでした"
+                .to_owned()
+        ),
+        "{status:?}"
+    );
+    assert_eq!(observed.imports(), 0);
+    window.process(&windows)?;
+    assert_eq!(window.content(), "日本語\n二行目\n");
+    assert_eq!(fs::read(&sjis)?, b"\x81\xFF\n");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_142_shift_jis_file_back_after_missing_is_read_in_shift_jis() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let sjis = server.dir().join("sjis.txt");
+    fs::write(&sjis, SJIS_TWO_LINES)?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    FakeWindow::open(&windows, &server, &sjis)?;
+    let client = server.connect().await?;
+    tokio::time::sleep(WATCH_STARTS).await;
+    fs::remove_file(&sjis)?;
+    assert!(wait_missing(&observed).await);
+
+    // 「変更済み\n」の Shift_JIS。推測し直さず、文書の文字コードで読む。
+    fs::write(&sjis, b"\x95\xCF\x8D\x58\x8D\xCF\x82\xDD\n")?;
+
+    assert!(wait_content(&client, &sjis, "1\t変更済み").await?);
+    assert!(eventually(WITHIN, || !observed.status().missing).await);
     client.cancel().await?;
     server.stop().await
 }

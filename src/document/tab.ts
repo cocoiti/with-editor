@@ -39,9 +39,11 @@ export const MISSING_MESSAGE = "ファイルが見つかりません";
 export const SAVE_IN_PLACE_LABEL = "元の場所に保存";
 export const SAVE_AS_LABEL = "別の場所に保存";
 
-/** アプリの外で UTF-8 でない内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
-export const NOT_UTF8_BANNER_ID = "not-utf8";
-export const NOT_UTF8_MESSAGE = "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
+/** アプリの外で文書の文字コードとして正しくない内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
+export const INVALID_ENCODING_BANNER_ID = "invalid-encoding";
+/** 文字コードの名前が `name` の文書の、文字コードとして正しくない内容の帯の文言。 */
+export const invalidEncodingMessage = (name: string) =>
+  `アプリの外で ${name} として正しくない内容に変わったため、取り込みませんでした`;
 
 /** アプリの外でテキストでない（バイナリの）内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
 export const NOT_TEXT_BANNER_ID = "not-text";
@@ -92,8 +94,8 @@ export interface SaveStatus {
   error: string | null;
   /** ファイルがなくなっている。 */
   missing?: boolean;
-  /** アプリの外で UTF-8 でない内容に変わった。 */
-  notUtf8?: boolean;
+  /** アプリの外で文書の文字コードとして正しくない内容に変わったときの、その文字コードの名前。 */
+  invalidEncoding?: string | null;
   /** アプリの外でテキストでない内容に変わった。 */
   notText?: boolean;
   /** 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。 */
@@ -233,13 +235,13 @@ export async function mountDocumentTab({
   const showStatus = ({
     error,
     missing,
-    notUtf8,
+    invalidEncoding,
     notText,
     externalChange,
   }: {
     error?: string | null;
     missing?: boolean;
-    notUtf8?: boolean;
+    invalidEncoding?: string | null;
     notText?: boolean;
     externalChange?: boolean;
   }) => {
@@ -251,8 +253,13 @@ export async function mountDocumentTab({
         [SAVE_AS_LABEL, fileActions.saveAs],
       ]),
     );
-    if (notUtf8) parts.showBanner(NOT_UTF8_BANNER_ID, NOT_UTF8_MESSAGE, "warning");
-    else parts.hideBanner(NOT_UTF8_BANNER_ID);
+    if (invalidEncoding)
+      parts.showBanner(
+        INVALID_ENCODING_BANNER_ID,
+        invalidEncodingMessage(invalidEncoding),
+        "warning",
+      );
+    else parts.hideBanner(INVALID_ENCODING_BANNER_ID);
     if (notText) parts.showBanner(NOT_TEXT_BANNER_ID, NOT_TEXT_MESSAGE, "warning");
     else parts.hideBanner(NOT_TEXT_BANNER_ID);
     toggleButtonBanner(EXTERNAL_CHANGE_BANNER_ID, externalChange, () =>

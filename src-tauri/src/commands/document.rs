@@ -40,8 +40,8 @@ pub struct DocumentWindowInfo {
     pub save_error: Option<String>,
     /// ファイルがなくなっている（「ファイルが見つかりません」の帯）。
     pub missing: bool,
-    /// アプリの外で UTF-8 でない内容に変わった（その帯）。
-    pub not_utf8: bool,
+    /// アプリの外で文書の文字コードとして正しくない内容に変わったときの、その文字コードの名前（その帯）。
+    pub invalid_encoding: Option<String>,
     /// アプリの外でテキストでない内容に変わった（その帯）。
     pub not_text: bool,
     /// 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。
@@ -166,7 +166,7 @@ pub fn document_sync_connect<R: Runtime>(
         path: document.path().to_string_lossy().into_owned(),
         save_error: status.error,
         missing: status.missing,
-        not_utf8: status.not_utf8,
+        invalid_encoding: status.invalid_encoding,
         not_text: status.not_text,
         external_change: status.external_change,
         restored: document_windows.take_restored(&document_id),
