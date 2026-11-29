@@ -223,6 +223,7 @@ export async function mountDocumentTab({
         scroll = null;
         view.dispatch({ effects: effect });
       }
+      placeDomSelection(view);
       view.focus();
     },
     destroy() {
@@ -234,4 +235,20 @@ export async function mountDocumentTab({
       doc.destroy();
     },
   };
+}
+
+/**
+ * エディタの状態のカーソル（主な選択）を DOM の選択に置く。タブを選び直して {@link EditorView.focus} する前に呼ぶ。
+ * 選んでいない間はエディタの DOM を外しているので、戻したときの focus でブラウザはカーソルをエディタの先頭に置く。
+ * CodeMirror は外す前の DOM の選択を覚えていて、それがカーソルの位置と同じだと書き直さず、先頭に置かれた選択を
+ * focus から 200ms のうちにしか打ち消さない。重いとその時間を過ぎ、カーソルが文書の先頭に移る（APP-038）。
+ * focus の前にエディタの中に選択を置いておけば、ブラウザは選択を動かさない。
+ */
+function placeDomSelection(view: EditorView): void {
+  const selection = view.dom.ownerDocument.getSelection();
+  if (!selection) return;
+  const { anchor, head } = view.state.selection.main;
+  const from = view.domAtPos(anchor);
+  const to = view.domAtPos(head);
+  selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
 }

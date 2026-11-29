@@ -1,5 +1,11 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
+import {
+  scrollTop,
+  scrollToAbout100,
+  visibleLines,
+  waitForEditorSettled,
+} from "./support/editor-scroll";
 import { emitEvent } from "./support/mock-ipc";
 
 // 文書のウィンドウのタブ（docs/spec/app.md の「タブ」）と、タブで読み替える editor.md・files.md・sync.md・
@@ -90,30 +96,6 @@ async function selectTab(page: Page, name: string, firstLine: string): Promise<v
   await expect(editor(page)).toContainText(firstLine);
 }
 
-/** エディタの見える範囲に上端から下端まで収まっている行の内容。 */
-function visibleLines(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
-    const scroller = document.querySelector(".cm-scroller")!;
-    const view = scroller.getBoundingClientRect();
-    return Array.from(document.querySelectorAll(".cm-line"))
-      .filter((line) => {
-        const rect = line.getBoundingClientRect();
-        return rect.height > 0 && rect.top >= view.top && rect.bottom <= view.bottom;
-      })
-      .map((line) => line.textContent ?? "");
-  });
-}
-
-/** 100 行目あたりがエディタの上端に来るまでスクロールする。 */
-async function scrollToAbout100(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const scroller = document.querySelector(".cm-scroller")!;
-    const line = document.querySelector(".cm-line")!;
-    scroller.scrollTop = line.getBoundingClientRect().height * 97;
-  });
-  await expect.poll(async () => (await visibleLines(page)).includes("元の105行目")).toBe(true);
-}
-
 const lines200 = Array.from({ length: 200 }, (_, i) => `元の${i + 1}行目`).join("\n") + "\n";
 
 function session(sessionId: string, name: string, minute: number) {
@@ -180,15 +162,18 @@ test("APP-038: a.md の 5 行目にカーソルを置いてスクロールし、
   // エディタの上でホイールを回してスクロールする。
   await page.mouse.move(WIDTH / 2, HEIGHT / 2);
   await page.mouse.wheel(0, 1500);
-  const scrollTop = () => page.evaluate(() => document.querySelector(".cm-scroller")!.scrollTop);
-  await expect.poll(scrollTop).toBeGreaterThan(1000);
-  const before = await scrollTop();
+  await expect.poll(() => scrollTop(page)).toBeGreaterThan(1000);
+  // ホイールのスクロールと CodeMirror の測り直しが終わってから位置を控える。
+  await waitForEditorSettled(page);
+  const before = await scrollTop(page);
   const linesBefore = await visibleLines(page);
 
   await selectTab(page, "b.md", "ビーの本文");
   await selectTab(page, "a.md", "元の");
+  // 選び直したあとの測り直し（控えた位置へのスクロール）が終わってから確かめる。
+  await waitForEditorSettled(page);
 
-  await expect.poll(scrollTop).toBeCloseTo(before, 0);
+  await expect.poll(() => scrollTop(page)).toBeCloseTo(before, 0);
   await expect.poll(() => visibleLines(page)).toEqual(linesBefore);
   // カーソルは 5 行目の行頭のまま（エディタに入力を戻して打つと、そこに入る）。
   await editor(page).focus();
@@ -703,13 +688,14 @@ test("SYNC-012: a.md の 100 行目あたりを見てから b.md を選び、a.m
     0,
   );
   const [a] = fake.ids();
-  await scrollToAbout100(page);
+  await scrollToAbout100(page, "元の105行目");
   const before = await visibleLines(page);
 
   await selectTab(page, "b.md", "ビー");
   fake.agentInsert(a, Array.from({ length: 30 }, (_, i) => `挿入${i + 1}`).join("\n") + "\n", 0);
   await expect.poll(() => fake.content(a).startsWith("挿入1\n")).toBe(true);
   await selectTab(page, "a.md", "元の");
+  await waitForEditorSettled(page);
 
   await expect.poll(() => visibleLines(page)).toEqual(before);
 });
@@ -722,7 +708,7 @@ test("SYNC-007: タブのウィンドウで 100 行目あたりを見ている�
     { name: "a.md", content: lines200 },
   ]);
   const [, a] = fake.ids();
-  await scrollToAbout100(page);
+  await scrollToAbout100(page, "元の105行目");
   const before = await visibleLines(page);
   const scrollHeight = () =>
     page.evaluate(() => document.querySelector(".cm-scroller")!.scrollHeight);
@@ -730,6 +716,7 @@ test("SYNC-007: タブのウィンドウで 100 行目あたりを見ている�
 
   fake.agentInsert(a, Array.from({ length: 30 }, (_, i) => `挿入${i + 1}`).join("\n") + "\n", 0);
   await expect.poll(scrollHeight).toBeGreaterThan(heightBefore);
+  await waitForEditorSettled(page);
 
   await expect.poll(() => visibleLines(page)).toEqual(before);
 });
