@@ -9,6 +9,7 @@ mod app;
 mod external;
 mod files;
 mod mcp;
+mod save_all;
 mod scaffold;
 mod support;
 mod sync;
