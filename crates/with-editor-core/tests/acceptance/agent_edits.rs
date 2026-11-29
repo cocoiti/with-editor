@@ -622,3 +622,107 @@ async fn agent_031_records_are_gone_after_closing_without_saving_and_reopening()
     client.cancel().await?;
     server.stop().await
 }
+
+// ---- 選んでいないタブの印（AGENT-039〜AGENT-042 の本体の側） ----
+// 画面はタブの文書ごとの記録のイベント（`Document::agent_edits_and_subscribe` の購読）で印を出す。ここでは、
+// 印を出すもとになるイベントがどの文書に・どの名前で・いつ届くかを確かめる。丸の見え方・選ぶと消えることは
+// `e2e/tabs.spec.ts` で確かめる。
+
+/// 購読に届いたイベント（届いた順）。
+fn drain(
+    events: &mut tokio::sync::broadcast::Receiver<with_editor_core::agent_edits::AgentEdit>,
+) -> Vec<AgentEditPayload> {
+    let mut sent = Vec::new();
+    while let Ok(edit) = events.try_recv() {
+        sent.push(edit.payload());
+    }
+    sent
+}
+
+#[tokio::test]
+async fn agent_040_read_document_and_failing_replace_text_on_a_send_no_record_event_and_b_edits_reach_only_b()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "エー\n")?;
+    let b = server.write("b.md", "ビー\n")?;
+    let windows = DocumentWindows::new();
+    let window_a = FakeWindow::open(&windows, &server, &a)?;
+    let window_b = FakeWindow::open(&windows, &server, &b)?;
+    let doc_a = windows.document(&window_a.label).expect("a.md");
+    let doc_b = windows.document(&window_b.label).expect("b.md");
+    let (_, mut events_a) = doc_a.agent_edits_and_subscribe();
+    let (_, mut events_b) = doc_b.agent_edits_and_subscribe();
+    let client = server.connect_as("claude-code").await?;
+
+    // 選んでいない a.md を読むだけ。
+    structured(&call(&client, "read_document", json!({"path": path_str(&a)})).await?);
+    // oldText が本文にない replace_text はエラーになる。
+    let failed = call(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "本文にない文", "newText": "新しい文"}),
+    )
+    .await?;
+    crate::support::error_text(&failed);
+
+    assert!(
+        drain(&mut events_a).is_empty(),
+        "a.md に記録のイベントは出ない"
+    );
+    assert!(doc_a.lock().agent_edits().is_empty());
+    window_a.process(&windows)?;
+    assert_eq!(window_a.content(), "エー\n");
+
+    // 選んでいる b.md への編集のイベントは b.md にだけ届く。
+    structured(
+        &call(
+            &client,
+            "insert_text",
+            json!({"path": path_str(&b), "at": "end", "text": "追加"}),
+        )
+        .await?,
+    );
+    let sent_b = drain(&mut events_b);
+    assert_eq!(sent_b.len(), 1, "{sent_b:?}");
+    assert_eq!(sent_b[0].tool, "insert_text");
+    assert!(
+        drain(&mut events_a).is_empty(),
+        "b.md への編集は a.md に届かない"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_039_041_edits_by_a_then_b_on_a_reach_a_in_order_with_their_names()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "エー\n")?;
+    let b = server.write("b.md", "ビー\n")?;
+    let windows = DocumentWindows::new();
+    let window_a = FakeWindow::open(&windows, &server, &a)?;
+    let _window_b = FakeWindow::open(&windows, &server, &b)?;
+    let doc_a = windows.document(&window_a.label).expect("a.md");
+    let (_, mut events_a) = doc_a.agent_edits_and_subscribe();
+    let first = server.connect_as("agent-a").await?;
+    let second = server.connect_as("agent-b").await?;
+
+    for (client, text) in [(&first, "エーの文"), (&second, "ビーの文")] {
+        structured(
+            &call(
+                client,
+                "insert_text",
+                json!({"path": path_str(&a), "at": "end", "text": text}),
+            )
+            .await?,
+        );
+    }
+
+    let sent = drain(&mut events_a);
+    let names: Vec<_> = sent.iter().map(|p| p.agent_name.as_str()).collect();
+    assert_eq!(names, ["agent-a", "agent-b"], "最後に届くのは B の編集");
+    assert!(sent.iter().all(|p| p.session_id.is_some() && !p.external));
+    first.cancel().await?;
+    second.cancel().await?;
+    server.stop().await
+}
