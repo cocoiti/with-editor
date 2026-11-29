@@ -48,7 +48,7 @@ export function createHumanUndoManager(ytext: Y.Text): Y.UndoManager {
 
 /**
  * 文書のウィンドウのエディタを root の中に作る（docs/spec/editor.md）。
- * Markdown のハイライト・行番号・折り返し・検索と、人間の編集だけを戻す取り消しを持つ。
+ * Markdown のハイライト・行番号・折り返し・検索と置換と、人間の編集だけを戻す取り消しを持つ。
  * CodeMirror の `history()` は使わず、取り消しは `Y.UndoManager` で行う。
  */
 export function mountEditor(
@@ -66,7 +66,7 @@ export function mountEditor(
       dropCursor(),
       EditorView.lineWrapping,
       language.of(languageForFileName(fileName)),
-      editorSearch(),
+      editorSearch({ stopCapturing: () => undoManager.stopCapturing() }),
       keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
       yCollab(ytext, null, { undoManager }),
       appearance.extension,

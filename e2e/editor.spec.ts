@@ -194,7 +194,7 @@ test("EDIT-009: 空の文書では行番号 1 だけが出る", async ({ page })
   await expect.poll(() => visibleLineNumbers(page)).toEqual(["1"]);
 });
 
-test("EDIT-010: Cmd+F で、入力が空の検索の欄に「検索」と出て、置換の欄は出ない", async ({
+test("EDIT-023: Cmd+F だけを押したときは、入力が空の検索の欄に「検索」と出て、置換の欄は出ない", async ({
   page,
 }) => {
   await openEditor(page, "a.md", "りんご\n");

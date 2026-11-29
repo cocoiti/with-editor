@@ -1,4 +1,4 @@
-import { openSearchPanel } from "@codemirror/search";
+import { getSearchQuery, openSearchPanel } from "@codemirror/search";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AGENT_EDIT_ADDED,
@@ -8,7 +8,14 @@ import {
 } from "../agent-edits/backend";
 import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
 import { agentEdit, session } from "../agent-edits/test-support";
-import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
+import {
+  MENU_FIND,
+  MENU_FIND_NEXT,
+  MENU_FIND_REPLACE,
+  MENU_REDO,
+  MENU_UNDO,
+  MENU_USE_SELECTION_FOR_FIND,
+} from "../editor/edit-menu";
 import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
 import { DOCUMENT_REOPENED, REOPENED_NOTICE_MS } from "./encoding";
 import { type ContextMenuItem, TABLE_CONTEXT_MENU } from "../table/context-menu";
@@ -594,6 +601,37 @@ describe("タブ", () => {
     expect(
       win.layout.element.querySelector<HTMLInputElement>(".cm-search input[name=search]")?.value,
     ).toBe("りんご");
+  });
+
+  it("メニューの「検索」の項目は選んでいるタブに効き、「プレビューだけ」・表で表示のときは何もしない（EDIT-023・EDIT-033）", async () => {
+    const { win, menu, select, tab } = await setupTabs(
+      { "doc-1": "りんご りんご\n", "doc-2": "りんご,a\n" },
+      ["a.md", "t.csv"],
+    );
+    const view = tab("doc-1").editor.view;
+    const panel = (v: typeof view) => v.dom.querySelector(".cm-search");
+
+    menu.send(MENU_PREVIEW_ONLY);
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+    menu.send(MENU_FIND_REPLACE);
+    menu.send(MENU_USE_SELECTION_FOR_FIND);
+    menu.send(MENU_FIND_NEXT);
+    expect(panel(view)).toBeNull();
+    expect(getSearchQuery(view.state).search).toBe("");
+    expect([view.state.selection.main.from, view.state.selection.main.to]).toEqual([0, 3]);
+
+    menu.send(MENU_PREVIEW_ONLY);
+    menu.send(MENU_USE_SELECTION_FOR_FIND);
+    menu.send(MENU_FIND_NEXT);
+    expect(view.state.selection.main.from).toBe(4);
+    menu.send(MENU_FIND_REPLACE);
+    expect(panel(view)?.querySelector("input[name=replace]")).not.toBeNull();
+
+    await select("doc-2");
+    const table = tab("doc-2").editor.view;
+    menu.send(MENU_FIND);
+    expect(panel(table)).toBeNull();
+    expect(win.layout.element.querySelector(".cm-search")).toBeNull();
   });
 
   it("「取り消す」は選んでいるタブの文書で人間が打ったものだけを戻す（APP-046・EDIT-013）", async () => {
