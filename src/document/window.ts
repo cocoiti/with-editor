@@ -19,10 +19,17 @@ import {
   tauriFileActions,
   tauriSyncTransport,
   tauriTabsBackend,
+  tauriViewMenu,
 } from "./backend";
 import { createDocumentLayout, type DocumentLayout, type TabParts } from "./layout";
 import type { SyncTransport } from "./sync";
-import { type DocumentTab, mountDocumentTab } from "./tab";
+import {
+  type DocumentTab,
+  MENU_VIEW_TABLE,
+  MENU_VIEW_TEXT,
+  mountDocumentTab,
+  type ViewMode,
+} from "./tab";
 import { createTabBar, type TabBar } from "./tab-bar";
 import { createToast } from "./toast";
 
@@ -42,15 +49,19 @@ export {
   SAVE_IN_PLACE_LABEL,
   type SaveStatus,
   SYNC_BANNER_ID,
+  SHOW_TEXT_LABEL,
   SYNC_TROUBLE_MESSAGE,
+  UNCLOSED_QUOTE_BANNER_ID,
+  unclosedQuoteMessage,
+  type ViewMode,
 } from "./tab";
 export type { FileActions } from "./backend";
 
 /** 本体がタブの並びと選んでいるタブを送るイベント（src-tauri/src/tabs.rs）。 */
 export const DOCUMENT_TABS = "document-tabs";
 
-/** 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」）。 */
-const TO_SELECTED_TAB = new Set([MENU_UNDO, MENU_REDO]);
+/** 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」「表で表示」「テキストで表示」）。 */
+const TO_SELECTED_TAB = new Set([MENU_UNDO, MENU_REDO, MENU_VIEW_TABLE, MENU_VIEW_TEXT]);
 
 export interface DocumentWindowOptions {
   /** 文書の同期の相手。単体テストでは模したものを渡す。 */
@@ -67,6 +78,11 @@ export interface DocumentWindowOptions {
   agentEdits?: (documentId: string) => AgentEditsBackend;
   /** タブの操作を本体に頼む。単体テストでは模したものを渡す。 */
   tabs?: TabsBackend;
+  /**
+   * 選んでいるタブの出し方（表の文書でなければ `null`）を本体に知らせ、メニューの「表で表示」「テキストで表示」の
+   * チェックと押せるかを合わせてもらう。単体テストでは模したものを渡す。
+   */
+  viewMenu?: (mode: ViewMode | null) => Promise<void>;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -196,6 +212,7 @@ export async function mountDocumentWindow(
     fileActions = tauriFileActions,
     agentEdits = tauriAgentEditsBackend,
     tabs: tabsBackend = tauriTabsBackend,
+    viewMenu = tauriViewMenu,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
@@ -222,6 +239,11 @@ export async function mountDocumentWindow(
   let revision = -1;
   let destroyed = false;
   const router = createEventRouter(listen, () => shown?.documentId ?? null);
+  const reportViewMode = (tab: DocumentTab) => {
+    viewMenu(tab.viewMode).catch((error: unknown) =>
+      console.error("表示の切り替えを本体に知らせられません", error),
+    );
+  };
 
   const createTab = (documentId: string) => {
     const promise = mountDocumentTab({
@@ -234,6 +256,9 @@ export async function mountDocumentWindow(
       agentEdits: agentEdits(documentId),
       notify: (message, ms) => toast.show(message, ms),
       isSelected: () => shown?.documentId === documentId,
+      onViewModeChange: () => {
+        if (shown?.documentId === documentId) reportViewMode(shown);
+      },
       setTimer,
     });
     const entry = { promise, tab: null as DocumentTab | null };
@@ -245,6 +270,9 @@ export async function mountDocumentWindow(
           return;
         }
         entry.tab = tab;
+        // 作っている間に「別の場所に保存」で名前が変わっていたら合わせる。
+        const info = order.find((t) => t.documentId === documentId);
+        if (info) tab.rename(info.name);
       },
       (error: unknown) => console.error(`タブの文書 ${documentId} を開けません`, error),
     );
@@ -257,6 +285,7 @@ export async function mountDocumentWindow(
     layout.showTab(tab.parts);
     shown = tab;
     tab.activate();
+    reportViewMode(tab);
   };
 
   const apply = async (state: TabsState) => {
@@ -275,6 +304,8 @@ export async function mountDocumentWindow(
     for (const documentId of ids) {
       if (!entries.has(documentId)) createTab(documentId);
     }
+    // 「別の場所に保存」で名前が変わったタブの文書は、表の文書かどうかを決め直す（docs/spec/table.md）。
+    for (const info of order) entries.get(info.documentId)?.tab?.rename(info.name);
     const entry = entries.get(state.selected);
     if (!entry) return;
     const tab = await entry.promise;

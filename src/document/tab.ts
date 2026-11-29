@@ -5,6 +5,8 @@ import { type AgentEditsUi, createAgentEditsUi } from "../agent-edits/agent-edit
 import type { AgentEditsBackend } from "../agent-edits/backend";
 import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
+import { createTableView, type TableView } from "../table/grid";
+import { delimiterForName } from "../table/table";
 import type { FileActions } from "./backend";
 import { createTabParts, type TabParts } from "./layout";
 import { createDocumentSync, type DocumentWindowInfo, type SyncTransport } from "./sync";
@@ -28,6 +30,19 @@ export const SAVE_AS_LABEL = "別の場所に保存";
 /** アプリの外で UTF-8 でない内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
 export const NOT_UTF8_BANNER_ID = "not-utf8";
 export const NOT_UTF8_MESSAGE = "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
+
+/** 表で表示しているときに閉じない引用符があるときの帯（docs/spec/table.md の「形が正しくないとき」）。 */
+export const UNCLOSED_QUOTE_BANNER_ID = "table-unclosed-quote";
+export const unclosedQuoteMessage = (line: number) =>
+  `${line} 行目の引用符が閉じていないため、表が崩れて見えることがあります`;
+export const SHOW_TEXT_LABEL = "テキストで表示";
+
+/** メニューの「表示」の「表で表示」「テキストで表示」で、本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
+export const MENU_VIEW_TABLE = "menu-view-table";
+export const MENU_VIEW_TEXT = "menu-view-text";
+
+/** 表の文書のタブの中身の出し方。表の文書でなければ `null`。 */
+export type ViewMode = "table" | "text";
 
 /** 外部の変更を取り込んだときの知らせ（docs/spec/files.md の「外部の変更」）。 */
 export const IMPORTED_MESSAGE = "アプリの外での変更を取り込みました";
@@ -71,6 +86,8 @@ export interface DocumentTabOptions {
   notify(message: string, ms: number): void;
   /** このタブを選んでいるか。 */
   isSelected(): boolean;
+  /** 表で表示かテキストで表示か（{@link DocumentTab.viewMode}）が変わったとき。 */
+  onViewModeChange?(): void;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -84,6 +101,14 @@ export interface DocumentTab {
   readonly info: DocumentWindowInfo;
   readonly editor: EditorHandle;
   readonly agentEdits: AgentEditsUi;
+  /** 表の文書なら、表で表示かテキストで表示か。表の文書でなければ `null`。 */
+  readonly viewMode: ViewMode | null;
+  /** 表の文書の表（表の文書になったことがなければ `null`）。 */
+  readonly table: TableView | null;
+  /** 表で表示・テキストで表示にする。表の文書でなければ何もしない。 */
+  setViewMode(mode: ViewMode): void;
+  /** 文書のファイル名が変わった（「別の場所に保存」）。表の文書かどうかと、ハイライトを決め直す。 */
+  rename(name: string): void;
   /** 本体から正本の内容が初めて届いたら解決する。 */
   readonly synced: Promise<void>;
   /** 枠から外す前に呼ぶ。スクロールの位置を覚え、外している間に入った変更に合わせて位置をずらし続ける。 */
@@ -109,6 +134,7 @@ export async function mountDocumentTab({
   agentEdits,
   notify,
   isSelected,
+  onViewModeChange,
   setTimer,
 }: DocumentTabOptions): Promise<DocumentTab> {
   const parts = createTabParts();
@@ -173,7 +199,19 @@ export async function mountDocumentTab({
   });
 
   const info = await sync.start();
-  const agentEditsUi = createAgentEditsUi(parts, doc, { listen, backend: agentEdits });
+  let tableView: TableView | null = null;
+  let mode: ViewMode | null = null;
+  const agentEditsUi = createAgentEditsUi(parts, doc, {
+    listen,
+    backend: agentEdits,
+    // 表で表示しているときは、一覧の行を押すと範囲の始まりを含むセルを選ぶ。
+    selectRange: (from) => {
+      if (mode !== "table" || !tableView) return false;
+      tableView.selectAt(from);
+      tableView.activate();
+      return true;
+    },
+  });
   // 選んでいない間のスクロールの位置。変更が入るたびに位置をずらす（docs/spec/sync.md の SYNC-012）。
   let scroll: StateEffect<unknown> | null = null;
   const editor = mountEditor(parts.editor, {
@@ -186,7 +224,112 @@ export async function mountDocumentTab({
       }),
     ],
   });
-  const disconnectMenu = await connectEditMenu(editor, listen);
+
+  const showUnclosedBanner = (line: number | null) => {
+    if (line === null || mode !== "table") {
+      parts.hideBanner(UNCLOSED_QUOTE_BANNER_ID);
+      return;
+    }
+    const content = document.createDocumentFragment();
+    const text = document.createElement("span");
+    text.textContent = unclosedQuoteMessage(line);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = SHOW_TEXT_LABEL;
+    button.addEventListener("click", () => setViewMode("text"));
+    content.append(text, button);
+    parts.showBanner(UNCLOSED_QUOTE_BANNER_ID, content, "warning");
+  };
+  const ensureTable = (delimiter: NonNullable<ReturnType<typeof delimiterForName>>) => {
+    if (tableView) {
+      tableView.setDelimiter(delimiter);
+      return tableView;
+    }
+    tableView = createTableView({
+      ytext,
+      delimiter,
+      undoManager: editor.undoManager,
+      notify: (message, ms) => {
+        if (isSelected()) notify(message, ms);
+      },
+      onUnclosedQuoteChange: showUnclosedBanner,
+    });
+    parts.editor.append(tableView.element);
+    return tableView;
+  };
+  /** 表で表示とテキストで表示を切り替える（docs/spec/table.md の「表の表示とテキストの表示の切り替え」）。 */
+  const switchTo = (next: ViewMode | null) => {
+    const previous = mode;
+    mode = next;
+    const view = editor.view;
+    if (next === "table" && tableView) {
+      // テキストで表示から表で表示にしたら、カーソルのある位置を含むセルを選ぶ（開いたときは A1）。
+      const offset = previous === "text" ? view.state.selection.main.head : undefined;
+      view.dom.style.display = "none";
+      tableView.show(offset);
+      if (isSelected()) tableView.activate();
+    } else {
+      view.dom.style.display = "";
+      if (tableView?.visible) {
+        // 表で表示からテキストで表示にしたら、選んでいたセルのテキストの先頭にカーソルを置く。
+        const offset = Math.min(tableView.selectedOffset(), view.state.doc.length);
+        tableView.hide();
+        view.dispatch({
+          selection: { anchor: offset },
+          effects: EditorView.scrollIntoView(offset, { y: "center" }),
+        });
+        if (isSelected()) view.focus();
+      }
+    }
+    showUnclosedBanner(next === "table" ? (tableView?.table.unclosedQuoteLine ?? null) : null);
+    if (previous !== next) onViewModeChange?.();
+  };
+  function setViewMode(next: ViewMode) {
+    if (mode === null) return;
+    if (mode === next) {
+      onViewModeChange?.();
+      return;
+    }
+    switchTo(next);
+  }
+  let name = info.name;
+  const initialDelimiter = delimiterForName(name);
+  if (initialDelimiter) {
+    ensureTable(initialDelimiter);
+    switchTo("table");
+  }
+  const rename = (next: string) => {
+    if (next === name) return;
+    name = next;
+    editor.setFileName(next);
+    const delimiter = delimiterForName(next);
+    if (delimiter) {
+      const wasTable = mode !== null;
+      ensureTable(delimiter);
+      // 表の文書になったら表で表示にする。
+      if (!wasTable) switchTo("table");
+    } else if (mode !== null) {
+      // 表の文書でなくなったらテキストで表示にする。
+      switchTo(null);
+    }
+  };
+
+  const disconnectMenu = await connectEditMenu(
+    {
+      // 表で表示している間も、人間の編集だけを戻す（表の中で編集している間は入力欄の文字）。
+      undo: () => {
+        if (mode === "table" && tableView) tableView.undo();
+        else editor.undo();
+        return true;
+      },
+      redo: () => {
+        if (mode === "table" && tableView) tableView.redo();
+        else editor.redo();
+        return true;
+      },
+    },
+    listen,
+  );
   const disconnectAgentEdits = await agentEditsUi.connect(editor.view, {
     ytext,
     undoManager: editor.undoManager,
@@ -202,6 +345,8 @@ export async function mountDocumentTab({
     listen(DOCUMENT_IMPORTED, () => {
       if (isSelected()) notify(IMPORTED_MESSAGE, IMPORTED_NOTICE_MS);
     }),
+    listen(MENU_VIEW_TABLE, () => setViewMode("table")),
+    listen(MENU_VIEW_TEXT, () => setViewMode("text")),
   ]);
 
   return {
@@ -212,8 +357,17 @@ export async function mountDocumentTab({
     editor,
     agentEdits: agentEditsUi,
     synced,
+    get viewMode() {
+      return mode;
+    },
+    get table() {
+      return tableView;
+    },
+    setViewMode,
+    rename,
     deactivate() {
       scroll = editor.view.scrollSnapshot();
+      tableView?.deactivate();
     },
     activate() {
       const view = editor.view;
@@ -223,13 +377,17 @@ export async function mountDocumentTab({
         scroll = null;
         view.dispatch({ effects: effect });
       }
-      placeDomSelection(view);
-      view.focus();
+      if (mode === "table" && tableView) tableView.activate();
+      else {
+        placeDomSelection(view);
+        view.focus();
+      }
     },
     destroy() {
       disconnectMenu();
       disconnectAgentEdits();
       unlisten.forEach((stop) => stop());
+      tableView?.destroy();
       sync.destroy();
       editor.destroy();
       doc.destroy();

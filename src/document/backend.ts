@@ -13,6 +13,7 @@ export const TAB_SELECT = "tab_select";
 export const TAB_SELECT_NUMBER = "tab_select_number";
 export const TAB_STEP = "tab_step";
 export const TAB_CLOSE = "tab_close";
+export const DOCUMENT_VIEW_MODE = "document_view_mode";
 
 /**
  * `document_sync` で、どの文書のメッセージかを渡すヘッダ（src-tauri/src/commands/document.rs の
@@ -82,6 +83,15 @@ export async function notifyFlushed(documentId: string, complete = true): Promis
 /** 同期が途切れて、まだ本体へ送れていない変更があるか（未保存の印を出し続けるか）を本体に知らせる（docs/spec/sync.md）。 */
 export async function notifyUnsent(documentId: string, unsent: boolean): Promise<void> {
   await invoke(DOCUMENT_UNSENT, { documentId, unsent });
+}
+
+/**
+ * 呼んだウィンドウの選んでいるタブの出し方（`"table"`・`"text"`、表の文書でなければ `null`）を本体に知らせる。
+ * 本体は、前にある文書のウィンドウのものでメニューの「表示」の「表で表示」「テキストで表示」のチェックと押せるかを
+ * 決める（docs/spec/table.md の「表の表示とテキストの表示の切り替え」）。
+ */
+export async function tauriViewMenu(mode: "table" | "text" | null): Promise<void> {
+  await invoke(DOCUMENT_VIEW_MODE, { mode });
 }
 
 /** 帯の「元の場所に保存」「別の場所に保存」で本体に頼むこと。 */

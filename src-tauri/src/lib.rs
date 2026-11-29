@@ -60,6 +60,7 @@ pub fn run() {
             commands::tabs::tab_select_number,
             commands::tabs::tab_step,
             commands::tabs::tab_close,
+            commands::tabs::document_view_mode,
         ])
         .on_window_event(|window, event| {
             let app = window.app_handle();
@@ -96,6 +97,7 @@ pub fn run() {
                         app.state::<closing::Closing>().closed(&document);
                     }
                     app.state::<closing::Closing>().closed(label);
+                    app.state::<tabs::ViewModes>().remove(label);
                     let no_windows = app.state::<TabState>().lock().is_empty();
                     if no_windows
                         && !app.state::<Exiting>().0.load(Ordering::SeqCst)
@@ -128,6 +130,7 @@ pub fn run() {
                 .with_imported_listener(imported_listener(app.handle().clone())),
             );
             app.manage(TabState::default());
+            app.manage(tabs::ViewModes::default());
             app.manage(closing::Flushes::default());
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());

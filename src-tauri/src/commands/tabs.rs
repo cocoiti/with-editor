@@ -4,7 +4,11 @@
 
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 
-use crate::tabs::{self, TabState, TabsPayload};
+use crate::{
+    closing::front_document_label,
+    menu::ViewMode,
+    tabs::{self, TabState, TabsPayload, ViewModes},
+};
 
 /// 呼んだウィンドウのタブ。画面は読み込んだときに呼び、そのあとはイベントで受け取る。
 #[tauri::command]
@@ -71,4 +75,19 @@ pub fn tab_close<R: Runtime>(
     }
     crate::closing::request_close_tab(&app, document_id);
     Ok(())
+}
+
+/// 呼んだウィンドウの選んでいるタブの出し方（表の文書でなければ `None`）を受け取る。前にある文書のウィンドウなら、
+/// メニューの「表で表示」「テキストで表示」をそれに合わせる（docs/spec/table.md）。
+#[tauri::command]
+pub fn document_view_mode<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    mode: Option<ViewMode>,
+) {
+    app.state::<ViewModes>().set(window.label(), mode);
+    let front = front_document_label(&app);
+    if front.as_deref() == Some(window.label()) {
+        tabs::update_menu(&app, front.as_deref());
+    }
 }

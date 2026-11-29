@@ -1,5 +1,5 @@
 import { defaultKeymap } from "@codemirror/commands";
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import * as Y from "yjs";
@@ -28,6 +28,8 @@ export interface EditorHandle {
   undo(): boolean;
   /** 戻した人間の編集を 1 つやり直す。やり直すものがなければ false。 */
   redo(): boolean;
+  /** 文書のファイル名が変わった（「別の場所に保存」）。拡張子でハイライトの有無を決め直す。 */
+  setFileName(fileName: string): void;
   /** エディタと人間の取り消しの履歴を捨てる。 */
   destroy(): void;
 }
@@ -55,6 +57,7 @@ export function mountEditor(
 ): EditorHandle {
   const undoManager = createHumanUndoManager(ytext);
   const appearance = createAppearanceTheme();
+  const language = new Compartment();
   const state = EditorState.create({
     doc: ytext.toString(),
     extensions: [
@@ -62,7 +65,7 @@ export function mountEditor(
       drawSelection(),
       dropCursor(),
       EditorView.lineWrapping,
-      languageForFileName(fileName),
+      language.of(languageForFileName(fileName)),
       editorSearch(),
       keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
       yCollab(ytext, null, { undoManager }),
@@ -78,6 +81,9 @@ export function mountEditor(
     undoManager,
     undo: () => undoManager.undo() != null,
     redo: () => undoManager.redo() != null,
+    setFileName(name) {
+      view.dispatch({ effects: language.reconfigure(languageForFileName(name)) });
+    },
     destroy() {
       detachAppearance();
       view.destroy();
