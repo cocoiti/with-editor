@@ -12,7 +12,10 @@ use std::{
 };
 
 use tokio::sync::broadcast;
-use yrs::{Assoc, Doc, GetString, IndexedSequence, OffsetKind, Options, Text, Transact};
+use yrs::{
+    Assoc, Doc, GetString, IndexedSequence, OffsetKind, Options, StickyIndex, Text, TextRef,
+    Transact, TransactionMut,
+};
 
 use crate::{
     agent_edits::{AgentEdit, EditIds, EditTool, Editor},
@@ -25,7 +28,8 @@ use crate::{
 pub const CONTENT: &str = "content";
 
 /// 外部の変更（`docs/spec/files.md` の「外部の変更」）を正本に入れるトランザクションの出どころ。
-/// エージェントの編集の記録には入れず、画面では本体からの更新として入る（人間の取り消しで戻らない）。
+/// 画面では本体からの更新として入る（人間の取り消しで戻らない）。未保存の変更がない文書への取り込みは、アプリの外の
+/// 編集として記録する（`docs/spec/agent-edits.md` の「アプリの外の編集」）。
 pub const EXTERNAL_ORIGIN: &str = "external";
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -107,6 +111,8 @@ pub struct DocumentState {
     last_written: String,
     agent_edits: Vec<AgentEdit>,
     agent_edit_events: broadcast::Sender<AgentEdit>,
+    /// アプリの外の編集の `editId` の通し番号（登録簿のものを共有する）。
+    external_edit_ids: EditIds,
 }
 
 impl fmt::Debug for Document {
@@ -118,7 +124,13 @@ impl fmt::Debug for Document {
 }
 
 impl Document {
-    fn new(path: PathBuf, content: &str, line_ending: LineEnding, bom: bool) -> Self {
+    fn new(
+        path: PathBuf,
+        content: &str,
+        line_ending: LineEnding,
+        bom: bool,
+        external_edit_ids: EditIds,
+    ) -> Self {
         // Yjs の位置は UTF-16 の単位なので、合わせないと日本語・絵文字で位置がずれる。
         let doc = Doc::with_options(Options {
             offset_kind: OffsetKind::Utf16,
@@ -138,6 +150,7 @@ impl Document {
                 last_written: content.to_owned(),
                 agent_edits: Vec::new(),
                 agent_edit_events: broadcast::channel(AGENT_EDIT_EVENT_CAPACITY).0,
+                external_edit_ids,
             }),
         }
     }
@@ -230,16 +243,34 @@ impl DocumentState {
 
     /// ファイルから読んだ `theirs`（改行は LF）を外部の変更として正本に入れ、それを最後に書いた内容にする（未保存の
     /// 変更がない文書の取り込み）。最後に書いた内容から `theirs` への差分を、今の内容（画面から届いたばかりの文字を
-    /// 含む）の上に当てる（[`merge::rebase`]）。トランザクションの出どころは [`EXTERNAL_ORIGIN`]。最後に書いた内容と
+    /// 含む）の上に当てる（[`merge::rebase`]）。トランザクションの出どころは [`EXTERNAL_ORIGIN`]。当てた差分は
+    /// まとまり（[`merge::hunks`]）ごとにアプリの外の編集として記録する（`path` は文書のパス）。最後に書いた内容と
     /// 同じなら何もせず `false` を返す。
-    pub fn import_external(&mut self, theirs: &str) -> bool {
+    pub fn import_external(&mut self, path: &Path, theirs: &str) -> bool {
         if theirs == self.last_written {
             return false;
         }
         let ours = self.content();
         if ours != theirs {
             let splices = merge::rebase(&self.last_written, &ours, theirs);
-            self.apply_external(&ours, &splices);
+            let hunks = merge::hunks(&ours, &splices);
+            let ranges = self.apply_external(&ours, &splices, &hunks);
+            let at = SystemTime::now();
+            let chars: Vec<char> = ours.chars().collect();
+            for (hunk, (start, end)) in hunks.into_iter().zip(ranges) {
+                let id = self.external_edit_ids.next();
+                self.record(AgentEdit {
+                    id,
+                    path: path.to_owned(),
+                    editor: Editor::external(),
+                    at,
+                    tool: EditTool::ExternalChange,
+                    deleted: chars[hunk.start..hunk.end].iter().collect(),
+                    inserted: hunk.insert,
+                    start,
+                    end,
+                });
+            }
         }
         self.last_written = theirs.to_owned();
         true
@@ -252,14 +283,20 @@ impl DocumentState {
         let ours = self.content();
         if ours != disk {
             let splices = merge::changes(&ours, disk);
-            self.apply_external(&ours, &splices);
+            self.apply_external(&ours, &splices, &[]);
         }
         self.last_written = disk.to_owned();
     }
 
     /// `splices`（`ours` の文字の位置で決め、位置の大きいものから並べたもの）を出どころ [`EXTERNAL_ORIGIN`] の
-    /// 1 つのトランザクションで正本に当てる。`ours` は今の内容。
-    fn apply_external(&mut self, ours: &str, splices: &[merge::Splice]) {
+    /// 1 つのトランザクションで正本に当てる。`ours` は今の内容。`hunks`（`splices` のまとまり。前から順）ごとの、
+    /// 当てたあとの範囲を同じトランザクションの中で決めて返す。
+    fn apply_external(
+        &mut self,
+        ours: &str,
+        splices: &[merge::Splice],
+        hunks: &[merge::Hunk],
+    ) -> Vec<(StickyIndex, StickyIndex)> {
         // 文字の位置から `Y.Text` の位置（UTF-16）へ。当てる順は位置の大きいものからなので、今の内容の位置のまま使える。
         let mut utf16 = Vec::with_capacity(ours.len() + 1);
         let mut offset = 0u32;
@@ -280,6 +317,18 @@ impl DocumentState {
                 text.insert(&mut txn, start, &splice.insert);
             }
         }
+        // 前のまとまりで長さが変わった分だけ、後ろのまとまりの始まりがずれる。
+        let mut shift = 0i64;
+        hunks
+            .iter()
+            .map(|hunk| {
+                let start = u32::try_from(i64::from(utf16[hunk.start]) + shift)
+                    .expect("範囲の始まりは文書の中");
+                let inserted = utf16_len(&hunk.insert);
+                shift += i64::from(inserted) - i64::from(utf16[hunk.end] - utf16[hunk.start]);
+                sticky_range(&text, &txn, start, inserted)
+            })
+            .collect()
     }
 
     /// エージェントの編集の記録。受け取った順。
@@ -344,20 +393,9 @@ impl DocumentState {
                 }
             }
             let start = utf16_len(&content[..range_start]);
-            let inserted_len = utf16_len(&inserted);
-            // 始まりは後ろの文字に、終わりは前の文字に付ける（境目のすぐ外に後から入った文字は範囲に入らない）。
-            let start_index = text
-                .sticky_index(&txn, start, Assoc::After)
-                .expect("範囲の始まりは文書の中");
-            let end_index = if inserted_len == 0 {
-                start_index.clone()
-            } else {
-                text.sticky_index(&txn, start + inserted_len, Assoc::Before)
-                    .expect("範囲の終わりは文書の中")
-            };
-            (start_index, end_index)
+            sticky_range(&text, &txn, start, utf16_len(&inserted))
         };
-        let record = AgentEdit {
+        self.record(AgentEdit {
             id,
             path: path.to_owned(),
             editor,
@@ -367,12 +405,36 @@ impl DocumentState {
             inserted,
             start,
             end,
-        };
+        })
+    }
+
+    /// `record` を記録に足し、購読している側に知らせる。
+    fn record(&mut self, record: AgentEdit) -> &AgentEdit {
         // 購読している側がいなくてもよい。
         let _ = self.agent_edit_events.send(record.clone());
         self.agent_edits.push(record);
         self.agent_edits.last().expect("記録を足した")
     }
+}
+
+/// 入れたテキストの範囲（始まり `start`・長さ `inserted`。UTF-16）を `StickyIndex` にする。始まりは後ろの文字に、
+/// 終わりは前の文字に付ける（境目のすぐ外に後から入った文字は範囲に入らない）。長さが 0 なら始まりと同じ 1 点。
+fn sticky_range(
+    text: &TextRef,
+    txn: &TransactionMut<'_>,
+    start: u32,
+    inserted: u32,
+) -> (StickyIndex, StickyIndex) {
+    let start_index = text
+        .sticky_index(txn, start, Assoc::After)
+        .expect("範囲の始まりは文書の中");
+    let end_index = if inserted == 0 {
+        start_index.clone()
+    } else {
+        text.sticky_index(txn, start + inserted, Assoc::Before)
+            .expect("範囲の終わりは文書の中")
+    };
+    (start_index, end_index)
 }
 
 /// `Y.Text` の位置の単位（UTF-16）での長さ。
@@ -381,10 +443,21 @@ fn utf16_len(text: &str) -> u32 {
 }
 
 /// 開いている文書を開いた順に持つ登録簿。`clone` しても同じ登録簿を指す。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Registry {
     documents: Arc<Mutex<Vec<Arc<Document>>>>,
     edit_ids: EditIds,
+    external_edit_ids: EditIds,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            documents: Arc::default(),
+            edit_ids: EditIds::default(),
+            external_edit_ids: EditIds::external(),
+        }
+    }
 }
 
 impl Registry {
@@ -422,7 +495,13 @@ impl Registry {
         if let Some(document) = documents.iter().find(|d| d.is_at(&resolved)) {
             return Ok((Arc::clone(document), Opened::AlreadyOpen));
         }
-        let document = Arc::new(Document::new(resolved, &content, line_ending, bom));
+        let document = Arc::new(Document::new(
+            resolved,
+            &content,
+            line_ending,
+            bom,
+            self.external_edit_ids.clone(),
+        ));
         documents.push(Arc::clone(&document));
         Ok((document, Opened::New))
     }
@@ -839,16 +918,124 @@ mod tests {
         let (document, _) = Registry::new().open(&path).unwrap();
         insert_at(&document, 1, "追記");
 
-        let imported = document.lock().import_external("一\n二\n変更済み\n");
+        let imported = document
+            .lock()
+            .import_external(&document.path(), "一\n二\n変更済み\n");
 
         assert!(imported);
         assert_eq!(document.content(), "一追記\n二\n変更済み\n");
         let state = document.lock();
         assert_eq!(state.last_written(), "一\n二\n変更済み\n");
-        assert!(
-            state.agent_edits().is_empty(),
-            "エージェントの編集に入れない"
+        let [edit] = state.agent_edits() else {
+            panic!("アプリの外の編集が 1 件");
+        };
+        assert_eq!(edit.deleted, "三");
+        assert_eq!(edit.inserted, "変更済み");
+    }
+
+    #[test]
+    fn import_external_records_external_edits_per_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "一\n二\n三\n四\n五\n".as_bytes());
+        let registry = Registry::new();
+        let (document, _) = registry.open(&path).unwrap();
+        let mut events = document.subscribe_agent_edits();
+
+        document
+            .lock()
+            .import_external(&document.path(), "一\n🎉二\n三\n四\n変更\n");
+
+        let state = document.lock();
+        let ids: Vec<_> = state.agent_edits().iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["ext-1", "ext-2"],
+            "前から順に、MCP の番号と別に数える"
         );
+        let [first, second] = state.agent_edits() else {
+            panic!("2 件");
+        };
+        assert_eq!(first.editor, Editor::external());
+        assert_eq!(first.tool, EditTool::ExternalChange);
+        assert_eq!(first.path, document.path());
+        assert_eq!(
+            (first.deleted.as_str(), first.inserted.as_str()),
+            ("", "🎉")
+        );
+        assert_eq!(
+            (second.deleted.as_str(), second.inserted.as_str()),
+            ("五", "変更")
+        );
+        assert_eq!(first.at, second.at);
+        let txn = state.doc().transact();
+        // 「一\n」は 2、「🎉」は UTF-16 で 2。「一\n🎉二\n三\n四\n」は 10。
+        assert_eq!(first.range(&txn), Some(2..4));
+        assert_eq!(second.range(&txn), Some(10..12));
+        assert!(second.payload().external);
+        assert_eq!(second.payload().tool, "ファイルの変更");
+        drop(txn);
+        assert_eq!(events.try_recv().unwrap().id, "ext-1");
+        assert_eq!(events.try_recv().unwrap().id, "ext-2");
+        assert_eq!(registry.edit_ids().next(), "edit-1");
+    }
+
+    #[test]
+    fn external_edit_ids_continue_across_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write(&dir, "a.md", b"a\n");
+        let b = write(&dir, "b.md", b"b\n");
+        let registry = Registry::new();
+        let (doc_a, _) = registry.open(&a).unwrap();
+        let (doc_b, _) = registry.open(&b).unwrap();
+
+        doc_a.lock().import_external(&doc_a.path(), "A\n");
+        doc_b.lock().import_external(&doc_b.path(), "B\n");
+
+        assert_eq!(doc_a.lock().agent_edits()[0].id, "ext-1");
+        assert_eq!(doc_b.lock().agent_edits()[0].id, "ext-2");
+    }
+
+    #[test]
+    fn import_external_deleting_only_is_a_single_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "一\n消す\n三\n".as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+
+        document
+            .lock()
+            .import_external(&document.path(), "一\n三\n");
+
+        let state = document.lock();
+        let [edit] = state.agent_edits() else {
+            panic!("1 件");
+        };
+        assert_eq!(edit.inserted, "");
+        assert_eq!(edit.deleted, "消す\n");
+        assert_eq!(edit.range(&state.doc().transact()), Some(2..2));
+    }
+
+    #[test]
+    fn import_external_without_change_to_content_records_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", b"a");
+        let (document, _) = Registry::new().open(&path).unwrap();
+        insert_at(&document, 1, "b");
+
+        document.lock().import_external(&document.path(), "ab");
+
+        assert!(document.lock().agent_edits().is_empty());
+    }
+
+    #[test]
+    fn reload_external_records_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "一\n二\n".as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+        insert_at(&document, 0, "人間");
+
+        document.lock().reload_external("一\n外\n");
+
+        assert!(document.lock().agent_edits().is_empty());
     }
 
     #[test]
@@ -865,7 +1052,9 @@ mod tests {
         assert!(!document.lock().unsaved(), "書いた内容と同じなら保存済み");
         // 外部の変更を入れたあとも、今の内容と最後に書いた内容で決める。
         insert_at(&document, 0, "前");
-        document.lock().import_external("一追記\n後\n");
+        document
+            .lock()
+            .import_external(&document.path(), "一追記\n後\n");
         assert_eq!(document.content(), "前一追記\n後\n");
         assert!(document.lock().unsaved());
     }
@@ -887,7 +1076,7 @@ mod tests {
             })
             .unwrap();
 
-        document.lock().import_external("🎉b\n");
+        document.lock().import_external(&document.path(), "🎉b\n");
 
         assert_eq!(document.content(), "🎉b\n");
         assert_eq!(
@@ -903,10 +1092,10 @@ mod tests {
         let (document, _) = Registry::new().open(&path).unwrap();
         insert_at(&document, 1, "b");
 
-        assert!(!document.lock().import_external("a"));
+        assert!(!document.lock().import_external(&document.path(), "a"));
         assert_eq!(document.content(), "ab");
         // 今の内容と同じなら、文書は変えずに最後に書いた内容だけを進める。
-        assert!(document.lock().import_external("ab"));
+        assert!(document.lock().import_external(&document.path(), "ab"));
         assert_eq!(document.content(), "ab");
         assert_eq!(document.lock().last_written(), "ab");
     }

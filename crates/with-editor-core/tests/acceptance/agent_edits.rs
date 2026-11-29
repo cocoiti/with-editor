@@ -47,7 +47,7 @@ fn unbase64(text: &str) -> Vec<u8> {
 }
 
 /// 画面に送った位置（base64 の相対位置）を、ウィンドウの `Doc` で絶対位置（UTF-16）に直す。
-fn offset_in_window(window: &FakeWindow, encoded: &str) -> u32 {
+pub(crate) fn offset_in_window(window: &FakeWindow, encoded: &str) -> u32 {
     let index = StickyIndex::decode_v1(&unbase64(encoded)).expect("相対位置の符号化");
     let txn = window.doc.transact();
     index
@@ -258,7 +258,7 @@ async fn mcp_016_two_claude_code_sessions_are_sent_to_the_window_as_claude_code_
 }
 
 /// ウィンドウで `[start, end)`（UTF-16）を消して `start` に `text` を入れる 1 回の変更を、人間の編集として正本に送る。
-fn replace_in_window(
+pub(crate) fn replace_in_window(
     window: &FakeWindow,
     windows: &DocumentWindows,
     start: u32,

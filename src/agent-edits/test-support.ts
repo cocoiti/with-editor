@@ -31,7 +31,8 @@ export function agentEdit(
     agentName = "claude-code",
     tool = "insert_text",
     at = "2026-11-28T00:05:00.000Z",
-  }: Partial<Pick<AgentEditPayload, "agentName" | "tool" | "at">> & {
+    external,
+  }: Partial<Pick<AgentEditPayload, "agentName" | "tool" | "at" | "external">> & {
     sessionId?: string | null;
   } = {},
 ): AgentEditPayload {
@@ -43,11 +44,12 @@ export function agentEdit(
   const start = encode(text, index, 0);
   const end = insert === "" ? start : encode(text, index + insert.length, -1);
   return {
-    editId: `edit-${nextEdit++}`,
+    editId: external ? `ext-${nextEdit++}` : `edit-${nextEdit++}`,
     sessionId,
     agentName,
     at,
     tool,
+    ...(external === undefined ? {} : { external }),
     deletedText,
     insertedText: insert,
     start,

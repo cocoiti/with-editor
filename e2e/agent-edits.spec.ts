@@ -1297,3 +1297,201 @@ test("AGENT-028: 1 回の set_cells で 2 行 2 列と 3 行 2 列を書き換�
   await expect.poll(() => canonical.content()).toBe(before);
   await expect(item.getByText("取り消し済み", { exact: true })).toBeVisible();
 });
+
+// ---- アプリの外の編集（docs/spec/agent-edits.md の「アプリの外の編集」。AGENT-032〜AGENT-034・AGENT-036・AGENT-037 の画面の側） ----
+// 未保存でない文書への取り込みは、本体が正本に入れた変更と、本体が送る記録（名前 アプリの外・ツール名 ファイルの変更・
+// セッションなし・editId ext-{番号}・external）で模す。差分をまとまりに分けること（AGENT-034 の 1 行の中の 2 語・
+// AGENT-035）と、取り消しのあとの題名・タブの ●（AGENT-033）は本体が決めるので
+// crates/with-editor-core/tests/acceptance/external.rs で確かめる。
+
+const EXTERNAL = "アプリの外";
+const EXTERNAL_TOOL = "ファイルの変更";
+const GRAY = "#4b5563";
+
+/** アプリの外での変更を本体が取り込み、アプリの外の編集として記録を画面に送ったことにする。 */
+async function externalEdit(
+  page: Page,
+  canonical: FakeCanonical,
+  args: { index: number; remove: number; insert: string; editId: string; at?: string },
+): Promise<AgentEditRecord> {
+  const record = canonical.agentEdit(args.index, args.remove, args.insert, {
+    editId: args.editId,
+    sessionId: null,
+    agentName: EXTERNAL,
+    tool: EXTERNAL_TOOL,
+    at: args.at ?? "2026-11-28T00:05:00.000Z",
+    external: true,
+  });
+  await emitEvent(page, EDIT_ADDED, record);
+  return record;
+}
+
+/** `一\n二\n三\n` の 2 行目を別のプログラムが `変更済み` に書き換え、本体が取り込んだ文書（AGENT-032 の前提）。 */
+async function openWithExternalLine2(page: Page): Promise<FakeCanonical> {
+  const canonical = new FakeCanonical("一\n二\n三\n");
+  await openWindow(page, canonical);
+  await externalEdit(page, canonical, {
+    index: canonical.content().indexOf("二"),
+    remove: 1,
+    insert: "変更済み",
+    editId: "ext-1",
+  });
+  await expect.poll(() => canonical.content()).toBe("一\n変更済み\n三\n");
+  return canonical;
+}
+
+test("AGENT-032: 未保存の変更がない a.md の 2 行目を別のプログラムが 変更済み に書き換えたとき、一覧に アプリの外・ファイルの変更・変更済み・未確認 の 1 件が出て、#4b5563 を不透明度 0.18 にした背景で強調され、下端の欄とカーソルの札には アプリの外 が出ない", async ({
+  page,
+}) => {
+  await openWithExternalLine2(page);
+  await toggleList(page);
+
+  const rows = side(page).getByRole("listitem");
+  await expect(rows).toHaveCount(1);
+  const row = rows.first();
+  await expect(row).toContainText(EXTERNAL);
+  await expect(row).toContainText(EXTERNAL_TOOL);
+  await expect(row.locator(".agent-edits-text")).toHaveText("変更済み");
+  await expect(row.getByText("未確認", { exact: true })).toBeVisible();
+  // 状態は 変更済み ではない（行の中の 変更済み はテキストの 1 つだけ）。
+  await expect(row.getByText("変更済み", { exact: true })).toHaveCount(1);
+
+  await expect(highlight(page, "変更済み")).toHaveCSS("background-color", rgb(GRAY, 0.18));
+  expect(await lineTexts(page)).toEqual(["一", "変更済み", "三", ""]);
+
+  await expect(statusBar(page).getByText(NO_AGENT, { exact: true })).toBeVisible();
+  await expect(statusBar(page).getByText(EXTERNAL)).toHaveCount(0);
+  await expect(cursorLabel(page, EXTERNAL)).toHaveCount(0);
+});
+
+test("AGENT-033: AGENT-032 の件の「取り消す」を押したとき、2 行目が 二 に戻り、取り消し済み になり、強調が消える。続けて Cmd+Z で 変更済み・未確認 に戻る", async ({
+  page,
+}) => {
+  const canonical = await openWithExternalLine2(page);
+  await toggleList(page);
+  const row = side(page).getByRole("listitem").first();
+  await expect(row.getByText("未確認", { exact: true })).toBeVisible();
+
+  await highlight(page, "変更済み").hover();
+  await tooltip(page).getByRole("button", { name: REVERT, exact: true }).click();
+
+  await expect.poll(() => canonical.content()).toBe("一\n二\n三\n");
+  await expect.poll(() => lineTexts(page)).toEqual(["一", "二", "三", ""]);
+  await expect(row.getByText("取り消し済み", { exact: true })).toBeVisible();
+  await expect(row.getByText("未確認", { exact: true })).toHaveCount(0);
+  await expect(highlight(page, "変更済み")).toHaveCount(0);
+  await expect(highlight(page, "二")).toHaveCount(0);
+
+  await humanUndo(page);
+
+  await expect.poll(() => canonical.content()).toBe("一\n変更済み\n三\n");
+  await expect(row.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(row.getByText("取り消し済み", { exact: true })).toHaveCount(0);
+  await expect(highlight(page, "変更済み")).toHaveCSS("background-color", rgb(GRAY, 0.18));
+});
+
+test("AGENT-034: 10 行の a.md の 2 行目と 8 行目を書き換えたとき、アプリの外 の 2 件が出て、8 行目の件だけを取り消すと 8 行目だけが戻る", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 10 }, (_, i) => `行${i + 1}`);
+  const canonical = new FakeCanonical(`${lines.join("\n")}\n`);
+  await openWindow(page, canonical);
+  // 1 回の取り込みの件は、文書の中の前から順に記録される。
+  await externalEdit(page, canonical, {
+    index: canonical.content().indexOf("行2\n"),
+    remove: "行2".length,
+    insert: "書き換え2",
+    editId: "ext-1",
+  });
+  await externalEdit(page, canonical, {
+    index: canonical.content().indexOf("行8\n"),
+    remove: "行8".length,
+    insert: "書き換え8",
+    editId: "ext-2",
+  });
+  const changed = lines.map((l) => (l === "行2" ? "書き換え2" : l === "行8" ? "書き換え8" : l));
+  await expect.poll(() => canonical.content()).toBe(`${changed.join("\n")}\n`);
+  await toggleList(page);
+
+  const rows = side(page).getByRole("listitem").filter({ hasText: EXTERNAL });
+  await expect(rows).toHaveCount(2);
+
+  await listItem(page, "書き換え8").getByRole("button", { name: REVERT, exact: true }).click();
+
+  const expected = lines.map((l) => (l === "行2" ? "書き換え2" : l));
+  await expect.poll(() => canonical.content()).toBe(`${expected.join("\n")}\n`);
+  await expect(
+    listItem(page, "書き換え8").getByText("取り消し済み", { exact: true }),
+  ).toBeVisible();
+  const line2 = listItem(page, "書き換え2");
+  await expect(line2.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(highlight(page, "書き換え2")).toHaveCSS("background-color", rgb(GRAY, 0.18));
+});
+
+for (const { timezoneId, at } of [
+  { timezoneId: "Asia/Tokyo", at: "2026-11-28T00:05:00.000Z" },
+  { timezoneId: "UTC", at: "2026-11-28T09:05:00.000Z" },
+]) {
+  test.describe(`アプリの外の編集のタイムゾーン ${timezoneId}`, () => {
+    test.use({ timezoneId });
+
+    test(`AGENT-036: ローカルの時刻の 9 時 5 分に取り込んだアプリの外の編集の強調の上にポインタを置いたとき、アプリの外 · 09:05 · ファイルの変更 と「確認済みにする」「取り消す」が出る（${timezoneId}）`, async ({
+      page,
+    }) => {
+      const canonical = new FakeCanonical("一\n二\n三\n");
+      await openWindow(page, canonical);
+      await externalEdit(page, canonical, {
+        index: canonical.content().indexOf("二"),
+        remove: 1,
+        insert: "変更済み",
+        editId: "ext-1",
+        at,
+      });
+
+      await expect(page.getByText(`${EXTERNAL} · 09:05 · ${EXTERNAL_TOOL}`)).toHaveCount(0);
+      await highlight(page, "変更済み").hover();
+      await expect(
+        tooltip(page).getByText(`${EXTERNAL} · 09:05 · ${EXTERNAL_TOOL}`, { exact: true }),
+      ).toBeVisible();
+      await expect(tooltip(page).getByRole("button", { name: CONFIRM, exact: true })).toBeVisible();
+      await expect(tooltip(page).getByRole("button", { name: REVERT, exact: true })).toBeVisible();
+    });
+  });
+}
+
+test("AGENT-037: 文書を開いたあとに外部の変更を取り込み、そのあとセッション A を始めたとき、A には #2563eb が付く", async ({
+  page,
+}) => {
+  const canonical = await openWithExternalLine2(page);
+  await expect(highlight(page, "変更済み")).toHaveCSS("background-color", rgb(GRAY, 0.18));
+
+  await emitEvent(page, SESSION_STARTED, session("sa", "agent-a", 10));
+
+  await expect(presenceMark(page, "agent-a")).toHaveCSS("color", rgb(BLUE));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "エーの文",
+    editId: "edit-1",
+    sessionId: "sa",
+    agentName: "agent-a",
+  });
+  await expect(highlight(page, "エーの文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(highlight(page, "変更済み")).toHaveCSS("background-color", rgb(GRAY, 0.18));
+  await expect.poll(() => presenceNames(page)).toEqual(["agent-a"]);
+});
+
+test("EDIT-005: アプリの外の編集として記録された外部の変更で 2 行目が変わったあとに Cmd+Z を押しても、2 行目の変更は戻らず、一覧の件は 未確認 のまま", async ({
+  page,
+}) => {
+  const canonical = await openWithExternalLine2(page);
+  await toggleList(page);
+  const row = side(page).getByRole("listitem").first();
+  await expect(row.getByText("未確認", { exact: true })).toBeVisible();
+
+  await humanUndo(page);
+
+  await expect.poll(() => lineTexts(page)).toEqual(["一", "変更済み", "三", ""]);
+  expect(canonical.content()).toBe("一\n変更済み\n三\n");
+  await expect(row.getByText("未確認", { exact: true })).toBeVisible();
+  await expect(highlight(page, "変更済み")).toHaveCSS("background-color", rgb(GRAY, 0.18));
+});
