@@ -2,16 +2,19 @@
 //!
 //! ツールは読み取りの `list_documents`・`read_document`・`get_outline`・`read_table` と、編集の `replace_text`・
 //! `insert_text`・`replace_section`、表のツール（編集）の `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・
-//! `delete_columns`。表の文書の読み方は [`crate::table`]、表のツールの検査と照合は [`table_tools`]。
+//! `delete_columns`、チャットのツールの `read_chat_messages`・`post_chat_message`（`docs/spec/chat.md`。履歴は
+//! [`crate::chat`]）。表の文書の読み方は [`crate::table`]、表のツールの検査と照合は [`table_tools`]。
 //! 編集の位置の探し方は [`crate::edit`]、記録は [`crate::agent_edits`]。
 //! 起動・ポートの変更は [`crate::server`] が受け持つ。
 //!
 //! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
+//! 同じ待ち受けの `GET /events`（イベントの流れの SSE）は [`events`] が受け持つ。
 //!
 //! ツールの入力は rmcp の型付きの逆シリアライズに任せず、ここで検査して `INVALID_ARGUMENT` の
 //! ツールの結果で返す（`docs/adr/2026-11-28-mcp-tool-argument-validation.md`）。
 
 mod access;
+pub mod events;
 mod session_manager;
 mod table_tools;
 
@@ -23,8 +26,9 @@ use std::{
 
 use axum::{
     Router,
-    http::{StatusCode, request::Parts},
+    http::{HeaderMap, Method, StatusCode, request::Parts},
     middleware,
+    routing::any,
 };
 use rmcp::{
     Json, ServerHandler,
@@ -45,6 +49,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     agent_edits::{EditTool, Editor},
+    chat::{Chat, ChatMessage, TextError},
+    clock::{Clock, SystemClock},
     document::{Document, Registry},
     edit::{self, Edit, EditError, HeadingQuery, Position},
     lines, outline,
@@ -182,7 +188,7 @@ impl DocumentKind {
 }
 
 /// `list_documents` の 1 つの文書。
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSummary {
     /// 開いている文書のパス（解決した先）。
@@ -195,6 +201,21 @@ pub struct DocumentSummary {
     pub kind: DocumentKind,
     /// 未保存か（今の内容が最後にファイルに書いた内容と違う）。`true` のとき、ディスクのファイルはアプリの内容より古い。
     pub unsaved: bool,
+}
+
+/// `list_documents` の 1 つの文書の今の状態。
+pub fn document_summary(document: &Document) -> DocumentSummary {
+    let (content, unsaved) = {
+        let state = document.lock();
+        (state.content(), state.unsaved())
+    };
+    DocumentSummary {
+        path: document.path().display().to_string(),
+        name: document.name(),
+        line_count: lines::count(&content),
+        kind: DocumentKind::of(&document.path()),
+        unsaved,
+    }
 }
 
 /// `list_documents` の結果。
@@ -583,21 +604,90 @@ fn line_arg(args: &JsonObject, name: &str) -> Result<Option<usize>, ToolError> {
     }
 }
 
+/// `read_chat_messages` の入力（`inputSchema` を示すためのもの。検査は [`include_received_arg`] で行う）。
+#[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadChatMessagesInput {
+    /// true なら、受け取り済みの人のメッセージとエージェントのメッセージも含めて、履歴の最新の 100 件を返す。
+    /// 省略すると false（まだ受け取っていない人のメッセージだけ）。
+    pub include_received: Option<bool>,
+}
+
+/// `read_chat_messages` の結果。
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadChatMessagesOutput {
+    /// メッセージ。古い順。
+    pub messages: Vec<ChatMessage>,
+    /// 1 回に返す最大の数（100）を超えて、返しきれなかったものがあるか。
+    pub has_more: bool,
+}
+
+/// `post_chat_message` の入力。
+#[derive(Debug, JsonSchema)]
+pub struct PostChatMessageInput {
+    /// 返事の文（前後の空白を除いて 1〜10000 文字）。
+    pub text: String,
+}
+
+/// `post_chat_message` の結果。
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PostChatMessageOutput {
+    /// 書いたメッセージの ID（`msg-{番号}`）。
+    pub message_id: String,
+    /// 本体が受け取った時刻（RFC 3339、時差付き・秒まで）。
+    pub sent_at: String,
+}
+
+/// `includeReceived` の入力。ないときは偽。真偽でなければエラー。
+fn include_received_arg(args: &JsonObject) -> Result<bool, ToolError> {
+    match args.get("includeReceived") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(invalid_argument(
+            "includeReceived は true か false で指定してください。",
+        )),
+    }
+}
+
+/// `post_chat_message` の `text` の入力。ない・文字列でなければ空と同じエラー。
+fn chat_text_arg(args: &JsonObject) -> Result<&str, ToolError> {
+    match args.get("text") {
+        Some(Value::String(text)) => Ok(text),
+        _ => Err(invalid_argument(TextError::Empty.to_string())),
+    }
+}
+
+/// `read_chat_messages` の説明。`port` は待ち受けているポート。
+pub fn read_chat_messages_description(port: u16) -> String {
+    format!(
+        "人がアプリのチャットから送った、まだ受け取っていないメッセージを古い順に返し（各メッセージには送ったときに開いていた文書の一覧 openDocuments と人が選んでいた文書の ID focusedDocumentId が付く。includeReceived が true なら受け取り済みのものとエージェントの返事を含む最新の 100 件）、返したものは受け取り済みになります。同じものは http://127.0.0.1:{port}/events の SSE（同じトークンの Authorization: Bearer）でも届きます。"
+    )
+}
+
 /// MCP の 1 つのセッションを受け持つハンドラ。
 #[derive(Debug, Clone)]
 pub struct WithEditorServer {
     registry: Registry,
     sessions: Sessions,
+    chat: Chat,
     tool_router: ToolRouter<Self>,
 }
 
 #[tool_router(router = tool_router)]
 impl WithEditorServer {
-    pub fn new(registry: Registry, sessions: Sessions) -> Self {
+    /// `port` で待ち受けているサーバのハンドラ（`read_chat_messages` の説明に `port` の `/events` を入れる）。
+    pub fn new(registry: Registry, sessions: Sessions, chat: Chat, port: u16) -> Self {
+        let mut tool_router = Self::tool_router();
+        if let Some(route) = tool_router.map.get_mut("read_chat_messages") {
+            route.attr.description = Some(read_chat_messages_description(port).into());
+        }
         Self {
             registry,
             sessions,
-            tool_router: Self::tool_router(),
+            chat,
+            tool_router,
         }
     }
 
@@ -631,19 +721,7 @@ impl WithEditorServer {
             .registry
             .list()
             .iter()
-            .map(|document| {
-                let (content, unsaved) = {
-                    let state = document.lock();
-                    (state.content(), state.unsaved())
-                };
-                DocumentSummary {
-                    path: document.path().display().to_string(),
-                    name: document.name(),
-                    line_count: lines::count(&content),
-                    kind: DocumentKind::of(&document.path()),
-                    unsaved,
-                }
-            })
+            .map(|document| document_summary(document))
             .collect();
         Ok(Json(ListDocumentsOutput { documents }))
     }
@@ -992,6 +1070,46 @@ impl WithEditorServer {
             deleted_count,
         }))
     }
+
+    // 説明は待ち受けているポートを入れたものに `new` で差し替える。
+    #[tool(
+        description = "人がアプリのチャットから送った、まだ受け取っていないメッセージを返します。",
+        input_schema = schema_for_input::<ReadChatMessagesInput>().expect("read_chat_messages の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    fn read_chat_messages(
+        &self,
+        args: JsonObject,
+    ) -> Result<Json<ReadChatMessagesOutput>, ToolError> {
+        let include_received = include_received_arg(&args)?;
+        let read = self.chat.read(include_received);
+        Ok(Json(ReadChatMessagesOutput {
+            messages: read.messages,
+            has_more: read.has_more,
+        }))
+    }
+
+    #[tool(
+        description = "人のメッセージへの返事を、呼んだエージェントの名前でアプリのチャットに書きます（文書は変えず、/events の SSE にも流れません）。",
+        input_schema = schema_for_input::<PostChatMessageInput>().expect("post_chat_message の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    fn post_chat_message(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<PostChatMessageOutput>, ToolError> {
+        let text = chat_text_arg(&args)?;
+        let name = self.editor(&extensions).name;
+        let message = self
+            .chat
+            .post_agent(text, &name)
+            .map_err(|e| invalid_argument(e.to_string()))?;
+        Ok(Json(PostChatMessageOutput {
+            message_id: message.message_id,
+            sent_at: message.sent_at,
+        }))
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1002,13 +1120,32 @@ impl ServerHandler for WithEditorServer {
     }
 }
 
-/// MCP サーバ。開いている文書の登録簿・今のトークン・接続中のセッションを持つ。複製しても同じものを指す。
+/// [`McpServer`] の作り方。
+#[derive(Debug, Clone)]
+pub struct McpOptions {
+    /// リクエストのないまま、この時間たったセッションを終える。
+    pub idle_timeout: Duration,
+    /// チャットの時刻とイベントの流れの `: ping` の間隔に使う時計。
+    pub clock: Arc<dyn Clock>,
+}
+
+impl Default for McpOptions {
+    fn default() -> Self {
+        Self {
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            clock: Arc::new(SystemClock),
+        }
+    }
+}
+
+/// MCP サーバ。開いている文書の登録簿・今のトークン・接続中のセッション・チャットを持つ。複製しても同じものを指す。
 #[derive(Debug, Clone)]
 pub struct McpServer {
     registry: Registry,
     token: Arc<RwLock<String>>,
     sessions: Sessions,
     session_manager: Arc<TrackedSessionManager>,
+    chat: Chat,
 }
 
 impl McpServer {
@@ -1023,14 +1160,27 @@ impl McpServer {
         token: impl Into<String>,
         idle_timeout: Duration,
     ) -> Self {
+        Self::with_options(
+            registry,
+            token,
+            McpOptions {
+                idle_timeout,
+                ..McpOptions::default()
+            },
+        )
+    }
+
+    /// `options` で MCP サーバを作る。
+    pub fn with_options(registry: Registry, token: impl Into<String>, options: McpOptions) -> Self {
         let sessions = Sessions::new();
         let mut local = LocalSessionManager::default();
-        local.session_config.keep_alive = Some(idle_timeout);
+        local.session_config.keep_alive = Some(options.idle_timeout);
         Self {
             registry,
             token: Arc::new(RwLock::new(token.into())),
             session_manager: Arc::new(TrackedSessionManager::new(local, sessions.clone())),
             sessions,
+            chat: Chat::new(options.clock),
         }
     }
 
@@ -1039,10 +1189,16 @@ impl McpServer {
         &self.sessions
     }
 
-    /// トークンを `token` に替え、その時点のすべてのセッションを終える。
+    /// チャットの履歴とイベントの流れ。
+    pub fn chat(&self) -> &Chat {
+        &self.chat
+    }
+
+    /// トークンを `token` に替え、その時点のすべてのセッションとイベントの流れの接続を終える。
     /// 替えた直後のリクエストから、新しいトークンだけを受け付ける。
     pub async fn replace_token(&self, token: impl Into<String>) {
         *self.token.write().unwrap_or_else(|e| e.into_inner()) = token.into();
+        self.chat.disconnect_all();
         self.end_all_sessions().await;
     }
 
@@ -1054,14 +1210,24 @@ impl McpServer {
         }
     }
 
-    /// `port` で待ち受けるときの axum の Router を作る。`/mcp` で Streamable HTTP を受け付け、
-    /// どのパスも先に接続の検査をする。
+    /// `port` で待ち受けるときの axum の Router を作る。`/mcp` で Streamable HTTP を、`/events` でイベントの流れを
+    /// 受け付け、どのパスも先に接続の検査をする。`cancellation_token` が取り消されたら、イベントの流れの接続も切る。
     pub fn router(&self, port: u16, cancellation_token: CancellationToken) -> Router {
         let registry = self.registry.clone();
         let sessions = self.sessions.clone();
+        let chat = self.chat.clone();
+        let events_chat = self.chat.clone();
+        let events_shutdown = cancellation_token.clone();
         let service: StreamableHttpService<WithEditorServer, TrackedSessionManager> =
             StreamableHttpService::new(
-                move || Ok(WithEditorServer::new(registry.clone(), sessions.clone())),
+                move || {
+                    Ok(WithEditorServer::new(
+                        registry.clone(),
+                        sessions.clone(),
+                        chat.clone(),
+                        port,
+                    ))
+                },
                 self.session_manager.clone(),
                 // Host・Origin は access で検査する（rmcp の検査はポートと大文字・小文字の扱いが SPEC と違う）。
                 StreamableHttpServerConfig::default()
@@ -1070,6 +1236,17 @@ impl McpServer {
             );
         Router::new()
             .route_service("/mcp", service)
+            .route(
+                "/events",
+                any(move |method: Method, headers: HeaderMap| {
+                    events::handle(
+                        events_chat.clone(),
+                        events_shutdown.clone(),
+                        method,
+                        headers,
+                    )
+                }),
+            )
             .fallback(|| async { StatusCode::NOT_FOUND })
             .layer(middleware::from_fn_with_state(
                 Access::new(port, self.token.clone()),
@@ -1099,13 +1276,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const TEST_PORT: u16 = 39217;
+
+    fn test_chat() -> Chat {
+        Chat::new(Arc::new(crate::clock::ManualClock::at(
+            "2026-11-29T10:15:30+09:00",
+        )))
+    }
+
     fn object(value: Value) -> JsonObject {
         value.as_object().cloned().unwrap()
     }
 
     #[test]
     fn get_info_names_the_server_and_enables_tools() {
-        let info = WithEditorServer::new(Registry::new(), Sessions::new()).get_info();
+        let info = WithEditorServer::new(Registry::new(), Sessions::new(), test_chat(), TEST_PORT)
+            .get_info();
 
         assert_eq!(info.server_info.name, SERVER_NAME);
         assert!(info.capabilities.tools.is_some());
@@ -1127,7 +1313,7 @@ mod tests {
         let sessions = Sessions::new();
         sessions.start("a", Some("claude-code"));
         let b = sessions.start("b", Some("claude-code"));
-        let server = WithEditorServer::new(Registry::new(), sessions);
+        let server = WithEditorServer::new(Registry::new(), sessions, test_chat(), TEST_PORT);
 
         assert_eq!(
             server.caller(&extensions_with_session_id(Some("b"))),
@@ -1146,7 +1332,7 @@ mod tests {
 
     #[test]
     fn tools_have_descriptions_and_output_schemas() {
-        let tools = WithEditorServer::new(Registry::new(), Sessions::new())
+        let tools = WithEditorServer::new(Registry::new(), Sessions::new(), test_chat(), TEST_PORT)
             .tool_router
             .list_all();
         let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
@@ -1162,12 +1348,24 @@ mod tests {
                 "insert_rows",
                 "insert_text",
                 "list_documents",
+                "post_chat_message",
+                "read_chat_messages",
                 "read_document",
                 "read_table",
                 "replace_section",
                 "replace_text",
                 "set_cells"
             ]
+        );
+        let chat = tools
+            .iter()
+            .find(|t| t.name == "read_chat_messages")
+            .unwrap();
+        assert!(
+            chat.description
+                .as_deref()
+                .unwrap()
+                .contains("http://127.0.0.1:39217/events")
         );
         for tool in &tools {
             assert!(tool.description.as_ref().is_some_and(|d| !d.is_empty()));
@@ -1190,6 +1388,7 @@ mod tests {
         assert_eq!(required("replace_text"), ["newText", "oldText", "path"]);
         assert_eq!(required("insert_text"), ["path", "text"]);
         assert_eq!(required("replace_section"), ["content", "heading", "path"]);
+        assert_eq!(required("post_chat_message"), ["text"]);
         let table = tools.iter().find(|t| t.name == "read_table").unwrap();
         assert_eq!(table.input_schema["required"], json!(["path"]));
         assert!(table.input_schema["properties"]["startRow"].is_object());
@@ -1438,7 +1637,8 @@ mod tests {
     #[test]
     fn edit_records_only_successful_calls_and_numbers_them() {
         let (_dir, registry, path) = open("古い文\n");
-        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
         let extensions = Extensions::new();
         let plan = |old: &'static str| {
             move |content: &str| {
@@ -1561,7 +1761,7 @@ mod tests {
     #[test]
     fn read_table_follows_the_range_rules() {
         let (_dir, registry, path) = open_named("a.csv", "a,1\nb,2\nc,3\n");
-        let server = WithEditorServer::new(registry, Sessions::new());
+        let server = WithEditorServer::new(registry, Sessions::new(), test_chat(), TEST_PORT);
         let read = |extra: Value| {
             let mut args = object(json!({"path": path}));
             args.extend(object(extra));
@@ -1594,7 +1794,8 @@ mod tests {
     fn table_tools_record_one_edit_spanning_every_change() {
         let content = "名前,数\nりんご,3\nみかん,5\n";
         let (_dir, registry, path) = open_named("a.csv", content);
-        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
 
         let output = server
             .set_cells(
@@ -1625,7 +1826,8 @@ mod tests {
     fn deleting_one_row_is_a_delete_only_edit() {
         let content = "名前,数\nりんご,3\nみかん,5\n";
         let (_dir, registry, path) = open_named("a.csv", content);
-        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
 
         let output = server
             .delete_rows(
@@ -1648,8 +1850,9 @@ mod tests {
         let content = "名前,数\nりんご,3\n";
         let (_dir, registry, path) = open_named("a.csv", content);
         let (_md_dir, md_registry, md) = open_named("a.md", "# a\n");
-        let server = WithEditorServer::new(registry.clone(), Sessions::new());
-        let md_server = WithEditorServer::new(md_registry, Sessions::new());
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let md_server = WithEditorServer::new(md_registry, Sessions::new(), test_chat(), TEST_PORT);
         let cells = |path: &str, row: u64| {
             object(
                 json!({"path": path, "cells": [{"row": row, "column": 1, "oldValue": "x", "value": "y"}]}),
@@ -1685,7 +1888,8 @@ mod tests {
     fn replace_section_on_a_table_is_unsupported_and_keeps_the_document() {
         let content = "名前,数\nりんご,3\n";
         let (_dir, registry, path) = open_named("a.csv", content);
-        let server = WithEditorServer::new(registry.clone(), Sessions::new());
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
 
         let result = server.replace_section(
             Extensions::new(),
@@ -1697,5 +1901,78 @@ mod tests {
         let document = registry.find(&path).unwrap();
         assert_eq!(document.content(), content);
         assert!(document.lock().agent_edits().is_empty());
+    }
+
+    #[test]
+    fn include_received_must_be_a_boolean() {
+        assert_eq!(include_received_arg(&object(json!({}))), Ok(false));
+        assert_eq!(
+            include_received_arg(&object(json!({"includeReceived": null}))),
+            Ok(false)
+        );
+        assert_eq!(
+            include_received_arg(&object(json!({"includeReceived": true}))),
+            Ok(true)
+        );
+        for bad in [json!("yes"), json!(1), json!([true])] {
+            assert_eq!(
+                include_received_arg(&object(json!({"includeReceived": bad}))),
+                Err(
+                    "INVALID_ARGUMENT: includeReceived は true か false で指定してください。"
+                        .to_owned()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn chat_text_must_be_a_string() {
+        assert_eq!(chat_text_arg(&object(json!({"text": "a"}))), Ok("a"));
+        for args in [json!({}), json!({"text": 1}), json!({"text": null})] {
+            assert_eq!(
+                chat_text_arg(&object(args)),
+                Err("INVALID_ARGUMENT: text は空でない文字列で指定してください。".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn chat_tools_read_and_post_through_the_chat() {
+        let chat = test_chat();
+        let server =
+            WithEditorServer::new(Registry::new(), Sessions::new(), chat.clone(), TEST_PORT);
+        chat.send_human("見て", crate::chat::ChatContext::default())
+            .unwrap();
+
+        let read = server.read_chat_messages(object(json!({}))).unwrap().0;
+        assert_eq!(read.messages.len(), 1);
+        assert!(!read.has_more);
+
+        let posted = server
+            .post_chat_message(Extensions::new(), object(json!({"text": " 直しました "})))
+            .unwrap()
+            .0;
+        assert_eq!(posted.message_id, "msg-2");
+        assert_eq!(posted.sent_at, "2026-11-29T10:15:30+09:00");
+        let last = chat.messages().pop().unwrap();
+        assert_eq!(last.text, "直しました");
+        assert_eq!(
+            last.author,
+            crate::chat::Author::Agent {
+                name: crate::session::DEFAULT_AGENT_NAME.to_owned()
+            }
+        );
+        assert_eq!(
+            server
+                .post_chat_message(
+                    Extensions::new(),
+                    object(json!({"text": "あ".repeat(10001)}))
+                )
+                .err(),
+            Some(
+                "INVALID_ARGUMENT: text は 10000 文字までにしてください（10001 文字）。".to_owned()
+            )
+        );
+        assert_eq!(chat.messages().len(), 2);
     }
 }

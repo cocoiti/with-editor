@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures = "0.3"
 getrandom = "0.4"
 notify = "8"

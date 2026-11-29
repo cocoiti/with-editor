@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     document::Registry,
-    mcp::{DEFAULT_IDLE_TIMEOUT, McpServer},
+    mcp::{McpOptions, McpServer},
     settings::{self, MIN_PORT, Settings},
 };
 
@@ -200,7 +200,7 @@ impl McpServerController {
     /// 待ち受けられない・設定を保存できないときも失敗にせず、接続情報に理由を入れる。
     /// 失敗にするのは、トークンを作る OS の乱数が使えないときだけ。
     pub async fn start(registry: Registry, settings_path: impl Into<PathBuf>) -> io::Result<Self> {
-        Self::start_with_idle_timeout(registry, settings_path, DEFAULT_IDLE_TIMEOUT).await
+        Self::start_with_options(registry, settings_path, McpOptions::default()).await
     }
 
     /// リクエストのないまま `idle_timeout` たったセッションを終える MCP サーバで始める。
@@ -209,10 +209,23 @@ impl McpServerController {
         settings_path: impl Into<PathBuf>,
         idle_timeout: Duration,
     ) -> io::Result<Self> {
+        let options = McpOptions {
+            idle_timeout,
+            ..McpOptions::default()
+        };
+        Self::start_with_options(registry, settings_path, options).await
+    }
+
+    /// `options` で作った MCP サーバで始める。
+    pub async fn start_with_options(
+        registry: Registry,
+        settings_path: impl Into<PathBuf>,
+        options: McpOptions,
+    ) -> io::Result<Self> {
         let settings_path = settings_path.into();
         let loaded = Settings::load(&settings_path)?;
         let settings = loaded.settings;
-        let mcp = McpServer::with_idle_timeout(registry, settings.token(), idle_timeout);
+        let mcp = McpServer::with_options(registry, settings.token(), options);
         let port = settings.port();
         let (running, status) = match bind(port) {
             Ok(listener) => (
@@ -276,7 +289,7 @@ impl McpServerController {
     /// ポートを `input`（設定のウィンドウの入力）に変える。
     ///
     /// 新しいポートで待ち受けを始められたら設定ファイルに保存し、古いポートの待ち受けを止める
-    /// （古いポートのセッションは終わる）。今と同じポートで待ち受けているときは何もしない。
+    /// （古いポートのセッションとイベントの流れの接続は終わる）。今と同じポートで待ち受けているときは何もしない。
     pub async fn change_port(&self, input: &str) -> Result<(), PortChangeError> {
         let port = parse_port(input).ok_or(PortChangeError::Invalid)?;
         let mut state = self.inner.state.lock().await;
@@ -299,6 +312,7 @@ impl McpServerController {
     }
 
     /// 新しいトークンを作って保存し、以後の接続の検査に使う。保存できなくても差し替える。
+    /// 接続中のセッションとイベントの流れの接続は終わる。
     /// 新しいトークンを返す。
     pub async fn regenerate_token(&self) -> io::Result<String> {
         let token = settings::new_token()?;
