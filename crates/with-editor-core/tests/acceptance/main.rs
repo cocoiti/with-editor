@@ -16,5 +16,6 @@ mod save_all;
 mod scaffold;
 mod support;
 mod sync;
+mod sync_property;
 mod table;
 mod tabs;

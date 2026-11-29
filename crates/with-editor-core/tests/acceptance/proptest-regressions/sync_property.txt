@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 38a45f9a17fb590761bc361ef28f9a678f7f3a7d682b0cb43eddfe110f03ac97 # shrinks to Input { initial: "", ops: [Type { at: Index(0), len: 1 }, External { at: Index(0), delete: 0, insert: 1 }, Send { count: 1 }, External { at: Index(0), delete: 1, insert: 0 }, Delete { at: Index(0), len: 1 }, Send { count: 1 }, Type { at: Index(0), len: 1 }, External { at: Index(0), delete: 0, insert: 0 }] }
