@@ -1,5 +1,5 @@
 //! 受け入れテスト: `docs/spec/files.md` の「未保存の変更の控え」「復元」と、`docs/spec/app.md` の「起動と終了」の
-//! 控えを消すこと（APP-063）の本体の側。
+//! 控えを消すこと（APP-066）の本体の側。
 //!
 //! 人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につなぐ（`files.rs` と同じ読み替え）。
 //! 控えの待ちの時計は [`ManualClock`] に差し替え、「2 秒待つ」「0.5 秒おきに打つ」は時計を進めることにする（実時間では
@@ -764,7 +764,7 @@ async fn file_118_backup_failure_shows_nothing_and_editing_and_saving_continue()
 }
 
 #[tokio::test]
-async fn app_063_clean_quit_removes_backups_and_the_next_launch_does_not_ask() -> anyhow::Result<()>
+async fn app_066_clean_quit_removes_backups_and_the_next_launch_does_not_ask() -> anyhow::Result<()>
 {
     let data = Data::new()?;
 
