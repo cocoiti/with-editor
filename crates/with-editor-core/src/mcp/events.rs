@@ -87,6 +87,7 @@ pub async fn handle(
         subscription,
         ping,
         started: false,
+        written: None,
     };
     let body = Body::from_stream(stream::unfold(state, |mut state| async move {
         let chunk = state.next().await?;
@@ -111,6 +112,8 @@ struct Stream {
     subscription: Subscription,
     ping: Sleep,
     started: bool,
+    /// 直前に渡したイベント。書き終えたと分かるまで受け取り済みにしない。
+    written: Option<Event>,
 }
 
 impl Stream {
@@ -119,6 +122,14 @@ impl Stream {
         if !self.started {
             self.started = true;
             return Some(format!("retry: {RETRY_MILLIS}\n\n"));
+        }
+        if let Some(event) = self.written.take() {
+            // hyper は渡した文字列を書き込みの buffer に入れると、送り出す前に次を求める。
+            // ここで一度 Pending を返すと、hyper は buffer を接続に送り出し（flush）、そのあとで
+            // もう一度求めに来る。送り出しに失敗すれば（相手から切れた接続など）この Stream は
+            // 捨てられ、ここまで来ない（`docs/spec/chat.md` の「受け取り」は書き終えたら受け取り済み）。
+            tokio::task::yield_now().await;
+            self.subscription.chat().delivered(&event);
         }
         let cancellation = self.subscription.cancellation().clone();
         let next = tokio::select! {
@@ -130,8 +141,9 @@ impl Stream {
         let chat = self.subscription.chat();
         match next {
             Next::Event(event) => {
-                chat.delivered(&event);
-                Some(format_event(&event))
+                let chunk = format_event(&event);
+                self.written = Some(event);
+                Some(chunk)
             }
             Next::Ping => {
                 self.ping = chat.clock().sleep(PING_INTERVAL);

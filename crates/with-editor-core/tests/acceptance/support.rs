@@ -3,7 +3,12 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -19,7 +24,7 @@ use rmcp::{
 };
 use serde_json::Value;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
     task::JoinHandle,
 };
@@ -211,6 +216,129 @@ impl TestServer {
         self.handle.await??;
         Ok(())
     }
+
+    /// 同じ本体（同じ履歴・同じトークン）を、もう 1 つの空いているポートで、相手が黙って消えた接続を作れる
+    /// 待ち受けで動かす。[`Cuttable::cut`] のあとは、本体からはそれまでの接続の読み込みが何も起きないまま、
+    /// 書き込みだけが失敗する（`curl -N` が落ちたのを本体がまだ知らない間に書こうとしたときに当たる）。
+    /// 待ち受けは `self` を止めると一緒に止まる。
+    pub async fn serve_cuttable(&self) -> anyhow::Result<Cuttable> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let cut = Arc::new(AtomicBool::new(false));
+        let app = self
+            .mcp
+            .router(addr.port(), self.cancellation_token.child_token());
+        let shutdown = self.cancellation_token.clone();
+        let listener = CuttableListener {
+            listener,
+            cut: cut.clone(),
+        };
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move { shutdown.cancelled_owned().await })
+                .await
+        });
+        Ok(Cuttable { addr, cut })
+    }
+}
+
+/// [`TestServer::serve_cuttable`] の待ち受け。
+pub struct Cuttable {
+    addr: SocketAddr,
+    cut: Arc<AtomicBool>,
+}
+
+impl Cuttable {
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// これまでとこれからの接続を、相手が黙って消えたものにする。
+    pub fn cut(&self) {
+        self.cut.store(true, Ordering::SeqCst);
+    }
+}
+
+struct CuttableListener {
+    listener: TcpListener,
+    cut: Arc<AtomicBool>,
+}
+
+impl axum::serve::Listener for CuttableListener {
+    type Io = CuttableIo;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            if let Ok((stream, addr)) = self.listener.accept().await {
+                let io = CuttableIo {
+                    stream,
+                    cut: self.cut.clone(),
+                };
+                return (io, addr);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+/// 切ったあとは、読み込みは何も起きず（`Pending` のまま）、書き込みは `BrokenPipe` で失敗する接続。
+struct CuttableIo {
+    stream: TcpStream,
+    cut: Arc<AtomicBool>,
+}
+
+impl CuttableIo {
+    fn is_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+}
+
+fn broken_pipe() -> std::io::Error {
+    std::io::Error::from(std::io::ErrorKind::BrokenPipe)
+}
+
+impl AsyncRead for CuttableIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.is_cut() {
+            return Poll::Pending;
+        }
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CuttableIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if self.is_cut() {
+            return Poll::Ready(Err(broken_pipe()));
+        }
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.is_cut() {
+            return Poll::Ready(Err(broken_pipe()));
+        }
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.is_cut() {
+            return Poll::Ready(Err(broken_pipe()));
+        }
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 /// `url` に `token` と `info` で接続し、`initialize` を済ませる。
@@ -299,13 +427,6 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    /// 相手（本体）に RST を送って接続を捨てる（`curl -N` が落ちたときに当たる）。本体はこの接続への次の書き込みで失敗する。
-    pub fn reset(self) -> anyhow::Result<()> {
-        self.stream.set_zero_linger()?;
-        drop(self);
-        Ok(())
-    }
-
     /// 名前（大文字・小文字を区別しない）が `name` のヘッダの値。
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers

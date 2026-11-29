@@ -8,6 +8,8 @@
 //! - 「開く」「タブを選ぶ」「タブを閉じる」: `tabs.rs` の受け入れテストと同じく `DocumentWindows`・`Tabs` で行う
 //! - 「差し替えた時計」: `ManualClock`。時刻と 15 秒・10 分は実時間を待たずに時計を進める
 //! - 「`/events` につなぐ」「`curl -N`」: 本体の HTTP に実際につなぐ `EventStream`
+//! - 「相手が消え、本体がまだ知らない接続」: `TestServer::serve_cuttable` の待ち受けにつなぎ、`Cuttable::cut` で
+//!   読み込みを止めて書き込みを失敗させる（本物の RST は本体が読み込みですぐに気づくので、その間を作れない）
 //! - 「1 秒以内」: 1 秒のあいだに届くのを待つ。「届かない」は短い時間（`QUIET`）待って届かないことで確かめる
 
 use std::{path::Path, time::Duration};
@@ -649,11 +651,14 @@ async fn chat_016_event_written_to_a_dead_connection_is_not_received() -> anyhow
     let server = TestServer::start_with_clock(&clock).await?;
     let app = App::new();
     let client = server.connect().await?;
-    let stream = open_events(&server, &[]).await?;
+    let cuttable = server.serve_cuttable().await?;
+    let mut stream = EventStream::open_at(cuttable.addr(), TOKEN, &[]).await?;
+    assert_eq!(stream.status, 200);
+    assert_eq!(stream.expect_line(WITHIN).await?, "retry: 3000");
     assert_eq!(server.mcp.chat().connection_count(), 1);
 
-    stream.reset()?;
-    // RST が本体に届くのを待つ。本体は書き込みでしか切れたことを知らないので、接続はまだ残っている。
+    // 相手が消えた。本体は書き込みでしか切れたことを知らないので、接続はまだ残っている。
+    cuttable.cut();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(server.mcp.chat().connection_count(), 1);
     let sent = app.send(&server, "見て").unwrap();
@@ -666,9 +671,13 @@ async fn chat_016_event_written_to_a_dead_connection_is_not_received() -> anyhow
         .await,
         "書けなかった接続は外れる"
     );
+    drop(stream);
     let history = server.mcp.chat().messages();
     assert_eq!(history.len(), 1);
-    assert_eq!(history[0].received_at, None, "書けなかったので受け取り済みでない");
+    assert_eq!(
+        history[0].received_at, None,
+        "書けなかったので受け取り済みでない"
+    );
 
     let mut again = open_events(&server, &[]).await?;
     let event = again.event(WITHIN).await?;
