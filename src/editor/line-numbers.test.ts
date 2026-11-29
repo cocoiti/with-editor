@@ -10,15 +10,15 @@ function shownNumbers(doc: string): string[] {
 }
 
 describe("formatLineNumber", () => {
-  it("末尾が改行で終わる文書では、最後の改行の後の空の行にも行番号を出す", () => {
+  it("EDIT-048: 末尾が改行で終わる文書では、最後の改行の後の空の行にも行番号を出す", () => {
     expect(shownNumbers("一\n二\n三\n")).toEqual(["1", "2", "3", "4"]);
   });
 
-  it("末尾が改行で終わらない文書では、すべての行に行番号を出す", () => {
+  it("EDIT-048: 末尾が改行で終わらない文書では、すべての行に行番号を出す", () => {
     expect(shownNumbers("一\n二\n三")).toEqual(["1", "2", "3"]);
   });
 
-  it("空の文書では 1 行目に 1 を出す", () => {
+  it("EDIT-048: 空の文書では 1 行目に 1 を出す", () => {
     expect(shownNumbers("")).toEqual(["1"]);
   });
 
