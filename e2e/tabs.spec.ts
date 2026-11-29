@@ -119,7 +119,7 @@ function highlight(page: Page, text: string): Locator {
     .filter({ hasText: new RegExp(`^${text}$`) })
     .first();
 }
-const side = (page: Page): Locator => page.getByLabel("エージェントの編集");
+const side = (page: Page): Locator => page.getByRole("region", { name: "エージェントの編集" });
 const agentRecord = (editId: string, agentName = "claude-code") => ({
   editId,
   sessionId: "s1",

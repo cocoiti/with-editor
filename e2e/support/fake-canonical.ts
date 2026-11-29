@@ -74,6 +74,11 @@ export class FakeCanonical {
     return this.text.toString();
   }
 
+  /** これまでにページへ送ると決めたメッセージを送り終えるまで待つ（本体のイベントをそのあとに送るため）。 */
+  sent(): Promise<void> {
+    return this.outgoing;
+  }
+
   /** 次の `count` 回の送信を失敗させる。 */
   failNext(count: number): void {
     this.failuresLeft = count;
