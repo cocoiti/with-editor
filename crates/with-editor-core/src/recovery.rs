@@ -31,7 +31,6 @@ use crate::{
     clock::{self, Clock},
     closing::LISTED_NAMES,
     document::{Document, LineEnding},
-    files::is_target_extension,
 };
 
 /// アプリのデータのフォルダの中の、控えを置くフォルダの名前。
@@ -119,7 +118,8 @@ impl Backup {
         DateTime::parse_from_rfc3339(&self.updated_at).ok()
     }
 
-    /// 読める控えか（`docs/spec/files.md` の「読めない控え」に当たらないか）。当たるときは理由を返す。
+    /// 読める控えか（`docs/spec/files.md` の「読めない控え」に当たらないか）。当たるときは理由を返す。`path` の拡張子では
+    /// 決めない（どの拡張子のファイルも開けるため）。
     fn check(&self) -> Result<(), &'static str> {
         if self.version != VERSION {
             return Err("version が 1 でない");
@@ -127,9 +127,6 @@ impl Backup {
         let path = self.document_path();
         if !path.is_absolute() {
             return Err("path が絶対パスでない");
-        }
-        if !path.extension().is_some_and(is_target_extension) {
-            return Err("path が対象のファイルの拡張子でない");
         }
         if self.updated().is_none() {
             return Err("updatedAt が RFC 3339 の時刻でない");
@@ -801,12 +798,9 @@ mod tests {
         v2["version"] = 2.into();
         let v2_file = dir.path().join("v2.json");
         fs::write(&v2_file, v2.to_string()).unwrap();
-        let other = dir.path().join("other.json");
-        fs::write(
-            &other,
-            serde_json::to_string(&backup("/Users/u/a.png", "2026-11-29T10:00:00+09:00")).unwrap(),
-        )
-        .unwrap();
+        recovery
+            .write(&backup("/Users/u/Makefile", "2026-11-29T09:00:00+09:00"))
+            .unwrap();
         let missing_field = dir.path().join("missing.json");
         fs::write(&missing_field, r#"{"version":1,"path":"/Users/u/m.md"}"#).unwrap();
         let temp = dir.path().join(".x.json.tmp");
@@ -817,8 +811,12 @@ mod tests {
         let found = recovery.scan();
         let paths: Vec<&str> = found.iter().map(|b| b.path.as_str()).collect();
         // +08:00 の 10 時は +09:00 の 11 時。
-        assert_eq!(paths, ["/Users/u/new.txt", "/Users/u/old.md"]);
-        for gone in [&broken, &v2_file, &other, &missing_field, &temp] {
+        // 拡張子のない path の控えも読める。
+        assert_eq!(
+            paths,
+            ["/Users/u/new.txt", "/Users/u/old.md", "/Users/u/Makefile"]
+        );
+        for gone in [&broken, &v2_file, &missing_field, &temp] {
             assert!(!gone.exists(), "{}", gone.display());
         }
         assert!(unrelated.exists());

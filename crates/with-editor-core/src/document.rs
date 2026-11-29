@@ -24,6 +24,7 @@ use crate::{
     merge,
     recovery::Backup,
     table::Change,
+    text::{self, Decoded, NotText},
     versions::{Conflict, VersionLog, Versions},
 };
 
@@ -34,8 +35,6 @@ pub const CONTENT: &str = "content";
 /// 画面では本体からの更新として入る（人間の取り消しで戻らない）。未保存の変更がない文書への取り込みは、アプリの外の
 /// 編集として記録する（`docs/spec/agent-edits.md` の「アプリの外の編集」）。
 pub const EXTERNAL_ORIGIN: &str = "external";
-
-const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// 購読していて受け取っていないエージェントの編集の通知を、文書ごとに貯めておける数。
 const AGENT_EDIT_EVENT_CAPACITY: usize = 256;
@@ -52,16 +51,32 @@ pub enum LineEnding {
 pub enum OpenError {
     /// ファイルを読めない（ない・権限がないなど）。
     Io { path: PathBuf, source: io::Error },
-    /// 中身が UTF-8 として正しくない。
+    /// 中身がバイナリ（`docs/spec/files.md` の「バイナリの判定」）。
+    Binary { path: PathBuf },
+    /// バイナリでなく、中身が UTF-8 として正しくない。
     NotUtf8 { path: PathBuf },
+}
+
+impl OpenError {
+    /// テキストとして読めなかった理由 `reason` から作る。
+    fn not_text(path: &Path, reason: NotText) -> Self {
+        let path = path.to_owned();
+        match reason {
+            NotText::Binary => Self::Binary { path },
+            NotText::NotUtf8 => Self::NotUtf8 { path },
+        }
+    }
 }
 
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { path, source } => write!(f, "{} を読めません: {source}", path.display()),
+            Self::Binary { path } => {
+                write!(f, "{} は {}", path.display(), NotText::Binary)
+            }
             Self::NotUtf8 { path } => {
-                write!(f, "{} は UTF-8 のテキストではありません", path.display())
+                write!(f, "{} は {}", path.display(), NotText::NotUtf8)
             }
         }
     }
@@ -71,7 +86,7 @@ impl std::error::Error for OpenError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
-            Self::NotUtf8 { .. } => None,
+            Self::Binary { .. } | Self::NotUtf8 { .. } => None,
         }
     }
 }
@@ -599,9 +614,11 @@ impl Registry {
             return Ok((document, Opened::AlreadyOpen));
         }
         let bytes = fs::read(&resolved).map_err(io_error)?;
-        let (content, line_ending, bom) = decode(bytes).ok_or_else(|| OpenError::NotUtf8 {
-            path: path.to_owned(),
-        })?;
+        let Decoded {
+            content,
+            line_ending,
+            bom,
+        } = text::decode(bytes).map_err(|reason| OpenError::not_text(path, reason))?;
 
         let mut documents = self.documents();
         // 読んでいる間にほかから同じパスが開かれていれば、そちらを返す。
@@ -625,7 +642,7 @@ impl Registry {
     /// （改行コードと BOM はファイルのもの）、控えの最後に書いた内容から本文への変更を、重ならなければ（[`merge::overlaps`]）
     /// 読んだ内容の上に位置を移して入れた本文で開く。入れた本文は開いたときの内容にするので、版の変更・エージェントの
     /// 編集の記録・画面の取り消しの履歴には入らない。重なれば [`Restored::Overlapping`]、ファイルがなければ
-    /// [`Restored::Missing`]。UTF-8 でない・読めないときは開かない。
+    /// [`Restored::Missing`]。バイナリ・UTF-8 でない・読めないときは開かない。
     pub fn restore(&self, backup: &Backup) -> Result<(Arc<Document>, Restored), OpenError> {
         let path = backup.document_path();
         let io_error = |source| OpenError::Io {
@@ -654,8 +671,11 @@ impl Registry {
                 Restored::Missing,
             ),
             Some(bytes) => {
-                let (disk, line_ending, bom) =
-                    decode(bytes).ok_or_else(|| OpenError::NotUtf8 { path: path.clone() })?;
+                let Decoded {
+                    content: disk,
+                    line_ending,
+                    bom,
+                } = text::decode(bytes).map_err(|reason| OpenError::not_text(&path, reason))?;
                 if disk == *mine {
                     (disk.clone(), disk, line_ending, bom, Restored::Merged)
                 } else if disk == *base || !merge::overlaps(base, mine, &disk) {
@@ -726,25 +746,6 @@ impl Registry {
     fn find_resolved(&self, resolved: &Path) -> Option<Arc<Document>> {
         self.documents().iter().find(|d| d.is_at(resolved)).cloned()
     }
-}
-
-/// ファイルの中身を、BOM を外して LF にそろえた文字列にする。UTF-8 でなければ `None`。
-pub(crate) fn decode(mut bytes: Vec<u8>) -> Option<(String, LineEnding, bool)> {
-    let bom = bytes.starts_with(UTF8_BOM);
-    if bom {
-        bytes.drain(..UTF8_BOM.len());
-    }
-    let text = String::from_utf8(bytes).ok()?;
-    let line_ending = match text.find('\n') {
-        Some(i) if text[..i].ends_with('\r') => LineEnding::CrLf,
-        _ => LineEnding::Lf,
-    };
-    let text = if text.contains("\r\n") {
-        text.replace("\r\n", "\n")
-    } else {
-        text
-    };
-    Some((text, line_ending, bom))
 }
 
 /// 登録簿のパスと比べるためにパスを解決する。シンボリックリンクをたどれればたどった先、
@@ -886,6 +887,24 @@ mod tests {
 
         assert!(matches!(error, OpenError::NotUtf8 { .. }));
         assert!(registry.list().is_empty());
+    }
+
+    #[test]
+    fn open_rejects_binary_and_opens_any_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = write(&dir, "a.txt", b"abc\0def\n");
+        let json = write(&dir, "a.json", b"{\"a\": 1}\n");
+        let makefile = write(&dir, "Makefile", b"all:\n");
+        let registry = Registry::new();
+
+        let error = registry.open(&binary).unwrap_err();
+        assert!(matches!(error, OpenError::Binary { .. }));
+        assert!(registry.list().is_empty());
+
+        let (json, _) = registry.open(&json).unwrap();
+        assert_eq!(json.lock().content(), "{\"a\": 1}\n");
+        let (makefile, _) = registry.open(&makefile).unwrap();
+        assert_eq!(makefile.lock().content(), "all:\n");
     }
 
     #[test]

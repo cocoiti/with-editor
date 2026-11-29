@@ -566,6 +566,50 @@ async fn file_113_non_utf8_file_is_not_opened_and_the_backup_is_kept_for_the_nex
 }
 
 #[tokio::test]
+async fn file_131_a_json_backup_is_restored_and_a_binary_file_is_not_opened_and_kept()
+-> anyhow::Result<()> {
+    let data = Data::new()?;
+    let app = App::launch(&data).await?;
+    let (json_file, _window) =
+        typed_and_backed_up(&app, &data, "a.json", "{\"a\": 1}\n", "x").await?;
+    app.crash().await?;
+
+    let app = App::launch(&data).await?;
+    let offered = app.offered();
+    assert!(
+        recovery::prompt(&offered).body.ends_with("\n\na.json"),
+        "a.json の行が出る"
+    );
+    let (opened, notices) = app.restore(&mut Tabs::new());
+    assert!(notices.is_empty());
+    let [window] = opened.as_slice() else {
+        panic!("a.json のタブが 1 つ開く");
+    };
+    assert_eq!(window.document.name(), "a.json");
+    assert_eq!(window.document.path(), json_file);
+    assert_eq!(app.content(&window.label), "{\"a\": 1}\nx");
+    app.quit(Answer::DontSave).await?;
+
+    let app = App::launch(&data).await?;
+    let (a, _window) = typed_and_backed_up(&app, &data, "a.md", "一\n", "二").await?;
+    app.crash().await?;
+    replace_externally(&a, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?;
+
+    let app = App::launch(&data).await?;
+    let (opened, notices) = app.restore(&mut Tabs::new());
+    assert!(opened.is_empty(), "a.md は開かない");
+    assert_eq!(
+        notices,
+        [Notice {
+            title: "開けません",
+            body: "テキストのファイルではないため開けません".into(),
+        }]
+    );
+    assert!(data.backup_of(&a).is_some(), "控えは残る");
+    app.quit(Answer::Save).await
+}
+
+#[tokio::test]
 async fn file_114_restored_tabs_are_newest_first_and_the_newest_is_selected_and_twelve_are_listed()
 -> anyhow::Result<()> {
     let data = Data::new()?;

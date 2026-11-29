@@ -5,6 +5,7 @@
 //! （`commands::document`）から呼ぶ。OS のファイルを選ぶ画面・
 //! 保存先を決める画面・警告のダイアログは、本体（Rust）から dialog のプラグインで出す。画面（WebView）には
 //! dialog のプラグインの権限を与えない（`docs/adr/2026-11-28-file-dialogs-from-rust.md`）。
+//! どの画面にも絞り込みを置かない（どの拡張子も選べる。`docs/adr/2026-11-29-open-any-text-file.md`）。
 //! 名前の決め方・空のファイルを作ること・ダイアログの文は `with_editor_core::files` に置く。
 
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 use with_editor_core::{
     document::Registry,
-    files::{DEFAULT_NEW_FILE_NAME, EXTENSIONS, FILTER_NAME, Notice},
+    files::{DEFAULT_NEW_FILE_NAME, Notice},
     sync::DocumentWindows,
 };
 
@@ -25,17 +26,14 @@ use crate::{
 /// ファイルを選ぶ画面を出し、選んだファイル（1 つだけ）を新しいタブで開く。取り消したら何もしない。
 pub fn open_file<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
-    app.dialog()
-        .file()
-        .add_filter(FILTER_NAME, &EXTENSIONS)
-        .pick_file(move |chosen| {
-            let Some(path) = chosen.and_then(local_path) else {
-                return;
-            };
-            if let Err(notice) = open_document_window_at(&handle, &path) {
-                show_notice(&handle, &notice);
-            }
-        });
+    app.dialog().file().pick_file(move |chosen| {
+        let Some(path) = chosen.and_then(local_path) else {
+            return;
+        };
+        if let Err(notice) = open_document_window_at(&handle, &path) {
+            show_notice(&handle, &notice);
+        }
+    });
 }
 
 /// 保存先を決める画面を出し、決めたパスに空のファイルを作って新しいタブで開く。取り消したら何も作らない。
@@ -46,7 +44,6 @@ pub fn new_file<R: Runtime>(app: &AppHandle<R>) {
         .file()
         .set_file_name(DEFAULT_NEW_FILE_NAME)
         .set_can_create_directories(true)
-        .add_filter(FILTER_NAME, &EXTENSIONS)
         .save_file(move |chosen| {
             let Some(path) = chosen.and_then(local_path) else {
                 return;
@@ -69,8 +66,7 @@ pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
         .dialog()
         .file()
         .set_file_name(document.name())
-        .set_can_create_directories(true)
-        .add_filter(FILTER_NAME, &EXTENSIONS);
+        .set_can_create_directories(true);
     if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
         dialog = dialog.set_directory(dir);
     }

@@ -23,6 +23,8 @@ import {
   MISSING_MESSAGE,
   RESTORED_MESSAGE,
   RESTORED_NOTICE_MS,
+  NOT_TEXT_BANNER_ID,
+  NOT_TEXT_MESSAGE,
   NOT_UTF8_BANNER_ID,
   NOT_UTF8_MESSAGE,
   SAVE_AS_LABEL,
@@ -223,6 +225,22 @@ describe("mountDocumentWindow", () => {
 
     menu.send(DOCUMENT_SAVE_STATUS, { dirty: false, error: null, missing: false, notUtf8: false });
     expect(banner(win, NOT_UTF8_BANNER_ID)).toBeNull();
+  });
+
+  it("テキストでない内容に変わったら帯を出し、UTF-8 でない内容に変わったらその帯だけにする", async () => {
+    const { menu, win } = await setup("本文\n");
+    const status = { dirty: false, error: null, missing: false, notUtf8: false, notText: false };
+
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, notText: true });
+    expect(banner(win, NOT_TEXT_BANNER_ID)?.textContent).toBe(NOT_TEXT_MESSAGE);
+    expect(banner(win, NOT_UTF8_BANNER_ID)).toBeNull();
+
+    menu.send(DOCUMENT_SAVE_STATUS, { ...status, notUtf8: true });
+    expect(banner(win, NOT_TEXT_BANNER_ID)).toBeNull();
+    expect(banner(win, NOT_UTF8_BANNER_ID)).not.toBeNull();
+
+    menu.send(DOCUMENT_SAVE_STATUS, status);
+    expect(win.layout.banners.childElementCount).toBe(0);
   });
 
   it("未保存の間にファイルが変わったら、ディスクの内容にする・自分の内容を残すのボタンのある帯を出し、消えたら消す", async () => {

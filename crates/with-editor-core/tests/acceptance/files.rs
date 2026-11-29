@@ -6,9 +6,10 @@
 //! （文書の ID をタブに置いてウィンドウを出す・前に出すのは `src-tauri/src/commands/document.rs`。タブの並びは
 //! `with_editor_core::tabs::Tabs`）。ダイアログの題名と本文は本体が作る [`Notice`] の値で確かめる。
 //!
-//! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で、FILE-056 は選ぶ画面に渡す絞り込み
-//! （`files::FILTER_NAME`・`files::is_target_extension`）で確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
-//! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024・FILE-056 の OS の画面・APP-047 と、ダイアログが OS の画面に出ること）は
+//! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で確かめる。FILE-119（選ぶ画面に絞り込みを
+//! 置かない）は、選ぶ画面で選べるファイル（`a.md`・`a.csv`・`a.json`・`a.png`・`Makefile`）がどれも開く処理まで届くこと
+//! （`a.png` は中身で開けないと知らせる）を確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
+//! 画面の側（FILE-015〜FILE-018・FILE-019 の画面・FILE-022・FILE-024・FILE-119 の OS の画面・APP-047 と、ダイアログが OS の画面に出ること）は
 //! `docs/manual-tests/files.md` の手順で確かめる。
 //!
 //! 「改行コード」「保存」「閉じる」（FILE-005・FILE-006・FILE-030 の保存・FILE-036・FILE-037・FILE-061〜FILE-068・
@@ -34,16 +35,14 @@ use serde_json::{Value, json};
 use with_editor_core::{
     closing::{Answer, Step},
     document::{LineEnding, OpenError},
-    files::{
-        CreateError, DEFAULT_NEW_FILE_NAME, EXTENSIONS, FILTER_NAME, Notice, is_target_extension,
-    },
+    files::{CreateError, DEFAULT_NEW_FILE_NAME, Notice},
     save::{SaveStatus, window_title},
     sync::DocumentWindows,
     tabs::Tabs,
 };
 
 use crate::support::{
-    Client, Closer, FakeWindow, TestServer, call, path_str, structured,
+    Client, Closer, FakeWindow, TestServer, call, error_text, path_str, structured,
     without_versions_and_selection,
 };
 
@@ -251,74 +250,193 @@ async fn file_025_name_without_extension_gets_md() -> anyhow::Result<()> {
     server.stop().await
 }
 
-#[tokio::test]
-async fn file_014_json_is_not_selectable_in_the_open_dialog() -> anyhow::Result<()> {
-    // 選ぶ画面に渡す絞り込みの拡張子は .md・.markdown・.txt・.csv・.tsv で、`a.json` の拡張子は当たらない。
-    let mut extensions: Vec<&str> = EXTENSIONS.to_vec();
-    extensions.sort_unstable();
-    assert_eq!(extensions, ["csv", "markdown", "md", "tsv", "txt"]);
-    for extension in ["md", "markdown", "txt", "csv", "tsv"] {
-        assert!(
-            is_target_extension(std::ffi::OsStr::new(extension)),
-            "{extension}"
-        );
+/// PNG の画像の中身（シグネチャと IHDR の長さ。`00` を含む）。
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
+/// 開けなかったときのダイアログ（題名 `開けません`）。
+fn cannot_open(body: &str) -> Notice {
+    Notice {
+        title: "開けません",
+        body: body.into(),
     }
-    let json = std::path::Path::new("a.json");
-    assert!(!is_target_extension(json.extension().unwrap()));
-    Ok(())
 }
 
 #[tokio::test]
-async fn file_056_picker_accepts_csv_and_tsv_but_not_json() -> anyhow::Result<()> {
+async fn file_119_the_picker_has_no_filter_and_every_file_reaches_opening() -> anyhow::Result<()> {
+    // 選ぶ画面には絞り込みを渡さない（`src-tauri/src/files.rs`）ので、どのファイルも選べて、開く処理に届く。拡張子で
+    // 断ることはなく、開けないのは中身がバイナリの `a.png` だけ。
     let server = TestServer::start().await?;
     let windows = DocumentWindows::new();
-
-    assert_eq!(FILTER_NAME, "Markdown・テキスト・CSV・TSV");
-    for name in ["a.csv", "b.tsv", "C.CSV"] {
-        let path = server.write(name, "x,y\n")?;
-        assert!(
-            is_target_extension(path.extension().unwrap()),
-            "{name} を選べる"
-        );
+    for name in ["a.md", "a.csv", "a.json", "Makefile"] {
+        let path = server.write(name, "x\n")?;
         let opened = windows.open(&server.registry, &path)?;
         assert_eq!(opened.document.name(), name);
     }
-    assert!(!is_target_extension(std::ffi::OsStr::new("json")));
+    let png = server.dir().join("a.png");
+    fs::write(&png, PNG)?;
+    let error = windows.open(&server.registry, &png).unwrap_err();
+    assert!(matches!(error, OpenError::Binary { .. }), "{error}");
     server.stop().await
 }
 
 #[tokio::test]
-async fn file_057_other_extension_is_not_created_and_csv_is() -> anyhow::Result<()> {
+async fn file_120_json_makefile_and_dotfile_open_as_text_and_upper_csv_as_table()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let json_file = server.write("a.json", "{\"a\": 1}\n")?;
+    let makefile = server.write("Makefile", "all:\n")?;
+    let env = server.write(".env", "A=1\n")?;
+    let csv = server.write("B.CSV", "x,y\n")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let opened = windows.open(&server.registry, &json_file)?;
+    assert!(opened.new);
+    assert_eq!(opened.document.name(), "a.json");
+    assert_eq!(opened.document.content(), "{\"a\": 1}\n");
+    for path in [&makefile, &env, &csv] {
+        assert!(windows.open(&server.registry, path)?.new);
+    }
+
+    assert_eq!(
+        list_documents(&client).await?,
+        json!([
+            {"documentId": "doc-1", "path": path_str(&json_file), "name": "a.json", "lineCount": 1, "kind": "text", "unsaved": false},
+            {"documentId": "doc-2", "path": path_str(&makefile), "name": "Makefile", "lineCount": 1, "kind": "text", "unsaved": false},
+            {"documentId": "doc-3", "path": path_str(&env), "name": ".env", "lineCount": 1, "kind": "text", "unsaved": false},
+            {"documentId": "doc-4", "path": path_str(&csv), "name": "B.CSV", "lineCount": 1, "kind": "table", "unsaved": false},
+        ])
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_121_png_and_a_text_with_nul_are_not_opened() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let png = server.dir().join("a.png");
+    fs::write(&png, PNG)?;
+    let nul = server.dir().join("a.txt");
+    fs::write(&nul, b"abc\0def\n")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    for path in [&png, &nul] {
+        let error = windows.open(&server.registry, path).unwrap_err();
+        assert!(matches!(error, OpenError::Binary { .. }), "{error}");
+        assert_eq!(
+            error.notice(),
+            cannot_open("テキストのファイルではないため開けません")
+        );
+    }
+    assert!(windows.is_empty());
+    assert_eq!(list_documents(&client).await?, json!([]));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_122_nul_after_the_first_8000_bytes_is_not_looked_at() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let late = server.dir().join("late-nul.txt");
+    let mut bytes = vec![b'a'; 8000];
+    bytes.extend_from_slice(b"\0\n");
+    fs::write(&late, &bytes)?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let opened = windows.open(&server.registry, &late)?;
+
+    assert!(opened.new);
+    let listed = list_documents(&client).await?;
+    assert_eq!(listed[0]["path"], path_str(&late));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_123_an_empty_file_without_extension_opens_as_text() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let empty = server.dir().join("empty");
+    fs::write(&empty, b"")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let opened = windows.open(&server.registry, &empty)?;
+
+    assert!(opened.new);
+    assert_eq!(opened.document.name(), "empty");
+    assert_eq!(opened.document.content(), "");
+    assert_eq!(
+        list_documents(&client).await?,
+        json!([{"documentId": "doc-1", "path": path_str(&empty), "name": "empty", "lineCount": 1, "kind": "text", "unsaved": false}])
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_124_utf16_with_bom_is_not_utf8_rather_than_binary() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let u16 = server.dir().join("u16.txt");
+    fs::write(&u16, b"\xFF\xFEa\0")?;
+    let windows = DocumentWindows::new();
+
+    let error = windows.open(&server.registry, &u16).unwrap_err();
+
+    assert!(matches!(error, OpenError::NotUtf8 { .. }), "{error}");
+    assert_eq!(
+        error.notice(),
+        cannot_open("UTF-8 のテキストではないため開けません")
+    );
+    assert!(windows.is_empty());
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_125_any_extension_is_created_and_csv_is_a_table() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let windows = DocumentWindows::new();
     let client = server.connect().await?;
 
-    let error = windows
-        .create(&server.registry, server.dir().join("a.json"))
-        .unwrap_err();
+    let json_file = server.dir().join("a.json");
+    let created = windows.create(&server.registry, &json_file)?;
 
-    assert!(matches!(error, CreateError::Extension { .. }));
-    assert_eq!(
-        error.notice(),
-        Notice {
-            title: "作れません",
-            body: "拡張子は .md・.markdown・.txt・.csv・.tsv のどれかにしてください".into(),
-        }
-    );
-    assert!(!server.dir().join("a.json").exists());
-    assert!(windows.is_empty());
-    assert_eq!(list_documents(&client).await?, json!([]));
+    assert!(created.new);
+    assert_eq!(created.document.name(), "a.json");
+    assert_eq!(fs::read(&json_file)?, b"");
 
-    let chosen = server.dir().join("new.csv");
-    let created = windows.create(&server.registry, &chosen)?;
+    let csv = server.dir().join("new.csv");
+    let created = windows.create(&server.registry, &csv)?;
 
     assert!(created.new);
     assert_eq!(created.document.name(), "new.csv");
-    assert_eq!(fs::read(&chosen)?, b"");
+    assert_eq!(fs::read(&csv)?, b"");
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"documentId": "doc-1", "path": path_str(&chosen), "name": "new.csv", "lineCount": 1, "kind": "table", "unsaved": false}])
+        json!([
+            {"documentId": "doc-1", "path": path_str(&json_file), "name": "a.json", "lineCount": 1, "kind": "text", "unsaved": false},
+            {"documentId": "doc-2", "path": path_str(&csv), "name": "new.csv", "lineCount": 1, "kind": "table", "unsaved": false},
+        ])
     );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_126_comma_separated_txt_is_text_and_not_a_table() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "名前,数\nりんご,3\n")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    windows.open(&server.registry, &a)?;
+
+    assert_eq!(list_documents(&client).await?[0]["kind"], "text");
+    let result = call(&client, "read_table", json!({"path": path_str(&a)})).await?;
+    assert_eq!(result.is_error, Some(true));
+    let message = error_text(&result);
+    assert!(message.starts_with("UNSUPPORTED_DOCUMENT: "), "{message}");
     client.cancel().await?;
     server.stop().await
 }

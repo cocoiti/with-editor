@@ -1,22 +1,16 @@
 //! ファイルを開く・新しく作る・別の場所に保存する（`docs/spec/files.md` の「開く」「新しく作る」「知らせのダイアログ」
-//! 「ファイルがなくなったとき」）のうち、OS の画面に依らない部分: 選べるファイルの絞り込み、新しく作るファイルの名前、
+//! 「ファイルがなくなったとき」）のうち、OS の画面に依らない部分: 新しく作るファイルの名前、
 //! 空のファイルを作ること、開けない・作れない・保存できないときに知らせるダイアログの題名と本文。
 //!
+//! ファイルは拡張子で絞らない（どの拡張子も開ける・作れる。テキストかどうかは中身で決める [`crate::text`]）。
 //! OS のファイルを選ぶ画面・保存先を決める画面とダイアログを出すのは `src-tauri/src/files.rs`。
 
 use std::{
-    ffi::OsStr,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
 
 use crate::{document::OpenError, save::SaveError};
-
-/// ファイルを選ぶ画面・保存先を決める画面の絞り込みの名前。
-pub const FILTER_NAME: &str = "Markdown・テキスト・CSV・TSV";
-
-/// 対象のファイルの拡張子（ドットなし）。`csv`・`tsv` は表の文書（[`crate::table`]）。
-pub const EXTENSIONS: [&str; 5] = ["md", "markdown", "txt", "csv", "tsv"];
 
 /// 拡張子のない名前に足す拡張子。
 pub const DEFAULT_EXTENSION: &str = "md";
@@ -47,6 +41,7 @@ impl OpenError {
     /// 開けなかったことを知らせるダイアログ。
     pub fn notice(&self) -> Notice {
         let body = match self {
+            Self::Binary { .. } => "テキストのファイルではないため開けません".to_owned(),
             Self::NotUtf8 { .. } => "UTF-8 のテキストではないため開けません".to_owned(),
             Self::Io { source, .. } => format!("開けません: {source}"),
         };
@@ -60,8 +55,6 @@ impl OpenError {
 /// 新しく作れなかった理由。
 #[derive(Debug)]
 pub enum CreateError {
-    /// 拡張子が対象のファイルのものでない。
-    Extension { path: PathBuf },
     /// 拡張子を足した名前のファイルが既にある。OS の置き換えの確かめは足す前の名前にしか出ていないので、
     /// 空にせずに止める。
     Exists { path: PathBuf },
@@ -74,11 +67,6 @@ pub enum CreateError {
 impl fmt::Display for CreateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Extension { path } => write!(
-                f,
-                "{} の拡張子は .md・.markdown・.txt・.csv・.tsv のどれでもありません",
-                path.display()
-            ),
             Self::Exists { path } => write!(f, "{} は既にあります", path.display()),
             Self::Io { path, source } => write!(f, "{} を作れません: {source}", path.display()),
             Self::Open(e) => e.fmt(f),
@@ -89,7 +77,7 @@ impl fmt::Display for CreateError {
 impl std::error::Error for CreateError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Extension { .. } | Self::Exists { .. } => None,
+            Self::Exists { .. } => None,
             Self::Io { source, .. } => Some(source),
             Self::Open(e) => Some(e),
         }
@@ -100,9 +88,6 @@ impl CreateError {
     /// 作れなかったことを知らせるダイアログ。
     pub fn notice(&self) -> Notice {
         let body = match self {
-            Self::Extension { .. } => {
-                "拡張子は .md・.markdown・.txt・.csv・.tsv のどれかにしてください".into()
-            }
             Self::Exists { path } => format!(
                 "{} は既にあります",
                 path.file_name()
@@ -111,7 +96,9 @@ impl CreateError {
             ),
             Self::Io { source, .. } => format!("作れません: {source}"),
             Self::Open(OpenError::Io { source, .. }) => format!("作れません: {source}"),
-            Self::Open(e @ OpenError::NotUtf8 { .. }) => format!("作れません: {e}"),
+            Self::Open(e @ (OpenError::Binary { .. } | OpenError::NotUtf8 { .. })) => {
+                format!("作れません: {e}")
+            }
         };
         Notice {
             title: CANNOT_CREATE_TITLE,
@@ -123,7 +110,7 @@ impl CreateError {
 /// 「別の場所に保存」で保存しなかった理由。
 #[derive(Debug)]
 pub enum SaveAsError {
-    /// 名前が「新しく作る」と同じ決まりで使えない（対象でない拡張子・`.md` を足した名前が既にある）。
+    /// 名前が「新しく作る」と同じ決まりで使えない（`.md` を足した名前が既にある）。
     Create(CreateError),
     /// 決めたパスの文書を、ほかのウィンドウで開いている。
     AlreadyOpen { path: PathBuf },
@@ -163,28 +150,19 @@ impl SaveAsError {
     }
 }
 
-/// 対象のファイルの拡張子か（大文字・小文字は区別しない）。
-pub fn is_target_extension(extension: &OsStr) -> bool {
-    extension
-        .to_str()
-        .is_some_and(|e| EXTENSIONS.iter().any(|t| t.eq_ignore_ascii_case(e)))
-}
-
 /// 保存先を決める画面で決めたパスから、作るファイルのパスを決める。拡張子がなければ `.md` を足し
-/// （`memo.` のように空の拡張子も足す）、対象のファイルの拡張子でなければ [`CreateError::Extension`]。
-pub fn new_file_path(chosen: &Path) -> Result<PathBuf, CreateError> {
+/// （`memo.` のように空の拡張子も足す。`.env` のように名前の先頭の `.` は区切りとしない）、拡張子があれば
+/// どの拡張子でもそのまま使う。
+pub fn new_file_path(chosen: &Path) -> PathBuf {
     match chosen.extension() {
         None => {
             let mut name = chosen.as_os_str().to_owned();
             name.push(".");
             name.push(DEFAULT_EXTENSION);
-            Ok(PathBuf::from(name))
+            PathBuf::from(name)
         }
-        Some(e) if e.is_empty() => Ok(chosen.with_extension(DEFAULT_EXTENSION)),
-        Some(e) if is_target_extension(e) => Ok(chosen.to_owned()),
-        Some(_) => Err(CreateError::Extension {
-            path: chosen.to_owned(),
-        }),
+        Some(e) if e.is_empty() => chosen.with_extension(DEFAULT_EXTENSION),
+        Some(_) => chosen.to_owned(),
     }
 }
 
@@ -226,23 +204,20 @@ mod tests {
 
     #[test]
     fn 拡張子のない名前には_md_を足す() {
+        assert_eq!(new_file_path(Path::new("/d/memo")), Path::new("/d/memo.md"));
         assert_eq!(
-            new_file_path(Path::new("/d/memo")).unwrap(),
-            Path::new("/d/memo.md")
-        );
-        assert_eq!(
-            new_file_path(Path::new("/d/memo.")).unwrap(),
+            new_file_path(Path::new("/d/memo.")),
             Path::new("/d/memo.md")
         );
         // 先頭がドットの名前は拡張子がない。
         assert_eq!(
-            new_file_path(Path::new("/d/.notes")).unwrap(),
+            new_file_path(Path::new("/d/.notes")),
             Path::new("/d/.notes.md")
         );
     }
 
     #[test]
-    fn 対象の拡張子はそのまま使う() {
+    fn 拡張子があればどれでもそのまま使う() {
         for name in [
             "a.md",
             "a.markdown",
@@ -252,24 +227,13 @@ mod tests {
             "a.csv",
             "b.tsv",
             "C.CSV",
+            "a.json",
+            "a.tar.gz",
+            ".env.local",
         ] {
             let path = Path::new("/d").join(name);
-            assert_eq!(new_file_path(&path).unwrap(), path);
+            assert_eq!(new_file_path(&path), path);
         }
-    }
-
-    #[test]
-    fn 対象でない拡張子は作らない() {
-        let error = new_file_path(Path::new("/d/a.json")).unwrap_err();
-
-        assert!(matches!(error, CreateError::Extension { .. }));
-        assert_eq!(
-            error.notice(),
-            Notice {
-                title: "作れません",
-                body: "拡張子は .md・.markdown・.txt・.csv・.tsv のどれかにしてください".into(),
-            }
-        );
     }
 
     #[test]
@@ -298,6 +262,17 @@ mod tests {
 
     #[test]
     fn 開けないときの本文() {
+        let binary = OpenError::Binary {
+            path: "/d/a.png".into(),
+        };
+        assert_eq!(
+            binary.notice(),
+            Notice {
+                title: "開けません",
+                body: "テキストのファイルではないため開けません".into(),
+            }
+        );
+
         let not_utf8 = OpenError::NotUtf8 {
             path: "/d/sjis.txt".into(),
         };
@@ -336,10 +311,16 @@ mod tests {
                 body: "すでに開いている文書です".into(),
             })
         );
-        let extension = SaveAsError::from(CreateError::Extension {
-            path: "/d/a.json".into(),
+        let exists = SaveAsError::from(CreateError::Exists {
+            path: "/d/memo.md".into(),
         });
-        assert_eq!(extension.notice().unwrap().title, "作れません");
+        assert_eq!(
+            exists.notice(),
+            Some(Notice {
+                title: "作れません",
+                body: "memo.md は既にあります".into(),
+            })
+        );
         let save = SaveAsError::Save(SaveError::from(io::Error::from(
             io::ErrorKind::PermissionDenied,
         )));
@@ -347,13 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn 絞り込みは_spec_のとおり() {
-        assert_eq!(FILTER_NAME, "Markdown・テキスト・CSV・TSV");
-        assert_eq!(EXTENSIONS, ["md", "markdown", "txt", "csv", "tsv"]);
+    fn 名前の欄の既定() {
         assert_eq!(DEFAULT_NEW_FILE_NAME, "untitled.md");
-        assert!(is_target_extension(OsStr::new("Markdown")));
-        assert!(is_target_extension(OsStr::new("CSV")));
-        assert!(is_target_extension(OsStr::new("tsv")));
-        assert!(!is_target_extension(OsStr::new("json")));
     }
 }

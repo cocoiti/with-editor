@@ -34,6 +34,11 @@ export const SAVE_AS_LABEL = "別の場所に保存";
 export const NOT_UTF8_BANNER_ID = "not-utf8";
 export const NOT_UTF8_MESSAGE = "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
 
+/** アプリの外でテキストでない（バイナリの）内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
+export const NOT_TEXT_BANNER_ID = "not-text";
+export const NOT_TEXT_MESSAGE =
+  "アプリの外でテキストでない内容に変わったため、取り込みませんでした";
+
 /** 表で表示しているときに閉じない引用符があるときの帯（docs/spec/table.md の「形が正しくないとき」）。 */
 export const UNCLOSED_QUOTE_BANNER_ID = "table-unclosed-quote";
 export const unclosedQuoteMessage = (line: number) =>
@@ -80,6 +85,8 @@ export interface SaveStatus {
   missing?: boolean;
   /** アプリの外で UTF-8 でない内容に変わった。 */
   notUtf8?: boolean;
+  /** アプリの外でテキストでない内容に変わった。 */
+  notText?: boolean;
   /** 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。 */
   externalChange?: boolean;
 }
@@ -209,11 +216,13 @@ export async function mountDocumentTab({
     error,
     missing,
     notUtf8,
+    notText,
     externalChange,
   }: {
     error?: string | null;
     missing?: boolean;
     notUtf8?: boolean;
+    notText?: boolean;
     externalChange?: boolean;
   }) => {
     if (error) parts.showBanner(SAVE_BANNER_ID, error, "error");
@@ -226,6 +235,8 @@ export async function mountDocumentTab({
     );
     if (notUtf8) parts.showBanner(NOT_UTF8_BANNER_ID, NOT_UTF8_MESSAGE, "warning");
     else parts.hideBanner(NOT_UTF8_BANNER_ID);
+    if (notText) parts.showBanner(NOT_TEXT_BANNER_ID, NOT_TEXT_MESSAGE, "warning");
+    else parts.hideBanner(NOT_TEXT_BANNER_ID);
     toggleButtonBanner(EXTERNAL_CHANGE_BANNER_ID, externalChange, () =>
       bannerWithButtons(EXTERNAL_CHANGE_MESSAGE, [
         [USE_DISK_LABEL, fileActions.useDisk],

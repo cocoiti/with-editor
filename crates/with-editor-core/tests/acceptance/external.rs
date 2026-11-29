@@ -3,7 +3,7 @@
 //! 人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につなぐ（`files.rs` と同じ読み替え）。
 //! 「別のプログラムが書き換える」はテストからファイルを書くこと、「知らせが出る」は本体が取り込んだことを知らせること
 //! （`DocumentWindows::with_imported_listener`）、「帯が出る」は本体が知らせる保存の状態（`missing`・`not_utf8`・
-//! `error`）に読み替える。「Cmd+S」と帯の「元の場所に保存」は `DocumentWindows::save`、「別の場所に保存」で決めた
+//! `not_text`・`error`）に読み替える。「Cmd+S」と帯の「元の場所に保存」は `DocumentWindows::save`、「別の場所に保存」で決めた
 //! パスは `DocumentWindows::save_as` に渡すこと、「Cmd+W」は閉じる確かめを [`Closer`] で進めること、ダイアログは
 //! 本体が作る値で確かめる。タブ・題名の `●` は保存の状態の `dirty` とする。
 //!
@@ -290,6 +290,111 @@ async fn file_071_typing_after_shift_jis_keeps_the_file_until_cmd_s() -> anyhow:
 
     assert_eq!(read_utf8(&a).as_deref(), Some("本文\n字"));
     assert!(!observed.status().not_utf8);
+    server.stop().await
+}
+
+/// PNG の画像の中身（シグネチャと IHDR の長さ。`00` を含む）。
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
+/// 文書のエージェントの編集の記録（アプリの外の編集を含む）の件数。
+fn agent_edit_count(windows: &DocumentWindows, label: &str) -> usize {
+    windows
+        .document(label)
+        .expect("文書")
+        .agent_edits_and_subscribe()
+        .0
+        .len()
+}
+
+/// `a.md`（`本文\n`）を開き、別のプログラムが PNG の中身に書き換えて、テキストでない内容の帯が出た状態
+/// （FILE-127 の途中まで）。
+async fn rewritten_to_png() -> anyhow::Result<(
+    TestServer,
+    std::path::PathBuf,
+    Observed,
+    DocumentWindows,
+    FakeWindow,
+)> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "本文\n")?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    tokio::time::sleep(WATCH_STARTS).await;
+
+    fs::write(&a, PNG)?;
+
+    assert!(eventually(WITHIN, || observed.status().not_text).await);
+    Ok((server, a, observed, windows, window))
+}
+
+#[tokio::test]
+async fn file_127_binary_content_is_not_imported_nor_overwritten_and_text_again_clears_the_banner()
+-> anyhow::Result<()> {
+    let (server, a, observed, windows, window) = rewritten_to_png().await?;
+
+    assert!(!observed.status().not_utf8);
+    assert_eq!(observed.imports(), 0);
+    assert_eq!(agent_edit_count(&windows, &window.label), 0);
+    tokio::time::sleep(WITHIN).await;
+    assert_eq!(fs::read(&a)?, PNG);
+    assert_eq!(observed.imports(), 0);
+    assert!(observed.status().not_text);
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+
+    fs::write(&a, "本文\n")?;
+
+    assert!(eventually(WITHIN, || !observed.status().not_text).await);
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(observed.imports(), 0);
+    assert_eq!(agent_edit_count(&windows, &window.label), 0);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_128_typing_and_cmd_s_while_binary_writes_the_app_content() -> anyhow::Result<()> {
+    let (server, a, observed, windows, window) = rewritten_to_png().await?;
+
+    window.type_at_end(&windows, "字")?;
+    windows.save(&window.label)?;
+
+    assert_eq!(read_utf8(&a).as_deref(), Some("本文\n字"));
+    assert!(!observed.status().not_text);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_129_shift_jis_after_binary_shows_only_the_not_utf8_banner() -> anyhow::Result<()> {
+    let (server, a, observed, _windows, _window) = rewritten_to_png().await?;
+
+    fs::write(&a, SJIS)?;
+
+    assert!(eventually(WITHIN, || observed.status().not_utf8).await);
+    assert!(!observed.status().not_text);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_130_file_back_as_binary_clears_missing_and_shows_the_not_text_banner()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "本文\n")?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    tokio::time::sleep(WATCH_STARTS).await;
+    fs::remove_file(&a)?;
+    assert!(wait_missing(&observed).await);
+
+    fs::write(&a, PNG)?;
+
+    assert!(eventually(WITHIN, || observed.status().not_text).await);
+    assert!(!observed.status().missing);
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(observed.imports(), 0);
     server.stop().await
 }
 

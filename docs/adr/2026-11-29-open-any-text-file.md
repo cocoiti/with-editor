@@ -2,7 +2,7 @@
 status: accepted
 domain: files
 summary: 開ける・作れるファイルを拡張子で絞らず、先頭の 8000 バイトに NUL（00）があればバイナリとして開かず（UTF-16 の BOM で始まるときを除く）、表の文書と Markdown のハイライトは今のまま拡張子で決める（人間の決定 Q-016）
-related: [docs/spec/files.md, docs/spec/table.md, docs/spec/editor.md, crates/with-editor-core/src/files.rs, crates/with-editor-core/src/recovery.rs, crates/with-editor-core/src/watch.rs, crates/with-editor-core/src/save.rs, src-tauri/src/files.rs]
+related: [docs/spec/files.md, docs/spec/table.md, docs/spec/editor.md, crates/with-editor-core/src/text.rs, crates/with-editor-core/src/files.rs, crates/with-editor-core/src/recovery.rs, crates/with-editor-core/src/watch.rs, crates/with-editor-core/src/save.rs, src-tauri/src/files.rs]
 ---
 
 # テキストのファイルなら拡張子に関係なく開き、バイナリは中身の先頭の NUL で見分ける
