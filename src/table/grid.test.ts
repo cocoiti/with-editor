@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { createAgentEditsStore } from "../agent-edits/store";
+import { agentEdit, session } from "../agent-edits/test-support";
 import { createHumanUndoManager } from "../editor/editor";
+import type { ContextMenuItem } from "./context-menu";
 import {
   createTableView,
   EDITED_ROW_DELETED_MESSAGE,
@@ -23,7 +26,22 @@ function setup(content = FRUITS, delimiter: "," | "\t" = ",") {
   const undoManager = createHumanUndoManager(ytext);
   const notify = vi.fn();
   const onUnclosedQuoteChange = vi.fn();
-  const view = createTableView({ ytext, delimiter, undoManager, notify, onUnclosedQuoteChange });
+  const menus: ContextMenuItem[][] = [];
+  const showContextMenu = vi.fn(async (items: readonly ContextMenuItem[]) => {
+    menus.push([...items]);
+  });
+  const store = createAgentEditsStore(doc);
+  store.load({ sessions: [], edits: [] });
+  const revert = vi.fn();
+  const view = createTableView({
+    ytext,
+    delimiter,
+    undoManager,
+    notify,
+    onUnclosedQuoteChange,
+    showContextMenu,
+    agentEdits: { store, revert },
+  });
   document.body.append(view.element);
   views.push(view);
   view.show();
@@ -57,11 +75,40 @@ function setup(content = FRUITS, delimiter: "," | "\t" = ",") {
     input.dispatchEvent(event);
     return data.get("text/plain");
   };
+  const header = (kind: "row" | "column", label: string) =>
+    [
+      ...view.element.querySelectorAll<HTMLElement>(
+        kind === "row" ? ".table-row-header" : ".table-column-header",
+      ),
+    ].find((h) => h.textContent === label)!;
+  /** 行の番号・列の見出しを右クリックし、出たメニューの項目（名前, 押せるか, 前に区切り）を返す。 */
+  const rightClick = (kind: "row" | "column", label: string, init: MouseEventInit = {}) => {
+    const target = header(kind, label);
+    target.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2, ...init }),
+    );
+    target.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...init }),
+    );
+    return menus.at(-1)!;
+  };
+  /** 最後に出たメニューの `label` の項目を選ぶ（本体がイベントで送ってきたことにする）。 */
+  const choose = (label: string) => {
+    const item = menus.at(-1)!.find((i) => i.label === label)!;
+    view.chooseContextMenuItem(item.id);
+  };
   return {
     doc,
     ytext,
     undoManager,
     notify,
+    menus,
+    showContextMenu,
+    store,
+    revert,
+    header,
+    rightClick,
+    choose,
     onUnclosedQuoteChange,
     view,
     input,
@@ -466,5 +513,468 @@ describe("表示の切り替え", () => {
     expect(view.table.columnCount).toBe(1);
     view.setDelimiter("\t");
     expect(view.table.columnCount).toBe(2);
+  });
+});
+
+describe("キーの状態機械", () => {
+  type Init = KeyboardEventInit;
+  const META: Init = { metaKey: true };
+  const SHIFT: Init = { shiftKey: true };
+  const ALT: Init = { altKey: true };
+  const META_SHIFT: Init = { metaKey: true, shiftKey: true };
+  const EDITED = "名前,数\nりんご,\n";
+
+  // [キー, 修飾, 選ぶセル, 編集しているか, 既定の動きを止めるか, 文書]（どれも B2 を選び、編集していないところから）
+  const idle: [string, Init, string, boolean, boolean, string][] = [
+    ["ArrowUp", {}, "B1", false, true, FRUITS],
+    ["ArrowDown", {}, "B3", false, true, FRUITS],
+    ["ArrowLeft", {}, "A2", false, true, FRUITS],
+    ["ArrowRight", {}, "C2", false, true, FRUITS],
+    ["ArrowUp", SHIFT, "B2", false, true, FRUITS],
+    ["ArrowDown", SHIFT, "B2", false, true, FRUITS],
+    ["ArrowLeft", SHIFT, "B2", false, true, FRUITS],
+    ["ArrowRight", SHIFT, "B2", false, true, FRUITS],
+    ["ArrowLeft", ALT, "B2", false, true, FRUITS],
+    ["ArrowRight", ALT, "B2", false, true, FRUITS],
+    ["ArrowUp", META, "B1", false, true, FRUITS],
+    ["ArrowDown", META, "B2", false, true, FRUITS],
+    ["ArrowLeft", META, "A2", false, true, FRUITS],
+    ["ArrowRight", META, "B2", false, true, FRUITS],
+    ["ArrowUp", META_SHIFT, "B2", false, true, FRUITS],
+    ["ArrowLeft", META_SHIFT, "B2", false, true, FRUITS],
+    ["Home", {}, "B2", false, true, FRUITS],
+    ["End", {}, "B2", false, true, FRUITS],
+    ["PageUp", {}, "B2", false, true, FRUITS],
+    ["PageDown", {}, "B2", false, true, FRUITS],
+    ["Home", SHIFT, "B2", false, true, FRUITS],
+    ["End", SHIFT, "B2", false, true, FRUITS],
+    ["PageUp", SHIFT, "B2", false, true, FRUITS],
+    ["Home", META, "B2", false, true, FRUITS],
+    ["Tab", {}, "C2", false, true, FRUITS],
+    ["Tab", SHIFT, "A2", false, true, FRUITS],
+    ["Enter", {}, "B2", true, true, FRUITS],
+    ["Enter", SHIFT, "B1", false, true, FRUITS],
+    ["F2", {}, "B2", true, true, FRUITS],
+    ["Escape", {}, "B2", false, true, FRUITS],
+    ["Delete", {}, "B2", false, true, EDITED],
+    ["Backspace", {}, "B2", false, true, EDITED],
+    ["a", META, "B2", false, true, FRUITS],
+    // Cmd+C・Cmd+X・Cmd+V はコピー・カット・ペーストのイベントに任せる。
+    ["c", META, "B2", false, false, FRUITS],
+    ["v", META, "B2", false, false, FRUITS],
+    // 文字のキーは入力欄に任せ、入った文字（input）で編集を始める。
+    ["x", {}, "B2", false, false, FRUITS],
+    ["X", SHIFT, "B2", false, false, FRUITS],
+    [" ", {}, "B2", false, false, FRUITS],
+  ];
+
+  it.each(idle)(
+    "編集していないとき %s %o: %s を選び、編集 %s、既定の動きを止める %s",
+    (name, init, address, editing, prevented, content) => {
+      const { view, key, text, selectedAddress } = setup();
+      view.select({ row: 1, column: 1 });
+      expect(key(name, init)).toBe(!prevented);
+      expect(selectedAddress()).toBe(address);
+      expect(view.editing).toBe(editing);
+      expect(text()).toBe(content);
+    },
+  );
+
+  it("IME の変換中のキーは扱わない", () => {
+    const { view, key, selectedAddress } = setup();
+    view.select({ row: 1, column: 1 });
+    for (const name of ["Enter", "ArrowDown", "Tab", "Home", "PageUp", "Escape"]) {
+      expect(key(name, { isComposing: true })).toBe(true);
+      expect(selectedAddress()).toBe("B2");
+      expect(view.editing).toBe(false);
+    }
+  });
+
+  // [キー, 修飾, 選ぶセル, 編集しているか, 既定の動きを止めるか, 文書]（B2 を Enter で編集し、値を `5` にしたところから）
+  const editing: [string, Init, string, boolean, boolean, string][] = [
+    ["Enter", {}, "B3", false, true, "名前,数\nりんご,5\n"],
+    ["Enter", SHIFT, "B1", false, true, "名前,数\nりんご,5\n"],
+    ["Enter", ALT, "B2", true, true, FRUITS],
+    ["Tab", {}, "C2", false, true, "名前,数\nりんご,5\n"],
+    ["Tab", SHIFT, "A2", false, true, "名前,数\nりんご,5\n"],
+    ["Escape", {}, "B2", false, true, FRUITS],
+    // 入力欄のキャレット・選択を動かすキーは WebView に任せる。
+    ["ArrowUp", {}, "B2", true, false, FRUITS],
+    ["ArrowLeft", {}, "B2", true, false, FRUITS],
+    ["ArrowLeft", SHIFT, "B2", true, false, FRUITS],
+    ["ArrowRight", META, "B2", true, false, FRUITS],
+    ["ArrowLeft", META_SHIFT, "B2", true, false, FRUITS],
+    ["Home", {}, "B2", true, false, FRUITS],
+    ["End", SHIFT, "B2", true, false, FRUITS],
+    ["PageUp", {}, "B2", true, false, FRUITS],
+    ["PageDown", {}, "B2", true, false, FRUITS],
+    ["F2", {}, "B2", true, false, FRUITS],
+    ["Delete", {}, "B2", true, false, FRUITS],
+    ["Backspace", {}, "B2", true, false, FRUITS],
+    ["a", META, "B2", true, false, FRUITS],
+    ["x", {}, "B2", true, false, FRUITS],
+    // 編集している間の Cmd+Z は入力欄の文字の取り消し（文書は変えない）。
+    ["z", META, "B2", true, true, FRUITS],
+    ["z", META_SHIFT, "B2", true, true, FRUITS],
+  ];
+
+  it.each(editing)(
+    "編集しているとき %s %o: %s を選び、編集 %s、既定の動きを止める %s",
+    (name, init, address, stillEditing, prevented, content) => {
+      const { view, key, input, text, selectedAddress } = setup();
+      view.select({ row: 1, column: 1 });
+      key("Enter");
+      input.value = "5";
+      input.dispatchEvent(new Event("input"));
+      expect(key(name, init)).toBe(!prevented);
+      expect(view.editing).toBe(stillEditing);
+      expect(text()).toBe(content);
+      if (!stillEditing) expect(selectedAddress()).toBe(address);
+      else expect(view.selected).toEqual({ row: 1, column: 1 });
+    },
+  );
+
+  it("行・列のメニューで挿入・削除したあとも、Home・PageUp・Shift+矢印のあとに打った文字で値を置き換える", () => {
+    for (const [name, init] of [
+      ["Home", {}],
+      ["End", {}],
+      ["PageUp", {}],
+      ["PageDown", {}],
+      ["ArrowUp", SHIFT],
+      ["ArrowRight", ALT],
+      ["ArrowDown", META_SHIFT],
+      ["Home", SHIFT],
+    ] as const) {
+      const { view, input, key, type, text, selectedAddress, rightClick, choose } = setup();
+      rightClick("row", "1");
+      choose("下に 1 行挿入");
+      expect(selectedAddress()).toBe("A2");
+      const notPrevented = key(name, init);
+      if (notPrevented) input.setSelectionRange(0, 0);
+      expect(selectedAddress()).toBe("A2");
+      type("x");
+      expect(view.editing).toBe(true);
+      key("Enter");
+      expect(text()).toBe("名前,数\nx,\nりんご,3\n");
+      expect(selectedAddress()).toBe("A3");
+      rightClick("column", "B");
+      choose("列を削除");
+      expect(text()).toBe("名前\nx\nりんご\n");
+      expect(selectedAddress()).toBe("A3");
+      key("ArrowUp");
+      expect(selectedAddress()).toBe("A2");
+      view.destroy();
+    }
+  });
+});
+
+describe("行・列の挿入と削除", () => {
+  const items = (menu: ContextMenuItem[]) =>
+    menu.map((i) => [i.label, i.enabled, i.separatorBefore]);
+
+  it("行の番号のメニューは「上に 1 行挿入」「下に 1 行挿入」・区切り・「行を削除」、列の見出しは列の 3 つ", () => {
+    const { rightClick } = setup();
+    expect(items(rightClick("row", "1"))).toEqual([
+      ["上に 1 行挿入", true, false],
+      ["下に 1 行挿入", true, false],
+      ["行を削除", true, true],
+    ]);
+    expect(items(rightClick("column", "A"))).toEqual([
+      ["左に 1 列挿入", true, false],
+      ["右に 1 列挿入", true, false],
+      ["列を削除", true, true],
+    ]);
+  });
+
+  it("「下に 1 行挿入」は確かめずに空の行を入れて A2 を選び、Cmd+Z 1 回で戻る（TABLE-031）", () => {
+    const { key, text, selectedAddress, rightClick, choose } = setup();
+    rightClick("row", "1");
+    choose("下に 1 行挿入");
+    expect(text()).toBe("名前,数\n,\nりんご,3\n");
+    expect(selectedAddress()).toBe("A2");
+    key("z", { metaKey: true });
+    expect(text()).toBe(FRUITS);
+  });
+
+  it("「上に 1 行挿入」は右クリックした行の上に入れる", () => {
+    const { text, selectedAddress, rightClick, choose, view } = setup();
+    view.select({ row: 0, column: 1 });
+    rightClick("row", "2");
+    expect(selectedAddress()).toBe("B2");
+    choose("上に 1 行挿入");
+    expect(text()).toBe("名前,数\n,\nりんご,3\n");
+    expect(selectedAddress()).toBe("B2");
+  });
+
+  it("「列を削除」で A1 を選び、1 列の表では「列を削除」を押せない（TABLE-032）", () => {
+    const { text, selectedAddress, rightClick, choose } = setup();
+    rightClick("column", "A");
+    choose("列を削除");
+    expect(text()).toBe("数\n3\n");
+    expect(selectedAddress()).toBe("A1");
+    expect(items(rightClick("column", "A"))).toEqual([
+      ["左に 1 列挿入", true, false],
+      ["右に 1 列挿入", true, false],
+      ["列を削除", false, true],
+    ]);
+    choose("列を削除");
+    expect(text()).toBe("数\n3\n");
+  });
+
+  it("「右に 1 列挿入」は空の列を入れて B1 を選ぶ（TABLE-033）", () => {
+    const { text, selectedAddress, rightClick, choose } = setup();
+    rightClick("column", "A");
+    choose("右に 1 列挿入");
+    expect(text()).toBe("名前,,数\nりんご,,3\n");
+    expect(selectedAddress()).toBe("B1");
+  });
+
+  it("「左に 1 列挿入」は右クリックした列の左に入れる", () => {
+    const { text, selectedAddress, rightClick, choose } = setup();
+    rightClick("column", "B");
+    choose("左に 1 列挿入");
+    expect(text()).toBe("名前,,数\nりんご,,3\n");
+    expect(selectedAddress()).toBe("B1");
+  });
+
+  it("足すための行・列には挿入だけを出し、どちらも末尾・最後の列の右に入れる（TABLE-034）", () => {
+    const first = setup();
+    expect(items(first.rightClick("row", "3"))).toEqual([
+      ["上に 1 行挿入", true, false],
+      ["下に 1 行挿入", true, false],
+    ]);
+    expect(first.selectedAddress()).toBe("A3");
+    first.choose("上に 1 行挿入");
+    expect(first.text()).toBe("名前,数\nりんご,3\n,\n");
+    expect(first.selectedAddress()).toBe("A3");
+    expect(items(first.rightClick("column", "C"))).toEqual([
+      ["左に 1 列挿入", true, false],
+      ["右に 1 列挿入", true, false],
+    ]);
+    first.view.destroy();
+
+    const second = setup();
+    second.rightClick("row", "3");
+    second.choose("下に 1 行挿入");
+    expect(second.text()).toBe("名前,数\nりんご,3\n,\n");
+    expect(second.selectedAddress()).toBe("A3");
+    second.rightClick("column", "C");
+    second.choose("左に 1 列挿入");
+    expect(second.text()).toBe("名前,数,\nりんご,3,\n,,\n");
+    expect(second.selectedAddress()).toBe("C3");
+  });
+
+  it("「行を削除」で同じ番号の行がなくなったら 1 つ前の行の同じ列を選ぶ（TABLE-035）", () => {
+    const { view, text, selectedAddress, rightClick, choose } = setup();
+    view.select({ row: 1, column: 1 });
+    rightClick("row", "2");
+    choose("行を削除");
+    expect(text()).toBe("名前,数\n");
+    expect(selectedAddress()).toBe("B1");
+  });
+
+  it("行を削除して同じ番号の行が残れば、その行を選ぶ。表が 0 行になったら A1", () => {
+    const { view, text, selectedAddress, rightClick, choose } = setup("a,b\nc,d\ne,f\n");
+    view.select({ row: 2, column: 1 });
+    rightClick("row", "2");
+    choose("行を削除");
+    expect(text()).toBe("a,b\ne,f\n");
+    expect(selectedAddress()).toBe("B2");
+    rightClick("row", "1");
+    choose("行を削除");
+    rightClick("row", "1");
+    choose("行を削除");
+    expect(text()).toBe("");
+    expect(selectedAddress()).toBe("A1");
+  });
+
+  it("列を削除して同じ番号の列がなくなったら 1 つ前の列を選ぶ", () => {
+    const { view, text, selectedAddress, rightClick, choose } = setup();
+    view.select({ row: 1, column: 0 });
+    rightClick("column", "B");
+    choose("列を削除");
+    expect(text()).toBe("名前\nりんご\n");
+    expect(selectedAddress()).toBe("A2");
+  });
+
+  it("空の文書ではメニューのどの項目も押せない", () => {
+    const { text, rightClick, choose } = setup("");
+    expect(items(rightClick("row", "1"))).toEqual([
+      ["上に 1 行挿入", false, false],
+      ["下に 1 行挿入", false, false],
+    ]);
+    choose("上に 1 行挿入");
+    expect(items(rightClick("column", "A"))).toEqual([
+      ["左に 1 列挿入", false, false],
+      ["右に 1 列挿入", false, false],
+    ]);
+    choose("右に 1 列挿入");
+    expect(text()).toBe("");
+  });
+
+  it("編集している間に右クリックしたら、先に確定する", () => {
+    const { view, type, text, selectedAddress, rightClick } = setup();
+    view.select({ row: 1, column: 1 });
+    type("5");
+    rightClick("row", "1");
+    expect(view.editing).toBe(false);
+    expect(text()).toBe("名前,数\nりんご,5\n");
+    expect(selectedAddress()).toBe("B1");
+  });
+
+  it("メニューを閉じただけなら文書は変わらず、選んだセルはそのまま。古いメニューの項目は効かない", () => {
+    const { text, selectedAddress, rightClick, menus, view } = setup();
+    rightClick("row", "2");
+    const stale = menus.at(-1)!.find((i) => i.label === "行を削除")!;
+    rightClick("column", "B");
+    expect(text()).toBe(FRUITS);
+    expect(selectedAddress()).toBe("B2");
+    view.chooseContextMenuItem(stale.id);
+    expect(text()).toBe(FRUITS);
+  });
+
+  it("セル・表の角ではメニューを出さず、WebView のメニューも止める", () => {
+    const { view, cell, showContextMenu } = setup();
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    expect(cell("A1")!.dispatchEvent(event)).toBe(false);
+    view.element
+      .querySelector(".table-corner")!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    expect(showContextMenu).not.toHaveBeenCalled();
+  });
+
+  it("挿入・削除は表のツールと同じテキストになる（TSV・引用符・セルの足りない行）", () => {
+    const { text, rightClick, choose } = setup('a\t"b\tc"\nd\n', "\t");
+    rightClick("column", "A");
+    choose("右に 1 列挿入");
+    expect(text()).toBe('a\t\t"b\tc"\nd\t\n');
+    rightClick("row", "2");
+    choose("行を削除");
+    expect(text()).toBe('a\t\t"b\tc"\n');
+  });
+});
+
+describe("エージェントの編集の見え方（表）", () => {
+  const hover = (element: Element) =>
+    element.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  const tooltip = (view: TableView) =>
+    view.element.querySelector<HTMLElement>(".table-agent-tooltip");
+  const frames = (view: TableView, address: string) => [
+    ...view.element.querySelectorAll<HTMLElement>(`.table-agent-cursor[data-cell="${address}"]`),
+  ];
+
+  it("replace_text で変えたセルを強調し、枠と札を出し、ポインタを置くと浮かぶ枠を出す（TABLE-036）", () => {
+    const { view, ytext, store, cell } = setup();
+    store.sessionStarted(session("s1", "claude-code"));
+    store.editAdded(
+      agentEdit(ytext, 5, 3, "みかん", { tool: "replace_text", at: "2026-11-28T00:05:00.000Z" }),
+    );
+    expect(cell("A2")?.textContent).toBe("みかん");
+    expect(cell("A2")?.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
+    expect(cell("B2")?.style.backgroundColor).toBe("");
+    expect(cell("A1")?.style.backgroundColor).toBe("");
+    const [frame] = frames(view, "A2");
+    expect(frame.style.borderColor).toBe("rgb(37, 99, 235)");
+    expect(frame.querySelector(".table-agent-cursor-label")?.textContent).toBe("claude-code");
+    expect(frames(view, "B2")).toHaveLength(0);
+
+    hover(cell("A2")!);
+    const shown = tooltip(view)!;
+    expect(shown.hidden).toBe(false);
+    const time = new Date("2026-11-28T00:05:00.000Z");
+    const hhmm = `${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}`;
+    expect(shown.querySelector(".agent-edit-tooltip-title")?.textContent).toBe(
+      `claude-code · ${hhmm} · replace_text`,
+    );
+    expect([...shown.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+      "確認済みにする",
+      "取り消す",
+    ]);
+    hover(cell("B1")!);
+    expect(tooltip(view)!.hidden).toBe(true);
+  });
+
+  it("浮かぶ枠の「確認済みにする」で強調が消え、「取り消す」は取り消しを頼む", () => {
+    const { view, ytext, store, cell, revert } = setup();
+    store.sessionStarted(session("s1"));
+    const payload = agentEdit(ytext, 5, 3, "みかん", { tool: "replace_text" });
+    store.editAdded(payload);
+    hover(cell("A2")!);
+    [...tooltip(view)!.querySelectorAll("button")][1].click();
+    expect(revert).toHaveBeenCalledWith(payload.editId);
+    hover(cell("A2")!);
+    tooltip(view)!.querySelector("button")!.click();
+    expect(tooltip(view)!.hidden).toBe(true);
+    expect(cell("A2")?.style.backgroundColor).toBe("");
+    // カーソルは確認済みにしても残る。
+    expect(frames(view, "A2")).toHaveLength(1);
+  });
+
+  it("編集している入力欄の上では浮かぶ枠を出さない", () => {
+    const { view, ytext, store, cell, input, key } = setup();
+    store.sessionStarted(session("s1"));
+    store.editAdded(agentEdit(ytext, 5, 3, "みかん", { tool: "replace_text" }));
+    view.select({ row: 1, column: 0 });
+    key("Enter");
+    hover(input);
+    expect(tooltip(view)!.hidden).toBe(true);
+    hover(cell("A2")!);
+    expect(tooltip(view)!.hidden).toBe(false);
+    key("Escape");
+  });
+
+  it("消しただけの編集はセルを強調せず、枠と札を出し、人間の枠はその内側に出す（TABLE-038）", () => {
+    const { view, ytext, store, cell, selectedAddress } = setup();
+    view.select({ row: 1, column: 1 });
+    store.sessionStarted(session("s1"));
+    store.editAdded(agentEdit(ytext, 9, 1, "", { tool: "replace_text" }));
+    expect(ytext.toString()).toBe("名前,数\nりんご,\n");
+    expect(selectedAddress()).toBe("B2");
+    expect(cell("B2")?.style.backgroundColor).toBe("");
+    expect(frames(view, "B2")).toHaveLength(1);
+    expect(cell("B2")?.dataset.agentCursor).toBe("true");
+    expect(cell("A2")?.dataset.agentCursor).toBeUndefined();
+  });
+
+  it("1 行目のセルの札はセルの内側に出す", () => {
+    const { view, ytext, store } = setup();
+    store.sessionStarted(session("s1"));
+    store.editAdded(agentEdit(ytext, 0, 2, "氏名", { tool: "replace_text" }));
+    const label = frames(view, "A1")[0].querySelector<HTMLElement>(".table-agent-cursor-label")!;
+    expect(label.dataset.inside).toBe("true");
+  });
+
+  it("複数の編集がかかるセルは新しい編集の色を上に重ね、複数のカーソルは後で動いたものを上にする", () => {
+    const { view, ytext, store, cell } = setup();
+    store.sessionStarted(session("s1", "a"));
+    store.sessionStarted(session("s2", "b"));
+    store.editAdded(agentEdit(ytext, 5, 3, "みかん", { sessionId: "s1", agentName: "a" }));
+    store.editAdded(agentEdit(ytext, 5, 1, "ぽ", { sessionId: "s2", agentName: "b" }));
+    const a2 = cell("A2")!;
+    expect(a2.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
+    expect(a2.style.backgroundImage).toContain("rgba(220, 38, 38, 0.18)");
+    expect(a2.dataset.agentEdit).toBe(store.edits()[0].editId);
+    const names = frames(view, "A2").map((f) => f.textContent);
+    expect(names).toEqual(["a", "b"]);
+  });
+
+  it("行の終わりの位置は行の最後のセル、本文の末尾は最後の行の最後のセルに枠を出す", () => {
+    const { view, ytext, store } = setup();
+    store.sessionStarted(session("s1"));
+    // 1 行目の末尾（`\n` の位置）に入れる。
+    store.editAdded(agentEdit(ytext, 4, 0, "x", { tool: "insert_text" }));
+    expect(frames(view, "B1")).toHaveLength(1);
+    store.editAdded(agentEdit(ytext, ytext.length, 0, "z\n", { tool: "insert_text" }));
+    expect(frames(view, "A3")).toHaveLength(1);
+    expect(frames(view, "B1")).toHaveLength(0);
+  });
+
+  it("セッションが終わったらカーソルの枠を消し、強調は残す", () => {
+    const { view, ytext, store, cell } = setup();
+    store.sessionStarted(session("s1"));
+    store.editAdded(agentEdit(ytext, 5, 3, "みかん", { tool: "replace_text" }));
+    store.sessionEnded(session("s1"));
+    expect(frames(view, "A2")).toHaveLength(0);
+    expect(cell("A2")?.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
   });
 });

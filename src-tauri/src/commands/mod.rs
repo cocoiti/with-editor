@@ -5,4 +5,5 @@ pub mod agent_edits;
 pub mod app;
 pub mod document;
 pub mod files;
+pub mod table;
 pub mod tabs;

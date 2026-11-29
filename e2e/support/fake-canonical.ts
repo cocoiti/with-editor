@@ -222,6 +222,9 @@ export class FakeCanonical {
         tab_step: () => null,
         tab_close: () => null,
         document_view_mode: () => null,
+        // 表の行の番号・列の見出しのメニュー。項目は window.__IPC_CALLS__ に残り、選んだことはイベント
+        // `table-context-menu` で送る。
+        table_context_menu: () => null,
         ...extra,
         document_flushed: () => {
           const w = window as unknown as Record<string, unknown>;

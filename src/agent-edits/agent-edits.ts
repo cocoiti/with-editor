@@ -34,6 +34,8 @@ export interface AgentEditsUi {
   readonly store: AgentEditsStore;
   /** エディタに入れる拡張（強調・カーソル・浮かぶ枠）。 */
   readonly extension: Extension;
+  /** 編集を取り消す（浮かぶ枠の「取り消す」。表で表示しているときの表の浮かぶ枠も使う）。 */
+  revert(editId: string): void;
   /**
    * 本体からのイベントを受け取り、本体につないで今の状態を受け取る。取り消しは `ytext`（エディタがつないでいる
    * 文書の内容）に入れ、`undoManager`（人間の取り消しの履歴）に積む。戻り値で受け取るのをやめる。
@@ -98,6 +100,7 @@ export function createAgentEditsUi(
   return {
     store,
     extension: agentEditsExtension(store, doc, { revert }),
+    revert,
     async connect(editorView, { ytext, undoManager }) {
       view = editorView;
       reverter = createAgentEditReverter(store, ytext, undoManager);

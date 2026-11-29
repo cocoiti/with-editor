@@ -21,6 +21,7 @@ import {
   tauriTabsBackend,
   tauriViewMenu,
 } from "./backend";
+import { type ShowContextMenu, TABLE_CONTEXT_MENU, tauriContextMenu } from "../table/context-menu";
 import { createDocumentLayout, type DocumentLayout, type TabParts } from "./layout";
 import type { SyncTransport } from "./sync";
 import {
@@ -64,8 +65,14 @@ export type { FileActions } from "./backend";
 /** 本体がタブの並びと選んでいるタブを送るイベント（src-tauri/src/tabs.rs）。 */
 export const DOCUMENT_TABS = "document-tabs";
 
-/** 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」「表で表示」「テキストで表示」）。 */
-const TO_SELECTED_TAB = new Set([MENU_UNDO, MENU_REDO, MENU_VIEW_TABLE, MENU_VIEW_TEXT]);
+/** 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」「表で表示」「テキストで表示」、表の行・列のメニュー）。 */
+const TO_SELECTED_TAB = new Set([
+  MENU_UNDO,
+  MENU_REDO,
+  MENU_VIEW_TABLE,
+  MENU_VIEW_TEXT,
+  TABLE_CONTEXT_MENU,
+]);
 
 export interface DocumentWindowOptions {
   /** 文書の同期の相手。単体テストでは模したものを渡す。 */
@@ -87,6 +94,8 @@ export interface DocumentWindowOptions {
    * チェックと押せるかを合わせてもらう。単体テストでは模したものを渡す。
    */
   viewMenu?: (mode: ViewMode | null) => Promise<void>;
+  /** 表の行の番号・列の見出しのメニューを出す。単体テストでは模したものを渡す。 */
+  contextMenu?: ShowContextMenu;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -217,6 +226,7 @@ export async function mountDocumentWindow(
     agentEdits = tauriAgentEditsBackend,
     tabs: tabsBackend = tauriTabsBackend,
     viewMenu = tauriViewMenu,
+    contextMenu = tauriContextMenu,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
@@ -258,6 +268,7 @@ export async function mountDocumentWindow(
       unsent: (pending) => unsent(documentId, pending),
       fileActions: fileActions(documentId),
       agentEdits: agentEdits(documentId),
+      contextMenu,
       notify: (message, ms) => toast.show(message, ms),
       isSelected: () => shown?.documentId === documentId,
       onViewModeChange: () => {

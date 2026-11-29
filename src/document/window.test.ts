@@ -1,10 +1,11 @@
 import { openSearchPanel } from "@codemirror/search";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGENT_SESSION_STARTED, MENU_AGENT_EDITS } from "../agent-edits/backend";
+import { AGENT_EDIT_ADDED, AGENT_SESSION_STARTED, MENU_AGENT_EDITS } from "../agent-edits/backend";
 import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
-import { session } from "../agent-edits/test-support";
+import { agentEdit, session } from "../agent-edits/test-support";
 import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
 import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
+import { type ContextMenuItem, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { MENU_VIEW_TABLE, MENU_VIEW_TEXT } from "./tab";
 import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
 import {
@@ -319,6 +320,7 @@ async function setupTabs(
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
   const tabs = fakeTabsBackend(ids.map((id, i) => tabInfo(id, names[i])));
   const viewMenu = vi.fn(async (_mode: string | null) => {});
+  const contextMenu = vi.fn(async (_items: readonly ContextMenuItem[]) => {});
   const root = document.createElement("div");
   document.body.append(root);
   const win = await mountDocumentWindow(root, {
@@ -334,6 +336,7 @@ async function setupTabs(
     agentEdits: () => agentEdits,
     tabs: tabs.backend,
     viewMenu,
+    contextMenu,
     setTimer: timers.setTimer,
   });
   windows.push(win);
@@ -346,7 +349,7 @@ async function setupTabs(
     await flush();
   };
   const tab = (documentId: string) => win.tabs.find((t) => t.documentId === documentId)!;
-  return { backends, timers, menu, flushed, tabs, viewMenu, root, win, select, tab };
+  return { backends, timers, menu, flushed, tabs, viewMenu, contextMenu, root, win, select, tab };
 }
 
 describe("タブ", () => {
@@ -589,6 +592,44 @@ describe("表の文書", () => {
     await flush();
     expect(backends.get("doc-1")!.text()).toBe(FRUITS);
     expect(selectedCell(win)).toBe("B2");
+  });
+
+  it("行の番号のメニューを本体に出させ、選ばれた項目のイベントで選んでいるタブの表に行を入れる（TABLE-031）", async () => {
+    const { win, menu, backends, contextMenu } = await setupTabs(
+      { "doc-1": FRUITS, "doc-2": FRUITS },
+      ["a.csv", "b.csv"],
+    );
+    const header = [...win.layout.editor.querySelectorAll(".table-row-header")].find(
+      (h) => h.textContent === "1",
+    )!;
+    header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    expect(contextMenu).toHaveBeenCalledTimes(1);
+    const items = contextMenu.mock.calls[0][0];
+    expect(items.map((i) => i.label)).toEqual(["上に 1 行挿入", "下に 1 行挿入", "行を削除"]);
+    menu.send(TABLE_CONTEXT_MENU, { id: items[1].id });
+    await flush();
+    expect(backends.get("doc-1")!.text()).toBe("名前,数\n,\nりんご,3\n");
+    expect(backends.get("doc-2")!.text()).toBe(FRUITS);
+    expect(selectedCell(win)).toBe("A2");
+  });
+
+  it("エージェントの編集をセルに出し、一覧の行を押すとその範囲の始まりを含むセルを選ぶ（TABLE-036・TABLE-037）", async () => {
+    const { win, menu, backends } = await setupTabs({ "doc-1": FRUITS, "doc-2": "" }, [
+      "a.csv",
+      "b.md",
+    ]);
+    menu.send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
+    const edit = agentEdit(backends.get("doc-1")!.doc.getText("content"), 5, 3, "みかん", {
+      tool: "replace_text",
+    });
+    await flush();
+    menu.send(AGENT_EDIT_ADDED, { ...edit, documentId: "doc-1" });
+    expect(cell(win, "A2")?.textContent).toBe("みかん");
+    expect(cell(win, "A2")?.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
+    win.selected.table!.select({ row: 0, column: 1 });
+    expect(selectedCell(win)).toBe("B1");
+    win.layout.side.querySelector<HTMLElement>(".agent-edits-row")!.click();
+    expect(selectedCell(win)).toBe("A2");
   });
 
   it("閉じない引用符の帯を出し、「テキストで表示」で消え、表で表示に戻ると出る（TABLE-021）", async () => {

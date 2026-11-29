@@ -80,6 +80,8 @@ export interface AgentCursor {
   readonly pos: number;
   /** 消しただけの編集の位置（後ろに入った文字の前に留まる）か。 */
   readonly point: boolean;
+  /** カーソルを動かした編集の {@link AgentEdit.order}。大きいほど後で動いた。 */
+  readonly order: number;
 }
 
 /** 範囲（`Y.Text` の位置）。 */
@@ -303,6 +305,7 @@ export function createAgentEditsStore(
           color: session.color,
           pos: point ? at.from : at.to,
           point,
+          order: edit.order,
         });
       }
       return cursors;
