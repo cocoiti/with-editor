@@ -385,6 +385,8 @@ async fn mcp_005_read_document_returns_numbered_lines_in_range() -> anyhow::Resu
     assert_eq!(value["lineCount"], 3);
     assert_eq!(value["path"], path_str(&a));
     assert_eq!(value["unsaved"], false);
+    // version が足されても、ほかの項目の意味は変わらない（MCP-065）。
+    assert!(value["version"].as_u64().is_some_and(|v| v >= 1), "{value}");
     // 読み取りのツールは記録しない。
     assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
