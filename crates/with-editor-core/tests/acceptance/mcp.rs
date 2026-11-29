@@ -2253,3 +2253,275 @@ async fn mcp_072_imported_external_change_is_a_conflict_from_outside_the_app() -
     client.cancel().await?;
     server.stop().await
 }
+
+/// 開いている `path` の `read_table` の `version`。
+async fn table_version(client: &Client, path: &std::path::Path) -> anyhow::Result<u64> {
+    call_ok(client, "read_table", json!({"path": path_str(path)})).await?["version"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("read_table の version は整数"))
+}
+
+/// MCP-045 の `a.csv` を画面で開き、人間が 2 行 2 列の `3`（UTF-16 で 9）を `value` に書き換える。
+fn human_sets_apple_count(
+    windows: &DocumentWindows,
+    window: &FakeWindow,
+    value: &str,
+) -> anyhow::Result<()> {
+    window.delete_at(windows, 9, 1)?;
+    window.send(windows, &window.type_locally(9, value))
+}
+
+#[tokio::test]
+async fn mcp_073_table_tools_have_version_and_base_version_in_their_schemas() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let client = server.connect().await?;
+
+    let tools = client.list_all_tools().await?;
+    let tool = |name: &str| tools.iter().find(|t| t.name == name).expect(name);
+    let requires = |object: &serde_json::Value, field: &str| {
+        object["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!(field)))
+    };
+    for name in [
+        "read_table",
+        "set_cells",
+        "insert_rows",
+        "delete_rows",
+        "insert_columns",
+        "delete_columns",
+    ] {
+        let schema =
+            serde_json::Value::Object(tool(name).output_schema.as_deref().unwrap().clone());
+        assert_eq!(schema["properties"]["version"]["type"], "integer", "{name}");
+        assert!(requires(&schema, "version"), "{name} の version は必須");
+    }
+    for name in [
+        "set_cells",
+        "insert_rows",
+        "delete_rows",
+        "insert_columns",
+        "delete_columns",
+    ] {
+        let input = serde_json::Value::Object((*tool(name).input_schema).clone());
+        let base = &input["properties"]["baseVersion"];
+        let types: Vec<&str> = match &base["type"] {
+            serde_json::Value::String(t) => vec![t.as_str()],
+            serde_json::Value::Array(ts) => ts.iter().filter_map(|t| t.as_str()).collect(),
+            _ => vec![],
+        };
+        assert!(types.contains(&"integer"), "{name} の baseVersion: {base}");
+        assert!(
+            !requires(&input, "baseVersion"),
+            "{name} の baseVersion は任意"
+        );
+    }
+    let ranged = call_ok(
+        &client,
+        "read_table",
+        json!({"path": path_str(&a), "startRow": 2, "endRow": 2}),
+    )
+    .await?;
+    assert_eq!(ranged["version"], table_version(&client, &a).await?);
+    assert_eq!(ranged["version"], read_version(&client, &a).await?);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_074_change_in_another_cell_after_base_version_does_not_block() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = table_version(&client, &a).await?;
+
+    // 2 行 1 列の「りんご」（UTF-16 で 5 から）を「青りんご」にする。
+    window.send(&windows, &window.type_locally(5, "青"))?;
+    let value = call_ok(
+        &client,
+        "set_cells",
+        json!({"path": path_str(&a), "cells": [{"row": 3, "column": 2, "oldValue": "5", "value": "6"}], "baseVersion": v}),
+    )
+    .await?;
+
+    assert_eq!(content(&server, &a), "名前,数\n青りんご,3\nみかん,6\n");
+    assert_eq!(value["version"], table_version(&client, &a).await?);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_075_cell_changed_and_restored_after_base_version_is_a_conflict() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = table_version(&client, &a).await?;
+
+    human_sets_apple_count(&windows, &window, "4")?;
+    human_sets_apple_count(&windows, &window, "3")?;
+    assert_eq!(content(&server, &a), FRUITS);
+    let args = json!({"path": path_str(&a), "cells": [{"row": 2, "column": 2, "oldValue": "3", "value": "9"}]});
+    let mut with_base = args.clone();
+    with_base["baseVersion"] = json!(v);
+    let message = call_err(&client, "set_cells", with_base).await?;
+
+    assert!(
+        message.starts_with(&format!(
+            "CONFLICT: 2 行 2 列を、version {v} のあとに人間が変更しました"
+        )),
+        "{message}"
+    );
+    assert_eq!(content(&server, &a), FRUITS);
+    assert!(edit_ids(&server, &a).is_empty());
+    call_ok(&client, "set_cells", args).await?;
+    assert_eq!(content(&server, &a), "名前,数\nりんご,9\nみかん,5\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_076_delete_rows_conflicts_after_value_check_passes() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = table_version(&client, &a).await?;
+
+    // 3 行 1 列の「みかん」（UTF-16 で 11 から）を「夏みかん」にする。
+    window.send(&windows, &window.type_locally(11, "夏"))?;
+    let changed = "名前,数\nりんご,3\n夏みかん,5\n";
+    assert_eq!(content(&server, &a), changed);
+    let message = call_err(
+        &client,
+        "delete_rows",
+        json!({"path": path_str(&a), "rows": [{"row": 3, "values": ["夏みかん", "5"]}], "baseVersion": v}),
+    )
+    .await?;
+    assert!(message.starts_with("CONFLICT: 3 行を"), "{message}");
+    assert_eq!(content(&server, &a), changed);
+
+    let message = call_err(
+        &client,
+        "delete_rows",
+        json!({"path": path_str(&a), "rows": [{"row": 3, "values": ["みかん", "5"]}], "baseVersion": v}),
+    )
+    .await?;
+    assert!(message.starts_with("VALUE_MISMATCH: "), "{message}");
+    assert_eq!(content(&server, &a), changed);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_077_insert_rows_after_a_changed_row_conflicts_and_at_end_does_not()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = table_version(&client, &a).await?;
+
+    human_sets_apple_count(&windows, &window, "4")?;
+    let changed = "名前,数\nりんご,4\nみかん,5\n";
+    assert_eq!(content(&server, &a), changed);
+    let message = call_err(
+        &client,
+        "insert_rows",
+        json!({"path": path_str(&a), "after": {"row": 2, "values": ["りんご", "4"]}, "rows": [["ぶどう", "7"]], "baseVersion": v}),
+    )
+    .await?;
+    assert!(message.starts_with("CONFLICT: 2 行を"), "{message}");
+    assert_eq!(content(&server, &a), changed);
+
+    call_ok(
+        &client,
+        "insert_rows",
+        json!({"path": path_str(&a), "at": "end", "rows": [["ぶどう", "7"]], "baseVersion": v}),
+    )
+    .await?;
+    assert_eq!(content(&server, &a), format!("{changed}ぶどう,7\n"));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_078_delete_columns_over_a_changed_cell_conflicts_and_insert_before_does_not()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.csv", FRUITS)?;
+    let windows = DocumentWindows::default();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let v = table_version(&client, &a).await?;
+
+    human_sets_apple_count(&windows, &window, "4")?;
+    let changed = "名前,数\nりんご,4\nみかん,5\n";
+    let message = call_err(
+        &client,
+        "delete_columns",
+        json!({"path": path_str(&a), "columns": [{"column": 2, "firstRowValue": "数"}], "baseVersion": v}),
+    )
+    .await?;
+    assert!(message.starts_with("CONFLICT: 2 列を"), "{message}");
+    assert_eq!(content(&server, &a), changed);
+
+    call_ok(
+        &client,
+        "insert_columns",
+        json!({"path": path_str(&a), "before": {"column": 1, "firstRowValue": "名前"}, "columns": [["番号", "1", "2"]], "baseVersion": v}),
+    )
+    .await?;
+    assert_eq!(
+        content(&server, &a),
+        "番号,名前,数\n1,りんご,4\n2,みかん,5\n"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_079_bad_too_large_or_unverifiable_base_version_on_table_tools() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.csv", FRUITS)?;
+    let client = server.connect().await?;
+    let set = |base: serde_json::Value| json!({"path": path_str(&a), "cells": [{"row": 2, "column": 2, "oldValue": "3", "value": "4"}], "baseVersion": base});
+
+    for bad in [json!(0), json!("3")] {
+        assert_eq!(
+            call_err(&client, "set_cells", set(bad.clone())).await?,
+            "INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。",
+            "{bad}"
+        );
+    }
+    let version = table_version(&client, &a).await?;
+    let message = call_err(&client, "set_cells", set(json!(version + 1000))).await?;
+    assert!(message.starts_with("INVALID_ARGUMENT: "), "{message}");
+    assert!(
+        message.contains(&format!("今の version（{version}）")),
+        "{message}"
+    );
+    assert_eq!(content(&server, &a), FRUITS);
+
+    assert!(server.registry.close(&a));
+    server.registry.open(&a)?;
+    let message = call_err(&client, "set_cells", set(json!(version))).await?;
+    assert!(
+        message.starts_with(&format!(
+            "CONFLICT: version {version} のあとの変更を確かめられません"
+        )),
+        "{message}"
+    );
+    assert!(message.contains("read_table"), "{message}");
+    assert_eq!(content(&server, &a), FRUITS);
+    client.cancel().await?;
+    server.stop().await
+}

@@ -197,26 +197,50 @@ impl VersionLog {
         caller: Option<&str>,
         target: Range<u32>,
     ) -> Result<(), Conflict> {
+        self.check_any(txn, base, caller, std::slice::from_ref(&target))
+            .map_err(|(_, conflict)| conflict)
+    }
+
+    /// [`Self::check`] を書く範囲 `targets` のどれか 1 つでも重なるかに広げたもの。重なるときは、`targets` の順で
+    /// 最初に重なったものの番号（0 から）と、それに重なった変更のうち最も古いものを返す。確かめられないときの
+    /// 番号は 0。
+    pub fn check_any<T: ReadTxn>(
+        &self,
+        txn: &T,
+        base: u64,
+        caller: Option<&str>,
+        targets: &[Range<u32>],
+    ) -> Result<(), (usize, Conflict)> {
         let state = self.state();
         if base < state.opened || state.dropped > base {
-            return Err(Conflict::Unverifiable);
+            return Err((0, Conflict::Unverifiable));
         }
+        // ほかの人の変更の範囲を、古い順に今の本文の上の位置にする。辿れない範囲は `None`（どこにでも重なるとみなす）。
+        let mut changed: Vec<(Option<Range<u32>>, &Author)> = Vec::new();
         for change in state.changes.iter().filter(|c| c.version > base) {
             if matches!(&change.author, Author::Agent(editor) if editor.session_id.as_deref() == caller)
             {
                 continue;
             }
-            let overlaps = change.ranges.iter().any(|(start, end)| {
-                let (Some(start), Some(end)) = (start.get_offset(txn), end.get_offset(txn)) else {
-                    // 辿れない範囲は確かめられないので、重なるとみなす。
-                    return true;
+            for (start, end) in &change.ranges {
+                let range = match (start.get_offset(txn), end.get_offset(txn)) {
+                    (Some(start), Some(end)) => Some(start.index..end.index.max(start.index)),
+                    _ => None,
                 };
-                overlap(&(start.index..end.index.max(start.index)), &target)
-            });
-            if overlaps {
-                return Err(Conflict::Overlap {
-                    author: change.author.clone(),
-                });
+                changed.push((range, &change.author));
+            }
+        }
+        for (index, target) in targets.iter().enumerate() {
+            let hit = changed
+                .iter()
+                .find(|(range, _)| range.as_ref().is_none_or(|range| overlap(range, target)));
+            if let Some((_, author)) = hit {
+                return Err((
+                    index,
+                    Conflict::Overlap {
+                        author: (*author).clone(),
+                    },
+                ));
             }
         }
         Ok(())
@@ -475,6 +499,29 @@ mod tests {
         assert_eq!(check(&doc, &log, base, 3..5), Ok(()));
         assert!(check(&doc, &log, base, 1..2).is_err());
         assert!(check(&doc, &log, base, 6..7).is_err());
+    }
+
+    #[test]
+    fn check_any_names_the_first_overlapping_target_in_order() {
+        let (doc, text, log) = doc("abcdef");
+        let base = log.version();
+        text.insert(&mut doc.transact_mut(), 4, "X");
+
+        // 「abcdXef」: 0..2 は重ならず、4..5 と 3..4 は重なる。順で最初に重なったのは 2 つ目。
+        assert_eq!(
+            log.check_any(&doc.transact(), base, None, &[0..2, 4..5, 3..4]),
+            Err((
+                1,
+                Conflict::Overlap {
+                    author: Author::Human
+                }
+            ))
+        );
+        assert_eq!(
+            log.check_any(&doc.transact(), base, None, &[0..2, 6..7]),
+            Ok(())
+        );
+        assert_eq!(log.check_any(&doc.transact(), base, None, &[]), Ok(()));
     }
 
     #[test]

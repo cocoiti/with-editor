@@ -83,7 +83,7 @@ async fn table_002_read_table_returns_rows() -> anyhow::Result<()> {
     let a = server.open("a.csv", FRUITS)?;
     let client = server.connect().await?;
 
-    let value = read_table(&client, &a, json!({})).await?;
+    let value = without_versions(read_table(&client, &a, json!({})).await?);
 
     assert_eq!(
         value,

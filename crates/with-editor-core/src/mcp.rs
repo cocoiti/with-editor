@@ -176,23 +176,41 @@ fn edit_error(error: EditError, heading: &str) -> ToolError {
 }
 
 /// `baseVersion` のあとのほかの人の変更が書く範囲に重なる（または確かめられない）ことを、ツールのエラーにする。
-/// `target` は書く範囲の言い方、`version` は文書の今の版。
-fn conflict_error(conflict: Conflict, target: &str, base: u64, version: u64) -> ToolError {
+/// `target` は書く範囲の言い方、`version` は文書の今の版。`table` なら表のツールの文（読み直すのは read_table）。
+fn conflict_error(
+    conflict: Conflict,
+    target: &str,
+    base: u64,
+    version: u64,
+    table: bool,
+) -> ToolError {
+    let (reread, reader) = if table {
+        ("read_table で読み直し", "read_table")
+    } else {
+        ("read_document で今の本文を読み直し", "read_document")
+    };
     match conflict {
         Conflict::Overlap { author } => tool_error(
             ErrorCode::Conflict,
             format!(
-                "{target}を、version {base} のあとに{}が変更しました（今の version は {version}）。read_document で今の本文を読み直し、新しい version で呼び直してください。",
+                "{target}を、version {base} のあとに{}が変更しました（今の version は {version}）。{reread}、新しい version で呼び直してください。",
                 author.describe()
             ),
         ),
         Conflict::Unverifiable => tool_error(
             ErrorCode::Conflict,
             format!(
-                "version {base} のあとの変更を確かめられません（今の version は {version}）。read_document で読み直し、新しい version で呼び直してください。"
+                "version {base} のあとの変更を確かめられません（今の version は {version}）。{reader} で読み直し、新しい version で呼び直してください。"
             ),
         ),
     }
+}
+
+/// `baseVersion` が今のアプリ全体の通し番号より大きいときのエラー。`reader` は読み直すツールの名前。
+fn base_version_too_large(base: u64, version: u64, reader: &str) -> ToolError {
+    invalid_argument(format!(
+        "baseVersion（{base}）が今の version（{version}）より大きいです。{reader} で読み直してください。"
+    ))
 }
 
 /// 文書の種類。今のパスの拡張子で決める。
@@ -349,6 +367,8 @@ pub struct ReadTableOutput {
     pub truncated: bool,
     /// 閉じない引用符の開きの `"` があるテキストの行番号。形が正しい表では null。
     pub unclosed_quote_line: Option<usize>,
+    /// 文書の版（範囲に依らない）。編集のツールの baseVersion に渡せる。
+    pub version: u64,
 }
 
 /// `replace_text` の入力（`inputSchema` を示すためのもの。検査は [`ReplaceTextArgs`] で行う）。
@@ -873,7 +893,7 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "開いている表の文書（.csv・.tsv）の今の内容（保存前の編集を含む）を表として読み、行ごとのセルの値を返します。行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない（ほかの行と同じに数える）。1 回に返すのは最大 1000 行で、startRow・endRow で読む行の範囲を絞れます。閉じない引用符があってもエラーにせず、その行番号を unclosedQuoteLine に返します。",
+        description = "開いている表の文書（.csv・.tsv）の今の内容（保存前の編集を含む）を表として読み、行ごとのセルの値を返します。行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない（ほかの行と同じに数える）。1 回に返すのは最大 1000 行で、startRow・endRow で読む行の範囲を絞れます。閉じない引用符があってもエラーにせず、その行番号を unclosedQuoteLine に返します。version（文書の版）を編集のツールの baseVersion に渡すと、読んだあとに変わった範囲への書き込みを断れます。",
         input_schema = schema_for_input::<ReadTableInput>().expect("read_table の inputSchema"),
         annotations(read_only_hint = true)
     )]
@@ -884,7 +904,11 @@ impl WithEditorServer {
         let Some(delimiter) = Delimiter::for_path(&path) else {
             return Err(not_a_table(&args.path));
         };
-        let table = table::parse(&document.content(), delimiter);
+        let (content, version) = {
+            let state = document.lock();
+            (state.content(), state.version())
+        };
+        let table = table::parse(&content, delimiter);
         let row_count = table.row_count();
         let mut output = ReadTableOutput {
             path: path.display().to_string(),
@@ -895,6 +919,7 @@ impl WithEditorServer {
             rows: Vec::new(),
             truncated: false,
             unclosed_quote_line: table.unclosed_quote_line,
+            version,
         };
         if row_count == 0 {
             return Ok(Json(output));
@@ -938,10 +963,11 @@ impl WithEditorServer {
         if let Some(base) = base_version
             && base > state.current_version_overall()
         {
-            return Err(invalid_argument(format!(
-                "baseVersion（{base}）が今の version（{}）より大きいです。read_document で読み直してください。",
-                state.version()
-            )));
+            return Err(base_version_too_large(
+                base,
+                state.version(),
+                "read_document",
+            ));
         }
         let content = state.content();
         let Planned {
@@ -953,7 +979,7 @@ impl WithEditorServer {
             state
                 .check_since(base, editor.session_id.as_deref(), target)
                 .map_err(|conflict| {
-                    conflict_error(conflict, &target_name, base, state.version())
+                    conflict_error(conflict, &target_name, base, state.version(), false)
                 })?;
         }
         let (start_line, end_line) = edit.lines(&content);
@@ -983,25 +1009,53 @@ impl WithEditorServer {
 
     /// 表のツール: `path` の表の文書のロックを取ったまま、今の表から `plan` で照合して変更を決め、正本に
     /// 1 回の変更として入れ、1 つのエージェントの編集として記録する（`docs/spec/mcp.md` の「表のツールの細部」）。
-    /// `plan` がエラーなら、文書も記録も変えない。`editId` と `plan` の結果を返す。
+    /// `base_version` があれば、照合のあとに、その版のあとのほかの人の変更が書く範囲に重ならないかを確かめる。
+    /// `plan` がエラー・重なるときは、文書も記録も変えない。`editId` と `plan` の結果と、編集を入れたあとの版を返す。
     fn table_edit<T>(
         &self,
         extensions: &Extensions,
         path: &str,
         tool: EditTool,
+        base_version: Option<u64>,
         plan: impl FnOnce(&Table) -> Result<Plan<T>, ToolError>,
-    ) -> Result<(String, T), ToolError> {
+    ) -> Result<(String, T, u64), ToolError> {
         let document = self.find(path)?;
         let Some(delimiter) = Delimiter::for_path(&document.path()) else {
             return Err(not_a_table(path));
         };
         let editor = self.editor(extensions);
         let mut state = document.lock();
+        if let Some(base) = base_version
+            && base > state.current_version_overall()
+        {
+            return Err(base_version_too_large(base, state.version(), "read_table"));
+        }
         let table = table::parse(&state.content(), delimiter);
-        let Plan { changes, result } = plan(&table)?;
+        let Plan {
+            changes,
+            result,
+            targets,
+        } = plan(&table)?;
+        if let Some(base) = base_version {
+            // 言い方ごとの書く範囲を 1 つの並びにし、重なった範囲の番号から言い方に戻す。
+            let mut owners = Vec::new();
+            let mut ranges = Vec::new();
+            for (index, (_, group)) in targets.iter().enumerate() {
+                owners.extend(std::iter::repeat_n(index, group.len()));
+                ranges.extend(group.iter().cloned());
+            }
+            state
+                .check_since_any(base, editor.session_id.as_deref(), &ranges)
+                .map_err(|(hit, conflict)| {
+                    let name = owners
+                        .get(hit)
+                        .map_or("", |&owner| targets[owner].0.as_str());
+                    conflict_error(conflict, name, base, state.version(), true)
+                })?;
+        }
         let edit_id = self.registry.edit_ids().next();
         state.apply_agent_changes(&document.path(), edit_id.clone(), editor, tool, &changes);
-        Ok((edit_id, result))
+        Ok((edit_id, result, state.version()))
     }
 
     #[tool(
@@ -1100,7 +1154,7 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "開いている表の文書（.csv・.tsv）のセルを value に書き換えます。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各セルの今の値を oldValue に渡し、1 つでも違えば何も書かずに VALUE_MISMATCH を返します。",
+        description = "開いている表の文書（.csv・.tsv）のセルを value に書き換えます。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各セルの今の値を oldValue に渡し、1 つでも違えば何も書かずに VALUE_MISMATCH を返します。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<SetCellsInput>().expect("set_cells の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
     )]
@@ -1110,19 +1164,23 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<RowsEditOutput>, ToolError> {
         let args = SetCellsArgs::parse(&args)?;
-        let (edit_id, (start_row, end_row)) =
-            self.table_edit(&extensions, &args.path, EditTool::SetCells, |t| {
-                args.plan(t)
-            })?;
+        let (edit_id, (start_row, end_row), version) = self.table_edit(
+            &extensions,
+            &args.path,
+            EditTool::SetCells,
+            args.base_version,
+            |t| args.plan(t),
+        )?;
         Ok(Json(RowsEditOutput {
             edit_id,
             start_row,
             end_row,
+            version,
         }))
     }
 
     #[tool(
-        description = "開いている表の文書（.csv・.tsv）に rows の行を入れます（列を足すときは insert_columns を使う）。位置は at（\"start\"・\"end\"）か before・after（{row, values}）のちょうど 1 つで、行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、指した行の今の値の並びを values に渡します。",
+        description = "開いている表の文書（.csv・.tsv）に rows の行を入れます（列を足すときは insert_columns を使う）。位置は at（\"start\"・\"end\"）か before・after（{row, values}）のちょうど 1 つで、行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、指した行の今の値の並びを values に渡します。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<InsertRowsInput>().expect("insert_rows の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
     )]
@@ -1132,19 +1190,23 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<RowsEditOutput>, ToolError> {
         let args = InsertRowsArgs::parse(&args)?;
-        let (edit_id, (start_row, end_row)) =
-            self.table_edit(&extensions, &args.path, EditTool::InsertRows, |t| {
-                args.plan(t)
-            })?;
+        let (edit_id, (start_row, end_row), version) = self.table_edit(
+            &extensions,
+            &args.path,
+            EditTool::InsertRows,
+            args.base_version,
+            |t| args.plan(t),
+        )?;
         Ok(Json(RowsEditOutput {
             edit_id,
             start_row,
             end_row,
+            version,
         }))
     }
 
     #[tool(
-        description = "開いている表の文書（.csv・.tsv）の行を消します。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各行の番号（row）と今の値の並び（values）を渡し、1 つでも違えば何も消さずに VALUE_MISMATCH を返します。",
+        description = "開いている表の文書（.csv・.tsv）の行を消します。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各行の番号（row）と今の値の並び（values）を渡し、1 つでも違えば何も消さずに VALUE_MISMATCH を返します。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<DeleteRowsInput>().expect("delete_rows の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
     )]
@@ -1154,18 +1216,22 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<DeleteEditOutput>, ToolError> {
         let args = DeleteRowsArgs::parse(&args)?;
-        let (edit_id, deleted_count) =
-            self.table_edit(&extensions, &args.path, EditTool::DeleteRows, |t| {
-                args.plan(t)
-            })?;
+        let (edit_id, deleted_count, version) = self.table_edit(
+            &extensions,
+            &args.path,
+            EditTool::DeleteRows,
+            args.base_version,
+            |t| args.plan(t),
+        )?;
         Ok(Json(DeleteEditOutput {
             edit_id,
             deleted_count,
+            version,
         }))
     }
 
     #[tool(
-        description = "開いている表の文書（.csv・.tsv）に columns の列（各列は 1 行目から下への値）を入れます（行を足すときは insert_rows を使う）。位置は at（\"start\"・\"end\"）か before・after（{column, firstRowValue}）のちょうど 1 つで、行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、指した列の 1 行目の今の値を firstRowValue に渡します。",
+        description = "開いている表の文書（.csv・.tsv）に columns の列（各列は 1 行目から下への値）を入れます（行を足すときは insert_rows を使う）。位置は at（\"start\"・\"end\"）か before・after（{column, firstRowValue}）のちょうど 1 つで、行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、指した列の 1 行目の今の値を firstRowValue に渡します。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<InsertColumnsInput>().expect("insert_columns の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
     )]
@@ -1175,19 +1241,23 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<ColumnsEditOutput>, ToolError> {
         let args = InsertColumnsArgs::parse(&args)?;
-        let (edit_id, (start_column, end_column)) =
-            self.table_edit(&extensions, &args.path, EditTool::InsertColumns, |t| {
-                args.plan(t)
-            })?;
+        let (edit_id, (start_column, end_column), version) = self.table_edit(
+            &extensions,
+            &args.path,
+            EditTool::InsertColumns,
+            args.base_version,
+            |t| args.plan(t),
+        )?;
         Ok(Json(ColumnsEditOutput {
             edit_id,
             start_column,
             end_column,
+            version,
         }))
     }
 
     #[tool(
-        description = "開いている表の文書（.csv・.tsv）の列を消します。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各列の番号（column）と 1 行目の今の値（firstRowValue）を渡し、1 つでも違えば何も消さずに VALUE_MISMATCH を返します。",
+        description = "開いている表の文書（.csv・.tsv）の列を消します。行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要るため、各列の番号（column）と 1 行目の今の値（firstRowValue）を渡し、1 つでも違えば何も消さずに VALUE_MISMATCH を返します。baseVersion にその文書の読み取りで返った version を渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になります。",
         input_schema = schema_for_input::<DeleteColumnsInput>().expect("delete_columns の inputSchema"),
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false)
     )]
@@ -1197,13 +1267,17 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<DeleteEditOutput>, ToolError> {
         let args = DeleteColumnsArgs::parse(&args)?;
-        let (edit_id, deleted_count) =
-            self.table_edit(&extensions, &args.path, EditTool::DeleteColumns, |t| {
-                args.plan(t)
-            })?;
+        let (edit_id, deleted_count, version) = self.table_edit(
+            &extensions,
+            &args.path,
+            EditTool::DeleteColumns,
+            args.base_version,
+            |t| args.plan(t),
+        )?;
         Ok(Json(DeleteEditOutput {
             edit_id,
             deleted_count,
+            version,
         }))
     }
 
@@ -1651,6 +1725,12 @@ mod tests {
             "replace_text",
             "insert_text",
             "replace_section",
+            "read_table",
+            "set_cells",
+            "insert_rows",
+            "delete_rows",
+            "insert_columns",
+            "delete_columns",
         ] {
             let tool = tools.iter().find(|t| t.name == name).unwrap();
             let output = schema_of(tool.output_schema.as_deref().unwrap());
@@ -1663,7 +1743,16 @@ mod tests {
                 "{name} の version は必須"
             );
         }
-        for name in ["replace_text", "insert_text", "replace_section"] {
+        for name in [
+            "replace_text",
+            "insert_text",
+            "replace_section",
+            "set_cells",
+            "insert_rows",
+            "delete_rows",
+            "insert_columns",
+            "delete_columns",
+        ] {
             let tool = tools.iter().find(|t| t.name == name).unwrap();
             let base = &tool.input_schema["properties"]["baseVersion"];
             assert!(
@@ -1679,8 +1768,13 @@ mod tests {
                 "{name} の説明"
             );
         }
-        let read_text = description("read_document");
-        assert!(read_text.contains("version") && read_text.contains("baseVersion"));
+        for name in ["read_document", "read_table"] {
+            let read_text = description(name);
+            assert!(
+                read_text.contains("version") && read_text.contains("baseVersion"),
+                "{name} の説明"
+            );
+        }
         assert!(description("insert_rows").contains("列を足すときは insert_columns を使う"));
         assert!(description("insert_columns").contains("行を足すときは insert_rows を使う"));
         let insert = tools.iter().find(|t| t.name == "insert_text").unwrap();
@@ -2273,6 +2367,149 @@ mod tests {
                 json!({"heading": "目的", "content": "新\n"})
             ),
             ""
+        );
+    }
+
+    /// MCP-045 の表で、人間が `from` の 1 か所を `to` に書き換えたことにする。
+    fn human_replaces(registry: &Registry, path: &str, from: &str, to: &str) {
+        use yrs::{Text, Transact};
+        let document = registry.find(path).unwrap();
+        let state = document.lock();
+        let content = state.content();
+        let start = content.find(from).unwrap();
+        let at = content[..start].encode_utf16().count() as u32;
+        let text = state.doc().get_or_insert_text(crate::document::CONTENT);
+        let mut txn = state.doc().transact_mut_with("human:doc-1");
+        text.remove_range(&mut txn, at, from.encode_utf16().count() as u32);
+        text.insert(&mut txn, at, to);
+    }
+
+    #[test]
+    fn table_tools_check_base_version_after_value_checks_and_name_the_target() {
+        let content = "名前,数\nりんご,3\nみかん,5\n";
+        let (_dir, registry, path) = open_named("a.csv", content);
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let base = version_of(&registry, &path);
+        human_replaces(&registry, &path, "3", "4");
+        let now = version_of(&registry, &path);
+        let call = |tool: &str, extra: Value| {
+            let mut args = object(json!({"path": path, "baseVersion": base}));
+            args.extend(object(extra));
+            let result = match tool {
+                "set_cells" => server.set_cells(Extensions::new(), args).map(|_| ()),
+                "insert_rows" => server.insert_rows(Extensions::new(), args).map(|_| ()),
+                "delete_rows" => server.delete_rows(Extensions::new(), args).map(|_| ()),
+                "insert_columns" => server.insert_columns(Extensions::new(), args).map(|_| ()),
+                _ => server.delete_columns(Extensions::new(), args).map(|_| ()),
+            };
+            result.err().unwrap_or_default()
+        };
+
+        // 重なった書く範囲のうち入力の順で最初のもの。
+        assert_eq!(
+            call(
+                "set_cells",
+                json!({"cells": [
+                    {"row": 1, "column": 1, "oldValue": "名前", "value": "名"},
+                    {"row": 2, "column": 2, "oldValue": "4", "value": "9"},
+                ]})
+            ),
+            format!(
+                "CONFLICT: 2 行 2 列を、version {base} のあとに人間が変更しました（今の version は {now}）。read_table で読み直し、新しい version で呼び直してください。"
+            )
+        );
+        // 照合が先。
+        assert!(
+            call(
+                "set_cells",
+                json!({"cells": [{"row": 2, "column": 2, "oldValue": "3", "value": "9"}]})
+            )
+            .starts_with("VALUE_MISMATCH: ")
+        );
+        assert!(
+            call(
+                "insert_rows",
+                json!({"before": {"row": 2, "values": ["りんご", "4"]}, "rows": [["x"]]})
+            )
+            .starts_with("CONFLICT: 2 行を")
+        );
+        assert!(
+            call(
+                "delete_rows",
+                json!({"rows": [{"row": 1, "values": ["名前", "数"]}, {"row": 2, "values": ["りんご", "4"]}]})
+            )
+            .starts_with("CONFLICT: 2 行を")
+        );
+        assert!(
+            call("insert_columns", json!({"at": "end", "columns": [["x"]]}))
+                .starts_with("CONFLICT: 表の右端を"),
+            "2 行の末尾の 1 点は人間の変えた 4 の端"
+        );
+        assert!(
+            call(
+                "delete_columns",
+                json!({"columns": [{"column": 2, "firstRowValue": "数"}]})
+            )
+            .starts_with("CONFLICT: 2 列を")
+        );
+        assert_eq!(
+            registry.find(&path).unwrap().content(),
+            "名前,数\nりんご,4\nみかん,5\n"
+        );
+        assert!(
+            registry
+                .find(&path)
+                .unwrap()
+                .lock()
+                .agent_edits()
+                .is_empty()
+        );
+
+        // 重ならないものは書け、結果の version は書いたあとの版。
+        let output = server
+            .insert_rows(
+                Extensions::new(),
+                object(
+                    json!({"path": path, "baseVersion": base, "at": "start", "rows": [["a", "b"]]}),
+                ),
+            )
+            .unwrap()
+            .0;
+        assert_eq!(output.version, version_of(&registry, &path));
+        assert_eq!(output.version, now + 1);
+        let read = server
+            .read_table(object(json!({"path": path, "startRow": 2, "endRow": 2})))
+            .unwrap()
+            .0;
+        assert_eq!(read.version, output.version);
+    }
+
+    #[test]
+    fn table_tools_reject_too_large_base_version_before_out_of_range() {
+        let (_dir, registry, path) = open_named("a.csv", "a,b\n");
+        let server =
+            WithEditorServer::new(registry.clone(), Sessions::new(), test_chat(), TEST_PORT);
+        let version = version_of(&registry, &path);
+
+        let message = server
+            .set_cells(
+                Extensions::new(),
+                object(
+                    json!({"path": path, "baseVersion": version + 1000, "cells": [
+                        {"row": 9, "column": 1, "oldValue": "a", "value": "x"},
+                    ]}),
+                ),
+            )
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            message,
+            format!(
+                "INVALID_ARGUMENT: baseVersion（{}）が今の version（{version}）より大きいです。read_table で読み直してください。",
+                version + 1000
+            )
         );
     }
 
