@@ -45,14 +45,15 @@
 
 ### 文書の範囲
 - ツールで扱えるのは、アプリで開いている文書だけ。開いていないパスを指したら `NOT_OPEN` のエラーにする。エージェントがファイルを開く・作るツールはない（[ADR](../adr/2026-11-28-single-human-local-agents.md)）
+- MCP のツールは開いている文書（エディタの中の内容）を操作するもので、ファイルを操作しない。エージェントが文書をファイルに保存するツールはなく、保存は人間が行う（[files.md](files.md) の「保存」）。エージェントの編集は、人間が保存するまでファイルに書かれない
 
 ### ツール
 ツールの結果は JSON を 1 つの text の内容として返し、同じものを `structuredContent` にも入れる。各ツールは `tools/list` で、日本語で 1〜2 文の説明（`description`）と、成功の結果の形（`outputSchema`）を示す。行番号は 1 から数える。
 
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
-| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。開いた順。開いている文書がなければ `documents` は空の配列 |
-| `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体 |
+| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind", "unsaved"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。開いた順。開いている文書がなければ `documents` は空の配列 |
+| `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content", "unsaved"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体。`unsaved` は未保存かどうか（下の `unsaved`）で、範囲を指定したときも文書全体の状態 |
 | `get_outline` | `path` | `{"headings": [{"level", "text", "line", "path"}]}`。文書の中の順 |
 | `replace_text` | `path`・`oldText`・`newText` | `{"editId", "startLine", "endLine"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に） |
 | `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ） | 同上（`text` が入った範囲） |
@@ -66,7 +67,12 @@
 
 - `read_document` の範囲: `startLine`・`endLine` は 1 以上の整数。`startLine` だけなら末尾まで、`endLine` だけなら 1 行目から。`startLine` が `endLine` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startLine` が `lineCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `lineCount` を入れる。`endLine` が `lineCount` より大きいときは `lineCount` までに切り詰めて返す
 - 空の文書の `read_document` の `content` は `1\t`
-- 読み取りのツールは、呼ばれた時点の文書の内容（保存前の人間の編集を含む）を返す
+- 読み取りのツールは、呼ばれた時点の文書の内容（保存前の人間の編集とエージェントの編集を含む）を返す
+- `unsaved`（真偽値）: 文書が未保存（[files.md](files.md) の「未保存」。本文が最後に書いた内容と違う）なら `true`、そうでなければ `false`。人間の編集とエージェントの編集を分けない。呼ばれた時点の本体の正本で決める
+  - 画面からまだ本体に送れていない人間の変更（同期の帯が出ている間に打ったものなど。[sync.md](sync.md)）は数えない。このため、タブに未保存の印 `●` が出ていても `unsaved` が `false` のことがある
+  - `ファイルが見つかりません` の帯が出ている文書（[files.md](files.md)）も同じ定義で決める。ファイルがないことは返さない
+  - `unsaved` が `true` のとき、ディスクのファイルはアプリの内容より古い。エージェントが自分のファイルの読み取り・テスト・git でディスクを読むと、保存前の内容を見ない
+- `list_documents`・`read_document` の `description` には、`unsaved` が `true` のときディスクのファイルはアプリの内容より古いこと、保存は人間が行いエージェントの編集は人間が保存するまでファイルに書かれないことを書く（1〜2 文の規則に収める）。`outputSchema` には `unsaved`（boolean、必須）を入れる
 - 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
@@ -218,3 +224,6 @@
 - **MCP-052**: MCP-045 の `a.csv` に `set_cells` で 2 行 1 列（`oldValue: "りんご"`）の値を `a,"b"` にしたとき、そのセルのテキストが `"a,""b"""` になり、`read_table` の 2 行 1 列が `a,"b"` になる。ほかのセルのテキストは変わらない
 - **MCP-053**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` の 12 個が出て、どれにも説明と `outputSchema` が付く
 - **MCP-054**: MCP-045 の `a.csv` で、人間が（ウィンドウから）2 行 1 列の `りんご` を `青りんご` に書き換えるのと同時に、エージェントが `set_cells` で 3 行 2 列（`oldValue: "5"`）を `6` に書き換えたとき、収束したあとの文書が `名前,数\n青りんご,3\nみかん,6\n` になる
+- **MCP-055**: `/Users/u/a.md` と `/Users/u/b.md` を開き、人間が `a.md` にだけ文字を打って保存していないとき、`list_documents` が `a.md` に `unsaved: true`、`b.md` に `unsaved: false` を返す。人間が `a.md` で Cmd+S を押して保存を書き終えたあとは、`a.md` も `unsaved: false` になる
+- **MCP-056**: 中身が `一\n二\n三\n` の保存済みの文書 `a.md` で、エージェントが `replace_text` を `oldText: "三"`・`newText: "参"` で呼んだ直後に `read_document` を `startLine: 1`・`endLine: 1` で呼んだとき、`content` が `1\t一`、`unsaved` が `true` になる。人間がそのエージェントの編集を取り消して本文が `一\n二\n三\n` に戻ったあとは、`read_document` の `unsaved` が `false` になる
+- **MCP-057**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に、`read_document` の `outputSchema` の最上位に、`unsaved`（`boolean`、必須）があり、2 つのツールの `description` に `unsaved` と、保存は人間が行うことの説明がある
