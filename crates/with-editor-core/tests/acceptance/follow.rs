@@ -673,3 +673,31 @@ async fn file_232_a_deleted_folder_that_comes_back_clears_the_banner() -> anyhow
 fn listed_path(windows: &DocumentWindows, label: &str) -> PathBuf {
     windows.document(label).expect("開いている").path()
 }
+
+#[tokio::test]
+async fn file_041_replacing_through_a_temp_file_is_imported_not_followed() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n二\n三\n")?;
+    let observed = Observed::default();
+    let windows = observed.windows(&server.dir());
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let id = listed(&client, &window.label).await?["documentId"].clone();
+    tokio::time::sleep(WATCH_STARTS).await;
+
+    // 同じフォルダの一時ファイルに書いてから a.md に置き換える。
+    let temp = server.dir().join(".a.md.tmp");
+    fs::write(&temp, "一\n変更済み\n三\n")?;
+    fs::rename(&temp, &a)?;
+
+    assert!(line_2_becomes(&client, &a, "変更済み").await?);
+    let row = listed(&client, &window.label).await?;
+    assert_eq!(row["path"], path_str(&a));
+    assert_eq!(row["name"], "a.md");
+    assert_eq!(row["documentId"], id);
+    assert!(!observed.missing(&window.label));
+    tokio::time::sleep(WATCH_STARTS).await;
+    assert!(observed.followed().is_empty(), "置き換えは追いかけない");
+    client.cancel().await?;
+    server.stop().await
+}
