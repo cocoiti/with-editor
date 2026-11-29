@@ -822,3 +822,42 @@ async fn file_083_closing_with_save_while_the_banner_is_shown_asks_the_sheet() -
     assert!(asking.windows.document(&label).is_none(), "タブが閉じる");
     asking.server.stop().await
 }
+
+/// FILE-075・FILE-080 を、`check_file` に差し替えずに本当の監視の知らせで確かめる（監視から帯までの道筋）。
+#[tokio::test]
+async fn file_075_file_080_watched_external_change_while_unsaved_asks_within_2_seconds()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", ORIGINAL)?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    window.send(&windows, &window.type_locally(0, "人間"))?;
+    tokio::time::sleep(WATCH_STARTS).await;
+
+    // FILE-075: 2 秒以内に帯が出て、文書は変わらず、取り込みの知らせは出ない。
+    replace_externally(&a, THEIRS.as_bytes())?;
+    assert!(
+        eventually(WITHIN, || observed.status().external_change).await,
+        "帯が出る: {:?}",
+        observed.status()
+    );
+    assert!(observed.status().dirty, "● が出る");
+    window.process(&windows)?;
+    assert_eq!(window.content(), MINE);
+    assert_eq!(observed.imports(), 0);
+    assert_eq!(read(&a), THEIRS);
+
+    // FILE-080: 元の内容に戻すと、2 秒以内に帯が消え、文書は変わらず ● は残る。
+    replace_externally(&a, ORIGINAL.as_bytes())?;
+    assert!(
+        eventually(WITHIN, || !observed.status().external_change).await,
+        "帯が消える: {:?}",
+        observed.status()
+    );
+    assert!(observed.status().dirty, "● は残る");
+    window.process(&windows)?;
+    assert_eq!(window.content(), MINE);
+    assert_eq!(observed.imports(), 0);
+    server.stop().await
+}
