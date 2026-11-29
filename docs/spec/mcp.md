@@ -236,11 +236,12 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - 問い合わせはセッションを作らない。接続中のエージェントの一覧（[agent-edits.md](agent-edits.md)）に出ず、色を使わず、エージェントの編集の記録も作らない
 
 #### フックのスクリプト
-- リポジトリの `scripts/claude-code/pre-tool-use.sh`（実行できる権限付き）。POSIX sh と macOS に標準で入っている `curl`・`sed` だけを使う
+- リポジトリの `scripts/claude-code/pre-tool-use.sh`（実行できる権限付き）。POSIX sh と macOS に標準で入っている `cat`・`curl`・`sed` だけを使う
 - 設定ファイルの場所: 環境変数 `WITH_EDITOR_SETTINGS` があればそれ、なければ [app.md](app.md) の「設定ファイル」の場所
 - 設定ファイルから `"port"` の数と `"token"` の 64 文字の 16 進数を取り出す。キーと値の間の空白・改行の有無に依らない。取り出せない（ファイルがない・形が違う）ときは止めない
 - 標準入力をそのまま本文にして、`http://127.0.0.1:{port}/hooks/claude-code/pre-tool-use` に `Content-Type: application/json` で POST する。接続は 1 秒、全体は 2 秒で打ち切る。トークンはコマンドの引数に置かない（`ps` でほかのプロセスから見えないようにする）
 - 応答が HTTP 200 なら、本文を標準出力にそのまま書いて終了コード 0。それ以外（接続できない＝アプリが起動していない、時間切れ、HTTP 401・403・400 など、`curl` がない）は標準出力に何も書かずに終了コード 0（止めない）。終了コード 2 は使わない
+- 問い合わせずに終わるとき（設定ファイルから取り出せない、`curl` がない）も、標準入力を最後まで読んでから終了コード 0 で終わる（読まずに終わると、フックの入力を書いている Claude Code の書き込みが閉じた管に当たる）
 - トークンを標準出力・標準エラーに出さない
 - 開いている文書を覚えない（呼ばれるたびに問い合わせる）
 
@@ -372,3 +373,4 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-089**: `a.md`・`b.md` を開き、`b.md` の `documentId` を d として `b.md` を閉じたあと、`replace_text` を `documentId: d`・`oldText: "一"`・`newText: "壱"` で呼ぶと、text が `NOT_OPEN: {d} はアプリで開いていません。` で始まるエラーになり、`a.md` は変わらず、エージェントの編集の一覧（[agent-edits.md](agent-edits.md)）も増えない。`documentId: "x-1"` で呼んだときも `NOT_OPEN` になる
 - **MCP-090**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に、`read_document` の `outputSchema` の最上位に、`documentId`（`string`、必須）がある。`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`list_comments`・`add_comment` の `inputSchema` に、必須でない `path`・`documentId`（どちらも `string`）がある。`list_documents` の `description` に `documentId` の説明がある
 - **MCP-091**: 中身が `一\n古い文\n三\n` の `a.md`（`documentId` を d）と `b.md` を開いているとき、`add_comment` を `documentId: d`・`anchorText: "古い文"`・`text: "言い換えたい"` で呼ぶと成功する。続けて `list_comments` を `documentId: d` で呼ぶと、そのスレッドだけが `documentId` が d・`path` が `a.md` のパスで返る。`list_comments` を `path` と `documentId` の両方で呼ぶと `INVALID_ARGUMENT: path と documentId を同時に指定できません。` で始まるエラー、`add_comment` を `path` も `documentId` も付けずに呼ぶと `INVALID_ARGUMENT: path か documentId のどちらかを指定してください。` のエラーになり、スレッドは増えない
+- **MCP-092**: 設定ファイルがないとき・設定ファイルのトークンが違うときに、管の容量（64 KiB）より大きい約 768 KB の `Edit` の入力を標準入力に渡して `scripts/claude-code/pre-tool-use.sh` を起動すると、標準入力への書き込みは最後まで成功し（閉じた管に当たらない）、標準出力が空で終了コード 0 になる
