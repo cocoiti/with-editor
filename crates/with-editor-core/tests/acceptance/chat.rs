@@ -836,7 +836,7 @@ async fn chat_022_focus_stays_on_the_document_window_while_the_chat_window_is_in
         .as_ref()
         .expect("人のメッセージには開いていた文書がある")
         .iter()
-        .map(|d| d.summary.name.as_str())
+        .map(|d| d.name.as_str())
         .collect();
     assert_eq!(names, ["a.md", "b.md"]);
 
@@ -872,7 +872,7 @@ async fn chat_023_five_open_documents_and_none_are_captured_as_sent() -> anyhow:
         .as_ref()
         .unwrap()
         .iter()
-        .map(|d| d.summary.name.as_str())
+        .map(|d| d.name.as_str())
         .collect();
     assert_eq!(names, ["a.md", "b.md", "c.md", "d.md", "e.md"]);
     assert_eq!(sent.focused_document_id.as_deref(), Some(ids[4].as_str()));
