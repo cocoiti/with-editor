@@ -321,8 +321,17 @@ async fn mcp_032_other_paths_are_404_after_checks() -> anyhow::Result<()> {
     let unauthorized = server
         .http("GET", "/other", &borrow(&server.headers(None)), "")
         .await?;
+    let hook_sibling = server
+        .http(
+            "POST",
+            "/hooks/claude-code/other",
+            &borrow(&server.headers(Some(TOKEN))),
+            "{}",
+        )
+        .await?;
 
     assert_eq!(found.status, 404);
+    assert_eq!(hook_sibling.status, 404);
     assert_eq!(unauthorized.status, 401);
     server.stop().await
 }
@@ -1559,5 +1568,268 @@ async fn mcp_057_list_and_read_document_schemas_and_descriptions_have_unsaved() 
         );
     }
     client.cancel().await?;
+    server.stop().await
+}
+
+/// 正しい `Host`・トークンで、フックの問い合わせに `input` を POST する。
+async fn ask_hook(
+    server: &TestServer,
+    input: &serde_json::Value,
+) -> anyhow::Result<crate::support::HttpResponse> {
+    let mut headers = server.headers(Some(TOKEN));
+    headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    server
+        .http(
+            "POST",
+            "/hooks/claude-code/pre-tool-use",
+            &borrow(&headers),
+            &input.to_string(),
+        )
+        .await
+}
+
+/// フックの問い合わせの応答の本文の JSON（HTTP 200 で `application/json` であることも確かめる）。
+async fn hook_output(
+    server: &TestServer,
+    input: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    let response = ask_hook(server, &input).await?;
+    anyhow::ensure!(response.status == 200, "応答: {response:?}");
+    anyhow::ensure!(
+        response.header("content-type") == Some("application/json"),
+        "応答: {response:?}"
+    );
+    Ok(serde_json::from_str(&response.body)?)
+}
+
+/// 止める応答の理由の文。止めない応答なら失敗にする。
+fn deny_reason(output: &serde_json::Value) -> String {
+    let hook = &output["hookSpecificOutput"];
+    assert_eq!(hook["hookEventName"], "PreToolUse", "{output}");
+    assert_eq!(hook["permissionDecision"], "deny", "{output}");
+    hook["permissionDecisionReason"]
+        .as_str()
+        .expect("permissionDecisionReason")
+        .to_owned()
+}
+
+const STALE_DISK: &str = "ディスクのファイルはアプリの内容より古いです。";
+
+#[tokio::test]
+async fn mcp_060_hook_denies_writing_tools_on_open_documents() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n")?;
+    let b = server.write("b.md", "b\n")?;
+    let a_str = path_str(&a);
+
+    for tool in ["Edit", "Write", "MultiEdit"] {
+        let output = hook_output(
+            &server,
+            json!({"tool_name": tool, "tool_input": {"file_path": a_str}}),
+        )
+        .await?;
+        let reason = deny_reason(&output);
+        assert!(
+            reason.starts_with(&format!("{a_str} は with-editor で開いている文書で")),
+            "{tool}: {reason}"
+        );
+        assert!(reason.contains("replace_text"), "{tool}: {reason}");
+    }
+    let notebook = hook_output(
+        &server,
+        json!({"tool_name": "NotebookEdit", "tool_input": {"notebook_path": a_str}}),
+    )
+    .await?;
+    assert!(
+        deny_reason(&notebook).starts_with(&format!("{a_str} は with-editor で開いている文書で"))
+    );
+
+    let unopened = hook_output(
+        &server,
+        json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&b)}}),
+    )
+    .await?;
+    let read = hook_output(
+        &server,
+        json!({"tool_name": "Read", "tool_input": {"file_path": a_str}}),
+    )
+    .await?;
+    assert_eq!(unopened, json!({}));
+    assert_eq!(read, json!({}));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_061_hook_reason_says_the_disk_is_stale_until_saved() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = crate::support::FakeWindow::open(&windows, &server, &a)?;
+    let input = json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}});
+
+    window.type_at_end(&windows, "追記")?;
+    let unsaved = deny_reason(&hook_output(&server, input.clone()).await?);
+
+    assert!(unsaved.ends_with(STALE_DISK), "{unsaved}");
+
+    // Cmd+S（保存を書き終えてから戻る）。
+    windows.save(&window.label)?;
+    let saved = deny_reason(&hook_output(&server, input).await?);
+
+    assert!(!saved.contains(STALE_DISK), "{saved}");
+    server.stop().await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_062_hook_resolves_symlinks_and_relative_paths() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "中身\n")?;
+    let link = server.dir().join("link.md");
+    std::os::unix::fs::symlink(&a, &link)?;
+    let prefix = format!("{} は", path_str(&a));
+
+    let via_link = hook_output(
+        &server,
+        json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&link)}}),
+    )
+    .await?;
+    let relative = hook_output(
+        &server,
+        json!({"tool_name": "Edit", "tool_input": {"file_path": "a.md"}, "cwd": path_str(&server.dir())}),
+    )
+    .await?;
+    let without_cwd = hook_output(
+        &server,
+        json!({"tool_name": "Edit", "tool_input": {"file_path": "a.md"}}),
+    )
+    .await?;
+
+    let reason = deny_reason(&via_link);
+    assert!(reason.starts_with(&prefix), "{reason}");
+    let reason = deny_reason(&relative);
+    assert!(reason.starts_with(&prefix), "{reason}");
+    assert_eq!(without_cwd, json!({}));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_063_hook_checks_token_body_and_method_without_a_session() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n")?;
+    let input = json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}}).to_string();
+    let path = "/hooks/claude-code/pre-tool-use";
+
+    let missing = server
+        .http("POST", path, &borrow(&server.headers(None)), &input)
+        .await?;
+    let not_json = server
+        .http(
+            "POST",
+            path,
+            &borrow(&server.headers(Some(TOKEN))),
+            "not json",
+        )
+        .await?;
+    let not_object = server
+        .http("POST", path, &borrow(&server.headers(Some(TOKEN))), "[]")
+        .await?;
+    let get = server
+        .http("GET", path, &borrow(&server.headers(Some(TOKEN))), "")
+        .await?;
+    deny_reason(&hook_output(&server, serde_json::from_str(&input)?).await?);
+
+    assert_eq!(missing.status, 401);
+    assert_eq!(missing.body, "Unauthorized");
+    assert_eq!(not_json.status, 400);
+    assert_eq!(not_json.body, "Bad Request");
+    assert_eq!(not_object.status, 400);
+    assert_eq!(get.status, 405);
+    assert_eq!(get.header("allow"), Some("POST"));
+    assert_eq!(get.body, "Method Not Allowed");
+    // 問い合わせはセッションを作らない（「エージェントの接続なし」のまま）。
+    assert!(server.session_names().is_empty());
+    assert!(server.mcp.sessions().list().is_empty());
+    assert!(edit_ids(&server, &a).is_empty());
+    server.stop().await
+}
+
+/// スクリプトの終了コードと標準出力。
+struct HookRun {
+    code: Option<i32>,
+    stdout: String,
+}
+
+/// `settings` を `WITH_EDITOR_SETTINGS` に指して `scripts/claude-code/pre-tool-use.sh` を起動し、`input` を標準入力に渡す。
+async fn run_hook_script(
+    settings: &std::path::Path,
+    input: &serde_json::Value,
+) -> anyhow::Result<HookRun> {
+    use std::io::Write;
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/claude-code/pre-tool-use.sh");
+    let settings = settings.to_owned();
+    let input = input.to_string();
+    // 本体は同じランタイムで動いているので、待つあいだも止めないよう別のスレッドで起動する。
+    tokio::task::spawn_blocking(move || {
+        let mut child = std::process::Command::new(script)
+            .env("WITH_EDITOR_SETTINGS", settings)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .expect("標準入力")
+            .write_all(input.as_bytes())?;
+        let output = child.wait_with_output()?;
+        Ok(HookRun {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout)?,
+        })
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn mcp_064_hook_script_prints_the_answer_or_nothing() -> anyhow::Result<()> {
+    let token = "0123456789abcdef".repeat(4);
+    let server = TestServer::start().await?;
+    server.mcp.replace_token(token.clone()).await;
+    let a = server.open("a.md", "一\n")?;
+    let input = json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}});
+    let settings_dir = tempfile::tempdir()?;
+    let write_settings = |name: &str, port: u16, token: &str| -> anyhow::Result<_> {
+        let path = settings_dir.path().join(name);
+        // キーと値の間の改行・空白に依らずに読めること。
+        std::fs::write(
+            &path,
+            format!("{{\n  \"port\":\n    {port},\n  \"token\" : \"{token}\"\n}}\n"),
+        )?;
+        Ok(path)
+    };
+
+    let current = write_settings("current.json", server.port(), &token)?;
+    let ok = run_hook_script(&current, &input).await?;
+
+    assert_eq!(ok.code, Some(0));
+    let output: serde_json::Value = serde_json::from_str(&ok.stdout)?;
+    deny_reason(&output);
+    assert!(!ok.stdout.contains(&token));
+
+    let not_listening = write_settings("closed.json", free_port(), &token)?;
+    let missing = settings_dir.path().join("missing.json");
+    let wrong_token = write_settings("wrong.json", server.port(), &"f".repeat(64))?;
+    for (case, settings) in [
+        ("待ち受けていない", &not_listening),
+        ("設定ファイルがない", &missing),
+        ("トークンが違う", &wrong_token),
+    ] {
+        let run = run_hook_script(settings, &input).await?;
+        assert_eq!(run.code, Some(0), "{case}");
+        assert_eq!(run.stdout, "", "{case}");
+    }
+    assert!(server.session_names().is_empty());
     server.stop().await
 }

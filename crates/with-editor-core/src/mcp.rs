@@ -8,13 +8,15 @@
 //! 起動・ポートの変更は [`crate::server`] が受け持つ。
 //!
 //! 接続の検査（`Host`・`Origin`・トークン）は [`access`]、セッションの記録は [`session_manager`] で行う。
-//! 同じ待ち受けの `GET /events`（イベントの流れの SSE）は [`events`] が受け持つ。
+//! 同じ待ち受けの `GET /events`（イベントの流れの SSE）は [`events`]、`POST /hooks/claude-code/pre-tool-use`
+//! （Claude Code のフックの問い合わせ）は [`hook`] が受け持つ。
 //!
 //! ツールの入力は rmcp の型付きの逆シリアライズに任せず、ここで検査して `INVALID_ARGUMENT` の
 //! ツールの結果で返す（`docs/adr/2026-11-28-mcp-tool-argument-validation.md`）。
 
 mod access;
 pub mod events;
+pub mod hook;
 mod session_manager;
 mod table_tools;
 
@@ -1210,10 +1212,11 @@ impl McpServer {
         }
     }
 
-    /// `port` で待ち受けるときの axum の Router を作る。`/mcp` で Streamable HTTP を、`/events` でイベントの流れを
-    /// 受け付け、どのパスも先に接続の検査をする。`cancellation_token` が取り消されたら、イベントの流れの接続も切る。
+    /// `port` で待ち受けるときの axum の Router を作る。`/mcp` で Streamable HTTP を、`/events` でイベントの流れを、
+    /// `/hooks/claude-code/pre-tool-use` でフックの問い合わせを受け付け、どのパスも先に接続の検査をする。`cancellation_token` が取り消されたら、イベントの流れの接続も切る。
     pub fn router(&self, port: u16, cancellation_token: CancellationToken) -> Router {
         let registry = self.registry.clone();
+        let hook_registry = self.registry.clone();
         let sessions = self.sessions.clone();
         let chat = self.chat.clone();
         let events_chat = self.chat.clone();
@@ -1245,6 +1248,12 @@ impl McpServer {
                         method,
                         headers,
                     )
+                }),
+            )
+            .route(
+                hook::PATH,
+                any(move |method: Method, body: axum::body::Body| {
+                    hook::handle(hook_registry.clone(), method, body)
                 }),
             )
             .fallback(|| async { StatusCode::NOT_FOUND })
