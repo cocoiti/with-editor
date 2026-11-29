@@ -68,6 +68,21 @@ fn changed_within(rx: &mpsc::Receiver<Vec<PathBuf>>, want: &Path, timeout: Durat
     false
 }
 
+/// 監視が `dir` の変化を知らせ始めるまで待つ（FSEvents は監視を始めてから少し遅れて知らせ始めるので、
+/// 始めた直後の変化は届かないことがある）。一覧に出ない隠しファイルを書き、その知らせが届いたら始まったとする。
+/// 待ちは知らせが届くことの条件で待ち、固定の長さでは待たない。
+fn wait_watching(rx: &mpsc::Receiver<Vec<PathBuf>>, dir: &Path) {
+    let probe = dir.join(".watch-ready");
+    for i in 0..50 {
+        fs::write(&probe, i.to_string()).expect("確かめのファイルを書ける");
+        if changed_within(rx, dir, Duration::from_millis(200)) {
+            fs::remove_file(&probe).expect("確かめのファイルを消せる");
+            return;
+        }
+    }
+    panic!("監視が {} の変化を知らせ始めない", dir.display());
+}
+
 fn watch(root: &Path) -> anyhow::Result<(FolderWatcher, mpsc::Receiver<Vec<PathBuf>>)> {
     let (tx, rx) = mpsc::channel();
     let watcher = FolderWatcher::start(root, folders::DEBOUNCE, move |changed| {
@@ -170,6 +185,8 @@ fn folder_004_files_made_or_removed_in_visible_open_folders_are_reported_within_
     fs::create_dir_all(&sub)?;
     let (watcher, rx) = watch(&root)?;
     watcher.set_dirs([sub.clone()]);
+    wait_watching(&rx, &root);
+    wait_watching(&rx, &sub);
 
     fs::write(root.join("new.md"), "x")?;
     assert!(changed_within(&rx, &root, WITHIN));
@@ -416,6 +433,7 @@ fn folder_021_the_opened_folder_disappearing_and_coming_back_is_reported() -> an
     fs::create_dir(&root)?;
     fs::write(root.join("a.md"), "x")?;
     let (_watcher, rx) = watch(&root)?;
+    wait_watching(&rx, &root);
 
     fs::remove_dir_all(&root)?;
     assert!(changed_within(&rx, &root, WITHIN));
@@ -605,6 +623,7 @@ async fn folder_022_a_deleted_file_leaves_the_list_but_its_tab_stays_missing() -
     let a = FakeWindow::open(&windows, &server, &folder.join("a.md"))?;
     tabs.place_in(Some(&label), &a.label);
     let (_watcher, rx) = watch(&folder)?;
+    wait_watching(&rx, &folder);
 
     fs::remove_file(folder.join("a.md"))?;
     assert!(changed_within(&rx, &folder, WITHIN));
