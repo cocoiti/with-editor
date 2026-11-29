@@ -12,6 +12,7 @@ import {
 import {
   type FileActions,
   notifyFlushed,
+  notifyUnsent,
   type TabInfo,
   type TabsBackend,
   type TabsState,
@@ -56,8 +57,10 @@ export interface DocumentWindowOptions {
   transport?: (documentId: string) => SyncTransport;
   /** 本体からこのウィンドウへのイベントを受け取る。単体テストでは模したものを渡す。 */
   listen?: WindowListen;
-  /** 文書を送り切ったことを本体に知らせる。単体テストでは模したものを渡す。 */
-  flushed?: (documentId: string) => Promise<void>;
+  /** 文書を送り切ったこと（`complete` が偽なら、送れなかった変更が残っていること）を本体に知らせる。単体テストでは模したものを渡す。 */
+  flushed?: (documentId: string, complete: boolean) => Promise<void>;
+  /** 同期が途切れてまだ本体へ送れていない変更があるかを本体に知らせる。単体テストでは模したものを渡す。 */
+  unsent?: (documentId: string, unsent: boolean) => Promise<void>;
   /** 帯のボタンで本体に頼む。単体テストでは模したものを渡す。 */
   fileActions?: (documentId: string) => FileActions;
   /** エージェントの編集の見え方のために本体とやりとりする。単体テストでは模したものを渡す。 */
@@ -189,6 +192,7 @@ export async function mountDocumentWindow(
     transport = tauriSyncTransport,
     listen = listenOnCurrentWindow,
     flushed = notifyFlushed,
+    unsent = notifyUnsent,
     fileActions = tauriFileActions,
     agentEdits = tauriAgentEditsBackend,
     tabs: tabsBackend = tauriTabsBackend,
@@ -224,7 +228,8 @@ export async function mountDocumentWindow(
       documentId,
       transport: transport(documentId),
       listen: router.forDocument(documentId),
-      flushed: () => flushed(documentId),
+      flushed: (complete) => flushed(documentId, complete),
+      unsent: (pending) => unsent(documentId, pending),
       fileActions: fileActions(documentId),
       agentEdits: agentEdits(documentId),
       notify: (message, ms) => toast.show(message, ms),

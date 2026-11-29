@@ -3,7 +3,7 @@
 ## 概要
 with-editor は CSV・TSV のファイルを、ほかの文書と同じテキストの文書として開く。文書の正本は CSV／TSV のテキストのままで、表（行とセル）はそのテキストを読むたびに作る見え方にする。表を変える操作は、表を書き直さず、変わるセルや行のテキストの範囲だけを書き換える。エージェントは表の文書を `read_table` で表として読み、表のツール（`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`）でセル・行・列を書き換えられる（ツールの入出力とエラーは [mcp.md](mcp.md)）。
 
-この領域は、どの文書が表の文書か、テキストから表をどう読むか、表を変える操作をテキストにどう書くかを扱う。ファイルを開く・作る・保存する規則（文字コード・BOM・改行コード・自動保存・外部の変更）は表の文書にもそのまま当たる（[files.md](files.md)）。表の文書のウィンドウには、テキストがハイライトなしでそのまま出る（[editor.md](editor.md)）。
+この領域は、どの文書が表の文書か、テキストから表をどう読むか、表を変える操作をテキストにどう書くかを扱う。ファイルを開く・作る・保存する規則（文字コード・BOM・改行コード・保存・外部の変更）は表の文書にもそのまま当たる（[files.md](files.md)）。表の文書のウィンドウには、テキストがハイライトなしでそのまま出る（[editor.md](editor.md)）。
 
 ## 用語
 | 用語 | 意味 |
@@ -60,5 +60,5 @@ with-editor は CSV・TSV のファイルを、ほかの文書と同じテキス
 - **TABLE-006**: 2500 行の CSV に `read_table` を範囲なしで呼んだとき、1〜1000 行が返り `truncated: true`・`endRow: 1000` になる。`startRow: 2001` では 2001〜2500 行が返り `truncated: false` になる。`startRow: 3000` では説明に `2500` を含む `INVALID_ARGUMENT` のエラーになる
 - **TABLE-007**: 空の `e.csv` に `read_table` を呼んだとき、`rowCount: 0`・`columnCount: 0`・`rows: []`・`truncated: false`・`startRow: null`・`endRow: null` が返る
 - **TABLE-008**: `a.md` に `read_table` を呼んだとき、`a.csv` に `get_outline` を呼んだとき、`a.csv` に `insert_text` を `sectionEnd` で呼んだとき、どれも `UNSUPPORTED_DOCUMENT` のエラーになり文書は変わらない。`a.csv` に `replace_text` を呼んだときは成功する
-- **TABLE-009**: BOM 付きで改行が CRLF の `excel.csv` を開いて `replace_text` で 1 か所を書き換えたとき、保存されたファイルの先頭に BOM が残り、改行がすべて CRLF になる
+- **TABLE-009**: BOM 付きで改行が CRLF の `excel.csv` を開いて `replace_text` で 1 か所を書き換えて Cmd+S で保存したとき、ファイルの先頭に BOM が残り、改行がすべて CRLF になる
 - **TABLE-010**: 開いている `a.csv` を削除し、`ファイルが見つかりません` の帯の「別の場所に保存」で `a.md` にしたとき、`list_documents` の `kind` が `"text"` になり、`read_table` が `UNSUPPORTED_DOCUMENT` のエラーになる

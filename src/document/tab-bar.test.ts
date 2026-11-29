@@ -45,7 +45,7 @@ describe("createTabBar", () => {
     expect(tabs[0].querySelector(".tab-close")!.getAttribute("aria-label")).toBe("a.md を閉じる");
   });
 
-  it("未保存のタブは読み上げの名前に「未保存」を入れ、印を付ける（APP-044・APP-054）", () => {
+  it("未保存のタブは読み上げの名前に「未保存」を入れ、印を付ける（APP-061・APP-054）", () => {
     const { bar } = setup();
     bar.render([{ ...tabInfo("doc-1", "a.md"), dirty: true }, tabInfo("doc-2", "b.md")], "doc-1");
 

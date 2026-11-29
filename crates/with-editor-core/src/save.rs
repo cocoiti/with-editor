@@ -1,55 +1,46 @@
-//! 自動保存と、アプリの外での変更の取り込み（`docs/spec/files.md` の「改行コード」「自動保存」「外部の変更」
-//! 「ファイルがなくなったとき」「閉じる」）。
+//! 保存と、アプリの外での変更の取り込み（`docs/spec/files.md` の「改行コード」「保存」「外部の変更」
+//! 「ファイルがなくなったとき」）。
 //!
-//! 文書の正本（yrs の `Doc`）が変わったら（人間・エージェント・外部の変更のどれでも）、最後の変更から
-//! [`SAVE_DELAY`] たったときにファイルに書く。続けて変わる間は待ち直す。書くのは文書ごとの専用のスレッドで、
-//! 「保存」（Cmd+S）や閉じる・終了のときは呼んだスレッドで、待たずにすぐ書く（[`AutoSave::save`]・
-//! [`AutoSave::write_pending`]）。書き込みは 1 つずつ行う。
+//! ファイルに書くのは人間が保存したとき（メニューの「保存」・閉じる・終了の確かめの「保存」「すべて保存」・帯の
+//! 「元の場所に保存」「別の場所に保存」）だけで、呼んだスレッドで書く（[`Saver::save`]・[`Saver::write_for_close`]・
+//! [`Saver::save_as`]）。人間の編集・エージェントの編集・外部の変更の取り込み・時間の経過では書かない
+//! （`docs/adr/2026-11-29-explicit-save-only.md`）。
+//!
+//! 未保存は、文書の本文（LF）と「最後に書いた内容」を比べて決める。正本が変わるたびに比べ直し、取り消しなどで
+//! 同じに戻れば未保存でなくなる。同期が途切れて画面にまだ送れていない変更がある間（[`Saver::set_unsent`]）も
+//! 未保存の印を出す。
 //!
 //! 書くときは、書き込みの権限を先に確かめ、同じフォルダの一時ファイル（[`temp_path`]）に元のファイルの権限を写して
 //! 書き、ディスクに書き切ってから置き換える（[`write_file`]）。未保存か・書けなかった理由・ファイルがないか・
 //! UTF-8 でない内容に変わったか（[`SaveStatus`]）が変わったら、作るときに渡した関数で知らせる。
 //!
-//! ファイルは `crate::watch` で監視し、変化を知ったら読んで確かめる（[`AutoSave::check_file`]）。読むのも書き込みと
+//! ファイルは `crate::watch` で監視し、変化を知ったら読んで確かめる（[`Saver::check_file`]）。読むのも書き込みと
 //! 同じく 1 つずつにし、自分が書いている途中の内容を外部の変更と取り違えない。外部の変更を取り込んだら、作るときに
 //! 渡した関数で知らせる。
 //!
-//! ロックは「書き込み → 文書（`Document::lock`）→ 自動保存の状態」の順にだけ取る。正本の変更の通知は文書の
-//! ロックの中で届くので、そこでは文書のロックを取らない。
+//! ロックは「書き込み → 文書（`Document::lock`）→ 保存の状態」の順にだけ取る。正本の変更の通知は文書の
+//! ロックの中で届くので、そこでは文書のロックを取らず、通知のトランザクションから本文を読む。
 
 use std::{
     fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, Weak,
+        Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicU64, Ordering},
     },
-    thread::JoinHandle,
-    time::{Duration, Instant},
 };
 
 use serde::Serialize;
+use yrs::{GetString, TextRef};
 
 use crate::{
-    document::{Document, LineEnding, decode},
+    document::{CONTENT, Document, LineEnding, decode},
     watch::{self, FileWatcher},
 };
 
-/// 最後の変更から書くまでの間。
-pub const SAVE_DELAY: Duration = Duration::from_millis(1000);
-
 /// 未保存の印。題名のファイル名の後ろに付ける。
 pub const DIRTY_MARK: &str = "●";
-
-/// 閉じる・終了のときに書けなかったときのダイアログの題名。
-pub const CANNOT_CLOSE_TITLE: &str = "閉じられません";
-
-/// 閉じる・終了のときに書けなかったときのダイアログの、書かずに閉じるボタン。
-pub const CLOSE_WITHOUT_SAVING: &str = "保存せずに閉じる";
-
-/// 閉じる・終了のときに書けなかったときのダイアログの、閉じないボタン。
-pub const CANCEL: &str = "キャンセル";
 
 /// ファイルがなくなったときの帯の文言と、そのまま閉じるときのダイアログの本文。
 pub const MISSING_MESSAGE: &str = "ファイルが見つかりません";
@@ -205,15 +196,15 @@ impl fmt::Display for SaveError {
 
 impl std::error::Error for SaveError {}
 
-/// 文書の保存の状態。ウィンドウの題名の未保存の印と、帯の欄の帯に出す。
+/// 文書の保存の状態。ウィンドウの題名・タブの未保存の印と、帯の欄の帯に出す。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveStatus {
-    /// 変更から書き終わるまでの間（書けなかったときも）は真。
+    /// 未保存（本文が最後に書いた内容と違う。同期が途切れて画面にまだ送れていない変更があるときも）。
     pub dirty: bool,
     /// 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けたら `None`。
     pub error: Option<String>,
-    /// ファイルがなくなった（[`MISSING_MESSAGE`] の帯を出し、自動保存を止めている）。
+    /// ファイルがなくなった（[`MISSING_MESSAGE`] の帯を出す）。
     pub missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった（[`NOT_UTF8_MESSAGE`] の帯を出す）。
     pub not_utf8: bool,
@@ -225,14 +216,14 @@ pub type StatusListener = Arc<dyn Fn(&SaveStatus) + Send + Sync>;
 /// 外部の変更を取り込んだことを受け取る。
 pub type ImportListener = Arc<dyn Fn() + Send + Sync>;
 
-/// 自動保存の知らせを受け取る関数。
+/// 保存の知らせを受け取る関数。
 #[derive(Clone, Default)]
 pub struct Listeners {
     pub status: Option<StatusListener>,
     pub imported: Option<ImportListener>,
 }
 
-/// ファイルを読んで確かめた結果（[`AutoSave::check_file`]）。
+/// ファイルを読んで確かめた結果（[`Saver::check_file`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checked {
     /// 最後に書いた内容と同じ（自分が書いたことによる変化を含む）。
@@ -247,23 +238,16 @@ pub enum Checked {
     Unreadable,
 }
 
-/// 今の時刻を返す。単体テストでは、時刻を手で進める時計に差し替える。
-type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
-
-/// 1 つの文書の自動保存。捨てると（[`AutoSave::stop`]）、それ以後は書かず、監視もやめる。
-pub struct AutoSave {
+/// 1 つの文書の保存。捨てると（[`Saver::stop`]）、それ以後は書かず、監視もやめる。
+pub struct Saver {
     shared: Arc<Shared>,
     observer: String,
-    thread: Mutex<Option<JoinHandle<()>>>,
     watcher: Mutex<Option<FileWatcher>>,
 }
 
 struct Shared {
     document: Arc<Document>,
-    delay: Duration,
-    clock: Clock,
     state: Mutex<State>,
-    wake: Condvar,
     /// 書き込みと、ファイルを読んで確かめることを 1 つずつにする。
     writing: Mutex<()>,
     /// 最後に知らせた状態。知らせる順と状態の順を合わせるため、このロックの中で今の状態を読んで知らせる。
@@ -273,29 +257,25 @@ struct Shared {
 
 #[derive(Debug)]
 struct State {
-    /// 正本が変わった回数。
-    changes: u64,
-    /// 書けた内容が、何回目までの変更を含むか。
-    saved: u64,
-    /// 最後に書こうとした内容が、何回目までの変更を含むか（書けなかったときも進める）。
-    attempted: u64,
-    last_change: Instant,
+    /// 最後に書いた内容（文書の `last_written` の写し）。正本の変更の通知は文書のロックの中で届くので、そこで
+    /// 比べられるよう、ここにも持つ。
+    written: String,
+    /// 本文が `written` と違う。
+    changed: bool,
+    /// 同期が途切れて、画面にまだ正本へ送れていない変更がある。
+    unsent: bool,
     error: Option<SaveError>,
-    /// ファイルがなくなった。自動では書かない。
+    /// ファイルがなくなった。
     missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった。
     not_utf8: bool,
-    /// 最後に読んだ UTF-8 でない内容（`not_utf8` の間だけ）。監視が同じ変更を重ねて・遅れて知らせても、
-    /// そのあとの人間の変更を書かないことにしないよう、新しい外部の変更かを見分ける。
-    foreign: Option<Vec<u8>>,
-    paused: bool,
     stopped: bool,
 }
 
 impl State {
     fn status(&self) -> SaveStatus {
         SaveStatus {
-            dirty: self.changes != self.saved,
+            dirty: self.changed || self.unsent,
             error: self.error.as_ref().map(SaveError::message),
             missing: self.missing,
             not_utf8: self.not_utf8,
@@ -303,80 +283,58 @@ impl State {
     }
 }
 
-impl fmt::Debug for AutoSave {
+impl fmt::Debug for Saver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AutoSave")
+        f.debug_struct("Saver")
             .field("document", &self.shared.document.path())
             .field("state", &*self.shared.state())
             .finish_non_exhaustive()
     }
 }
 
-/// 正本の変更を受け取る観測の名前を、自動保存ごとに違うものにする。
+/// 正本の変更を受け取る観測の名前を、保存ごとに違うものにする。
 static NEXT_OBSERVER: AtomicU64 = AtomicU64::new(1);
 
-impl AutoSave {
-    /// `document` の自動保存とファイルの監視を始める。状態が変わったら・外部の変更を取り込んだら `listeners` で知らせる。
+impl Saver {
+    /// `document` の保存の状態の追跡とファイルの監視を始める。状態が変わったら・外部の変更を取り込んだら
+    /// `listeners` で知らせる。
     pub fn start(document: Arc<Document>, listeners: Listeners) -> Self {
-        Self::with_delay(document, SAVE_DELAY, listeners)
-    }
-
-    /// 最後の変更から `delay` で書く自動保存を始める（単体テスト用）。
-    pub fn with_delay(document: Arc<Document>, delay: Duration, listeners: Listeners) -> Self {
-        Self::with_clock(document, delay, Arc::new(Instant::now), listeners)
-    }
-
-    /// 時刻を `clock` から読む自動保存を始める。単体テストで時刻を手で進めるため。時計を進めたら
-    /// [`Shared::wake`] で自動保存のスレッドを起こす。
-    fn with_clock(
-        document: Arc<Document>,
-        delay: Duration,
-        clock: Clock,
-        listeners: Listeners,
-    ) -> Self {
-        let now = clock();
-        let shared = Arc::new(Shared {
-            document,
-            delay,
-            clock,
-            state: Mutex::new(State {
-                changes: 0,
-                saved: 0,
-                attempted: 0,
-                last_change: now,
-                error: None,
-                missing: false,
-                not_utf8: false,
-                foreign: None,
-                paused: false,
-                stopped: false,
-            }),
-            wake: Condvar::new(),
-            writing: Mutex::new(()),
-            published: Mutex::new(SaveStatus::default()),
-            listeners,
-        });
-        let observer = format!("autosave:{}", NEXT_OBSERVER.fetch_add(1, Ordering::Relaxed));
-        {
-            // 観測の関数が自動保存を持ち続けないよう、弱い参照にする。
+        let observer = format!("save:{}", NEXT_OBSERVER.fetch_add(1, Ordering::Relaxed));
+        let shared = {
+            let state = document.lock();
+            let written = state.last_written().to_owned();
+            let changed = state.content() != written;
+            let text: TextRef = state.doc().get_or_insert_text(CONTENT);
+            let shared = Arc::new(Shared {
+                document: Arc::clone(&document),
+                state: Mutex::new(State {
+                    written,
+                    changed,
+                    unsent: false,
+                    error: None,
+                    missing: false,
+                    not_utf8: false,
+                    stopped: false,
+                }),
+                writing: Mutex::new(()),
+                published: Mutex::new(SaveStatus {
+                    dirty: changed,
+                    ..SaveStatus::default()
+                }),
+                listeners,
+            });
+            // 観測の関数が保存を持ち続けないよう、弱い参照にする。
             let weak: Weak<Shared> = Arc::downgrade(&shared);
-            let state = shared.document.lock();
             state
                 .doc()
-                .observe_update_v1(observer.as_str(), move |_, _| {
+                .observe_update_v1(observer.as_str(), move |txn, _| {
                     if let Some(shared) = weak.upgrade() {
-                        shared.changed();
+                        shared.changed(&text.get_string(txn));
                     }
                 })
                 .expect("文書のロックの中では、ほかのトランザクションはない");
-        }
-        let thread = std::thread::Builder::new()
-            .name(format!("autosave {}", shared.document.name()))
-            .spawn({
-                let shared = Arc::clone(&shared);
-                move || shared.run()
-            })
-            .expect("自動保存のスレッドを作れる");
+            shared
+        };
         let watcher = {
             let weak: Weak<Shared> = Arc::downgrade(&shared);
             FileWatcher::start(&shared.document.path(), watch::DEBOUNCE, move || {
@@ -395,12 +353,11 @@ impl AutoSave {
         Self {
             shared,
             observer,
-            thread: Mutex::new(Some(thread)),
             watcher: Mutex::new(watcher),
         }
     }
 
-    /// 自動保存する文書。
+    /// 保存する文書。
     pub fn document(&self) -> &Arc<Document> {
         &self.shared.document
     }
@@ -410,27 +367,23 @@ impl AutoSave {
         self.shared.state().status()
     }
 
-    /// 待たずにすぐ書く（メニューの「保存」・帯の「元の場所に保存」）。変更がないときも書き、ファイルがなくなっていれば
+    /// 今の内容を書く（メニューの「保存」・帯の「元の場所に保存」）。変更がないときも書き、ファイルがなくなっていれば
     /// 作る。
     pub fn save(&self) -> Result<(), SaveError> {
         self.shared.save(Mode::Create)
     }
 
-    /// まだ書いていない変更があれば、待たずにすぐ書く（閉じる・終了のとき）。なければ何もしない。ファイルがなくなって
-    /// いれば、変更がなくても書かずに [`SaveError::missing`] を返す。
-    pub fn write_pending(&self) -> Result<(), SaveError> {
-        let status = self.status();
-        if status.missing {
-            Err(SaveError::missing())
-        } else if status.dirty {
-            self.shared.save(Mode::Auto)
-        } else {
-            Ok(())
+    /// 今の内容を書く（閉じる・終了の確かめの「保存」「すべて保存」）。ファイルがなくなっていれば、作らずに
+    /// [`SaveError::missing`] を返す。
+    pub fn write_for_close(&self) -> Result<(), SaveError> {
+        if self.status().missing {
+            return Err(SaveError::missing());
         }
+        self.shared.save(Mode::Existing)
     }
 
     /// 今の内容を `path`（シンボリックリンクを解決したパス）に書き、文書をそのパスの文書にする（帯の「別の場所に保存」）。
-    /// ウィンドウの題名・監視の先が変わり、帯を消して自動保存を再開する。書けなかったときはパスを変えない。
+    /// ウィンドウの題名・監視の先が変わり、帯を消す。書けなかったときはパスを変えない。
     pub fn save_as(&self, path: &Path) -> Result<(), SaveError> {
         self.shared.save_as(path)?;
         if let Some(watcher) = &*self.watcher.lock().unwrap_or_else(|e| e.into_inner()) {
@@ -444,40 +397,35 @@ impl AutoSave {
         self.shared.check_file()
     }
 
-    /// 自動で書くのを止める（変更は数え続ける。[`AutoSave::save`] では書ける）。
-    pub fn pause(&self) {
-        self.shared.state().paused = true;
+    /// 画面にまだ正本へ送れていない変更があるか（同期が途切れている間）を受け取る。ある間は未保存の印を出す。
+    pub fn set_unsent(&self, unsent: bool) {
+        self.shared.state().unsent = unsent;
+        self.shared.publish(false);
     }
 
-    /// 自動で書くのを再開する。止めている間に変わっていれば、最後の変更から待って書く。
-    pub fn resume(&self) {
-        let mut state = self.shared.state();
-        state.paused = false;
-        state.last_change = state.last_change.max((self.shared.clock)());
-        drop(state);
-        self.shared.wake.notify_all();
-    }
-
-    /// 自動保存とファイルの監視をやめる。それ以後は書かない（書いている途中なら書き終わるのを待つ）。何度呼んでもよい。
+    /// 保存の状態の追跡とファイルの監視をやめる。それ以後は書かない（書いている途中なら書き終わるのを待つ）。
+    /// 何度呼んでもよい。
     pub fn stop(&self) {
-        self.shared.state().stopped = true;
-        self.shared.wake.notify_all();
+        {
+            let _writing = self.shared.writing();
+            let mut state = self.shared.state();
+            if state.stopped {
+                return;
+            }
+            state.stopped = true;
+        }
         drop(
             self.watcher
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take(),
         );
-        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(thread) = thread {
-            let _ = thread.join();
-            let state = self.shared.document.lock();
-            let _ = state.doc().unobserve_update_v1(self.observer.as_str());
-        }
+        let state = self.shared.document.lock();
+        let _ = state.doc().unobserve_update_v1(self.observer.as_str());
     }
 }
 
-impl Drop for AutoSave {
+impl Drop for Saver {
     fn drop(&mut self) {
         self.stop();
     }
@@ -486,8 +434,8 @@ impl Drop for AutoSave {
 /// 書くときに、ファイルがなければ作るか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// 自動保存・閉じるとき。ファイルがなければ作らず、なくなったことにする。
-    Auto,
+    /// 閉じる・終了の確かめ。ファイルがなければ作らず、なくなったことにする。
+    Existing,
     /// 「保存」・「元の場所に保存」。ファイルがなければ作る。
     Create,
 }
@@ -501,14 +449,12 @@ impl Shared {
         self.writing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 正本が変わった（文書のロックの中から呼ばれる）。
-    fn changed(&self) {
+    /// 正本が変わって本文が `content` になった（文書のロックの中から呼ばれる）。
+    fn changed(&self, content: &str) {
         {
             let mut state = self.state();
-            state.changes += 1;
-            state.last_change = (self.clock)();
+            state.changed = content != state.written;
         }
-        self.wake.notify_all();
         self.publish(false);
     }
 
@@ -524,39 +470,42 @@ impl Shared {
         }
     }
 
-    /// 今の内容と、それが何回目までの変更を含むか、書くバイト列。
-    fn snapshot(&self) -> (String, u64, Vec<u8>) {
+    /// 今の内容と、書くバイト列。
+    fn snapshot(&self) -> (String, Vec<u8>) {
         let document = self.document.lock();
         let content = document.content();
-        // 文書のロックの中なので、ここまでの変更の数と内容がそろう。
-        let changes = self.state().changes;
         let bytes = encode(&content, document.line_ending(), document.bom());
-        (content, changes, bytes)
+        (content, bytes)
     }
 
-    /// 書こうとした結果を状態に入れる。書けたら、帯（書けなかった・なくなった・UTF-8 でない）を消す。
-    fn record(&self, changes: u64, result: &Result<(), SaveError>) {
-        let mut state = self.state();
-        state.attempted = state.attempted.max(changes);
+    /// 書こうとした結果を状態に入れる。書けたら `content` を最後に書いた内容にし、帯（書けなかった・なくなった・
+    /// UTF-8 でない）を消す。`moved` は書けたときに文書のパスを変える先。
+    fn record(&self, content: String, result: &Result<(), SaveError>, moved: Option<PathBuf>) {
         match result {
             Ok(()) => {
-                state.saved = state.saved.max(changes);
+                // 書いている間に変わった分は未保存のまま残すよう、文書のロックの中で今の本文と比べ直す。
+                let mut document = self.document.lock();
+                if let Some(path) = moved {
+                    self.document.set_path(path);
+                }
+                let current = document.content();
+                document.set_last_written(content.clone());
+                let mut state = self.state();
+                state.changed = current != content;
+                state.written = content;
                 state.error = None;
                 state.missing = false;
                 state.not_utf8 = false;
-                state.foreign = None;
             }
             Err(e) if e.is_missing() => {
+                let mut state = self.state();
                 if !state.missing {
                     state.error = None;
                 }
                 state.missing = true;
             }
-            Err(e) => state.error = Some(e.clone()),
+            Err(e) => self.state().error = Some(e.clone()),
         }
-        drop(state);
-        // なくなっていたのを書けたら、自動保存のスレッドを起こす。
-        self.wake.notify_all();
     }
 
     /// 今の内容を書く。
@@ -565,10 +514,10 @@ impl Shared {
         if self.state().stopped {
             return Ok(());
         }
-        let (content, changes, bytes) = self.snapshot();
+        let (content, bytes) = self.snapshot();
         let path = self.document.path();
         let result = match mode {
-            Mode::Auto => write_file(&path, &bytes).map_err(|e| {
+            Mode::Existing => write_file(&path, &bytes).map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
                     SaveError::missing()
                 } else {
@@ -577,10 +526,7 @@ impl Shared {
             }),
             Mode::Create => create_file(&path, &bytes),
         };
-        if result.is_ok() {
-            self.document.lock().set_last_written(content);
-        }
-        self.record(changes, &result);
+        self.record(content, &result, None);
         self.publish(false);
         result
     }
@@ -591,15 +537,10 @@ impl Shared {
         if self.state().stopped {
             return Ok(());
         }
-        let (content, changes, bytes) = self.snapshot();
+        let (content, bytes) = self.snapshot();
         let result = create_file(path, &bytes);
-        if result.is_ok() {
-            let resolved = crate::document::resolve(path);
-            let mut document = self.document.lock();
-            document.set_last_written(content);
-            self.document.set_path(resolved);
-        }
-        self.record(changes, &result);
+        let moved = result.is_ok().then(|| crate::document::resolve(path));
+        self.record(content, &result, moved);
         // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
         self.publish(result.is_ok());
         result
@@ -625,32 +566,28 @@ impl Shared {
                 eprintln!("{} を読めない: {e}", path.display());
                 Checked::Unreadable
             }
-            Ok(bytes) => match decode(bytes.clone()) {
+            Ok(bytes) => match decode(bytes) {
                 None => {
+                    // 外で書かれた内容を、人間が保存するまで上書きしない。最後に書いた内容も変えない。
                     let mut state = self.state();
                     state.missing = false;
                     state.not_utf8 = true;
-                    // 外で書かれた内容を、人間の操作なしに上書きしない。次に文書が変わったときに書く。
-                    // 前に読んだのと同じ内容なら新しい外部の変更ではない（監視の重ねた・遅れた知らせ）。そのときは
-                    // 数え直さず、その間に人間が打った変更を書けるままにする。
-                    if state.foreign.as_deref() != Some(bytes.as_slice()) {
-                        state.attempted = state.changes;
-                        state.foreign = Some(bytes);
-                    }
                     Checked::NotUtf8
                 }
                 Some((theirs, _, _)) => {
-                    // 文書のロックの中で取り込む。取り込みの変更の通知（`changed`）も、このロックの中で届く。
-                    let imported = self.document.lock().import_external(&theirs);
+                    // 文書のロックの中で取り込み、最後に書いた内容と未保存かをそろえる。取り込みの変更の通知
+                    // （`changed`）も、このロックの中で届く。
+                    let mut document = self.document.lock();
+                    // 取り込みの通知で比べる相手を先に読んだ内容にし、途中の状態（未保存）を知らせない。
+                    self.state().written = theirs.clone();
+                    let imported = document.import_external(&theirs);
+                    let written = document.last_written().to_owned();
+                    let changed = document.content() != written;
                     let mut state = self.state();
-                    if state.missing {
-                        state.missing = false;
-                        // 戻ってきたら自動保存を再開する。まだ書いていない変更は、最後の変更から待って書く。
-                        state.attempted = state.saved;
-                        state.last_change = state.last_change.max((self.clock)());
-                    }
+                    state.written = written;
+                    state.changed = changed;
+                    state.missing = false;
                     state.not_utf8 = false;
-                    state.foreign = None;
                     if imported {
                         Checked::Imported
                     } else {
@@ -659,7 +596,6 @@ impl Shared {
                 }
             },
         };
-        self.wake.notify_all();
         self.publish(false);
         if checked == Checked::Imported
             && let Some(imported) = &self.listeners.imported
@@ -668,48 +604,18 @@ impl Shared {
         }
         checked
     }
-
-    /// 自動保存のスレッド。書いていない変更があれば、最後の変更から `delay` たったときに書く。書けなかったときは、
-    /// 次の変更まで書かない。ファイルがなくなっている間は書かない。
-    fn run(&self) {
-        let mut state = self.state();
-        loop {
-            if state.stopped {
-                return;
-            }
-            if state.paused || state.missing || state.changes <= state.attempted {
-                state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
-                continue;
-            }
-            let due = state.last_change + self.delay;
-            let now = (self.clock)();
-            if now < due {
-                state = self
-                    .wake
-                    .wait_timeout(state, due - now)
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
-                continue;
-            }
-            drop(state);
-            if let Err(e) = self.save(Mode::Auto) {
-                eprintln!("{} を保存できない: {e}", self.document.path().display());
-            }
-            state = self.state();
-        }
-    }
 }
-
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
 
     use yrs::{Text, Transact};
 
     use super::*;
-    use crate::document::{CONTENT, Registry};
-
-    const DELAY: Duration = Duration::from_millis(100);
+    use crate::document::Registry;
 
     fn open(bytes: &[u8]) -> (tempfile::TempDir, PathBuf, Arc<Document>) {
         let dir = tempfile::tempdir().unwrap();
@@ -881,207 +787,159 @@ mod tests {
         assert!(!temp_path(&path).exists());
     }
 
-    /// 手で進める時計。
-    #[derive(Clone)]
-    struct ManualClock(Arc<Mutex<Instant>>);
-
-    impl ManualClock {
-        fn new() -> Self {
-            Self(Arc::new(Mutex::new(Instant::now())))
-        }
-
-        fn clock(&self) -> Clock {
-            let now = Arc::clone(&self.0);
-            Arc::new(move || *now.lock().unwrap())
-        }
-
-        /// 時計を進め、自動保存のスレッドを起こす。
-        fn advance(&self, autosave: &AutoSave, by: Duration) {
-            // スレッドは状態のロックを持ったまま時刻を読んで待ちに入るので、同じロックの中で進めれば起こし損ねない。
-            let state = autosave.shared.state();
-            *self.0.lock().unwrap() += by;
-            drop(state);
-            autosave.shared.wake.notify_all();
-        }
+    fn remove_last_char(document: &Document) {
+        let state = document.lock();
+        let text = state.doc().get_or_insert_text(CONTENT);
+        let len = text.len(&state.doc().transact());
+        text.remove_range(&mut state.doc().transact_mut(), len - 1, 1);
     }
 
-    /// 自動保存のスレッドに、起きて時刻を確かめる間を与える（書かないことを確かめる前に置く）。
-    fn let_thread_run() {
-        std::thread::sleep(Duration::from_millis(20));
+    /// 更新日時を古くする。
+    fn make_old(path: &Path) -> std::time::SystemTime {
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        old
+    }
+
+    fn dirty() -> SaveStatus {
+        SaveStatus {
+            dirty: true,
+            ..SaveStatus::default()
+        }
     }
 
     #[test]
-    fn 最後の変更から待って書き_続けて変わる間は待ち直す() {
-        // 実際の時間ではなく手で進める時計を使い、テストのスレッドが遅れても結果が変わらないようにする。
-        // 待つ時間を長くしておき、時計を進めずに書くことはないようにする。
-        const DELAY: Duration = Duration::from_secs(60);
+    fn 編集しても書かず_未保存になり_保存で書いて印を消す() {
         let (_dir, path, document) = open(b"a");
         let (listener, rx) = statuses();
-        let clock = ManualClock::new();
-        let autosave = AutoSave::with_clock(
-            Arc::clone(&document),
-            DELAY,
-            clock.clock(),
-            status_only(listener),
-        );
+        let saver = Saver::start(Arc::clone(&document), status_only(listener));
 
-        for chunk in ["1", "2", "3"] {
-            append(&document, chunk);
-            clock.advance(&autosave, DELAY / 2);
-            let_thread_run();
-            assert_eq!(
-                fs::read_to_string(&path).unwrap(),
-                "a",
-                "打っている間は書かない"
-            );
-        }
-        // 最初の変更からは DELAY を過ぎたが、最後の変更からは半分しかたっていない。
-        clock.advance(&autosave, DELAY / 2 - Duration::from_millis(1));
-        let_thread_run();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "a", "待ち直している");
-        assert!(autosave.status().dirty);
+        append(&document, "b");
+        std::thread::sleep(Duration::from_millis(300));
 
-        clock.advance(&autosave, Duration::from_millis(1));
-        assert!(wait_until(|| fs::read_to_string(&path).unwrap() == "a123"));
-        assert!(wait_until(|| !autosave.status().dirty));
-        assert_eq!(document.lock().last_written(), "a123");
-
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a");
+        assert_eq!(saver.status(), dirty());
+        saver.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(document.lock().last_written(), "ab");
         let got: Vec<_> = rx.try_iter().collect();
-        assert_eq!(
-            got,
-            [
-                SaveStatus {
-                    dirty: true,
-                    ..SaveStatus::default()
-                },
-                SaveStatus::default()
-            ]
-        );
+        assert_eq!(got, [dirty(), SaveStatus::default()]);
+    }
+
+    #[test]
+    fn 取り消して最後に書いた内容に戻ったら未保存でなくなる() {
+        let (_dir, path, document) = open(b"a");
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        let old = make_old(&path);
+
+        append(&document, "x");
+        assert!(saver.status().dirty);
+        remove_last_char(&document);
+
+        assert!(!saver.status().dirty);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+    }
+
+    #[test]
+    fn 開いたときの内容が空でも比べる() {
+        let (_dir, _path, document) = open(b"");
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+
+        append(&document, "1\n2\n");
+
+        assert!(saver.status().dirty);
     }
 
     #[test]
     fn crlf_と_bom_のファイルはそのまま戻して書く() {
         let (_dir, path, document) = open(b"\xEF\xBB\xBFa\r\nb\r\n");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
 
         append(&document, "c\n");
+        saver.save().unwrap();
 
-        assert!(wait_until(|| !autosave.status().dirty));
         assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFa\r\nb\r\nc\r\n");
     }
 
     #[test]
     fn save_は変更がなくても書く() {
         let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
-        let old = an_hour_ago();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        let old = make_old(&path);
 
-        autosave.save().unwrap();
+        saver.save().unwrap();
 
         assert!(fs::metadata(&path).unwrap().modified().unwrap() > old);
         assert_eq!(fs::read_to_string(&path).unwrap(), "a");
     }
 
     #[test]
-    fn write_pending_は変更があるときだけすぐ書く() {
-        let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(
-            Arc::clone(&document),
-            Duration::from_secs(60),
-            Listeners::default(),
-        );
-        let old = an_hour_ago();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+    fn 同期が途切れて送れていない変更がある間は未保存にする() {
+        let (_dir, _path, document) = open(b"a");
+        let (listener, rx) = statuses();
+        let saver = Saver::start(Arc::clone(&document), status_only(listener));
 
-        autosave.write_pending().unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        saver.set_unsent(true);
+        assert!(saver.status().dirty);
+        saver.set_unsent(false);
 
-        append(&document, "b");
-        autosave.write_pending().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
-        assert!(!autosave.status().dirty);
+        assert!(!saver.status().dirty);
+        let got: Vec<_> = rx.try_iter().collect();
+        assert_eq!(got, [dirty(), SaveStatus::default()]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn 書けなかったら理由を知らせ_次の変更で書けたら消す() {
+    fn 書けなかったら理由を知らせ_編集し直しても書かず_次の保存で書けたら消す() {
         let (_dir, path, document) = open(b"a");
         set_mode(&path, 0o444);
         if writable_anyway(&path) {
             eprintln!("root で動いているので飛ばす");
             return;
         }
-        let (listener, rx) = statuses();
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, status_only(listener));
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
 
         append(&document, "b");
-        assert!(wait_until(|| autosave.status().error.is_some()));
+        assert_eq!(saver.status(), dirty(), "保存するまで帯は出ない");
+        let error = saver.save().unwrap_err();
         let failed = SaveStatus {
             dirty: true,
             error: Some("保存できません: 書き込みの権限がありません".into()),
             ..SaveStatus::default()
         };
-        assert_eq!(autosave.status(), failed);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "a");
-        assert_eq!(document.content(), "ab");
-        // 次の変更まで書き直さない。
-        set_mode(&path, 0o644);
-        std::thread::sleep(DELAY * 3);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "a");
-
-        append(&document, "c");
-        assert!(wait_until(|| !autosave.status().dirty));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "abc");
-        assert_eq!(autosave.status(), SaveStatus::default());
-        let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(
-            got.first(),
-            Some(&SaveStatus {
-                dirty: true,
-                ..SaveStatus::default()
-            })
+            error.message(),
+            "保存できません: 書き込みの権限がありません"
         );
-        assert!(got.contains(&failed));
-        assert_eq!(got.last(), Some(&SaveStatus::default()));
-    }
-
-    #[test]
-    fn 止めている間は書かず_再開したら書く() {
-        let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
-
-        autosave.pause();
-        append(&document, "b");
-        std::thread::sleep(DELAY * 3);
+        assert_eq!(saver.status(), failed);
+        assert!(!temp_path(&path).exists());
+        set_mode(&path, 0o644);
+        append(&document, "c");
+        std::thread::sleep(Duration::from_millis(300));
         assert_eq!(fs::read_to_string(&path).unwrap(), "a");
+        assert_eq!(saver.status(), failed);
 
-        autosave.resume();
-        assert!(wait_until(|| fs::read_to_string(&path).unwrap() == "ab"));
+        saver.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "abc");
+        assert_eq!(saver.status(), SaveStatus::default());
     }
 
     #[test]
     fn やめたあとは書かない() {
         let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
 
         append(&document, "b");
-        autosave.stop();
-        append(&document, "c");
-        std::thread::sleep(DELAY * 3);
+        saver.stop();
+        saver.stop();
 
-        assert_eq!(fs::read_to_string(&path).unwrap(), "a");
-        autosave.save().unwrap();
+        saver.save().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "a");
     }
 
@@ -1106,10 +964,17 @@ mod tests {
     }
 
     #[test]
-    fn 置き換えで書き換えられたら監視で知って取り込む() {
+    fn 置き換えで書き換えられたら監視で知って取り込み_未保存にしない() {
         let (_dir, path, document) = open("一\n二\n".as_bytes());
-        let (listeners, imports) = counting_imports();
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, listeners);
+        let (imports_listeners, imports) = counting_imports();
+        let (listener, rx) = statuses();
+        let saver = Saver::start(
+            Arc::clone(&document),
+            Listeners {
+                status: Some(listener),
+                ..imports_listeners
+            },
+        );
         std::thread::sleep(Duration::from_millis(300));
 
         replace_externally(&path, "一\n変更済み\n".as_bytes());
@@ -1118,175 +983,124 @@ mod tests {
         assert!(wait_until(|| imports.load(Ordering::SeqCst) == 1));
         assert_eq!(document.lock().last_written(), "一\n変更済み\n");
         assert!(document.lock().agent_edits().is_empty());
-        assert_eq!(autosave.status().error, None);
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(rx.try_iter().count(), 0, "途中で未保存の印を出さない");
     }
 
     #[test]
     fn 自分が書いた変化は取り込まない() {
         let (_dir, path, document) = open(b"a");
         let (listeners, imports) = counting_imports();
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, listeners);
+        let saver = Saver::start(Arc::clone(&document), listeners);
 
         append(&document, "b");
-        assert!(wait_until(|| fs::read_to_string(&path).unwrap() == "ab"));
+        saver.save().unwrap();
         std::thread::sleep(watch::DEBOUNCE * 3);
 
-        assert_eq!(autosave.check_file(), Checked::Unchanged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+        assert_eq!(saver.check_file(), Checked::Unchanged);
         assert_eq!(imports.load(Ordering::SeqCst), 0);
         assert_eq!(document.content(), "ab");
     }
 
     #[test]
-    fn 書いていない変更と外部の変更の両方が残り_ファイルにも入る() {
+    fn 保存していない変更と外部の変更の両方が残り_未保存のまま_保存でファイルにも入る() {
         let (_dir, path, document) = open("一\n二\n三\n".as_bytes());
-        let autosave = AutoSave::with_delay(
-            Arc::clone(&document),
-            Duration::from_secs(60),
-            Listeners::default(),
-        );
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
         append(&document, "四\n");
 
         fs::write(&path, "一\n二\n変更\n").unwrap();
-        assert_eq!(autosave.check_file(), Checked::Imported);
+        assert_eq!(saver.check_file(), Checked::Imported);
 
         assert_eq!(document.content(), "一\n二\n変更\n四\n");
-        autosave.write_pending().unwrap();
+        assert!(saver.status().dirty);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n変更\n");
+        saver.save().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n変更\n四\n");
+        assert!(!saver.status().dirty);
     }
 
     #[test]
-    fn utf_8_でない内容はすぐには上書きせず_次の変更で書く() {
+    fn utf_8_でない内容は上書きせず_保存で書いて帯を消す() {
         let (_dir, path, document) = open("本文\n".as_bytes());
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
         let sjis = b"\x93\xfa\x96\x7b\x8c\xea\n";
-        // 書いていない変更があっても、UTF-8 でない内容に変わったら上書きしない。
-        autosave.pause();
-        append(&document, "追記");
         fs::write(&path, sjis).unwrap();
 
-        assert_eq!(autosave.check_file(), Checked::NotUtf8);
-        autosave.resume();
-        assert!(autosave.status().not_utf8);
-        std::thread::sleep(DELAY * 3);
+        assert_eq!(saver.check_file(), Checked::NotUtf8);
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                not_utf8: true,
+                ..SaveStatus::default()
+            },
+            "最後に書いた内容は変えないので未保存でない"
+        );
+        append(&document, "!");
+        std::thread::sleep(Duration::from_millis(300));
         assert_eq!(fs::read(&path).unwrap(), sjis);
-        assert_eq!(document.content(), "本文\n追記");
 
-        append(&document, "!");
-        assert!(wait_until(|| !autosave.status().not_utf8));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "本文\n追記!");
-        assert!(!autosave.status().dirty);
-    }
-
-    #[test]
-    fn 同じ_utf_8_でない内容の知らせが遅れて届いても_そのあとの変更は書く() {
-        // 監視は同じ外部の変更を重ねて、または遅れて知らせることがある（Linux の inotify）。人間が打ったあとに
-        // 届いた知らせで、その変更を書かないことにしてはいけない。時計は手で進め、監視の知らせは手で呼ぶ。
-        const DELAY: Duration = Duration::from_secs(60);
-        let (_dir, path, document) = open("本文\n".as_bytes());
-        let clock = ManualClock::new();
-        let autosave = AutoSave::with_clock(
-            Arc::clone(&document),
-            DELAY,
-            clock.clock(),
-            Listeners::default(),
-        );
-        let sjis = b"\x93\xfa\x96\x7b\x8c\xea\n";
-        fs::write(&path, sjis).unwrap();
-        assert_eq!(autosave.check_file(), Checked::NotUtf8);
-
-        append(&document, "!");
-        // 同じ内容についての知らせが、打ったあとに届く。
-        assert_eq!(autosave.check_file(), Checked::NotUtf8);
-        clock.advance(&autosave, DELAY);
-
-        assert!(wait_until(|| !autosave.status().not_utf8));
+        saver.save().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "本文\n!");
-        assert!(!autosave.status().dirty);
-    }
-
-    #[test]
-    fn utf_8_でない内容が打ったあとにまた変わったら_そのあとの変更まで書かない() {
-        const DELAY: Duration = Duration::from_secs(60);
-        let (_dir, path, document) = open("本文\n".as_bytes());
-        let clock = ManualClock::new();
-        let autosave = AutoSave::with_clock(
-            Arc::clone(&document),
-            DELAY,
-            clock.clock(),
-            Listeners::default(),
-        );
-        fs::write(&path, b"\xff\n").unwrap();
-        assert_eq!(autosave.check_file(), Checked::NotUtf8);
-        append(&document, "!");
-        // 打ったあとに、外でまた別の UTF-8 でない内容に書き換えられた。これは新しい外部の変更なので上書きしない。
-        let other = b"\xfe\n";
-        fs::write(&path, other).unwrap();
-        assert_eq!(autosave.check_file(), Checked::NotUtf8);
-        clock.advance(&autosave, DELAY);
-        let_thread_run();
-        assert_eq!(fs::read(&path).unwrap(), other);
-        assert!(autosave.status().not_utf8);
+        assert_eq!(saver.status(), SaveStatus::default());
     }
 
     #[test]
     fn utf_8_でない内容から正しい内容に戻ったら帯を消す() {
         let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
         fs::write(&path, b"\xff").unwrap();
-        assert_eq!(autosave.check_file(), Checked::NotUtf8);
+        assert_eq!(saver.check_file(), Checked::NotUtf8);
 
         fs::write(&path, b"a").unwrap();
 
-        assert_eq!(autosave.check_file(), Checked::Unchanged);
-        assert!(!autosave.status().not_utf8);
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert!(!saver.status().not_utf8);
     }
 
     #[test]
     fn なくなったら作らず_閉じるときはなくなったことを返す() {
         let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
         fs::remove_file(&path).unwrap();
 
-        assert_eq!(autosave.check_file(), Checked::Missing);
+        assert_eq!(saver.check_file(), Checked::Missing);
         append(&document, "b");
-        std::thread::sleep(DELAY * 3);
 
-        assert!(!path.exists());
-        let status = autosave.status();
+        let status = saver.status();
         assert!(status.missing && status.dirty);
-        assert_eq!(autosave.write_pending(), Err(SaveError::missing()));
+        assert_eq!(saver.write_for_close(), Err(SaveError::missing()));
         assert_eq!(SaveError::missing().message(), "ファイルが見つかりません");
         assert!(!path.exists());
     }
 
     #[test]
-    fn 自動保存でなくなったと知ったときも作らない() {
+    fn 閉じるときの保存でなくなったと知ったときも作らない() {
         let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
-        drop(autosave.watcher.lock().unwrap().take());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        drop(saver.watcher.lock().unwrap().take());
         fs::remove_file(&path).unwrap();
-
         append(&document, "b");
 
-        assert!(wait_until(|| autosave.status().missing));
-        assert_eq!(autosave.status().error, None);
+        assert_eq!(saver.write_for_close(), Err(SaveError::missing()));
+
+        assert!(saver.status().missing);
+        assert_eq!(saver.status().error, None);
         assert!(!path.exists());
     }
 
     #[test]
-    fn 元の場所に保存で作り直し_自動保存を再開する() {
+    fn 元の場所に保存で作り直す() {
         let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
         fs::remove_file(&path).unwrap();
-        autosave.check_file();
+        saver.check_file();
         append(&document, "b");
 
-        autosave.save().unwrap();
+        saver.save().unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
-        assert_eq!(autosave.status(), SaveStatus::default());
-        append(&document, "c");
-        assert!(wait_until(|| fs::read_to_string(&path).unwrap() == "abc"));
+        assert_eq!(saver.status(), SaveStatus::default());
     }
 
     #[test]
@@ -1296,38 +1110,40 @@ mod tests {
         let path = dir.path().join("x/a.md");
         fs::write(&path, "a").unwrap();
         let (document, _) = Registry::new().open(&path).unwrap();
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
         fs::remove_dir_all(dir.path().join("x")).unwrap();
-        autosave.check_file();
+        saver.check_file();
 
-        let error = autosave.save().unwrap_err();
+        let error = saver.save().unwrap_err();
 
         assert!(!error.is_missing());
-        let status = autosave.status();
+        let status = saver.status();
         assert!(status.missing);
         assert_eq!(status.error, Some(error.message()));
         assert!(error.message().starts_with("保存できません: "));
         // 次に確かめたときも、保存できない帯は消さない。
-        autosave.check_file();
-        assert_eq!(autosave.status().error, Some(error.message()));
+        saver.check_file();
+        assert_eq!(saver.status().error, Some(error.message()));
     }
 
     #[test]
-    fn なくなったファイルが戻ってきたら取り込んで再開する() {
+    fn なくなったファイルが戻ってきたら取り込み_そのあとの編集は書かない() {
         let (_dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
         std::thread::sleep(Duration::from_millis(300));
         fs::remove_file(&path).unwrap();
-        assert!(wait_until(|| autosave.status().missing));
+        assert!(wait_until(|| saver.status().missing));
 
         fs::write(&path, "戻ってきた").unwrap();
 
-        assert!(wait_until(|| !autosave.status().missing));
+        assert!(wait_until(|| !saver.status().missing));
         assert_eq!(document.content(), "戻ってきた");
+        assert!(!saver.status().dirty);
         append(&document, "!");
-        assert!(wait_until(
-            || fs::read_to_string(&path).unwrap() == "戻ってきた!"
-        ));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "戻ってきた");
+        saver.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "戻ってきた!");
     }
 
     #[test]
@@ -1341,20 +1157,23 @@ mod tests {
         fs::write(&a, "a").unwrap();
         let (document, _) = Registry::new().open(&a).unwrap();
         let (listener, rx) = statuses();
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, status_only(listener));
+        let saver = Saver::start(Arc::clone(&document), status_only(listener));
         fs::remove_file(&a).unwrap();
-        autosave.check_file();
+        saver.check_file();
         append(&document, "b");
 
-        autosave.save_as(&b).unwrap();
+        saver.save_as(&b).unwrap();
 
         assert_eq!(fs::read_to_string(&b).unwrap(), "ab");
         assert_eq!(document.path(), b);
         assert_eq!(document.name(), "b.md");
-        assert_eq!(autosave.status(), SaveStatus::default());
+        assert_eq!(saver.status(), SaveStatus::default());
         assert_eq!(rx.try_iter().last(), Some(SaveStatus::default()));
         append(&document, "c");
-        assert!(wait_until(|| fs::read_to_string(&b).unwrap() == "abc"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(fs::read_to_string(&b).unwrap(), "ab");
+        saver.save().unwrap();
+        assert_eq!(fs::read_to_string(&b).unwrap(), "abc");
         assert!(!a.exists());
         std::thread::sleep(Duration::from_millis(300));
         replace_externally(&b, b"external");
@@ -1364,16 +1183,11 @@ mod tests {
     #[test]
     fn 別の場所に書けなければパスを変えない() {
         let (dir, path, document) = open(b"a");
-        let autosave = AutoSave::with_delay(Arc::clone(&document), DELAY, Listeners::default());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
 
-        let error = autosave.save_as(&dir.path().join("none/b.md")).unwrap_err();
+        let error = saver.save_as(&dir.path().join("none/b.md")).unwrap_err();
 
-        assert_eq!(autosave.status().error, Some(error.message()));
+        assert_eq!(saver.status().error, Some(error.message()));
         assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
-    }
-
-    /// 更新日時を古くするための時刻。
-    fn an_hour_ago() -> std::time::SystemTime {
-        std::time::SystemTime::now() - Duration::from_secs(3600)
     }
 }

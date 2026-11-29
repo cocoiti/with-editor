@@ -144,7 +144,7 @@ describe("mountDocumentWindow", () => {
     await flush();
 
     expect(flushed).toHaveBeenCalledTimes(1);
-    expect(flushed).toHaveBeenCalledWith("doc-1");
+    expect(flushed).toHaveBeenCalledWith("doc-1", true);
     expect(backend.text()).toBe("打った本文\n");
   });
 
@@ -380,7 +380,7 @@ describe("タブ", () => {
     await flush();
 
     expect(saveBanner(win)?.textContent).toBe(message);
-    expect(flushed.mock.calls).toEqual([["doc-2"]]);
+    expect(flushed.mock.calls).toEqual([["doc-2", true]]);
     await select("doc-2");
     expect(saveBanner(win)).toBeNull();
     expect(win.layout.element.textContent).not.toContain(message);

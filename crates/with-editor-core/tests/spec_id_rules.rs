@@ -231,7 +231,8 @@ fn reference_fix_stale_references_to_renumbered_id_are_found() {
     ws.write(mt, &mt_orig);
 
     // ADR
-    let adr = "docs/adr/2026-11-28-local-file-canonical.md";
+    // 承認済み（accepted）の ADR で確かめる（置き換え済みの ADR は ID を確かめない）。
+    let adr = "docs/adr/2026-11-29-explicit-save-only.md";
     let adr_orig = ws.read(adr);
     let adr_with = |cid: &str| format!("{adr_orig}\n- `{cid}` もこの決定に当たる\n");
     ws.write(adr, &adr_with(&stale));
@@ -274,7 +275,8 @@ fn retired_id_may_stay_in_adr_but_not_elsewhere() {
     append_condition(&ws, &id("FILE", max + 2));
     ws.assert_passes("欠番のある SPEC");
 
-    let adr = "docs/adr/2026-11-28-local-file-canonical.md";
+    // 承認済み（accepted）の ADR で確かめる（置き換え済みの ADR は ID を確かめない）。
+    let adr = "docs/adr/2026-11-29-explicit-save-only.md";
     let adr_orig = ws.read(adr);
     ws.write(
         adr,

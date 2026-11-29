@@ -213,21 +213,37 @@ pub fn document_save_as<R: Runtime>(
     document_id: String,
 ) -> Result<(), String> {
     check_tab(&window, &document_id)?;
-    crate::closing::flush_then(&app, vec![document_id.clone()], move |app| {
+    crate::closing::flush_then(&app, vec![document_id.clone()], move |app, _| {
         crate::files::save_as(app, document_id);
     });
     Ok(())
 }
 
 /// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、タブの文書 `document_id` のまだ本体に送っていない変更を
-/// 送り切った（`crate::closing::DOCUMENT_FLUSH` への返事）。
+/// 送り切った（`crate::closing::DOCUMENT_FLUSH` への返事）。`complete` が偽なら、送れなかった変更が残っている
+/// （`docs/spec/sync.md` の「ウィンドウと正本の同期が途切れたとき」）。省いたら送り切れたとする。
 #[tauri::command]
 pub fn document_flushed<R: Runtime>(
     window: WebviewWindow<R>,
     flushes: State<'_, Flushes>,
     document_id: String,
+    complete: Option<bool>,
 ) -> Result<(), String> {
     check_tab(&window, &document_id)?;
-    flushes.done(&document_id);
+    flushes.done(&document_id, complete.unwrap_or(true));
+    Ok(())
+}
+
+/// 呼んだ文書のウィンドウの、タブの文書 `document_id` に、同期が途切れてまだ正本へ送れていない変更があるか
+/// （`unsent`）。ある間は、正本が最後に書いた内容と同じでも未保存の印を出す（`docs/spec/sync.md`）。
+#[tauri::command]
+pub fn document_unsent<R: Runtime>(
+    window: WebviewWindow<R>,
+    document_windows: State<'_, DocumentWindows>,
+    document_id: String,
+    unsent: bool,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    document_windows.set_unsent(&document_id, unsent);
     Ok(())
 }

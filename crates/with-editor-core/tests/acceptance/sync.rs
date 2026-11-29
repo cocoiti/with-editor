@@ -2,21 +2,27 @@
 //!
 //! 「同時に」は、2 つのセッションから `tokio::join!` で同時に呼ぶことに読み替える。
 //!
-//! 人間のウィンドウが関わる条件（SYNC-001・SYNC-005・SYNC-006・SYNC-008・SYNC-011・MCP-007 のウィンドウの側）は、
+//! 人間のウィンドウが関わる条件（SYNC-014・SYNC-015・SYNC-005・SYNC-006・SYNC-008・SYNC-011・MCP-007 のウィンドウの側）は、
 //! 文書のウィンドウの代わりに yrs の `Doc` を同期の窓口（`with_editor_core::sync::DocumentWindows`）に
 //! y-sync のメッセージでつないで確かめる。「人間が打っている間に」は、ウィンドウの `Doc` に入れた変更を
 //! 正本に送る前にエージェントのツールを呼ぶことに読み替える。
 //! 画面の側（SYNC-002・SYNC-007・SYNC-009・SYNC-010・EDIT-004）は `e2e/sync.spec.ts` で確かめる。
-//! SYNC-001 の「ファイルにも両方が入る」は、文書の自動保存（docs/spec/files.md）が書いたファイルで確かめる。
+//! SYNC-014 の「Cmd+S を押したあとのファイル」は `DocumentWindows::save` で書いたファイルで確かめる。SYNC-015 の
+//! 「送信が続けて失敗して同期の帯が出ている間に打つ」は、打った変更を正本に送らず、画面が本体に「まだ送れていない
+//! 変更がある」と知らせ（`DocumentWindows::set_unsent`）、閉じる前の送り切りの返事が来ない（`Closer::unsynced`）
+//! ことに読み替える。帯とその間の送信の失敗は画面の側（`src/document/sync.test.ts`・`e2e/sync.spec.ts`）で確かめる。
 
 use std::{path::Path, time::Duration};
 
 use serde_json::json;
-use with_editor_core::sync::DocumentWindows;
+use with_editor_core::{
+    closing::{Answer, Step},
+    sync::DocumentWindows,
+};
 use yrs::{sync::SyncMessage, updates::encoder::Encode};
 
 use crate::support::{
-    Client, FakeWindow, TestServer, call, error_text, eventually, path_str, structured,
+    Client, Closer, FakeWindow, TestServer, call, error_text, eventually, path_str, structured,
 };
 
 #[tokio::test]
@@ -186,7 +192,7 @@ async fn sync_011_malformed_sync_data_does_not_change_document_and_later_edits_r
 }
 
 #[tokio::test]
-async fn sync_001_human_typing_and_agent_replace_text_converge_in_canonical_and_window()
+async fn sync_014_human_typing_and_agent_replace_text_converge_and_cmd_s_writes_both()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let initial: String = (1..=12)
@@ -223,15 +229,82 @@ async fn sync_001_human_typing_and_agent_replace_text_converge_in_canonical_and_
     assert_eq!(lines[1], "新しい");
     assert_eq!(lines[9], "人間の文");
     assert_eq!(lines.len(), 12);
-    // ファイルにも両方が入る（自動保存は最後の変更から 1 秒）。
-    assert!(
-        eventually(Duration::from_secs(2), || std::fs::read_to_string(&a)
-            .is_ok_and(|file| file == canonical))
-        .await,
-        "{:?}",
-        std::fs::read_to_string(&a)
-    );
+    // Cmd+S のあとのファイルにも両方が入る。
+    windows.save(&window.label)?;
+    assert_eq!(std::fs::read_to_string(&a)?, canonical);
     client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn sync_015_closing_with_unsent_changes_asks_cannot_close_after_save() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    // 同期の帯が出ている間に打つ: 正本には届かず、画面が送れていない変更があると知らせる。
+    let _unsent = window.type_locally(2, "打った");
+    windows.set_unsent(&window.label, true);
+    assert!(
+        windows.save_status(&window.label).unwrap().dirty,
+        "● が出る"
+    );
+
+    // Cmd+W から「保存」（送り切りの返事は来ない）。
+    let mut closer = Closer::unsynced(
+        &windows,
+        &server.registry,
+        &[&window.label],
+        &[&window.label],
+    );
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    let Step::CannotClose { document, dialog } = closer.next() else {
+        panic!("閉じられないときのダイアログが出る");
+    };
+    assert_eq!(document, window.label);
+    assert_eq!(dialog.title, "閉じられません");
+    assert_eq!(
+        dialog.body,
+        "本体と同期できていない変更があります。つながってから保存してください。"
+    );
+    assert_eq!(
+        [dialog.discard, dialog.cancel],
+        ["保存せずに閉じる", "キャンセル"]
+    );
+
+    // 「キャンセル」: 閉じず、打った内容と ● が残る。
+    closer.cannot_close(false);
+    assert_eq!(closer.next(), Step::Cancelled);
+    assert!(windows.document(&window.label).is_some());
+    assert_eq!(window.content(), "一\n打った");
+    assert!(windows.save_status(&window.label).unwrap().dirty);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn sync_015_closing_with_unsent_changes_dont_save_closes_without_asking() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    let _unsent = window.type_locally(2, "打った");
+    windows.set_unsent(&window.label, true);
+
+    // Cmd+W から「保存しない」: 閉じられないときのダイアログは出ず、書かずに閉じる。
+    let mut closer = Closer::unsynced(
+        &windows,
+        &server.registry,
+        &[&window.label],
+        &[&window.label],
+    );
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::DontSave);
+    assert_eq!(closer.next(), Step::Close);
+    assert_eq!(std::fs::read_to_string(&a)?, "一\n");
     server.stop().await
 }
 

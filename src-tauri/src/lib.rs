@@ -1,11 +1,13 @@
 //! with-editor のデスクトップアプリ。Tauri に依存する部分（ウィンドウ・メニュー・IPC）だけを置き、
 //! 本体のロジックは `with-editor-core` に置く。この関数は組み立てと登録だけを行う。
 
+mod alert;
 mod closing;
 mod commands;
 mod files;
 mod menu;
 mod tabs;
+mod terminate;
 mod windows;
 
 use std::sync::{
@@ -16,7 +18,7 @@ use std::sync::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use with_editor_core::{
-    autosave::SaveStatus, document::Registry, server::McpServerController, settings::FILE_NAME,
+    document::Registry, save::SaveStatus, server::McpServerController, settings::FILE_NAME,
     sync::DocumentWindows,
 };
 
@@ -49,6 +51,7 @@ pub fn run() {
             commands::document::document_sync_connect,
             commands::document::document_sync,
             commands::document::document_flushed,
+            commands::document::document_unsent,
             commands::document::document_save_in_place,
             commands::document::document_save_as,
             commands::agent_edits::agent_edits_connect,
@@ -74,25 +77,22 @@ pub fn run() {
                 return;
             }
             match event {
-                // 閉じるボタンは「ウィンドウを閉じる」と同じく、すべてのタブの文書を書いてから閉じる
+                // 閉じるボタンは「ウィンドウを閉じる」と同じく、すべてのタブの文書の未保存を確かめてから閉じる
                 // （docs/spec/files.md の「閉じる」）。
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     closing::request_close_window(app, label.to_owned());
                 }
-                // 文書のウィンドウを閉じたら、残っているタブの文書の同期の窓口を外し、登録簿から閉じる。閉じる・終了の
-                // 手順を経ずに壊れたときも失わないよう、まだ書いていない自動保存があれば書いてみる。
-                // 文書のウィンドウがすべて閉じたら開始ウィンドウを出す（終了するときを除く）。
+                // 文書のウィンドウを閉じたら、残っているタブの文書の同期の窓口を外し、登録簿から書かずに閉じる
+                // （ファイルに書くのは人間が保存したときだけ）。文書のウィンドウがすべて閉じたら開始ウィンドウを出す
+                // （終了するときを除く）。
                 WindowEvent::Destroyed => {
                     let document_windows = app.state::<DocumentWindows>();
                     let registry = app.state::<Registry>();
                     let documents = app.state::<TabState>().lock().remove_window(label);
                     for document in documents {
-                        if let Err(e) = document_windows.close_saving(&registry, &document) {
-                            eprintln!("閉じた {label} の {document} を保存できない: {e}");
-                            document_windows.close(&registry, &document);
-                        }
-                        app.state::<closing::Flushes>().done(&document);
+                        document_windows.close(&registry, &document);
+                        app.state::<closing::Flushes>().done(&document, false);
                         app.state::<closing::Closing>().closed(&document);
                     }
                     app.state::<closing::Closing>().closed(label);
@@ -131,6 +131,7 @@ pub fn run() {
             app.manage(closing::Flushes::default());
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());
+            terminate::install(app.handle());
             AppWindow::Start.show(app.handle())?;
             #[cfg(debug_assertions)]
             if let Some(path) = std::env::var_os(OPEN_ON_START_ENV)
@@ -154,10 +155,9 @@ pub fn run() {
                     exiting.0.store(true, Ordering::SeqCst);
                 }
             }
-            // Cmd+Q は書いてから `app.exit` を呼ぶ（closing::request_quit）。Dock のメニューの「終了」は止められずに
-            // ここに来るので、まだ書いていない自動保存をここで書く。そのあと MCP サーバを止める。
+            // 終了（Cmd+Q・Dock のメニューの「終了」・ログアウト）は、未保存を確かめてからここに来る
+            // （closing::request_quit・terminate）。MCP サーバを止める。
             RunEvent::Exit => {
-                closing::write_all_on_exit(app);
                 if let Some(controller) = app.try_state::<McpServerController>() {
                     tauri::async_runtime::block_on(controller.shutdown());
                 }

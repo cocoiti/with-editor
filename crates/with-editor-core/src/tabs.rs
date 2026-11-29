@@ -6,6 +6,11 @@
 //!
 //! Tauri には依存しない。ウィンドウを作る・壊す・題名を変える・画面に知らせるのは `src-tauri/src/tabs.rs`。
 
+use std::path::Path;
+
+/// 同じ名前のタブの区別に、名前の後ろに足すフォルダの名前の区切り（`src/document/tab-bar.ts` と同じ）。
+pub const FOLDER_SEPARATOR: &str = " — ";
+
 /// 文書のウィンドウのラベルの頭（`src-tauri/src/windows.rs`・`src/app.ts` と同じ）。
 pub const WINDOW_LABEL_PREFIX: &str = "window-";
 
@@ -129,6 +134,31 @@ impl Tabs {
     pub fn documents(&self) -> Vec<String> {
         self.windows
             .iter()
+            .flat_map(|w| w.tabs.iter().cloned())
+            .collect()
+    }
+
+    /// 開いている文書のウィンドウ。いちばん前のものから順（前面になったことのないウィンドウは、そのあとに作った順）。
+    pub fn windows_front_to_back(&self) -> Vec<&TabWindow> {
+        let mut windows: Vec<&TabWindow> = self
+            .focus
+            .iter()
+            .rev()
+            .filter_map(|label| self.window(label))
+            .collect();
+        for window in &self.windows {
+            if !self.focus.contains(&window.label) {
+                windows.push(window);
+            }
+        }
+        windows
+    }
+
+    /// すべてのタブの文書の ID。いちばん前のウィンドウから順に、ウィンドウの中は左から順（`docs/spec/files.md` の
+    /// 「確かめのダイアログ」の並び）。
+    pub fn documents_front_to_back(&self) -> Vec<String> {
+        self.windows_front_to_back()
+            .into_iter()
             .flat_map(|w| w.tabs.iter().cloned())
             .collect()
     }
@@ -277,9 +307,105 @@ impl Tabs {
     }
 }
 
+/// パスのフォルダの名前を、近いものから順に返す（ファイル名は含めない）。
+fn folders(path: &Path) -> Vec<String> {
+    path.parent()
+        .map(|parent| {
+            parent
+                .iter()
+                .filter(|part| *part != "/")
+                .map(|part| part.to_string_lossy().into_owned())
+                .rev()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 同じウィンドウのタブのパスから、タブの名前を決める（`docs/spec/app.md` の「タブの列」。`src/document/tab-bar.ts` の
+/// `folderSuffixes` と同じ決め方）。同じファイル名のタブがほかになければファイル名。あれば ` — {親フォルダの名前}` を
+/// 足し、それも同じなら違いが出るまで上のフォルダの名前を `/` でつないで足す（例 `a.md — x/notes`）。
+pub fn tab_names(paths: &[&Path]) -> Vec<String> {
+    let suffix = |index: usize, path: &Path| -> Option<String> {
+        let name = file_name(path);
+        let others: Vec<Vec<String>> = paths
+            .iter()
+            .enumerate()
+            .filter(|(i, other)| *i != index && file_name(other) == name)
+            .map(|(_, other)| folders(other))
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        let own = folders(path);
+        let join = |parts: &[String], depth: usize| {
+            let mut taken: Vec<&str> = parts.iter().take(depth).map(String::as_str).collect();
+            taken.reverse();
+            taken.join("/")
+        };
+        for depth in 1..=own.len() {
+            let candidate = join(&own, depth);
+            if others.iter().all(|other| join(other, depth) != candidate) {
+                return Some(candidate);
+            }
+        }
+        Some(join(&own, own.len()))
+    };
+    paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| match suffix(index, path) {
+            Some(folder) => format!("{}{FOLDER_SEPARATOR}{folder}", file_name(path)),
+            None => file_name(path),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn タブの名前は同じ名前のときだけ違いが出るまでフォルダの名前を足す() {
+        let paths = [
+            Path::new("/d/x/notes/a.md"),
+            Path::new("/d/y/notes/a.md"),
+            Path::new("/d/z/b.md"),
+            Path::new("/d/w/a.md"),
+        ];
+        assert_eq!(
+            tab_names(&paths),
+            ["a.md — x/notes", "a.md — y/notes", "b.md", "a.md — w"]
+        );
+        assert_eq!(tab_names(&[Path::new("/a.md")]), ["a.md"]);
+    }
+
+    #[test]
+    fn 前のウィンドウの文書から順に並べる() {
+        let mut tabs = opened(&["doc-1", "doc-2"]);
+        // いまの開き方では 2 つ目のウィンドウはできないので、じかに足す。
+        tabs.windows.push(TabWindow {
+            label: "window-9".into(),
+            tabs: strings(&["doc-3"]),
+            selected: 0,
+        });
+        tabs.focused("window-9");
+        assert_eq!(tabs.documents(), strings(&["doc-1", "doc-2", "doc-3"]));
+        assert_eq!(
+            tabs.documents_front_to_back(),
+            strings(&["doc-3", "doc-1", "doc-2"])
+        );
+        tabs.focused("window-1");
+        assert_eq!(
+            tabs.documents_front_to_back(),
+            strings(&["doc-1", "doc-2", "doc-3"])
+        );
+    }
 
     fn tabs_of(tabs: &Tabs, label: &str) -> (Vec<String>, String) {
         let window = tabs.window(label).unwrap();

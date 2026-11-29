@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{autosave::SaveError, document::OpenError};
+use crate::{document::OpenError, save::SaveError};
 
 /// ファイルを選ぶ画面・保存先を決める画面の絞り込みの名前。
 pub const FILTER_NAME: &str = "Markdown・テキスト・CSV・TSV";

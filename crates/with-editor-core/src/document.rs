@@ -218,7 +218,7 @@ impl DocumentState {
         &self.last_written
     }
 
-    /// ファイルに `content`（改行は LF）を書いたことにする（自動保存が書けたとき）。
+    /// ファイルに `content`（改行は LF）を書いたことにする（保存で書けたとき）。
     pub(crate) fn set_last_written(&mut self, content: String) {
         self.last_written = content;
     }

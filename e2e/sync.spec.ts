@@ -169,3 +169,46 @@ test("EDIT-004: 人間が 1 行目に 人間 と打ったあとエージェン�
   await expect(page.locator(".cm-content")).not.toContainText("人間");
   await expect(page.locator(".cm-content")).toContainText("エージェント");
 });
+
+test("SYNC-015: 同期できない帯が出ている間に打つと、本体に送れていない変更があると知らせ、閉じる前の送り切りには送り切れなかったと返す", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical(INITIAL);
+  await openDocumentWindow(page, canonical);
+  const banner = page.getByText(SYNC_TROUBLE);
+  canonical.failing = true;
+
+  await page.keyboard.insertText("あ");
+  for (let i = 0; canonical.failures < 3 && i < 5; i += 1) {
+    await page.clock.runFor(1000);
+    await page.keyboard.insertText("い");
+  }
+  await expect(banner).toBeVisible();
+  await expect
+    .poll(() => ipcCalls(page, "document_unsent"))
+    .toEqual([{ documentId: "doc-1", unsent: true }]);
+
+  // Cmd+W の前の送り切り: 送れないので、送り切れなかったと返す。
+  await page.evaluate(() =>
+    (window as unknown as { __EMIT_EVENT__: (e: string, p: unknown) => void }).__EMIT_EVENT__(
+      "document-flush",
+      { documentId: "doc-1" },
+    ),
+  );
+  await expect
+    .poll(() => ipcCalls(page, "document_flushed"))
+    .toEqual([{ documentId: "doc-1", complete: false }]);
+  await expect(page.locator(".cm-content")).toContainText("あ");
+  expect(canonical.content()).toBe(INITIAL);
+});
+
+/** 画面が呼んだコマンド `cmd` の引数（呼んだ順）。 */
+async function ipcCalls(page: Page, cmd: string): Promise<unknown[]> {
+  return page.evaluate(
+    (name) =>
+      (window as unknown as { __IPC_CALLS__: { cmd: string; args: unknown }[] }).__IPC_CALLS__
+        .filter((c) => c.cmd === name)
+        .map((c) => c.args),
+    cmd,
+  );
+}

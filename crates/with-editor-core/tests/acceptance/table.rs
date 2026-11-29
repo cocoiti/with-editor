@@ -4,19 +4,14 @@
 //! 「題名が a.csv のウィンドウ」はウィンドウの文書の名前で確かめる。ハイライトなしで出ることは画面の側
 //! （`.md`・`.markdown` だけをハイライトする。EDIT-008）で、ここでは確かめない。
 //! 帯の「別の場所に保存」は `DocumentWindows::save_as` に、ファイルがなくなったことを知るのは
-//! `DocumentWindows::check_file` に読み替える（監視を待たない）。
+//! `DocumentWindows::check_file` に、Cmd+S は `DocumentWindows::save` に読み替える（監視を待たない）。
 
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path};
 
 use serde_json::{Value, json};
 use with_editor_core::sync::DocumentWindows;
 
-use crate::support::{
-    Client, FakeWindow, TestServer, call, error_text, eventually, path_str, structured,
-};
-
-/// 自動保存がファイルに書くまで待つ長さ。
-const WITHIN: Duration = Duration::from_secs(2);
+use crate::support::{Client, FakeWindow, TestServer, call, error_text, path_str, structured};
 
 async fn list_documents(client: &Client) -> anyhow::Result<Value> {
     Ok(structured(&call(client, "list_documents", json!({})).await?)["documents"].clone())
@@ -239,12 +234,12 @@ async fn table_008_tools_that_do_not_fit_the_kind_are_unsupported() -> anyhow::R
 }
 
 #[tokio::test]
-async fn table_009_bom_and_crlf_are_kept_after_replace_text() -> anyhow::Result<()> {
+async fn table_009_bom_and_crlf_are_kept_after_replace_text_and_cmd_s() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let excel = server.dir().join("excel.csv");
     fs::write(&excel, b"\xEF\xBB\xBFa,b\r\n1,2\r\n")?;
     let windows = DocumentWindows::new();
-    let _window = FakeWindow::open(&windows, &server, &excel)?;
+    let window = FakeWindow::open(&windows, &server, &excel)?;
     let client = server.connect().await?;
 
     let result = call(
@@ -253,14 +248,11 @@ async fn table_009_bom_and_crlf_are_kept_after_replace_text() -> anyhow::Result<
         json!({"path": path_str(&excel), "oldText": "1,2", "newText": "3,4"}),
     )
     .await?;
-
     assert_ne!(result.is_error, Some(true), "{}", error_text(&result));
-    let expected = b"\xEF\xBB\xBFa,b\r\n3,4\r\n";
-    assert!(
-        eventually(WITHIN, || fs::read(&excel).unwrap() == expected).await,
-        "{:?}",
-        fs::read(&excel)?
-    );
+    // Cmd+S。
+    windows.save(&window.label)?;
+
+    assert_eq!(fs::read(&excel)?, b"\xEF\xBB\xBFa,b\r\n3,4\r\n");
     client.cancel().await?;
     server.stop().await
 }

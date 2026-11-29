@@ -16,7 +16,7 @@ export const CONTENT = "content";
 export const SYNC_BANNER_ID = "sync";
 export const SYNC_TROUBLE_MESSAGE = "本体と同期できません。つなぎ直しています";
 
-/** 保存できないときの帯（docs/spec/files.md の「自動保存」）。文言は本体が作る（`保存できません: {理由}`）。 */
+/** 保存できないときの帯（docs/spec/files.md の「保存」）。文言は本体が作る（`保存できません: {理由}`）。 */
 export const SAVE_BANNER_ID = "save";
 
 /** ファイルがなくなったときの帯（docs/spec/files.md の「ファイルがなくなったとき」）。 */
@@ -42,7 +42,7 @@ export const DOCUMENT_FLUSH = "document-flush";
 /** 本体が保存の状態を送るイベント（src-tauri/src/closing.rs）。 */
 export const DOCUMENT_SAVE_STATUS = "document-save-status";
 
-/** 本体の保存の状態（`with_editor_core::autosave::SaveStatus`）。題名の未保存の印は本体が付ける。 */
+/** 本体の保存の状態（`with_editor_core::save::SaveStatus`）。題名・タブの未保存の印は本体が付ける。 */
 export interface SaveStatus {
   dirty: boolean;
   /** 帯の文言（`保存できません: {理由}`）。書けていれば `null`。 */
@@ -59,8 +59,10 @@ export interface DocumentTabOptions {
   transport: SyncTransport;
   /** このタブの文書あてのイベント（src/document/window.ts が振り分けたもの）を受け取る。 */
   listen: WindowListen;
-  /** 送り切ったことを本体に知らせる。 */
-  flushed: () => Promise<void>;
+  /** 送り切ったことを本体に知らせる。`complete` が偽なら、送れなかった変更が残っている。 */
+  flushed: (complete: boolean) => Promise<void>;
+  /** 同期が途切れてまだ本体へ送れていない変更があるか（未保存の印を出し続けるか）を本体に知らせる。 */
+  unsent?: (unsent: boolean) => Promise<void>;
   /** 帯のボタンで本体に頼む。 */
   fileActions: FileActions;
   /** エージェントの編集の見え方のために本体とやりとりする。 */
@@ -102,6 +104,7 @@ export async function mountDocumentTab({
   transport,
   listen,
   flushed,
+  unsent,
   fileActions,
   agentEdits,
   notify,
@@ -161,6 +164,11 @@ export async function mountDocumentTab({
     onTrouble: (troubled) => {
       if (troubled) parts.showBanner(SYNC_BANNER_ID, SYNC_TROUBLE_MESSAGE, "error");
       else parts.hideBanner(SYNC_BANNER_ID);
+    },
+    onUnsent: (pending) => {
+      unsent?.(pending).catch((error: unknown) =>
+        console.error("送れていない変更があることを本体に知らせられません", error),
+      );
     },
   });
 
