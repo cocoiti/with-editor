@@ -5,20 +5,30 @@
 # 標準出力に書く。止めるかどうかと理由の文は本体が決める。アプリが起動していない・つながらない・
 # 設定ファイルが読めないときは何も書かずに終了コード 0（止めない）。終了コード 2 は使わない。
 #
-# 使うのは POSIX sh と curl・sed だけ。トークンはコマンドの引数に置かず（ps でほかのプロセスから
+# 使うのは POSIX sh と macOS に標準で入っている cat・curl・sed だけ。トークンはコマンドの引数に置かず（ps でほかのプロセスから
 # 見えないように）、curl の --config に fd 3 のヒアドキュメントで渡す。トークンは出力にも書かない。
+#
+# 問い合わせずに終わるときも、標準入力を最後まで読み捨ててから終了コード 0 で終わる。読まずに終わると、
+# フックの入力を書いている側（Claude Code）の書き込みが閉じた管（EPIPE）に当たることがあるため。
+# 問い合わせたあとは curl が --data-binary @- で標準入力を読み終えている。
 
 settings=${WITH_EDITOR_SETTINGS:-"$HOME/Library/Application Support/local.with-editor.app/settings.json"}
 
-[ -f "$settings" ] && [ -r "$settings" ] || exit 0
-command -v curl >/dev/null 2>&1 || exit 0
+# 標準入力を読み捨てて、止めずに終わる。
+pass() {
+	cat >/dev/null 2>&1
+	exit 0
+}
+
+[ -f "$settings" ] && [ -r "$settings" ] || pass
+command -v curl >/dev/null 2>&1 || pass
 
 # 改行を空白にして 1 行にしてから取り出す（キーと値の間の空白・改行の有無に依らない）。
-flat=$(sed -n 'H;${x;s/\n/ /g;p;}' "$settings" 2>/dev/null) || exit 0
+flat=$(sed -n 'H;${x;s/\n/ /g;p;}' "$settings" 2>/dev/null) || pass
 port=$(printf '%s\n' "$flat" | sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
 token=$(printf '%s\n' "$flat" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([0-9A-Fa-f]\{64\}\)".*/\1/p')
 unset flat
-[ -n "$port" ] && [ -n "$token" ] || exit 0
+[ -n "$port" ] && [ -n "$token" ] || pass
 
 # 応答の本文の後ろに状態のコード（3 桁）を付けて受け取る。
 ask() {
@@ -34,7 +44,7 @@ header = "Authorization: Bearer $token"
 CONFIG
 }
 
-response=$(ask) || exit 0
+response=$(ask) || pass
 unset token
 body=${response%???}
 code=${response#"$body"}

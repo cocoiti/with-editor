@@ -1823,6 +1823,8 @@ struct HookRun {
     code: Option<i32>,
     stdout: String,
     stderr: String,
+    /// 標準入力を書き終える前にスクリプトが管を閉じた（書き込みが `BrokenPipe` になった）。
+    stdin_broken: bool,
 }
 
 /// `settings` を `WITH_EDITOR_SETTINGS` に指して `scripts/claude-code/pre-tool-use.sh` を起動し、`input` を標準入力に渡す。
@@ -1861,16 +1863,23 @@ async fn run_hook_script_with(
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()?;
-        child
+        // スクリプトが先に終わって管が閉じていても、終了コードと出力の判定を続ける（#132）。
+        let stdin_broken = match child
             .stdin
             .take()
             .expect("標準入力")
-            .write_all(input.as_bytes())?;
+            .write_all(input.as_bytes())
+        {
+            Ok(()) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => true,
+            Err(error) => return Err(error.into()),
+        };
         let output = child.wait_with_output()?;
         Ok(HookRun {
             code: output.status.code(),
             stdout: String::from_utf8(output.stdout)?,
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stdin_broken,
         })
     })
     .await?
@@ -1951,6 +1960,41 @@ async fn mcp_064_hook_script_prints_the_answer_or_nothing() -> anyhow::Result<()
         assert_eq!(run.code, Some(0), "{case}");
         assert_eq!(run.stdout, "", "{case}");
         assert!(!run.stderr.contains(&token), "{case}");
+    }
+    assert!(server.session_names().is_empty());
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_092_hook_script_reads_all_of_a_large_input_before_passing() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    server.mcp.replace_token("0123456789abcdef".repeat(4)).await;
+    let a = server.open("a.md", "一\n")?;
+    let settings_dir = tempfile::tempdir()?;
+    let missing = settings_dir.path().join("missing.json");
+    let wrong_token = settings_dir.path().join("wrong.json");
+    std::fs::write(
+        &wrong_token,
+        format!(
+            "{{\"port\": {}, \"token\": \"{}\"}}\n",
+            server.port(),
+            "f".repeat(64)
+        ),
+    )?;
+    // 管の容量（64 KiB）より大きい入力（「あ」は UTF-8 で 3 バイト、約 768 KB）。
+    let large = json!({
+        "tool_name": "Edit",
+        "tool_input": {"file_path": path_str(&a), "new_string": "あ".repeat(1 << 18)},
+    });
+    assert!(large.to_string().len() > 64 * 1024);
+    for (case, settings) in [
+        ("設定ファイルがない", &missing),
+        ("トークンが違う", &wrong_token),
+    ] {
+        let run = run_hook_script(settings, &large).await?;
+        assert!(!run.stdin_broken, "{case}: 標準入力を読まずに終わった");
+        assert_eq!(run.code, Some(0), "{case}: {}", run.stderr);
+        assert_eq!(run.stdout, "", "{case}");
     }
     assert!(server.session_names().is_empty());
     server.stop().await
