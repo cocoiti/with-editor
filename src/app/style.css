@@ -803,6 +803,22 @@ html:has(#app[data-kind="document"]) body,
 }
 
 /*
+ * 下端の欄の行と列の要素と改行コードの要素（docs/spec/app.md の「ウィンドウ」）。幅を縮めず、文字を切らない。
+ * 右側の要素の文字の間は 16px（欄の間隔 12px に、ここの 4px か文字コードの要素の内側の余白 4px を足す）。
+ */
+.cursor-status,
+.line-ending-status {
+  flex: none;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
+.cursor-status {
+  margin-left: auto;
+  padding-left: 4px;
+}
+
+/*
  * 下端の欄の右端の文字コードの要素（docs/spec/app.md の「ウィンドウ」）。右端の余白は 12px（下端の欄の 8px と合わせて）。
  * 押すと要素の上にポップアップのメニューを出す。
  */

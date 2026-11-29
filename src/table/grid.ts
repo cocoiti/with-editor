@@ -58,6 +58,8 @@ export interface TableViewOptions {
   notify(message: string, ms: number): void;
   /** 閉じない引用符の行（なければ `null`）が変わったとき。 */
   onUnclosedQuoteChange?(line: number | null): void;
+  /** 表を描いたときに、選んでいるセル（{@link TableView.selected}）が前に描いたときから変わっていたら呼ぶ。 */
+  onSelectedChange?(position: CellPosition): void;
   /**
    * 行の番号・列の見出しのメニューを出す（docs/spec/table.md の「行・列の挿入と削除」）。選ばれた項目は
    * {@link TableView.chooseContextMenuItem} で受け取る。渡さなければメニューを出さない。
@@ -141,6 +143,7 @@ export function createTableView({
   undoManager,
   notify,
   onUnclosedQuoteChange,
+  onSelectedChange,
   showContextMenu,
   agentEdits,
 }: TableViewOptions): TableView {
@@ -154,6 +157,8 @@ export function createTableView({
   let scroll = { top: 0, left: 0 };
   const widths = new Map<number, number>();
   let lastUnclosed: number | null = null;
+  /** 最後に描いたときに選んでいたセル（{@link TableViewOptions.onSelectedChange}）。 */
+  let reported: CellPosition | null = null;
 
   undoManager.addTrackedOrigin(TABLE_ORIGIN);
 
@@ -384,6 +389,10 @@ export function createTableView({
     body.replaceChildren(...rowElements);
     positionInput();
     refreshTooltip();
+    if (!reported || reported.row !== selected.row || reported.column !== selected.column) {
+      reported = { ...selected };
+      onSelectedChange?.(selected);
+    }
   };
 
   /** 選んでいるセルが見えるところまでスクロールする。 */

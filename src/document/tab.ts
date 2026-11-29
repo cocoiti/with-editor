@@ -21,7 +21,7 @@ import {
 import { editorScroller } from "../preview/scroll-sync";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { createTableView, type TableView } from "../table/grid";
-import { delimiterForName } from "../table/table";
+import { cellAddress, delimiterForName } from "../table/table";
 import type { PrintSource } from "./print";
 import type { FileActions, TabSessionState, TabSessionView } from "./backend";
 import {
@@ -31,6 +31,13 @@ import {
   REOPENED_NOTICE_MS,
   reopenedMessage,
 } from "./encoding";
+import {
+  cellLabel,
+  createCursorStatus,
+  createLineEndingStatus,
+  cursorLabel,
+  type LineEnding,
+} from "./cursor-status";
 import { createTabParts, type TabParts } from "./layout";
 import { createDocumentSync, type DocumentWindowInfo, type SyncTransport } from "./sync";
 
@@ -125,6 +132,8 @@ export interface SaveStatus {
   encoding?: string;
   /** 文書の文字コードが BOM 付きか。 */
   bom?: boolean;
+  /** 保存するときに書く改行コード（下端の欄の改行コードの要素）。 */
+  lineEnding?: LineEnding;
 }
 
 export interface DocumentTabOptions {
@@ -290,6 +299,9 @@ export async function mountDocumentTab({
   const encodingStatus = createEncodingStatus({
     onChoose: (name) => ask(() => fileActions.reopen(name))(),
   });
+  // 下端の欄の行と列の要素と改行コードの要素（docs/spec/app.md の「ウィンドウ」）。
+  const cursorStatus = createCursorStatus();
+  const lineEndingStatus = createLineEndingStatus();
   const showStatus = ({
     error,
     missing,
@@ -298,6 +310,7 @@ export async function mountDocumentTab({
     externalChange,
     encoding,
     bom,
+    lineEnding,
   }: {
     error?: string | null;
     missing?: boolean;
@@ -306,8 +319,10 @@ export async function mountDocumentTab({
     externalChange?: boolean;
     encoding?: string;
     bom?: boolean;
+    lineEnding?: LineEnding;
   }) => {
     encodingStatus.set(encoding ?? "UTF-8", bom ?? false);
+    lineEndingStatus.set(lineEnding);
     // 読み直すファイルがない文書は開き直せない。
     encodingStatus.setEnabled(!missing);
     if (error) parts.showBanner(SAVE_BANNER_ID, error, "error");
@@ -372,8 +387,8 @@ export async function mountDocumentTab({
     },
   });
   const stopAgentEdits = agentEditsUi.store.onEditAdded((edit) => onAgentEdit?.(edit));
-  // 接続中のエージェント（残りの幅）の右に置く。
-  parts.statusBar.append(encodingStatus.element);
+  // 接続中のエージェント（残りの幅）の右に、行と列・改行コード・文字コードの順に置く。
+  parts.statusBar.append(cursorStatus.element, lineEndingStatus.element, encodingStatus.element);
   const commentsUi = createCommentsUi(parts.comments, doc, ytext, {
     listen,
     backend: comments,
@@ -384,6 +399,21 @@ export async function mountDocumentTab({
     isEditorHidden: () => mode === "table" || previewHidesEditor(),
     flush: () => sync.flush(),
   });
+  /**
+   * 行と列の要素を出し直す。表で表示しているなら選んでいるセルの番地、「プレビューだけ」なら出さず、
+   * ほかはエディタのカーソル（選択の終わり）の行と列。
+   */
+  const showCursor = () => {
+    if (mode === "table" && tableView) {
+      const { row, column } = tableView.selected;
+      cursorStatus.set(cellLabel(cellAddress(row, column)));
+    } else if (previewHidesEditor()) cursorStatus.set(null);
+    else if (editorView) {
+      const { anchor, head } = editorView.state.selection.main;
+      cursorStatus.set(cursorLabel(editorView.state.doc, anchor, head));
+    }
+  };
+  let editorView: EditorView | null = null;
   // 選んでいない間のスクロールの位置。変更が入るたびに位置をずらす（docs/spec/sync.md の SYNC-012）。
   let scroll: StateEffect<unknown> | null = null;
   /** 開き直したタブを選んでいない間の、選んだときにエディタの一番上に来るようにする行の先頭の位置。 */
@@ -399,7 +429,10 @@ export async function mountDocumentTab({
         if (scroll && update.docChanged) scroll = scroll.map(update.changes) ?? null;
         if (restoreTopAt !== null && update.docChanged)
           restoreTopAt = update.changes.mapPos(restoreTopAt);
-        if (update.selectionSet || update.docChanged) onCommentTargetChange?.();
+        if (update.selectionSet || update.docChanged) {
+          onCommentTargetChange?.();
+          showCursor();
+        }
         if (update.selectionSet) onSessionChange?.();
       }),
       // 右クリック（Control+クリック）では選択を変えず、macOS の標準のコンテキストメニューを出す
@@ -422,6 +455,7 @@ export async function mountDocumentTab({
     ],
   });
 
+  editorView = editor.view;
   const preview = createPreview({
     host: parts.editor,
     editor: editor.view.dom,
@@ -435,6 +469,7 @@ export async function mountDocumentTab({
   });
   let markdown = isMarkdownFileName(info.name);
   previewHidesEditor = () => preview.mode === "only";
+  showCursor();
   /** 最後に選んでいたときの、見えている範囲の一番上の行（1 から）。 */
   let topLine = restore?.topLine ?? 1;
   const measureTopLine = () => {
@@ -460,6 +495,7 @@ export async function mountDocumentTab({
     if (!markdown || next === preview.mode) return;
     const editorWasHidden = preview.mode === "only";
     preview.setMode(next);
+    showCursor();
     if (isSelected() && (editorWasHidden || next === "only")) focusContent();
     onViewModeChange?.();
   };
@@ -501,6 +537,7 @@ export async function mountDocumentTab({
         if (isSelected()) notify(message, ms);
       },
       onUnclosedQuoteChange: showUnclosedBanner,
+      onSelectedChange: () => showCursor(),
       showContextMenu: contextMenu,
       agentEdits: { store: agentEditsUi.store, revert: agentEditsUi.revert },
     });
@@ -532,6 +569,7 @@ export async function mountDocumentTab({
       }
     }
     showUnclosedBanner(next === "table" ? (tableView?.table.unclosedQuoteLine ?? null) : null);
+    showCursor();
     if (previous !== next) onViewModeChange?.();
   };
   function setViewMode(next: ViewMode) {
@@ -562,6 +600,7 @@ export async function mountDocumentTab({
       // Markdown の文書でなくなったら「エディタだけ」に戻す。
       const editorWasHidden = preview.mode === "only";
       preview.setMode("editor");
+      showCursor();
       if (editorWasHidden && isSelected()) focusContent();
     }
     if (wasMarkdown !== markdown) onViewModeChange?.();
