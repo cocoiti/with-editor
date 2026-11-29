@@ -252,7 +252,7 @@ async fn app_010_invalid_items_are_replaced_and_unknown_items_kept() -> anyhow::
 
     assert_eq!(settings.port(), DEFAULT_PORT);
     assert!(is_token(settings.token()), "{}", settings.token());
-    // エディタの表示の設定の項目（APP-102）は既定値で足される。
+    // エディタの表示の設定の項目（APP-110）は既定値で足される。
     assert_eq!(
         read_json(&path),
         json!({
@@ -876,7 +876,7 @@ async fn app_063_events_command_follows_the_port_and_the_token() -> anyhow::Resu
     Ok(())
 }
 
-// ---- エディタの表示の設定（APP-101・APP-102 と、APP-104・APP-107 の本体の側） ----
+// ---- エディタの表示の設定（APP-109・APP-110 と、APP-112・APP-115 の本体の側） ----
 //
 // 画面への当て方・設定のウィンドウ・メニューは e2e/editor.spec.ts・e2e/app.spec.ts と docs/manual-tests/editor.md で
 // 確かめる。ここでは設定ファイルの読み書きと、本体が持つ値（画面に送る値）を確かめる。
@@ -891,7 +891,7 @@ fn editor_defaults() -> EditorSettings {
 }
 
 #[tokio::test]
-async fn app_101_invalid_editor_settings_are_replaced_and_port_and_token_kept() -> anyhow::Result<()>
+async fn app_109_invalid_editor_settings_are_replaced_and_port_and_token_kept() -> anyhow::Result<()>
 {
     let port = free_port();
     for content in [
@@ -931,7 +931,7 @@ async fn app_101_invalid_editor_settings_are_replaced_and_port_and_token_kept() 
 }
 
 #[tokio::test]
-async fn app_102_missing_editor_settings_are_added_and_valid_ones_are_used() -> anyhow::Result<()> {
+async fn app_110_missing_editor_settings_are_added_and_valid_ones_are_used() -> anyhow::Result<()> {
     let port = free_port();
     let app_dir = tempfile::tempdir()?;
     let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
@@ -974,9 +974,9 @@ async fn app_102_missing_editor_settings_are_added_and_valid_ones_are_used() -> 
     Ok(())
 }
 
-/// APP-104 の本体の側: 範囲の外の大きさは理由の文で断って保存せず、範囲の中なら保存して送り、増減のボタンは 1 ずつ変える。
+/// APP-112 の本体の側: 範囲の外の大きさは理由の文で断って保存せず、範囲の中なら保存して送り、増減のボタンは 1 ずつ変える。
 #[tokio::test]
-async fn app_104_font_size_input_is_checked_saved_and_stepped() -> anyhow::Result<()> {
+async fn app_112_font_size_input_is_checked_saved_and_stepped() -> anyhow::Result<()> {
     let app_dir = tempfile::tempdir()?;
     let app = TestApp::start(&app_dir, json!({"port": free_port(), "token": TOKEN})).await?;
     let mut windows = app.controller.subscribe_editor_settings();
@@ -1009,10 +1009,10 @@ async fn app_104_font_size_input_is_checked_saved_and_stepped() -> anyhow::Resul
     Ok(())
 }
 
-/// APP-107 の本体の側: 設定ファイルを書けなくても、メモリの値を変えて送り、接続情報に「設定を保存できません」を出す。
+/// APP-115 の本体の側: 設定ファイルを書けなくても、メモリの値を変えて送り、接続情報に「設定を保存できません」を出す。
 #[cfg(unix)]
 #[tokio::test]
-async fn app_107_unwritable_settings_still_change_the_editor_settings() -> anyhow::Result<()> {
+async fn app_115_unwritable_settings_still_change_the_editor_settings() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let port = free_port();
     let dir = tempfile::tempdir()?;

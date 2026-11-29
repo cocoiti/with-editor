@@ -28,6 +28,6 @@ related: [docs/spec/editor.md, docs/spec/app.md, crates/with-editor-core/src/set
 - 別のファイル（`editor-settings.json`）にする: 書き方（一時ファイルから置き換え・0600・壊れたときの移し替え）を二重に持つことになる。分けるかは #69 で決め直せる
 
 ## 影響
-- `EDIT-040`〜`EDIT-047`・`APP-101`〜`APP-107`、`APP-010`（書き直した設定ファイルに 3 つの項目が足される）
+- `EDIT-040`〜`EDIT-047`・`APP-109`〜`APP-115`、`APP-010`（書き直した設定ファイルに 3 つの項目が足される）
 - `crates/with-editor-core/src/settings.rs`・`server.rs`、`src-tauri/src/commands/app.rs`・`menu.rs`、`src/editor/display.ts`・`editor.ts`、`src/document/tab.ts`・`window.ts`、`src/app/settings-view.ts`
 - 古い版の with-editor で書いた settings.json は、初めて起動したときに 3 つの項目が既定値で足されて書き直される

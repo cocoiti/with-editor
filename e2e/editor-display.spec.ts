@@ -3,7 +3,7 @@ import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent, mockIpc } from "./support/mock-ipc";
 
 // エディタの表示の設定（docs/spec/editor.md の「文字の種類と大きさ」「折り返し」「拡大と縮小」と、
-// docs/spec/app.md の「設定」「設定のウィンドウ」）の、画面の側の受け入れテスト（EDIT-040〜EDIT-047・APP-103〜APP-107）。
+// docs/spec/app.md の「設定」「設定のウィンドウ」）の、画面の側の受け入れテスト（EDIT-040〜EDIT-047・APP-111〜APP-115）。
 // 画面を Vite で起動し（入口は本番と同じ `/`）、文書のウィンドウ（ラベル `window-1`）の本体は e2e/support/fake-tabs.ts、
 // エディタの表示の設定と接続情報の本体は下の FakeSettings で模す。FakeSettings はページをまたいで 1 つの値を持ち、
 // SPEC の「設定」のとおりに値を確かめて変え、変えたら開いているすべてのページに `editor-settings-changed` を送る。
@@ -11,7 +11,7 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 // crates/with-editor-core/tests/acceptance/app.rs で確かめる。
 // メニューの「拡大」（Cmd+=）「縮小」（Cmd+-）「実際のサイズ」（Cmd+0）「行を折り返す」（Option+Z）は macOS のメニューが
 // 受けて本体が値を変えるので、FakeSettings.menu で本体が値を変えて送ることに読み替える。Cmd++ は画面が受けるので
-// キーを押す。メニューの項目が押せるか・チェックの印・ウィンドウの大きさ（APP-103 の 480×420）は
+// キーを押す。メニューの項目が押せるか・チェックの印・ウィンドウの大きさ（APP-111 の 480×420）は
 // docs/manual-tests/editor.md・docs/manual-tests/app.md で手で確かめる。
 // 待ちは要素の状態で待ち、実時間では待たない。
 
@@ -638,7 +638,7 @@ test("EDIT-047: Hiragino Sans・24・折り返さない設定で 300 文字の�
   expect(printed.overflow).toBe(false);
 });
 
-test("APP-103: 設定のウィンドウのポートの欄の下にフォントのポップアップと大きさの欄が並び、7 つの文字の種類がこの順で SF Mono が選ばれ、大きさは 14 で右に増減のボタンと pt が出る", async ({
+test("APP-111: 設定のウィンドウのポートの欄の下にフォントのポップアップと大きさの欄が並び、7 つの文字の種類がこの順で SF Mono が選ばれ、大きさは 14 で右に増減のボタンと pt が出る", async ({
   context,
 }) => {
   const backend = new FakeSettings();
@@ -687,7 +687,7 @@ test("APP-103: 設定のウィンドウのポートの欄の下にフォント�
   expect(up.y).toBeLessThan(down.y + down.height);
 });
 
-test("APP-104: 大きさの欄に 40 を入れて Enter を押すと赤で理由が出て何も変わらず、18 を入れてフォーカスを離すと理由が消えて 2 つの文書のウィンドウが 18px になって保存され、増減の上で 19px になる", async ({
+test("APP-112: 大きさの欄に 40 を入れて Enter を押すと赤で理由が出て何も変わらず、18 を入れてフォーカスを離すと理由が消えて 2 つの文書のウィンドウが 18px になって保存され、増減の上で 19px になる", async ({
   context,
 }) => {
   const backend = new FakeSettings({ editorFontSize: 14 });
@@ -728,7 +728,7 @@ test("APP-104: 大きさの欄に 40 を入れて Enter を押すと赤で理由
   expect(backend.file.editorFontSize).toBe(19);
 });
 
-test('APP-105: 2 つの文書のウィンドウを開いてフォントで Menlo を選ぶと、保存を押さずに両方が Menlo, monospace になって保存され、ヒラギノ角ゴシックで "Hiragino Sans", sans-serif になる', async ({
+test('APP-113: 2 つの文書のウィンドウを開いてフォントで Menlo を選ぶと、保存を押さずに両方が Menlo, monospace になって保存され、ヒラギノ角ゴシックで "Hiragino Sans", sans-serif になる', async ({
   context,
 }) => {
   const backend = new FakeSettings();
@@ -752,7 +752,7 @@ test('APP-105: 2 つの文書のウィンドウを開いてフォントで Menlo
   expect(backend.file.editorFontFamily).toBe("Hiragino Sans");
 });
 
-test("APP-106: 開始ウィンドウだけのときに拡大すると 15 で保存され、そのあと開いた文書は 15px で出る。設定のウィンドウで Cmd++ を押すと大きさの欄が 1 増える", async ({
+test("APP-114: 開始ウィンドウだけのときに拡大すると 15 で保存され、そのあと開いた文書は 15px で出る。設定のウィンドウで Cmd++ を押すと大きさの欄が 1 増える", async ({
   context,
 }) => {
   const backend = new FakeSettings({ editorFontSize: 14 });
@@ -778,7 +778,7 @@ test("APP-106: 開始ウィンドウだけのときに拡大すると 15 で保�
   await expect(sizeInput(settings)).toHaveValue("17");
 });
 
-test("APP-107: 設定ファイルを書けないときに Cmd++ を押すと、文書の本文は 1px 大きくなり、接続情報のウィンドウの接続情報の下に 設定を保存できません が出る", async ({
+test("APP-115: 設定ファイルを書けないときに Cmd++ を押すと、文書の本文は 1px 大きくなり、接続情報のウィンドウの接続情報の下に 設定を保存できません が出る", async ({
   context,
 }) => {
   const backend = new FakeSettings({ editorFontSize: 14 });

@@ -140,7 +140,7 @@ SPEC: [docs/spec/editor.md](../spec/editor.md)。アプリの WebView（WKWebVie
 
 ## EDIT-040〜EDIT-043・EDIT-047: 拡大と縮小・行の折り返し（ネイティブのメニューのキーとチェック）
 
-メニューの項目が押せるか・チェックの印・メニューのキー（Cmd+=・Cmd+-・Cmd+0・Option+Z）は macOS のメニュー（NSMenu）が受けるので、Chromium の受け入れテスト（`e2e/`）では確かめられない。Cmd++ は画面が受ける（メニューのキーは 1 つしか付けられず、「拡大」は Cmd+=）。設定のウィンドウ・文書のウィンドウがないときは [app.md](app.md) の「APP-103・APP-105〜APP-107」。
+メニューの項目が押せるか・チェックの印・メニューのキー（Cmd+=・Cmd+-・Cmd+0・Option+Z）は macOS のメニュー（NSMenu）が受けるので、Chromium の受け入れテスト（`e2e/`）では確かめられない。Cmd++ は画面が受ける（メニューのキーは 1 つしか付けられず、「拡大」は Cmd+=）。設定のウィンドウ・文書のウィンドウがないときは [app.md](app.md) の「APP-111・APP-113〜APP-115」。
 
 準備
 - `~/Library/Application Support/local.with-editor.app/settings.json` の `editorFontFamily` を `"ui-monospace"`、`editorFontSize` を `14`、`lineWrapping` を `true` にする（項目を消してもよい。起動で既定値が足される）

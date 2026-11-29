@@ -103,7 +103,7 @@ describe("mountApp", () => {
     expect(root.querySelector(".settings-token")!.textContent).toBe("a".repeat(64));
   });
 
-  it("設定のウィンドウはエディタの今のフォントと大きさを出し、メニューで変わったら出し直す（APP-106）", async () => {
+  it("設定のウィンドウはエディタの今のフォントと大きさを出し、メニューで変わったら出し直す（APP-114）", async () => {
     const root = document.createElement("div");
     const display = fakeEditorDisplayBackend({
       editorFontFamily: "Hiragino Sans",
