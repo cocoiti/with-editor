@@ -34,7 +34,9 @@
 //!
 //! 文字コードを指定して開き直すとき（[`Saver::reopen`]）も、書き込みと同じロックの中でファイルを読み、文書のロックの
 //! 中で今の本文から読んだ内容への差分を出どころ external の 1 つのトランザクションで入れる（エージェントの編集の記録には
-//! 入れない）。読んだ内容を最後に書いた内容にし、文書の文字コード・BOM・改行コードを変え、帯を消す。
+//! 入れない）。読んだ内容を最後に書いた内容にし、文書の文字コード・BOM・改行コードを変え、帯を消す。最後に保存した版に
+//! 戻すとき（[`Saver::revert`]）も、文書の文字コードで読んで同じように入れる
+//! （`docs/adr/2026-11-29-revert-to-saved-as-external-diff.md`）。
 //!
 //! 作るときに控え（[`Backups`]）を渡すと、本文が変わったら・未保存でなくなったら控えに知らせる
 //! （`docs/spec/files.md` の「未保存の変更の控え」）。知らせは文書のロックの中で送り、本文の変更と同じ順に届ける。
@@ -62,6 +64,7 @@ use crate::{
     recovery::{Backups, DocumentBackup},
     relocate::Relocated,
     reopen::ReopenError,
+    revert::RevertError,
     text::{self, Charset, NotText, Unrepresentable},
     watch::{self, FileWatcher},
 };
@@ -676,6 +679,16 @@ impl Saver {
         self.shared.reopen(charset)
     }
 
+    /// 最後に保存した版に戻す（`docs/spec/files.md` の「最後に保存した版に戻す」）。ディスクのファイルの今の内容を文書の
+    /// 文字コードで読み（推測し直さない。バイナリの判定は外部の変更と同じ。BOM はその文字コードの BOM があるかで決める）、
+    /// [`Saver::reopen`] と同じく今の本文からの差分を外部の変更と同じ出どころで入れ、それを最後に書いた内容にして、
+    /// 改行コード・BOM を決め直し、帯を消す。ファイルには書かない。未保存かは確かめない（確かめは呼ぶ側）。
+    /// ファイルがなければ `ファイルが見つかりません` の帯を出して [`RevertError::Missing`]。読めない・テキストでない・
+    /// 文書の文字コードとして正しくない・帯が出ているときは文書を変えない。
+    pub fn revert(&self) -> Result<(), RevertError> {
+        self.shared.revert()
+    }
+
     /// ファイルを読み、最後に書いた内容と比べる。違えば、未保存でないか未保存の変更と重ならなければ外部の変更として
     /// 取り込み、重なれば外部の変更の帯を出す（ファイルの監視から呼ぶ）。
     pub fn check_file(&self) -> Checked {
@@ -1141,6 +1154,47 @@ impl Shared {
         let bytes = fs::read(self.document.path()).map_err(ReopenError::Unreadable)?;
         let decoded =
             text::decode_with(bytes, charset).map_err(|_| ReopenError::Invalid(charset))?;
+        self.take_reloaded(decoded);
+        Ok(())
+    }
+
+    /// [`Saver::revert`] の中身。
+    fn revert(&self) -> Result<(), RevertError> {
+        let _writing = self.writing();
+        {
+            let state = self.state();
+            if state.stopped {
+                return Err(RevertError::Closed);
+            }
+            if state.missing {
+                return Err(RevertError::Missing);
+            }
+        }
+        let bytes = match fs::read(self.document.path()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // 監視の知らせを待たずに帯を出す（以後は監視で知ったときと同じ）。
+                self.mark_missing();
+                self.publish(false);
+                return Err(RevertError::Missing);
+            }
+            Err(e) => return Err(RevertError::Unreadable(e)),
+            Ok(bytes) => bytes,
+        };
+        // 文書の文字コードで読み、推測し直さない。バイナリの判定は外部の変更と同じ（UTF-16 の文書ではしない）。
+        let charset = self.document.lock().charset();
+        if !charset.is_utf16() && text::is_binary(&bytes) {
+            return Err(RevertError::NotText);
+        }
+        let decoded =
+            text::decode_with(bytes, charset).map_err(|_| RevertError::Invalid(charset))?;
+        self.take_reloaded(decoded);
+        Ok(())
+    }
+
+    /// 読み直した内容 `decoded` を、今の本文からの差分で出どころ external の 1 つの変更として入れ（エージェントの編集の
+    /// 記録・人間の取り消しには入らない）、最後に書いた内容にし、文書の文字コード・BOM・改行コードを `decoded` のものに
+    /// して、帯を消す（開き直す・最後に保存した版に戻す。書き込みのロックの中で呼ぶ）。
+    fn take_reloaded(&self, decoded: text::Decoded) {
         {
             // 決めてから入れ終えるまで文書のロックを離さないので、間にほかの変更は割り込まない。
             let mut document = self.document.lock();
@@ -1164,7 +1218,6 @@ impl Shared {
             self.backup(changed);
         }
         self.publish(false);
-        Ok(())
     }
 
     /// 読んだファイルの中身を、文書の文字コードで読む（推測し直さない）。
@@ -2753,5 +2806,186 @@ mod tests {
             saver.reopen(Charset::UTF_8).unwrap_err(),
             ReopenError::Closed
         ));
+    }
+
+    #[test]
+    fn 最後に保存した版に戻すと未保存の変更を捨て_記録せずに未保存でなくなり_ファイルは変えない() {
+        let (_dir, path, document) = open("一\n".as_bytes());
+        let (listener, rx) = statuses();
+        let saver = unwatched(&document, status_only(listener));
+        append(&document, "追記");
+        assert_eq!(saver.status(), dirty());
+
+        saver.revert().unwrap();
+
+        assert_eq!(document.content(), "一\n");
+        assert_eq!(document.lock().last_written(), "一\n");
+        assert!(document.lock().agent_edits().is_empty(), "記録に入れない");
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(rx.try_iter().last(), Some(SaveStatus::default()));
+        assert_eq!(fs::read(&path).unwrap(), "一\n".as_bytes());
+    }
+
+    #[test]
+    fn 戻すとそれまでのエージェントの編集の記録は消さない() {
+        let (_dir, path, document) = open("一\n二\n三\n四\n五\n".as_bytes());
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, "一\n二\n三\n外の変更\n五\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Imported);
+        assert_eq!(document.lock().agent_edits().len(), 1);
+        append(&document, "追記");
+
+        saver.revert().unwrap();
+
+        assert_eq!(document.content(), "一\n二\n三\n外の変更\n五\n");
+        assert_eq!(
+            document.lock().agent_edits().len(),
+            1,
+            "件数は増えも減りもしない"
+        );
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn 外部の変更の帯が出ているときに戻すとディスクの今の内容にして帯を消す() {
+        let (_dir, path, document) = open("一\n二\n三\n".as_bytes());
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "人間");
+        fs::write(&path, "一\n二\n外の変更\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
+        assert!(saver.status().external_change);
+
+        saver.revert().unwrap();
+
+        assert_eq!(document.content(), "一\n二\n外の変更\n");
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(fs::read(&path).unwrap(), "一\n二\n外の変更\n".as_bytes());
+    }
+
+    #[test]
+    fn 戻すと文書の文字コードで読み_改行コードを決め直し_保存はその文字コードと改行で書く() {
+        let (_dir, path, document) = open(SHORT_SJIS);
+        let saver = unwatched(&document, Listeners::default());
+        saver.reopen(Charset::SHIFT_JIS).unwrap();
+        fs::write(
+            &path,
+            Charset::SHIFT_JIS.write("日本語\r\n二行目\r\n").unwrap(),
+        )
+        .unwrap();
+        append(&document, "追記");
+
+        saver.revert().unwrap();
+
+        assert_eq!(document.content(), "日本語\n二行目\n");
+        assert_eq!(document.lock().charset(), Charset::SHIFT_JIS);
+        assert_eq!(
+            document.lock().line_ending(),
+            crate::document::LineEnding::CrLf
+        );
+        assert_eq!(saver.status(), sjis_status());
+        append(&document, "三");
+        saver.save().unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            Charset::SHIFT_JIS.write("日本語\r\n二行目\r\n三").unwrap()
+        );
+    }
+
+    #[test]
+    fn 戻すと_bom_はその文字コードの_bom_があるかで決める() {
+        let (_dir, path, document) = open(b"a\n");
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, b"\xEF\xBB\xBFb\n").unwrap();
+
+        saver.revert().unwrap();
+
+        assert_eq!(document.content(), "b\n");
+        assert!(saver.status().bom);
+        fs::write(&path, b"c\n").unwrap();
+        saver.revert().unwrap();
+        assert_eq!(document.content(), "c\n");
+        assert!(!saver.status().bom);
+    }
+
+    #[test]
+    fn 戻せないときは文書を変えない() {
+        let (_dir, path, document) = open(&Charset::SHIFT_JIS.write("日本語\n二行目\n").unwrap());
+        let saver = unwatched(&document, Listeners::default());
+        saver.reopen(Charset::SHIFT_JIS).unwrap();
+        append(&document, "追記");
+
+        fs::write(&path, "あ\n").unwrap();
+        let error = saver.revert().unwrap_err();
+        assert!(matches!(error, RevertError::Invalid(c) if c == Charset::SHIFT_JIS));
+
+        fs::write(&path, b"a\0b").unwrap();
+        assert!(matches!(saver.revert().unwrap_err(), RevertError::NotText));
+
+        assert_eq!(document.content(), "日本語\n二行目\n追記");
+        assert_eq!(document.lock().charset(), Charset::SHIFT_JIS);
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                dirty: true,
+                ..sjis_status()
+            }
+        );
+    }
+
+    #[test]
+    fn utf_16_の文書ではバイナリの判定をせずに戻す() {
+        let (_dir, path, document) = open(b"a\n");
+        let saver = unwatched(&document, Listeners::default());
+        replace_externally(&path, b"a\0\n\0");
+        saver.reopen(Charset::UTF_16_LE).unwrap();
+        append(&document, "x");
+        fs::write(&path, b"b\0\n\0").unwrap();
+
+        saver.revert().unwrap();
+
+        assert_eq!(document.content(), "b\n");
+        assert!(!saver.status().dirty);
+    }
+
+    #[test]
+    fn ファイルがなければ帯を出して文書を変えず_帯が出ている間と閉じたあとは戻さない() {
+        let (_dir, path, document) = open(b"abc\n");
+        let (listener, rx) = statuses();
+        let saver = unwatched(&document, status_only(listener));
+        append(&document, "x");
+        fs::remove_file(&path).unwrap();
+
+        assert!(matches!(saver.revert().unwrap_err(), RevertError::Missing));
+        assert_eq!(document.content(), "abc\nx");
+        let status = saver.status();
+        assert!(status.missing, "監視の知らせを待たずに帯を出す");
+        assert!(status.dirty);
+        assert!(rx.try_iter().last().is_some_and(|s| s.missing));
+
+        assert!(matches!(saver.revert().unwrap_err(), RevertError::Missing));
+        saver.stop();
+        assert!(matches!(saver.revert().unwrap_err(), RevertError::Closed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 読めなければ理由を返して文書を変えない() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, path, document) = open(b"abc\n");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "x");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+        // root では権限を外しても読めるので確かめない。
+        if fs::read(&path).is_ok() {
+            return;
+        }
+
+        let error = saver.revert().unwrap_err();
+
+        assert!(
+            matches!(&error, RevertError::Unreadable(e) if e.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(document.content(), "abc\nx");
+        assert_eq!(saver.status(), dirty());
     }
 }
