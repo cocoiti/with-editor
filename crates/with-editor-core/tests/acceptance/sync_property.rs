@@ -278,6 +278,7 @@ async fn connect_in_memory(server: &TestServer) -> anyhow::Result<Client> {
         server.registry.clone(),
         server.mcp.sessions().clone(),
         server.mcp.chat().clone(),
+        server.mcp.comments().clone(),
         server.port(),
     );
     tokio::spawn(async move {
