@@ -3,7 +3,7 @@
 
 CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
 
-.PHONY: check check-ci check-web check-rust check-rust-ci e2e fmt install
+.PHONY: check check-ci check-web check-rust check-rust-ci e2e fmt install proptest
 
 ## 依存を入れる
 install:
@@ -33,6 +33,10 @@ check-rust-ci:
 ## 画面の受け入れテスト（Playwright。E2E_PORT で待ち受けのポートを変えられる。既定 3100）
 e2e:
 	npm run test:e2e
+
+## 同期の乱数のテスト（SYNC-016）を手元で多く回す（CI の `cargo test` は各 64 回）。種は PROPTEST_RNG_SEED で決められる
+proptest:
+	PROPTEST_CASES=5000 cargo test -p with-editor-core --test acceptance sync_016
 
 ## フォーマットを直す
 fmt:

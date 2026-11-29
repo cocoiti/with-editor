@@ -26,6 +26,8 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+# 同期の乱数のテスト（SYNC-016。crates/with-editor-core/tests/acceptance/sync_property.rs）
+proptest = { workspace = true }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
