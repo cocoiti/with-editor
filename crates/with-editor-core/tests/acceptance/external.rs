@@ -916,3 +916,295 @@ async fn file_075_file_080_watched_external_change_while_unsaved_asks_within_2_s
     assert_eq!(observed.imports(), 0);
     server.stop().await
 }
+
+// ---- アプリの外の編集（docs/spec/agent-edits.md の「アプリの外の編集」。AGENT-032〜AGENT-037・MCP-035 の本体の側） ----
+// ファイルを監視せずに開き、「別のプログラムが書き換えて監視の知らせが届く」をファイルを書いてから `check_file` を
+// 呼ぶことに読み替える（実時間で待たない。監視から 2 秒以内に取り込むことは FILE-007・FILE-041・FILE-091 で確かめる）。
+// 「一覧に出る」は文書の記録と、画面に送る記録（`Document::agent_edits_and_subscribe` の購読）に、画面の「取り消す」と
+// Cmd+Z はウィンドウが送る人間の編集（`agent_edits.rs` の `revert_in_window`・`replace_in_window`）に、題名・タブの `●` は
+// 保存の状態の `dirty` と題名に読み替える。色・強調・カーソル・浮かぶ枠の見え方は `e2e/agent-edits.spec.ts`。
+
+use crate::agent_edits::{offset_in_window, replace_in_window, revert_in_window};
+use with_editor_core::agent_edits::AgentEditPayload;
+
+const EXTERNAL_NAME: &str = "アプリの外";
+const EXTERNAL_TOOL: &str = "ファイルの変更";
+
+/// 未保存の変更がない `name`（内容 `content`）を、ファイルを監視せずに開いたウィンドウ。
+struct Clean {
+    server: TestServer,
+    path: std::path::PathBuf,
+    observed: Observed,
+    windows: DocumentWindows,
+    window: FakeWindow,
+    events: tokio::sync::broadcast::Receiver<with_editor_core::agent_edits::AgentEdit>,
+}
+
+impl Clean {
+    async fn open(content: &str) -> anyhow::Result<Self> {
+        let server = TestServer::start().await?;
+        let path = server.write("a.md", content)?;
+        let observed = Observed::default();
+        let windows = observed.unwatched_windows();
+        let window = FakeWindow::open(&windows, &server, &path)?;
+        let (records, events) = windows
+            .document(&window.label)
+            .expect("文書")
+            .agent_edits_and_subscribe();
+        assert!(records.is_empty());
+        Ok(Self {
+            server,
+            path,
+            observed,
+            windows,
+            window,
+            events,
+        })
+    }
+
+    /// 別のプログラムがファイルを `theirs` に書き換え、監視の知らせが届いて本体が取り込む。
+    fn rewrite(&self, theirs: &str) -> anyhow::Result<()> {
+        fs::write(&self.path, theirs)?;
+        assert_eq!(
+            self.windows.check_file(&self.window.label),
+            Some(Checked::Imported)
+        );
+        self.window.process(&self.windows)?;
+        assert_eq!(self.window.content(), theirs);
+        Ok(())
+    }
+
+    /// 画面に送った記録（届いた順）。
+    fn sent(&mut self) -> Vec<AgentEditPayload> {
+        let mut sent = Vec::new();
+        while let Ok(edit) = self.events.try_recv() {
+            sent.push(edit.payload());
+        }
+        sent
+    }
+
+    /// 文書の記録の件数。
+    fn recorded(&self) -> usize {
+        self.windows
+            .document(&self.window.label)
+            .expect("文書")
+            .agent_edits_and_subscribe()
+            .0
+            .len()
+    }
+
+    /// 記録の範囲の始まりがある行（1 から数える）。
+    fn start_line(&self, payload: &AgentEditPayload) -> usize {
+        let start = offset_in_window(&self.window, &payload.start) as usize;
+        let units: Vec<u16> = self.window.content().encode_utf16().collect();
+        1 + units[..start]
+            .iter()
+            .filter(|&&u| u == u16::from(b'\n'))
+            .count()
+    }
+
+    /// 記録の範囲のテキスト（ウィンドウの本文で）。
+    fn range_text(&self, payload: &AgentEditPayload) -> String {
+        let start = offset_in_window(&self.window, &payload.start) as usize;
+        let end = offset_in_window(&self.window, &payload.end) as usize;
+        let units: Vec<u16> = self.window.content().encode_utf16().collect();
+        String::from_utf16(&units[start..end]).unwrap()
+    }
+}
+
+/// アプリの外の編集の記録の形（名前・ツール名・セッションなし・`ext-` の editId・external）。
+fn assert_external(payload: &AgentEditPayload) {
+    assert_eq!(payload.agent_name, EXTERNAL_NAME);
+    assert_eq!(payload.tool, EXTERNAL_TOOL);
+    assert_eq!(payload.session_id, None, "セッションを持たない");
+    assert!(payload.external, "{payload:?}");
+    assert!(payload.edit_id.starts_with("ext-"), "{}", payload.edit_id);
+}
+
+fn numbered_lines(count: usize, changed: impl Fn(usize) -> bool) -> String {
+    (1..=count)
+        .map(|i| {
+            if changed(i) {
+                format!("変{i}\n")
+            } else {
+                format!("行{i}\n")
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn agent_032_clean_rewrite_of_line_2_is_one_external_agent_edit() -> anyhow::Result<()> {
+    let before = std::time::SystemTime::now();
+    let mut clean = Clean::open("一\n二\n三\n").await?;
+
+    clean.rewrite("一\n変更済み\n三\n")?;
+
+    let sent = clean.sent();
+    let [payload] = sent.as_slice() else {
+        panic!("アプリの外の編集が 1 件: {sent:?}");
+    };
+    assert_external(payload);
+    assert_eq!(payload.inserted_text, "変更済み");
+    assert_eq!(payload.deleted_text, "二");
+    assert_eq!(clean.range_text(payload), "変更済み", "強調する範囲");
+    assert_eq!(clean.recorded(), 1);
+    // 状態は 未確認（範囲のテキストが入れたテキストと同じ）で、文書は未保存にならず、知らせは出る。
+    assert!(!clean.observed.status().dirty);
+    assert_eq!(clean.observed.imports(), 1);
+    // AGENT-036 の時刻: 取り込んだ時刻。
+    let at = clean
+        .windows
+        .document(&clean.window.label)
+        .unwrap()
+        .agent_edits_and_subscribe()
+        .0[0]
+        .at;
+    assert!(before <= at && at <= std::time::SystemTime::now());
+    // 下端の接続中の欄に出すセッションは増えない。
+    assert!(clean.server.session_names().is_empty());
+    clean.server.stop().await
+}
+
+#[tokio::test]
+async fn agent_033_reverting_the_external_edit_makes_the_document_dirty_and_cmd_z_clears_it()
+-> anyhow::Result<()> {
+    let mut clean = Clean::open("一\n二\n三\n").await?;
+    clean.rewrite("一\n変更済み\n三\n")?;
+    let [payload] = clean.sent().try_into().expect("1 件");
+
+    // 「取り消す」: 2 行目が 二 に戻り、題名とタブに ● が出る。記録は増えない。
+    let (start, end) = revert_in_window(&clean.window, &clean.windows, &payload)?;
+    assert_eq!(clean.window.content(), "一\n二\n三\n");
+    assert!(clean.observed.status().dirty, "● が出る");
+    assert_eq!(clean.observed.title().as_deref(), Some("a.md ●"));
+    assert_eq!(clean.recorded(), 1);
+
+    // Cmd+Z: 2 行目が 変更済み に戻り、● が消える（状態が 未確認 に戻ることは画面の Yjs の取り消しで決まるので
+    // e2e/agent-edits.spec.ts で確かめる）。
+    replace_in_window(&clean.window, &clean.windows, start, end, "変更済み")?;
+    assert_eq!(clean.window.content(), "一\n変更済み\n三\n");
+    assert!(!clean.observed.status().dirty, "● が消える");
+    assert_eq!(clean.observed.title().as_deref(), Some("a.md"));
+    assert_eq!(clean.recorded(), 1);
+    assert_eq!(read(&clean.path), "一\n変更済み\n三\n");
+    clean.server.stop().await
+}
+
+#[tokio::test]
+async fn agent_034_lines_2_and_8_are_two_edits_and_reverting_line_8_restores_only_line_8()
+-> anyhow::Result<()> {
+    let mut clean = Clean::open(&numbered_lines(10, |_| false)).await?;
+    let theirs = numbered_lines(10, |i| i == 2 || i == 8);
+
+    clean.rewrite(&theirs)?;
+
+    let sent = clean.sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    sent.iter().for_each(assert_external);
+    // 文書の中の前から順に記録する（差分は文字の差分なので、範囲は書き換えた 1 文字 変）。
+    assert_eq!(clean.start_line(&sent[0]), 2);
+    assert_eq!(clean.start_line(&sent[1]), 8);
+    assert_eq!(clean.range_text(&sent[0]), "変");
+    assert_eq!(clean.range_text(&sent[1]), "変");
+    assert_ne!(sent[0].edit_id, sent[1].edit_id);
+
+    revert_in_window(&clean.window, &clean.windows, &sent[1])?;
+    assert_eq!(clean.window.content(), numbered_lines(10, |i| i == 2));
+    assert_eq!(clean.recorded(), 2);
+    clean.server.stop().await
+}
+
+#[tokio::test]
+async fn agent_034_two_distant_words_in_one_line_are_one_edit() -> anyhow::Result<()> {
+    let mut clean = Clean::open("前の行\n春 夏 秋 冬\n後の行\n").await?;
+
+    clean.rewrite("前の行\nはる 夏 秋 ふゆ\n後の行\n")?;
+
+    let sent = clean.sent();
+    let [payload] = sent.as_slice() else {
+        panic!("アプリの外の編集が 1 件: {sent:?}");
+    };
+    assert_external(payload);
+    // 範囲は最初の差分の始まりから最後の差分の終わりまで（間の変えていないテキストを含む）。
+    assert_eq!(payload.inserted_text, "はる 夏 秋 ふゆ");
+    assert_eq!(payload.deleted_text, "春 夏 秋 冬");
+    assert_eq!(clean.range_text(payload), "はる 夏 秋 ふゆ");
+    clean.server.stop().await
+}
+
+#[tokio::test]
+async fn agent_035_25_changed_odd_lines_are_one_edit() -> anyhow::Result<()> {
+    let mut clean = Clean::open(&numbered_lines(50, |_| false)).await?;
+    let theirs = numbered_lines(50, |i| i % 2 == 1);
+
+    clean.rewrite(&theirs)?;
+
+    let sent = clean.sent();
+    let [payload] = sent.as_slice() else {
+        panic!("25 か所は 1 件: {} 件", sent.len());
+    };
+    assert_external(payload);
+    // 取り込みの全体が 1 件: 範囲は 1 行目の 変 から 49 行目の 変 まで。
+    let range = clean.range_text(payload);
+    assert_eq!(clean.start_line(payload), 1);
+    assert!(range.starts_with("変1\n行2\n"), "{range}");
+    assert!(range.ends_with("行48\n変"), "{range}");
+    clean.server.stop().await
+}
+
+#[tokio::test]
+async fn agent_035_20_changed_odd_lines_are_20_edits() -> anyhow::Result<()> {
+    let mut clean = Clean::open(&numbered_lines(50, |_| false)).await?;
+    let theirs = numbered_lines(50, |i| i % 2 == 1 && i <= 39);
+
+    clean.rewrite(&theirs)?;
+
+    let sent = clean.sent();
+    assert_eq!(sent.len(), 20);
+    sent.iter().for_each(assert_external);
+    let lines: Vec<usize> = sent.iter().map(|p| clean.start_line(p)).collect();
+    let expected: Vec<usize> = (1..=39).step_by(2).collect();
+    assert_eq!(lines, expected, "文書の中の前から順");
+    assert!(sent.iter().all(|p| clean.range_text(p) == "変"));
+    clean.server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_035_external_edit_ids_are_counted_apart_from_mcp_edit_ids() -> anyhow::Result<()> {
+    let mut clean = Clean::open("一\n二\n三\n").await?;
+    let b = clean.server.write("b.md", "甲\n乙\n")?;
+    let b_window = FakeWindow::open(&clean.windows, &clean.server, &b)?;
+    let client = clean.server.connect().await?;
+    let insert =
+        |path: &Path, text: &str| json!({"path": path_str(path), "at": "end", "text": text});
+
+    clean.rewrite("一\n変更済み\n三\n")?;
+    let first = structured(&call(&client, "insert_text", insert(&clean.path, "四\n")).await?);
+    let second = structured(&call(&client, "insert_text", insert(&clean.path, "五\n")).await?);
+    clean.window.process(&clean.windows)?;
+    // 別の文書への取り込み（アプリの外の編集の番号は文書をまたいで数える）。
+    fs::write(&b, "甲\n書き換え\n")?;
+    assert_eq!(
+        clean.windows.check_file(&b_window.label),
+        Some(Checked::Imported)
+    );
+    let third = structured(&call(&client, "insert_text", insert(&b, "丙\n")).await?);
+
+    // MCP の editId は今までどおり edit-1・edit-2…（アプリの外の編集で飛ばない）。
+    assert_eq!(first["editId"], "edit-1");
+    assert_eq!(second["editId"], "edit-2");
+    assert_eq!(third["editId"], "edit-3");
+    let sent = clean.sent();
+    let ids: Vec<&str> = sent.iter().map(|p| p.edit_id.as_str()).collect();
+    assert_eq!(ids, ["ext-1", "edit-1", "edit-2"]);
+    let (b_records, _) = clean
+        .windows
+        .document(&b_window.label)
+        .expect("文書")
+        .agent_edits_and_subscribe();
+    let b_ids: Vec<&str> = b_records.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(b_ids, ["ext-2", "edit-3"]);
+    client.cancel().await?;
+    clean.server.stop().await
+}

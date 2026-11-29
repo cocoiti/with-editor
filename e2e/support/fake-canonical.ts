@@ -14,6 +14,8 @@ export interface AgentEditRecord {
   /** 編集を入れた時刻（RFC 3339、UTC）。 */
   at: string;
   tool: string;
+  /** アプリの外の編集か（docs/spec/agent-edits.md の「アプリの外の編集」）。省略は `false`。 */
+  external?: boolean;
   deletedText: string;
   insertedText: string;
   /** 範囲の始まり・終わり（Yjs の RelativePosition の符号化を base64 にしたもの）。 */
@@ -97,6 +99,7 @@ export class FakeCanonical {
       agentName: string;
       tool: string;
       at: string;
+      external?: boolean;
     },
   ): AgentEditRecord {
     const deletedText = this.text.toString().slice(index, index + remove);
