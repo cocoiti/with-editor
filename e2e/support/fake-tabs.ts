@@ -315,6 +315,10 @@ export class FakeTabs {
     }
   }
 
+  /**
+   * 並びが変わったので `document-tabs` を送り、届くまで待つ。画面からのコマンド（{@link FakeTabs.handle}）の中でも
+   * 待ってから応答を返す。待たずに投げると、テストが終わってページが閉じたあとに送りが失敗し、テストが落ちる（#128）。
+   */
   private async changed(): Promise<void> {
     this.revision += 1;
     if (this.page) await emitEvent(this.page, "document-tabs", this.payload());
@@ -335,7 +339,7 @@ export class FakeTabs {
         if (!this.order.includes(id)) return { error: `タブ ${id} はない` };
         if (id !== this.selectedId) {
           this.selectedId = id;
-          void this.changed();
+          await this.changed();
         }
         return { value: null };
       }
@@ -345,7 +349,7 @@ export class FakeTabs {
         const id = this.order[index];
         if (n >= 1 && n <= 9 && id !== undefined && id !== this.selectedId) {
           this.selectedId = id;
-          void this.changed();
+          await this.changed();
         }
         return { value: null };
       }
@@ -354,13 +358,13 @@ export class FakeTabs {
           const i = this.selectedId === null ? 0 : this.order.indexOf(this.selectedId);
           const next = (i + (a.forward ? 1 : -1) + this.order.length) % this.order.length;
           this.selectedId = this.order[next];
-          void this.changed();
+          await this.changed();
         }
         return { value: null };
       }
       case "close": {
         this.closeTab(String(a.documentId));
-        void this.changed();
+        await this.changed();
         return { value: null };
       }
       case "agentEdits":
@@ -408,7 +412,7 @@ export class FakeTabs {
     // 人間の変更が届いたら、書き終わるまで未保存（本体はタブの印を document-tabs で送る）。
     if (d.content() !== before && !d.dirty) {
       d.dirty = true;
-      void this.changed();
+      await this.changed();
     }
     return { value: null };
   }
@@ -433,5 +437,7 @@ export class FakeTabs {
         [id, encoded] as const,
       ),
     );
+    // 待つのは sync と agentEdit。誰も待たないうちにページが閉じても、拒否を未処理のままにしない（#128）。
+    this.outgoing.catch(() => undefined);
   }
 }

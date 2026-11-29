@@ -106,6 +106,13 @@ async function lastTabState(page: Page, documentId: string): Promise<TabState | 
   return state?.tabs.find((t) => t.documentId === documentId) ?? null;
 }
 
+/**
+ * 打った文字で本体が a.md を未保存にし、その `document-tabs` が画面に届いたのを待つ（送りの途中でテストを終えない。#128）。
+ */
+async function expectSent(page: Page): Promise<void> {
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/未保存/);
+}
+
 /** 文書のウィンドウを開き、選んでいるタブが出るまで待つ。 */
 async function openTabs(
   page: Page,
@@ -175,10 +182,18 @@ test("APP-076: 開き直した a.md のカーソルは 50 行目の 3 列目に�
     expanded: [],
   });
   await expect(editor(page)).toContainText("行40");
+  // 画面が開き直しを終えた（記録のカーソルとスクロールを当て、その位置を本体に知らせた）のを待つ。
+  await expect
+    .poll(async () => {
+      const t = await lastTabState(page, "doc-1");
+      return t && [t.cursorLine, t.cursorColumn, t.topLine];
+    })
+    .toEqual([50, 3, 40]);
   await waitForEditorSettled(page);
   await expect.poll(() => topLineText(page)).toBe("行40");
   await typeAtCursor(page);
   await expect.poll(() => fake.content(fake.ids()[0]).split("\n")[49]).toBe("行5X0");
+  await expectSent(page);
 });
 
 test("APP-076: 終了のあとに a.md を 10 行に書き換えてから開き直すと、カーソルは 10 行目にある", async ({
@@ -192,6 +207,8 @@ test("APP-076: 終了のあとに a.md を 10 行に書き換えてから開き�
     expanded: [],
   });
   await expect(editor(page)).toContainText("行1");
+  // 画面が開き直しを終えた（10 行目に切り詰めたカーソルを当て、本体に知らせた）のを待つ。
+  await expect.poll(async () => (await lastTabState(page, "doc-1"))?.cursorLine).toBe(10);
   await typeAtCursor(page);
   await expect
     .poll(() => {
@@ -203,6 +220,7 @@ test("APP-076: 終了のあとに a.md を 10 行に書き換えてから開き�
       };
     })
     .toEqual({ count: 10, line10: true, others: "行1行2行3行4行5行6行7行8行9" });
+  await expectSent(page);
 });
 
 test("APP-081: a.md を「エディタとプレビュー」、t.csv を「テキストで表示」、右の欄を「コメント」にすると、本体に知らせる", async ({
