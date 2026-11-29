@@ -1071,3 +1071,196 @@ html:has(#app[data-kind="chat"]) body,
 .comments-resolved-toggle[aria-expanded="true"]::before {
   content: "▾ ";
 }
+
+/*
+ * Markdown のプレビュー（docs/spec/preview.md）。エディタの欄の中で、エディタの右に境目とプレビューの欄を並べる。
+ * エディタの幅の割合は `--editor-ratio`（0.2〜0.8）。「プレビューだけ」のときはエディタを隠し、欄がすべて使う。
+ */
+.document-editor[data-preview] {
+  display: flex;
+}
+
+.document-editor[data-preview="split"] > .cm-editor {
+  flex: 0 0 calc((100% - 1px) * var(--editor-ratio, 0.5));
+  min-width: 0;
+}
+
+.preview-separator {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 1px;
+  background: rgba(127, 127, 127, 0.25);
+  outline: none;
+}
+
+/* つかめる幅は線の左右 2.5px ずつの 6px。 */
+.preview-separator::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -2.5px;
+  right: -2.5px;
+  cursor: col-resize;
+}
+
+.preview-separator:focus-visible {
+  background: #2563eb;
+}
+
+.preview-separator[hidden],
+.preview-pane[hidden],
+.preview-content[hidden],
+.preview-message[hidden] {
+  display: none;
+}
+
+.preview-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  outline: none;
+}
+
+.preview-message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  font-size: 13px;
+  opacity: 0.6;
+}
+
+.preview-content {
+  box-sizing: border-box;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 24px 32px;
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+  font-size: 15px;
+  line-height: 1.7;
+  overflow-wrap: break-word;
+  user-select: text;
+}
+
+.preview-content > :first-child {
+  margin-top: 0;
+}
+
+.preview-content h1,
+.preview-content h2,
+.preview-content h3,
+.preview-content h4,
+.preview-content h5,
+.preview-content h6 {
+  margin: 24px 0 16px;
+  font-weight: bold;
+  line-height: 1.25;
+}
+
+.preview-content h1 {
+  font-size: 2em;
+}
+
+.preview-content h2 {
+  font-size: 1.5em;
+}
+
+.preview-content h1,
+.preview-content h2 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.25);
+}
+
+.preview-content h3 {
+  font-size: 1.25em;
+}
+
+.preview-content h4 {
+  font-size: 1em;
+}
+
+.preview-content h5 {
+  font-size: 0.875em;
+}
+
+.preview-content h6 {
+  font-size: 0.85em;
+}
+
+.preview-content p,
+.preview-content ul,
+.preview-content ol,
+.preview-content blockquote,
+.preview-content pre,
+.preview-content table {
+  margin: 0 0 16px;
+}
+
+.preview-content a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+
+.preview-content code {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 0.9em;
+  padding: 0.15em 0.3em;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.preview-content pre {
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.12);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.preview-content pre code {
+  padding: 0;
+  font-size: 0.9em;
+  background: none;
+}
+
+.preview-content blockquote {
+  padding: 0 1em;
+  border-left: 4px solid rgba(127, 127, 127, 0.35);
+  opacity: 0.75;
+}
+
+.preview-content table {
+  border-collapse: collapse;
+}
+
+.preview-content th,
+.preview-content td {
+  padding: 4px 12px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+}
+
+.preview-content hr {
+  height: 1px;
+  border: none;
+  background: rgba(127, 127, 127, 0.25);
+}
+
+.preview-content .task-list-item {
+  list-style: none;
+}
+
+.preview-content .task-list-item-checkbox {
+  margin: 0 0.4em 0 -1.4em;
+  vertical-align: middle;
+}
+
+.preview-image {
+  display: inline-block;
+  padding: 8px;
+  border: 1px dashed rgba(127, 127, 127, 0.5);
+  font-size: 13px;
+  opacity: 0.6;
+}

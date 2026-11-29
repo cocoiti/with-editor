@@ -22,6 +22,7 @@
 | [table.md](table.md) | 表の文書 |
 | [chat.md](chat.md) | チャットのウィンドウ |
 | [comments.md](comments.md) | コメント |
+| [preview.md](preview.md) | Markdown のプレビュー |
 
 ## アプリの起動
 

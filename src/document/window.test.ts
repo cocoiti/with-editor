@@ -7,6 +7,8 @@ import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
 import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
 import { type ContextMenuItem, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { MENU_VIEW_TABLE, MENU_VIEW_TEXT } from "./tab";
+import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT } from "../preview/preview";
+import { RENDER_DEBOUNCE_MS } from "../preview/schedule";
 import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
 import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
@@ -84,6 +86,7 @@ async function setup(
     editorMenu: async () => {},
     tabs: tabs.backend,
     viewMenu: async () => {},
+    previewMenu: async () => {},
     setTimer: timers.setTimer,
   });
   windows.push(win);
@@ -364,6 +367,7 @@ async function setupTabs(
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
   const tabs = fakeTabsBackend(ids.map((id, i) => tabInfo(id, names[i])));
   const viewMenu = vi.fn(async (_mode: string | null) => {});
+  const previewMenu = vi.fn(async (_mode: string | null) => {});
   const contextMenu = vi.fn(async (_items: readonly ContextMenuItem[]) => {});
   const commentTarget = vi.fn(async (_enabled: boolean) => {});
   const editorMenu = vi.fn(async (_canComment: boolean) => {});
@@ -392,6 +396,7 @@ async function setupTabs(
     agentEdits: () => agentEdits,
     tabs: tabs.backend,
     viewMenu,
+    previewMenu,
     contextMenu,
     setTimer: timers.setTimer,
   });
@@ -412,6 +417,7 @@ async function setupTabs(
     flushed,
     tabs,
     viewMenu,
+    previewMenu,
     contextMenu,
     commentTarget,
     editorMenu,
@@ -767,6 +773,172 @@ describe("表の文書", () => {
     await flush();
     expect(win.selected.viewMode).toBe("table");
     expect(tableShown(win)).toBe(true);
+  });
+});
+
+describe("プレビュー", () => {
+  const pane = (win: DocumentWindow) => win.selected.preview.pane;
+
+  it("Markdown の文書ではメニューで横に出し、もう一度選ぶと消す。出し方を本体に知らせる（PREVIEW-001）", async () => {
+    const { win, menu, previewMenu } = await setupTabs({
+      "doc-1": "# 見出し\n\n**強調** と [リンク](https://example.com)\n",
+      "doc-2": "",
+    });
+    expect(previewMenu).toHaveBeenLastCalledWith("editor");
+    expect(pane(win).hidden).toBe(true);
+
+    menu.send(MENU_PREVIEW_SPLIT);
+    expect(win.selected.previewMode).toBe("split");
+    expect(previewMenu).toHaveBeenLastCalledWith("split");
+    expect(pane(win).hidden).toBe(false);
+    expect(win.layout.editor.dataset.preview).toBe("split");
+    expect(pane(win).querySelector("h1")?.textContent).toBe("見出し");
+    expect(pane(win).querySelector("strong")?.textContent).toBe("強調");
+    expect(pane(win).querySelector("a")?.textContent).toBe("リンク");
+
+    menu.send(MENU_PREVIEW_SPLIT);
+    expect(win.selected.previewMode).toBe("editor");
+    expect(previewMenu).toHaveBeenLastCalledWith("editor");
+    expect(pane(win).hidden).toBe(true);
+    expect(win.layout.editor.dataset.preview).toBeUndefined();
+  });
+
+  it("Markdown でない文書では出せず、本体には null を知らせる（PREVIEW-002）", async () => {
+    const { win, menu, previewMenu, select } = await setupTabs({ "doc-1": "a\n", "doc-2": "b\n" }, [
+      "c.txt",
+      "A.MD",
+    ]);
+    expect(previewMenu).toHaveBeenLastCalledWith(null);
+    menu.send(MENU_PREVIEW_SPLIT);
+    expect(win.selected.previewMode).toBeNull();
+    expect(pane(win).hidden).toBe(true);
+
+    await select("doc-2");
+    expect(previewMenu).toHaveBeenLastCalledWith("editor");
+  });
+
+  it("出し方はタブごとに保つ（PREVIEW-003）", async () => {
+    const { win, menu, previewMenu, select } = await setupTabs({
+      "doc-1": "# a\n",
+      "doc-2": "# b\n",
+    });
+    menu.send(MENU_PREVIEW_SPLIT);
+    await select("doc-2");
+    expect(win.selected.previewMode).toBe("editor");
+    expect(previewMenu).toHaveBeenLastCalledWith("editor");
+    expect(pane(win).hidden).toBe(true);
+
+    await select("doc-1");
+    expect(win.selected.previewMode).toBe("split");
+    expect(previewMenu).toHaveBeenLastCalledWith("split");
+    expect(pane(win).hidden).toBe(false);
+    expect(pane(win).querySelector("h1")?.textContent).toBe("a");
+  });
+
+  it("正本の変更を、描き直しの間隔のあとにプレビューに出す（PREVIEW-004）", async () => {
+    const { win, menu, backends, timers } = await setupTabs({ "doc-1": "# a\n", "doc-2": "" });
+    menu.send(MENU_PREVIEW_SPLIT);
+    const canonical = backends.get("doc-1")!.doc.getText("content");
+    canonical.insert(canonical.length, "\n## 追加\n");
+    await flush();
+    expect(pane(win).querySelector("h2")).toBeNull();
+
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(pane(win).querySelector("h2")?.textContent).toBe("追加");
+  });
+
+  it("選んでいないタブの文書は描かず、選んだときにその時点の内容で描く", async () => {
+    const { win, menu, backends, timers, select } = await setupTabs({
+      "doc-1": "# a\n",
+      "doc-2": "",
+    });
+    menu.send(MENU_PREVIEW_SPLIT);
+    await select("doc-2");
+    const canonical = backends.get("doc-1")!.doc.getText("content");
+    canonical.insert(canonical.length, "\n## 追加\n");
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(win.tabs[0].preview.pane.querySelector("h2")).toBeNull();
+
+    await select("doc-1");
+    expect(pane(win).querySelector("h2")?.textContent).toBe("追加");
+  });
+
+  it("「プレビューだけ」ではエディタを隠し、「コメントを追加」を押せず、戻すとカーソルを保つ（PREVIEW-007）", async () => {
+    const { win, menu, previewMenu, commentTarget } = await setupTabs({
+      "doc-1": "一行目\n二行目\n",
+      "doc-2": "",
+    });
+    const view = win.editor.view;
+    view.dispatch({ selection: { anchor: 4, head: 6 } });
+    expect(commentTarget).toHaveBeenLastCalledWith(true);
+
+    menu.send(MENU_PREVIEW_ONLY);
+    expect(win.selected.previewMode).toBe("only");
+    expect(previewMenu).toHaveBeenLastCalledWith("only");
+    expect(view.dom.style.display).toBe("none");
+    expect(pane(win).hidden).toBe(false);
+    expect(win.selected.preview.separator.hidden).toBe(true);
+    expect(commentTarget).toHaveBeenLastCalledWith(false);
+    expect(document.activeElement).toBe(pane(win));
+
+    menu.send(MENU_PREVIEW_ONLY);
+    expect(win.selected.previewMode).toBe("editor");
+    expect(view.dom.style.display).toBe("");
+    expect(view.state.selection.main.from).toBe(4);
+    expect(view.state.selection.main.to).toBe(6);
+    expect(commentTarget).toHaveBeenLastCalledWith(true);
+  });
+
+  it("「プレビューだけ」で「エージェントの編集」の一覧の行を押しても、エディタの選択を変えない（PREVIEW-007）", async () => {
+    const { win, menu, backends } = await setupTabs({
+      "doc-1": "一行目\n二行目\n三行目\n",
+      "doc-2": "",
+    });
+    menu.send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
+    const edit = agentEdit(backends.get("doc-1")!.doc.getText("content"), 8, 3, "参行目", {
+      tool: "replace_text",
+    });
+    await flush();
+    menu.send(AGENT_EDIT_ADDED, { ...edit, documentId: "doc-1" });
+    const view = win.editor.view;
+    view.dispatch({ selection: { anchor: 4, head: 6 } });
+
+    menu.send(MENU_PREVIEW_ONLY);
+    win.layout.side.querySelector<HTMLElement>(".agent-edits-row")!.click();
+    expect(view.state.selection.main.from).toBe(4);
+    expect(view.state.selection.main.to).toBe(6);
+    expect(document.activeElement).not.toBe(view.contentDOM);
+
+    menu.send(MENU_PREVIEW_ONLY);
+    expect(view.state.selection.main.from).toBe(4);
+    expect(view.state.selection.main.to).toBe(6);
+  });
+
+  it("「プレビューを横に表示」と「プレビューだけを表示」の間は直接移る", async () => {
+    const { win, menu } = await setupTabs({ "doc-1": "# a\n", "doc-2": "" });
+    menu.send(MENU_PREVIEW_SPLIT);
+    menu.send(MENU_PREVIEW_ONLY);
+    expect(win.selected.previewMode).toBe("only");
+    menu.send(MENU_PREVIEW_SPLIT);
+    expect(win.selected.previewMode).toBe("split");
+  });
+
+  it("「別の場所に保存」で Markdown でなくなったら「エディタだけ」に戻し、null を知らせる（PREVIEW-018）", async () => {
+    const { win, menu, tabs, previewMenu } = await setupTabs({ "doc-1": "# a\n", "doc-2": "" });
+    menu.send(MENU_PREVIEW_ONLY);
+
+    tabs.change({ tabs: [tabInfo("doc-1", "a.txt"), tabInfo("doc-2", "b.md")] });
+    await flush();
+    expect(win.selected.previewMode).toBeNull();
+    expect(win.selected.preview.mode).toBe("editor");
+    expect(pane(win).hidden).toBe(true);
+    expect(win.editor.view.dom.style.display).toBe("");
+    expect(previewMenu).toHaveBeenLastCalledWith(null);
+
+    tabs.change({ tabs: [tabInfo("doc-1", "a.markdown"), tabInfo("doc-2", "b.md")] });
+    await flush();
+    expect(win.selected.previewMode).toBe("editor");
+    expect(previewMenu).toHaveBeenLastCalledWith("editor");
   });
 });
 

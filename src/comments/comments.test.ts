@@ -46,7 +46,7 @@ async function setup(
     listen: events.listen,
     backend: fake.backend,
     reveal,
-    isTable: () => table,
+    isEditorHidden: () => table,
     flush,
   });
   const editor = mountEditor(editorRoot, { ytext, fileName: "a.md", extensions: [ui.extension] });

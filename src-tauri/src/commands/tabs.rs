@@ -6,8 +6,8 @@ use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 
 use crate::{
     closing::front_document_label,
-    menu::ViewMode,
-    tabs::{self, TabState, TabsPayload, ViewModes},
+    menu::{PreviewMode, ViewMode},
+    tabs::{self, PreviewModes, TabState, TabsPayload, ViewModes},
 };
 
 /// 呼んだウィンドウのタブ。画面は読み込んだときに呼び、そのあとはイベントで受け取る。
@@ -86,6 +86,22 @@ pub fn document_view_mode<R: Runtime>(
     mode: Option<ViewMode>,
 ) {
     app.state::<ViewModes>().set(window.label(), mode);
+    let front = front_document_label(&app);
+    if front.as_deref() == Some(window.label()) {
+        tabs::update_menu(&app, front.as_deref());
+    }
+}
+
+/// 呼んだウィンドウの選んでいるタブのプレビューの出し方（Markdown の文書でなければ `None`）を受け取る。前にある
+/// 文書のウィンドウなら、メニューの「プレビューを横に表示」「プレビューだけを表示」をそれに合わせる
+/// （docs/spec/preview.md）。
+#[tauri::command]
+pub fn document_preview_mode<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    mode: Option<PreviewMode>,
+) {
+    app.state::<PreviewModes>().set(window.label(), mode);
     let front = front_document_label(&app);
     if front.as_deref() == Some(window.label()) {
         tabs::update_menu(&app, front.as_deref());
