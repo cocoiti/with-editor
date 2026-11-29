@@ -904,6 +904,27 @@ async fn file_181_rename_removes_the_old_backup_and_backs_up_the_new_path() -> a
 }
 
 #[tokio::test]
+async fn file_194_revert_to_saved_removes_the_backup() -> anyhow::Result<()> {
+    let data = Data::new()?;
+    let app = App::launch(&data).await?;
+    let (a, window) = typed_and_backed_up(&app, &data, "a.md", "一\n", "二").await?;
+
+    // メニューの「最後に保存した版に戻す」から「戻す」を押す。
+    app.windows
+        .revert(&window.label)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+    assert!(eventually(WITHIN, || data.backup_of(&a).is_none()).await);
+    assert!(!app.status(&window.label).dirty);
+    assert_eq!(read(&a), "一\n");
+    // 戻したあとに時計を進めても控えはできない（未保存でない）。
+    app.wait(TWO_SECONDS);
+    tokio::time::sleep(SETTLE).await;
+    assert!(data.backup_of(&a).is_none());
+    app.quit(Answer::DontSave).await
+}
+
+#[tokio::test]
 async fn file_118_backup_failure_shows_nothing_and_editing_and_saving_continue()
 -> anyhow::Result<()> {
     let data = Data::new()?;

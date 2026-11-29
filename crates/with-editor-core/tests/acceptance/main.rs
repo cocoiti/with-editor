@@ -16,6 +16,7 @@ mod preview;
 mod recovery;
 mod relaunch;
 mod relocate;
+mod revert;
 mod save_all;
 mod save_as;
 mod scaffold;
