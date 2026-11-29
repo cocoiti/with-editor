@@ -2,7 +2,7 @@
 status: accepted
 domain: app
 summary: アプリの ID を local.with-editor.desktop にし、新しいアプリのデータのフォルダがないときは以前のフォルダ（local.with-editor.app）を権限ごと一時のフォルダに写してから名前を変えて引き継ぎ（以前のフォルダは消さない）、写せなければその起動の間は以前のフォルダを読み書きして接続情報の下に知らせる
-related: [docs/spec/app.md, docs/spec/files.md, src-tauri/tauri.conf.json, src-tauri/src/lib.rs, crates/with-editor-core/src/data_dir.rs, crates/with-editor-core/src/server.rs, src/app/connection-info.ts]
+related: [docs/spec/app.md, docs/spec/files.md, src-tauri/tauri.conf.json, src-tauri/src/lib.rs, crates/with-editor-core/src/data_dir.rs, crates/with-editor-core/src/server.rs, src/app/connection-info.ts, scripts/claude-code/pre-tool-use.sh, docs/spec/mcp.md]
 ---
 
 # アプリの ID を local.with-editor.desktop にし、以前のデータのフォルダを写して引き継ぐ
@@ -17,6 +17,7 @@ related: [docs/spec/app.md, docs/spec/files.md, src-tauri/tauri.conf.json, src-t
 - 以前のフォルダは消さず、書き換えない（移動ではなく複写）
 - 写せないときは一時のフォルダを消し、その起動の間は以前のフォルダを読み書きする。接続情報の下に「以前のデータを引き継げません: {理由}」（`ConnectionInfo.migrationError`）を出し、標準エラー出力にも残す。次の起動でまた写すのを試す
 - WebView のデータ（`~/Library/WebKit/`）は引き継がない（画面は localStorage などに残すものを持たない）
+- フックのスクリプトは、`WITH_EDITOR_SETTINGS` がなく新しいフォルダの `settings.json` もないときは以前のフォルダの `settings.json` を読む（写せなかった起動の間もフックが効くように）
 
 ## 却下した案
 - ID をそのままにして警告を受け入れる: macOS の慣習に反し、Finder・LaunchServices で `.app` の名前とまぎれる。直すなら利用者の少ない未リリースのうち
@@ -27,6 +28,6 @@ related: [docs/spec/app.md, docs/spec/files.md, src-tauri/tauri.conf.json, src-t
 - ファイルを 1 つずつ新しいフォルダに直接写す: 途中で失敗すると中途半端なフォルダが残り、次の起動で「ある」とみなして以前のデータを読まなくなる
 
 ## 影響
-- `APP-001`・`APP-002`・`APP-012`・`APP-018`（場所の変更）、`APP-123`〜`APP-126`
-- `docs/manual-tests/` と `README.md` のパス、フックのスクリプトの `WITH_EDITOR_SETTINGS` の既定
+- `APP-001`・`APP-002`・`APP-012`・`APP-018`（場所の変更）、`APP-123`〜`APP-126`、`MCP-095`
+- `docs/manual-tests/` と `README.md` のパス、フックのスクリプトの `WITH_EDITOR_SETTINGS` の既定（以前のフォルダへの戻り先を含む）
 - `CFBundleIdentifier` の変更で、既定のアプリ・「ファイルとフォルダ」の許可などは OS では別のアプリとして扱われる（確かめ方は `docs/manual-tests/app.md`）

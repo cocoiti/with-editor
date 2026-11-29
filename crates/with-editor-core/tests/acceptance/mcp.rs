@@ -1841,10 +1841,42 @@ async fn run_hook_script_with(
     settings: &std::path::Path,
     input: &serde_json::Value,
 ) -> anyhow::Result<HookRun> {
+    let settings = settings.to_owned();
+    spawn_hook_script(
+        shell,
+        move |command| {
+            command.env("WITH_EDITOR_SETTINGS", settings);
+        },
+        input,
+    )
+    .await
+}
+
+/// `WITH_EDITOR_SETTINGS` を付けず、`HOME` を `home` にして `scripts/claude-code/pre-tool-use.sh` を起動する。
+async fn run_hook_script_in_home(
+    home: &std::path::Path,
+    input: &serde_json::Value,
+) -> anyhow::Result<HookRun> {
+    let home = home.to_owned();
+    spawn_hook_script(
+        None,
+        move |command| {
+            command.env_remove("WITH_EDITOR_SETTINGS").env("HOME", home);
+        },
+        input,
+    )
+    .await
+}
+
+/// `configure` で環境変数を決めてスクリプトを起動し、`input` を標準入力に渡す。
+async fn spawn_hook_script(
+    shell: Option<&str>,
+    configure: impl FnOnce(&mut std::process::Command) + Send + 'static,
+    input: &serde_json::Value,
+) -> anyhow::Result<HookRun> {
     use std::io::Write;
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/claude-code/pre-tool-use.sh");
-    let settings = settings.to_owned();
     let input = input.to_string();
     let shell = shell.map(str::to_owned);
     // 本体は同じランタイムで動いているので、待つあいだも止めないよう別のスレッドで起動する。
@@ -1857,8 +1889,8 @@ async fn run_hook_script_with(
             }
             None => std::process::Command::new(script),
         };
+        configure(&mut command);
         let mut child = command
-            .env("WITH_EDITOR_SETTINGS", settings)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1961,6 +1993,50 @@ async fn mcp_064_hook_script_prints_the_answer_or_nothing() -> anyhow::Result<()
         assert_eq!(run.stdout, "", "{case}");
         assert!(!run.stderr.contains(&token), "{case}");
     }
+    assert!(server.session_names().is_empty());
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_095_hook_script_falls_back_to_the_legacy_settings_file() -> anyhow::Result<()> {
+    let token = "0123456789abcdef".repeat(4);
+    let server = TestServer::start().await?;
+    server.mcp.replace_token(token.clone()).await;
+    let a = server.open("a.md", "一\n")?;
+    let input = json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}});
+    let home = tempfile::tempdir()?;
+    let support = home.path().join("Library/Application Support");
+    let write_settings = |identifier: &str, token: &str| -> anyhow::Result<()> {
+        let dir = support.join(identifier);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("settings.json"),
+            format!("{{\"port\": {}, \"token\": \"{token}\"}}\n", server.port()),
+        )?;
+        Ok(())
+    };
+    let wrong = "f".repeat(64);
+
+    // 新しい場所がなく、以前の場所だけに今のポートとトークンがある（引き継げなかった起動の間）。
+    write_settings("local.with-editor.app", &token)?;
+    let legacy_only = run_hook_script_in_home(home.path(), &input).await?;
+    assert_eq!(legacy_only.code, Some(0), "{}", legacy_only.stderr);
+    deny_reason(&serde_json::from_str(&legacy_only.stdout)?);
+    assert!(!legacy_only.stdout.contains(&token));
+    assert!(!legacy_only.stderr.contains(&token));
+
+    // 両方にあれば新しい場所を先に読む。
+    write_settings("local.with-editor.app", &wrong)?;
+    write_settings("local.with-editor.desktop", &token)?;
+    let both = run_hook_script_in_home(home.path(), &input).await?;
+    assert_eq!(both.code, Some(0), "{}", both.stderr);
+    deny_reason(&serde_json::from_str(&both.stdout)?);
+
+    write_settings("local.with-editor.app", &token)?;
+    write_settings("local.with-editor.desktop", &wrong)?;
+    let new_wins = run_hook_script_in_home(home.path(), &input).await?;
+    assert_eq!(new_wins.code, Some(0), "{}", new_wins.stderr);
+    assert_eq!(new_wins.stdout, "");
     assert!(server.session_names().is_empty());
     server.stop().await
 }

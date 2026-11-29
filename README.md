@@ -58,7 +58,7 @@ Claude Code は MCP の with-editor のツールがあっても、`Edit`・`Writ
 }
 ```
 
-- スクリプトは設定ファイル（`~/Library/Application Support/local.with-editor.desktop/settings.json`。環境変数 `WITH_EDITOR_SETTINGS` で替えられる）からポートとトークンを読み、本体の `POST /hooks/claude-code/pre-tool-use` に問い合わせる。POSIX sh と macOS に標準で入っている `cat`・`curl`・`sed` だけを使う。問い合わせずに終わるときも、標準入力を最後まで読んでから終了コード 0 で終わる
+- スクリプトは設定ファイル（`~/Library/Application Support/local.with-editor.desktop/settings.json`。そこになく以前の版の `local.with-editor.app/settings.json` があればそちら。環境変数 `WITH_EDITOR_SETTINGS` で替えられる）からポートとトークンを読み、本体の `POST /hooks/claude-code/pre-tool-use` に問い合わせる。POSIX sh と macOS に標準で入っている `cat`・`curl`・`sed` だけを使う。問い合わせずに終わるときも、標準入力を最後まで読んでから終了コード 0 で終わる
 - アプリが起動していない・つながらない・設定ファイルが読めないときは止めない（何も出さずに終了コード 0）。トークンを作り直しても、スクリプトは毎回設定ファイルを読むので設定し直さなくてよい
 
 ## テスト
