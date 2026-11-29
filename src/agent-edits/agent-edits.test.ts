@@ -77,7 +77,9 @@ describe("createAgentEditsUi", () => {
 
     const [highlight] = highlights(view);
     expect(highlight.textContent).toBe("追加の文");
-    expect(highlight.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
+    expect(highlight.style.backgroundColor).toBe(
+      "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))",
+    );
     const [cursor] = cursors(view);
     expect(cursor.style.backgroundColor).toBe("rgb(37, 99, 235)");
     const label = cursor.querySelector<HTMLElement>(".agent-cursor-label")!;
@@ -110,8 +112,8 @@ describe("createAgentEditsUi", () => {
     await send(AGENT_EDIT_ADDED, agentEdit(text, 4, 0, "B", { sessionId: "b" }));
 
     expect(highlights(view).map((h) => h.style.backgroundColor)).toEqual([
-      "rgba(37, 99, 235, 0.18)",
-      "rgba(220, 38, 38, 0.18)",
+      "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))",
+      "rgba(220, 38, 38, var(--agent-highlight-alpha, 0.18))",
     ]);
     expect(cursors(view).map((c) => c.style.backgroundColor)).toEqual([
       "rgb(37, 99, 235)",
@@ -128,9 +130,9 @@ describe("createAgentEditsUi", () => {
     await send(AGENT_EDIT_ADDED, agentEdit(text, 2, 0, "新", { sessionId: "b" }));
 
     expect(highlights(view).map((h) => [h.textContent, h.style.backgroundColor])).toEqual([
-      ["古い", "rgba(37, 99, 235, 0.18)"],
-      ["新", "rgba(220, 38, 38, 0.18)"],
-      ["古い", "rgba(37, 99, 235, 0.18)"],
+      ["古い", "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))"],
+      ["新", "rgba(220, 38, 38, var(--agent-highlight-alpha, 0.18))"],
+      ["古い", "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))"],
     ]);
   });
 

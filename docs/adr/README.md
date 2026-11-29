@@ -61,7 +61,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | ドメイン | 有効な ADR | 目次 |
 |---------|-----------|------|
 | agent-edits | 5 | [index/agent-edits.md](index/agent-edits.md) |
-| app | 5 | [index/app.md](index/app.md) |
+| app | 6 | [index/app.md](index/app.md) |
 | comments | 2 | [index/comments.md](index/comments.md) |
 | cross | 6 | [index/cross.md](index/cross.md) |
 | editor | 2 | [index/editor.md](index/editor.md) |

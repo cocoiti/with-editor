@@ -30,6 +30,9 @@
    * エディタの選択の背景（--selection・--selection-unemphasized）は、システムの色を使えないときは定めず、
    * エディタの既定の選択の色にする（src/editor/theme.ts）。
    */
+  --focus-ring-width: 2px;
+  /* エージェントの編集の強調の背景の不透明度（docs/spec/agent-edits.md の「強調」）。 */
+  --agent-highlight-alpha: 0.18;
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
   font-size: 14px;
 }
@@ -632,11 +635,94 @@ html:has(#app[data-kind="document"]) body,
   border-radius: 6px;
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
-  pointer-events: none;
+  opacity: 1;
+  transition: opacity 200ms ease;
+}
+
+/* 出るときは不透明度 0 から 200ms かけて 1 に、消えるとき（data-leaving）は 0 にする（docs/spec/app.md の「知らせ」）。 */
+@starting-style {
+  .toast {
+    opacity: 0;
+  }
+}
+
+.toast[data-leaving] {
+  opacity: 0;
 }
 
 .toast[hidden] {
   display: none;
+}
+
+/*
+ * 下端の欄の知らせの一覧のボタン（docs/spec/app.md の「知らせ」の「知らせの一覧」）。接続中のエージェントと行と列の要素の
+ * 間に置き、右側の要素の文字の間は 16px（欄の間隔 12px に内側の余白 4px を足す）。
+ */
+.notice-log-button {
+  flex: none;
+  margin-left: auto;
+  padding: 0 4px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.notice-log-button:hover,
+.notice-log-button[aria-expanded="true"] {
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.notice-log-button + .cursor-status {
+  margin-left: 0;
+  padding-left: 0;
+}
+
+/* タブが 0 個のフォルダのウィンドウでは、下端の欄の右端に置く（右端の余白は 12px）。 */
+.document-status > .notice-log-button {
+  margin-right: 4px;
+}
+
+.notice-log-panel {
+  position: fixed;
+  z-index: 20;
+  box-sizing: border-box;
+  width: 320px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+  font-size: 12px;
+  outline: none;
+}
+
+.notice-log-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notice-log-item {
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.notice-log-item + .notice-log-item {
+  border-top: 1px solid var(--border);
+}
+
+.notice-log-empty {
+  margin: 4px 0;
+  color: var(--muted);
 }
 
 /*
@@ -1831,13 +1917,50 @@ html:has(#app[data-kind="chat"]) body,
 .agent-edits-confirm-all:focus-visible,
 .document-side-tab:focus-visible,
 .encoding-status:focus-visible,
+.notice-log-button:focus-visible,
 .preview-pane:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: calc(0px - var(--focus-ring-width));
 }
 
 /* エディタの本文はカーソルが見えるので、CodeMirror の既定の点線の輪も出さない。 */
 .document-window .cm-editor.cm-focused,
 .document-window .cm-content:focus-visible {
   outline: none;
+}
+
+/*
+ * アクセシビリティの設定（docs/spec/app.md の「アクセシビリティの設定」）。macOS の「視差効果を減らす」「コントラストを
+ * 上げる」をメディアクエリで見分けるので、設定を変えるとウィンドウを開き直さずに切り替わる。色の値はここでは変えない。
+ */
+@media (prefers-reduced-motion: reduce) {
+  /* アプリの中のスクロールは設定によらずなめらかにしないので、ここで変えるのは知らせのフェードだけ。 */
+  .toast {
+    transition: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --focus-ring-width: 3px;
+    --agent-highlight-alpha: 0.35;
+  }
+
+  .tab:not([aria-selected="true"]) .tab-label {
+    opacity: 1;
+  }
+
+  .banner,
+  .toast,
+  .notice-log-panel,
+  .encoding-menu,
+  .agent-edit-tooltip,
+  .table-agent-tooltip {
+    border: 1px solid var(--fg);
+  }
+
+  .agent-cursor {
+    width: 3px;
+    margin: 0 -1.5px;
+  }
 }

@@ -925,7 +925,9 @@ describe("エージェントの編集の見え方（表）", () => {
       agentEdit(ytext, 5, 3, "みかん", { tool: "replace_text", at: "2026-11-28T00:05:00.000Z" }),
     );
     expect(cell("A2")?.textContent).toBe("みかん");
-    expect(cell("A2")?.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
+    expect(cell("A2")?.style.backgroundColor).toBe(
+      "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))",
+    );
     expect(cell("B2")?.style.backgroundColor).toBe("");
     expect(cell("A1")?.style.backgroundColor).toBe("");
     const [frame] = frames(view, "A2");
@@ -1006,8 +1008,10 @@ describe("エージェントの編集の見え方（表）", () => {
     store.editAdded(agentEdit(ytext, 5, 3, "みかん", { sessionId: "s1", agentName: "a" }));
     store.editAdded(agentEdit(ytext, 5, 1, "ぽ", { sessionId: "s2", agentName: "b" }));
     const a2 = cell("A2")!;
-    expect(a2.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
-    expect(a2.style.backgroundImage).toContain("rgba(220, 38, 38, 0.18)");
+    expect(a2.style.backgroundColor).toBe("rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))");
+    expect(a2.style.backgroundImage).toContain(
+      "rgba(220, 38, 38, var(--agent-highlight-alpha, 0.18))",
+    );
     expect(a2.dataset.agentEdit).toBe(store.edits()[0].editId);
     const names = frames(view, "A2").map((f) => f.textContent);
     expect(names).toEqual(["a", "b"]);
@@ -1030,6 +1034,8 @@ describe("エージェントの編集の見え方（表）", () => {
     store.editAdded(agentEdit(ytext, 5, 3, "みかん", { tool: "replace_text" }));
     store.sessionEnded(session("s1"));
     expect(frames(view, "A2")).toHaveLength(0);
-    expect(cell("A2")?.style.backgroundColor).toBe("rgba(37, 99, 235, 0.18)");
+    expect(cell("A2")?.style.backgroundColor).toBe(
+      "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))",
+    );
   });
 });
