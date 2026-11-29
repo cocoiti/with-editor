@@ -1,6 +1,7 @@
 //! 閉じる・終了の確かめのダイアログ（`docs/spec/files.md` の「確かめのダイアログ」）と、保存の前の上書きの確かめの
 //! シート（「上書きの確かめ」。`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）と、起動のときの
-//! 復元のダイアログ（「復元」）と、文字コードを指定して開き直すときの確かめ・開き直せないときのシート（「開き直す」）。
+//! 復元のダイアログ（「復元」）と、文字コードを指定して開き直すときの確かめ・開き直せないときのシート（「開き直す」）と、
+//! 最後に保存した版に戻すときの確かめ・戻せないときのシート（「最後に保存した版に戻す」。シートの形は開き直すときと同じ）。
 //!
 //! 文言・ボタンの並び（右から「保存」・「キャンセル」・左端に「保存しない」）・キー（Return・Esc・Cmd+D）・
 //! ウィンドウのシートを決めて出すため、macOS では本体から `NSAlert` を直接出す。tauri-plugin-dialog（rfd）の
@@ -15,8 +16,8 @@ use with_editor_core::{
     save::{OverwriteAnswer, OverwriteConfirmation},
 };
 
-/// ウィンドウ `parent` のシートで、未保存の文書を開き直す前の確かめを出し、「開き直す」なら `answer(true)` を渡す。
-/// ボタンは右に「キャンセル」（既定。Return・Esc）、その左に「開き直す」。`parent` が見つからないときはアプリの
+/// ウィンドウ `parent` のシートで、未保存の文書を開き直す前（最後に保存した版に戻す前）の確かめを出し、「開き直す」
+/// （「戻す」）なら `answer(true)` を渡す。ボタンは右に「キャンセル」（既定。Return・Esc）、その左に `dialog.reopen`。`parent` が見つからないときはアプリの
 /// モーダルで出す。main thread で呼ぶ。
 pub fn confirm_reopen<R: Runtime>(
     app: &AppHandle<R>,
@@ -57,7 +58,7 @@ pub fn confirm_reopen<R: Runtime>(
     }
 }
 
-/// ウィンドウ `parent` のシートで、開き直せないことを知らせる（ボタンは「OK」）。`parent` が見つからないときはアプリの
+/// ウィンドウ `parent` のシートで、開き直せない（最後に保存した版に戻せない）ことを知らせる（ボタンは「OK」）。`parent` が見つからないときはアプリの
 /// モーダルで出す。main thread で呼ぶ。
 pub fn notify_reopen_failure<R: Runtime>(
     app: &AppHandle<R>,

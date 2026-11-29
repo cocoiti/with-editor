@@ -11,6 +11,7 @@ mod menu;
 mod recovery;
 mod relaunch;
 mod reopen;
+mod revert;
 mod tabs;
 mod terminate;
 mod windows;

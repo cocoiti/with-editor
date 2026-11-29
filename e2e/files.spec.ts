@@ -783,6 +783,69 @@ test("FILE-147: 開き直しで本文が入れ替わったあとに Cmd+Z を押
   expect(canonical.content()).toBe("日本語\n");
 });
 
+// ---- 最後に保存した版に戻す（FILE-186・FILE-187 の画面の側） ----
+// メニューの項目と確かめのシートは本体が出すので、「戻す」は本体が今の本文から読んだ内容への差分を出どころが外部の変更
+// として正本に入れ（FakeCanonical.externalReplace）、保存の状態を知らせることで模す。「キャンセル」は本体が何もしない
+// こと。読み直す内容・ファイル・シートの文言は crates/with-editor-core/tests/acceptance/revert.rs と
+// docs/manual-tests/files.md で確かめる。
+
+/** 本体が送るタブの並び（`a.md` の 1 つ。`dirty` はタブの `●`）。 */
+function oneTab(dirty: boolean): Record<string, unknown> {
+  return {
+    revision: dirty ? 2 : 3,
+    tabs: [{ documentId: "doc-1", name: "a.md", path: "/Users/u/a.md", dirty }],
+    selected: "doc-1",
+  };
+}
+
+/** `a.md`（`一\n`）の末尾に `追記` と打ち、本体が未保存と知らせる。 */
+async function typeAppendedText(page: Page, canonical: FakeCanonical): Promise<void> {
+  await page.clock.install();
+  await canonical.attach(page, "window-1");
+  await page.goto("/");
+  await expect(page.locator(".cm-content")).toContainText("一");
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追記");
+  await expect.poll(() => canonical.content()).toBe("一\n追記");
+  await emitEvent(page, "document-save-status", saveStatus({ dirty: true }));
+  await emitEvent(page, "document-tabs", oneTab(true));
+  await expect(documentTab(page, "a.md")).toHaveAttribute("aria-label", /未保存/);
+}
+
+test("FILE-186: 「戻す」で本体が最後に保存した版にすると、追記 が消え、タブの ● が消え、続けて Cmd+Z を押しても 追記 は戻らない", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n");
+  await typeAppendedText(page, canonical);
+
+  canonical.externalReplace("一\n".length, "追記".length, "");
+  await emitEvent(page, "document-save-status", saveStatus({}));
+  await emitEvent(page, "document-tabs", oneTab(false));
+
+  await expect(page.locator(".cm-content")).not.toContainText("追記");
+  await expect(page.locator(".cm-line").nth(0)).toHaveText("一");
+  await expect(documentTab(page, "a.md")).not.toHaveAttribute("aria-label", /未保存/);
+
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+z");
+
+  await expect(page.locator(".cm-content")).not.toContainText("追記");
+  expect(canonical.content()).toBe("一\n");
+});
+
+test("FILE-187: 確かめで「キャンセル」を押して本体が何もしないとき、本文に 追記 が残り、タブの ● も残る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n");
+  await typeAppendedText(page, canonical);
+
+  await expect(page.locator(".cm-content")).toContainText("追記");
+  await expect(documentTab(page, "a.md")).toHaveAttribute("aria-label", /未保存/);
+  expect(canonical.content()).toBe("一\n追記");
+});
+
 test("FILE-148: ファイルが見つかりませんの帯が出ている間は、下端の欄の文字コードの要素は名前を出したまま押せず、押しても一覧が出ない", async ({
   page,
 }) => {

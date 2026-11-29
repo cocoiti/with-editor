@@ -15,6 +15,8 @@
 //! 渡し、文書のウィンドウが 1 つもないときは押せない（[`set_save_as_items_enabled`]）。その後の「名称変更…」は前にある
 //! 文書のウィンドウに [`MENU_RENAME`] を送って画面に枠を出させ、「移動…」は `crate::files::move_document` に渡す。
 //! どちらも、そのうえ `ファイルが見つかりません` の帯が出ているときは押せない（[`set_relocate_items_enabled`]）。
+//! その後の「最後に保存した版に戻す」は `crate::revert::request` に渡し、そのうえ選んでいるタブの文書が未保存のとき
+//! だけ押せる（[`set_revert_item_enabled`]）。
 //! 「ファイル」の最後の「文字コードを指定して開き直す」は、前にある文書のウィンドウの選んでいるタブの文書の文字コードに
 //! ✓ を付け、その文書がないとき・`ファイルが見つかりません` の帯が出ているときは押せない（[`set_reopen_items`]）。
 //! 選ばれたら `crate::reopen::request` に渡す（`docs/spec/files.md` の「開き直す」）。
@@ -30,7 +32,7 @@ use tauri::{
     },
 };
 
-use with_editor_core::{relaunch, reopen, text::Charset};
+use with_editor_core::{relaunch, reopen, revert, text::Charset};
 
 use crate::{
     closing::{front_document, front_document_label},
@@ -52,6 +54,7 @@ pub mod id {
     pub const DUPLICATE: &str = "duplicate";
     pub const RENAME: &str = "rename";
     pub const MOVE: &str = "move";
+    pub const REVERT: &str = "revert-to-saved";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
@@ -340,6 +343,11 @@ pub const SAVE_AS_ITEMS: [(&str, &str, Option<&str>); 2] = [
 pub const RELOCATE_ITEMS: [(&str, &str, Option<&str>); 2] =
     [("名称変更…", id::RENAME, None), ("移動…", id::MOVE, None)];
 
+/// 「ファイル」の、「移動…」のすぐ後の項目（名前, ID）。キーを当てない（docs/spec/files.md の「最後に保存した版に
+/// 戻す」）。前にある文書のウィンドウの選んでいるタブの文書に効き、「名称変更…」を押せるときのうえ、その文書が未保存の
+/// ときだけ押せる（[`set_revert_item_enabled`]）。
+pub const REVERT_ITEM: (&str, &str) = (revert::MENU_LABEL, id::REVERT);
+
 /// 「名称変更…」を選んだら、前にある文書のウィンドウに送るイベント。画面がそのウィンドウの中に名称変更の枠を出す。
 pub const MENU_RENAME: &str = "menu-rename";
 
@@ -367,8 +375,9 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
 ];
 
 /// 「新規作成」「開く…」「フォルダを開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」
-/// 「別名で保存…」「複製…」「名称変更…」「移動…」・区切り・「文字コードを指定して開き直す」の順に置く
-/// （docs/spec/files.md）。「別名で保存…」から「移動…」までと開き直すサブメニューは、開いたときは押せない。
+/// 「別名で保存…」「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」・区切り・「文字コードを指定して開き直す」の
+/// 順に置く（docs/spec/files.md）。「別名で保存…」から「最後に保存した版に戻す」までと開き直すサブメニューは、開いたときは
+/// 押せない。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -390,6 +399,12 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         }
         menu = menu.item(&entry.build(app)?);
     }
+    let (text, item_id) = REVERT_ITEM;
+    menu = menu.item(
+        &MenuItemBuilder::with_id(item_id, text)
+            .enabled(false)
+            .build(app)?,
+    );
     let mut reopen_menu =
         SubmenuBuilder::with_id(app, REOPEN_PREFIX, REOPEN_MENU_LABEL).enabled(false);
     for choice in reopen::choices(None) {
@@ -598,6 +613,11 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 });
             }
         }
+        id::REVERT => {
+            if let Some(document) = front_document(app) {
+                crate::revert::request(app, document);
+            }
+        }
         // macOS はチェックの項目を押すとチェックを変えるので、今の文字コードに戻してから開き直す。
         other if other.starts_with(REOPEN_PREFIX) => {
             tabs::update_menu(app, front_document_label(app).as_deref());
@@ -739,6 +759,24 @@ pub fn set_relocate_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool)
             {
                 eprintln!("{item_id} を切り替えられない: {e}");
             }
+        }
+    }
+}
+
+/// 「最後に保存した版に戻す」を押せるようにする・押せなくする。
+pub fn set_revert_item_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if let Some(item) = submenu.get(id::REVERT)
+            && let Some(item) = item.as_menuitem()
+            && let Err(e) = item.set_enabled(enabled)
+        {
+            eprintln!("{} を切り替えられない: {e}", id::REVERT);
         }
     }
 }
@@ -943,6 +981,12 @@ mod tests {
     }
 
     #[test]
+    fn 移動のすぐ後に最後に保存した版に戻すがキーなしで並ぶ() {
+        assert_eq!(REVERT_ITEM, ("最後に保存した版に戻す", id::REVERT));
+        assert_eq!(RELOCATE_ITEMS.last().map(|(t, _, _)| *t), Some("移動…"));
+    }
+
+    #[test]
     fn 開き直す項目の_id_は文字コードの名前を付けて戻せる() {
         for charset in Charset::REOPEN_CHOICES {
             let item = reopen_item_id(charset);
@@ -1092,6 +1136,7 @@ mod tests {
             id::DUPLICATE,
             id::RENAME,
             id::MOVE,
+            id::REVERT,
             id::SETTINGS,
             id::CONNECTION,
             id::QUIT,

@@ -36,6 +36,7 @@ use crate::{
     recovery::{Backup, Backups},
     relocate::{self, MoveError, Relocated, RenameError},
     reopen::ReopenError,
+    revert::RevertError,
     save::{self, Checked, SaveError, SaveStatus, Saved, SavedUnsaved, Saver},
     text::Charset,
 };
@@ -599,6 +600,15 @@ impl DocumentWindows {
         match self.saver(label) {
             Some(saver) => saver.reopen(charset),
             None => Err(ReopenError::Closed),
+        }
+    }
+
+    /// ウィンドウ `label` の文書を最後に保存した版に戻す（[`Saver::revert`]。未保存かの確かめは呼ぶ側）。そのウィンドウが
+    /// なければ [`RevertError::Closed`]。
+    pub fn revert(&self, label: &str) -> Result<(), RevertError> {
+        match self.saver(label) {
+            Some(saver) => saver.revert(),
+            None => Err(RevertError::Closed),
         }
     }
 

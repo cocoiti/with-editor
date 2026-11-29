@@ -21,6 +21,7 @@ pub mod recovery;
 pub mod relaunch;
 pub mod relocate;
 pub mod reopen;
+pub mod revert;
 pub mod save;
 pub mod server;
 pub mod session;

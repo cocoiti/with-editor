@@ -239,7 +239,8 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// 出し方に合わせる。「コメントを追加」は `front` の
 /// 選んでいるタブで文字を選んでいるときだけ押せる。「別名で保存…」「複製…」は文書のウィンドウが 1 つでもあり、`front` がタブ 0 個の
 /// フォルダのウィンドウでないときに押せる。「名称変更…」「移動…」は、そのうえ `front` の選んでいるタブの文書に
-/// `ファイルが見つかりません` の帯が出ていないときに押せる。
+/// `ファイルが見つかりません` の帯が出ていないときに押せる。「最後に保存した版に戻す」は、そのうえその文書が未保存の
+/// ときに押せる。
 pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     let enabled = front.is_some_and(|label| app.state::<TabState>().lock().can_step(label));
     menu::set_tab_items_enabled(app, enabled);
@@ -274,6 +275,14 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
             .is_some_and(|status| status.missing)
     });
     menu::set_relocate_items_enabled(app, can_save_as && !missing);
+    // 「最後に保存した版に戻す」は、そのうえ選んでいるタブの文書が未保存のときだけ押せる。
+    let dirty = front.is_some_and(|label| {
+        app.state::<TabState>()
+            .selected(label)
+            .and_then(|document| app.state::<DocumentWindows>().save_status(&document))
+            .is_some_and(|status| status.dirty)
+    });
+    menu::set_revert_item_enabled(app, can_save_as && !missing && dirty);
 }
 
 /// ウィンドウ `label` の選んでいるタブの文書を開き直せるなら、その文書の文字コード（`ファイルが見つかりません` の帯が
