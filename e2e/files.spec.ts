@@ -314,6 +314,65 @@ test("FILE-071: UTF-8 として正しくない内容の帯が出たあとに人�
   await expect(page.locator(".cm-content")).toContainText("字");
 });
 
+const NOT_SHIFT_JIS =
+  "アプリの外で Shift_JIS として正しくない内容に変わったため、取り込みませんでした";
+const NOT_TEXT = "アプリの外でテキストでない内容に変わったため、取り込みませんでした";
+const UNREPRESENTABLE = "保存できません: Shift_JIS で表せない文字があります（1 行 4 列の「😀」）";
+
+test("FILE-139: Shift_JIS の文書で本体が Shift_JIS として正しくない内容に変わったと知らせると、その名前の帯が出て、文書は変わらず、取り込みの知らせは出ない", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical(THREE_LINES);
+  await openThreeLineWindow(page, canonical);
+
+  await emitEvent(page, "document-save-status", saveStatus({ invalidEncoding: "Shift_JIS" }));
+
+  await expect(page.getByText(NOT_SHIFT_JIS, { exact: true })).toBeVisible();
+  await expect(page.getByText(NOT_UTF8, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(IMPORTED, { exact: true })).toBeHidden();
+  await expect(page.locator(".cm-content")).toHaveText(/既存の行\s*二\s*三/);
+  expect(canonical.content()).toBe(THREE_LINES);
+});
+
+test("FILE-129: テキストでない内容の帯が出ているときに本体が UTF-8 として正しくない内容に変わったと知らせると、テキストでない内容の帯が消え、UTF-8 として正しくない内容の帯だけが出る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical(THREE_LINES);
+  await openThreeLineWindow(page, canonical);
+  await emitEvent(page, "document-save-status", { ...saveStatus({}), notText: true });
+  await expect(page.getByText(NOT_TEXT, { exact: true })).toBeVisible();
+
+  await emitEvent(page, "document-save-status", {
+    ...saveStatus({ invalidEncoding: "UTF-8" }),
+    notText: false,
+  });
+
+  await expect(page.getByText(NOT_UTF8, { exact: true })).toHaveCount(1);
+  await expect(page.getByText(NOT_UTF8, { exact: true })).toBeVisible();
+  await expect(page.getByText(NOT_TEXT, { exact: true })).toHaveCount(0);
+  expect(canonical.content()).toBe(THREE_LINES);
+});
+
+test("FILE-136: 本体が Shift_JIS で表せない文字のため書けなかったと知らせると、その行・列と文字の帯が出て、表せない文字を消して書けたと知らせると帯が消える", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical(THREE_LINES);
+  await openThreeLineWindow(page, canonical);
+
+  await emitEvent(
+    page,
+    "document-save-status",
+    saveStatus({ dirty: true, error: UNREPRESENTABLE }),
+  );
+
+  await expect(page.getByText(UNREPRESENTABLE, { exact: true })).toBeVisible();
+  await expect(page.locator(".cm-content")).toHaveText(/既存の行\s*二\s*三/);
+
+  // 😀 を消して Cmd+S で書けた。
+  await emitEvent(page, "document-save-status", saveStatus({}));
+  await expect(page.getByText(UNREPRESENTABLE, { exact: true })).toHaveCount(0);
+});
+
 test("FILE-010: ファイルが見つからないと知らせると、帯に「元の場所に保存」「別の場所に保存」が出て、「元の場所に保存」を押すと本体に頼み、書けたら帯が消える", async ({
   page,
 }) => {
