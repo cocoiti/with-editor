@@ -125,6 +125,12 @@ export interface AgentEditsStore {
   cursors(): AgentCursor[];
   /** 変わったら `listener` を呼ぶ。戻り値で呼ぶのをやめる。 */
   subscribe(listener: () => void): () => void;
+  /**
+   * 記録が増えたら、増えた編集ごとに `listener` を呼ぶ（選んでいないタブの印。docs/spec/agent-edits.md）。
+   * 本体に初めてつないだときの今の状態（{@link AgentEditsStore.load} の 1 回目）と、その前に届いた分では呼ばない。
+   * 戻り値で呼ぶのをやめる。
+   */
+  onEditAdded(listener: (edit: AgentEdit) => void): () => void;
 }
 
 type Pending =
@@ -166,6 +172,12 @@ export function createAgentEditsStore(
   const lastEdit = new Map<string, AgentEdit>();
   const listeners = new Set<() => void>();
   const changed = () => listeners.forEach((listener) => listener());
+  const addedListeners = new Set<(edit: AgentEdit) => void>();
+  /** 1 回目の load のあとに増えた編集。changed のあとに知らせる。 */
+  const added: AgentEdit[] = [];
+  const announce = () => {
+    for (const edit of added.splice(0)) addedListeners.forEach((listener) => listener(edit));
+  };
 
   const start = (session: AgentSessionPayload) => {
     if (sessions.has(session.sessionId) || ended.has(session.sessionId)) return false;
@@ -206,6 +218,7 @@ export function createAgentEditsStore(
       reverted: false,
     };
     edits.push(edit);
+    if (loaded) added.push(edit);
     if (!external && edit.sessionId !== null && !ended.has(edit.sessionId)) {
       lastEdit.set(edit.sessionId, edit);
     }
@@ -252,6 +265,7 @@ export function createAgentEditsStore(
     if (apply(event)) {
       restate();
       changed();
+      announce();
     }
   };
   // 比べるのは文書が変わるたびで、変更の出どころに依らない。
@@ -266,10 +280,11 @@ export function createAgentEditsStore(
       );
       byStart.forEach(start);
       snapshot.edits.forEach(add);
-      loaded = true;
       pending.splice(0).forEach(apply);
+      loaded = true;
       restate();
       changed();
+      announce();
     },
     sessionStarted: (session) => receive({ kind: "started", session }),
     sessionEnded: (session) => receive({ kind: "ended", session }),
@@ -324,6 +339,10 @@ export function createAgentEditsStore(
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    onEditAdded(listener) {
+      addedListeners.add(listener);
+      return () => addedListeners.delete(listener);
     },
   };
 }

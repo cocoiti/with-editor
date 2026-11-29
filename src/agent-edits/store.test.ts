@@ -176,6 +176,27 @@ describe("createAgentEditsStore の編集", () => {
     expect(store.edits()[0]).toMatchObject({ agentName: "agent", color: "#2563eb" });
     expect(store.cursors()).toEqual([]);
   });
+
+  it("記録が増えたら増えた編集を知らせ、初めてつないだときの記録と同じ記録では知らせない（AGENT-039）", () => {
+    const { text, store } = docs("");
+    const added = vi.fn();
+    store.onEditAdded(added);
+    const before = agentEdit(text, 0, 0, "前から");
+    const early = agentEdit(text, 0, 0, "つなぐ前");
+    store.editAdded(early);
+    store.load({ sessions: [], edits: [before] });
+    expect(added).not.toHaveBeenCalled();
+
+    const next = agentEdit(text, 0, 0, "次");
+    store.editAdded(next);
+    store.editAdded(next);
+    // つなぎ直したときに、まだ知らなかった記録。
+    const missed = agentEdit(text, 0, 0, "途切れた間");
+    store.load({ sessions: [], edits: [before, next, missed] });
+
+    expect(added.mock.calls.map(([edit]) => edit.editId)).toEqual([next.editId, missed.editId]);
+    expect(added.mock.calls[0][0]).toMatchObject({ agentName: "claude-code", color: "#2563eb" });
+  });
 });
 
 describe("createAgentEditsStore のアプリの外の編集", () => {

@@ -1,6 +1,11 @@
 import { openSearchPanel } from "@codemirror/search";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGENT_EDIT_ADDED, AGENT_SESSION_STARTED, MENU_AGENT_EDITS } from "../agent-edits/backend";
+import {
+  AGENT_EDIT_ADDED,
+  AGENT_SESSION_ENDED,
+  AGENT_SESSION_STARTED,
+  MENU_AGENT_EDITS,
+} from "../agent-edits/backend";
 import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
 import { agentEdit, session } from "../agent-edits/test-support";
 import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
@@ -644,6 +649,107 @@ describe("タブ", () => {
         ["B", "#dc2626"],
       ]);
     }
+  });
+
+  describe("選んでいないタブの印", () => {
+    const tabElement = (root: HTMLElement, name: string) =>
+      Array.from(root.querySelectorAll<HTMLElement>('.document-tab-bar [role="tab"]')).find((t) =>
+        t.getAttribute("aria-label")?.startsWith(name),
+      )!;
+    const mark = (root: HTMLElement, name: string) => {
+      const dot = tabElement(root, name).querySelector<HTMLElement>(".tab-agent-mark")!;
+      return dot.hidden ? null : { color: dot.style.backgroundColor, tooltip: dot.title };
+    };
+    const edit = (
+      backends: Awaited<ReturnType<typeof setupTabs>>["backends"],
+      documentId: string,
+      options: Parameters<typeof agentEdit>[4] = {},
+    ) => ({
+      ...agentEdit(backends.get(documentId)!.doc.getText("content"), 0, 0, "追加", options),
+      documentId,
+    });
+
+    it("選んでいないタブの文書に編集が入ったら名前の左に色の丸を出し、選んだら消す（AGENT-039）", async () => {
+      const { root, menu, backends, select } = await setupTabs();
+
+      menu.send(AGENT_EDIT_ADDED, edit(backends, "doc-2"));
+      await flush();
+
+      expect(mark(root, "b.md")).toEqual({
+        color: "rgb(37, 99, 235)",
+        tooltip: "claude-code が編集しました",
+      });
+      expect(tabElement(root, "b.md").getAttribute("aria-label")).toBe(
+        "b.md エージェントの編集あり",
+      );
+      await select("doc-2");
+      expect(mark(root, "b.md")).toBeNull();
+      expect(tabElement(root, "b.md").getAttribute("aria-label")).toBe("b.md");
+    });
+
+    it("選んでいるタブの文書への編集では出さない（AGENT-040）", async () => {
+      const { root, menu, backends } = await setupTabs();
+
+      menu.send(AGENT_EDIT_ADDED, edit(backends, "doc-1"));
+      await flush();
+
+      expect(mark(root, "a.md")).toBeNull();
+      expect(mark(root, "b.md")).toBeNull();
+    });
+
+    it("同じ文書に続けて編集が入ったら、最後に編集したエージェントの色にする（AGENT-041）", async () => {
+      const { root, menu, backends } = await setupTabs();
+      menu.send(AGENT_SESSION_STARTED, session("a", "A"));
+      menu.send(AGENT_SESSION_STARTED, session("b", "B"));
+
+      menu.send(AGENT_EDIT_ADDED, edit(backends, "doc-2", { sessionId: "a", agentName: "A" }));
+      menu.send(AGENT_EDIT_ADDED, edit(backends, "doc-2", { sessionId: "b", agentName: "B" }));
+      await flush();
+
+      expect(mark(root, "b.md")).toEqual({
+        color: "rgb(220, 38, 38)",
+        tooltip: "B が編集しました",
+      });
+    });
+
+    it("セッションが終わっても残し、タブを閉じたら忘れる（AGENT-042）", async () => {
+      const { root, menu, backends, tabs } = await setupTabs();
+      menu.send(AGENT_EDIT_ADDED, edit(backends, "doc-2"));
+      await flush();
+
+      menu.send(AGENT_SESSION_ENDED, session("s1", "claude-code"));
+      await flush();
+      expect(mark(root, "b.md")).not.toBeNull();
+
+      const state = tabs.state();
+      tabs.change({ tabs: state.tabs.slice(0, 1), selected: "doc-1" });
+      await flush();
+      tabs.change({ tabs: state.tabs, selected: "doc-1" });
+      await flush();
+      expect(mark(root, "b.md")).toBeNull();
+    });
+
+    it("アプリの外の編集は灰色の丸にし、未保存の印と一緒に出す（AGENT-043）", async () => {
+      const { root, menu, backends, tabs } = await setupTabs();
+      tabs.change({
+        tabs: [tabInfo("doc-1", "a.md"), { ...tabInfo("doc-2", "b.md"), dirty: true }],
+      });
+      await flush();
+
+      menu.send(
+        AGENT_EDIT_ADDED,
+        edit(backends, "doc-2", { sessionId: null, agentName: "アプリの外", external: true }),
+      );
+      await flush();
+
+      expect(mark(root, "b.md")).toEqual({
+        color: "rgb(75, 85, 99)",
+        tooltip: "アプリの外で変更されました",
+      });
+      const b = tabElement(root, "b.md");
+      expect(b.hasAttribute("data-dirty")).toBe(true);
+      expect(b.getAttribute("aria-label")).toBe("b.md 未保存 エージェントの編集あり");
+    });
   });
 
   it("なくなったタブの文書は捨て、選んでいるタブを出し直す（APP-039）", async () => {
