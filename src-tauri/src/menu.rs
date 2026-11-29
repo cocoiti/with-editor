@@ -24,6 +24,9 @@
 //! 選ばれたら `crate::reopen::request` に渡す（`docs/spec/files.md` の「開き直す」）。
 //! そのあとの区切りの後の最後の「プリント…」は `crate::print::request` に渡し、前にあるウィンドウが選んでいるタブのある
 //! 文書のウィンドウのときだけ押せる（[`set_print_item_enabled`]。`docs/spec/editor.md` の「プリント」）。
+//! 「編集」の「すべてを選択」の後ろの区切りのあとのサブメニュー「検索」の項目（[`FIND_ITEMS`]）は、前にある文書の
+//! ウィンドウに項目ごとのイベントを送り、画面が選んでいるタブのエディタの検索と置換に効かせる。前に文書のウィンドウが
+//! ないときは押せない（[`set_find_items_enabled`]。`docs/spec/editor.md` の「検索」）。
 //! 「編集」の最後の「コメントを追加」は、前にある文書のウィンドウの選んでいるタブで文字を選んでいる（表で表示して
 //! いない）ときだけ押せる（`commands::comments::comment_target`）。エディタのコンテキストメニューの
 //! 「コメントを追加」（[`EDITOR_ADD_COMMENT`]）と同じく、前にある文書のウィンドウに [`MENU_ADD_COMMENT`] を送る。
@@ -76,6 +79,12 @@ pub mod id {
     pub const NEXT_TAB: &str = "next-tab";
     pub const PREVIOUS_TAB: &str = "previous-tab";
     pub const CHAT: &str = "chat";
+    pub const FIND_MENU: &str = "find-menu";
+    pub const FIND: &str = "find";
+    pub const FIND_REPLACE: &str = "find-replace";
+    pub const FIND_NEXT: &str = "find-next";
+    pub const FIND_PREVIOUS: &str = "find-previous";
+    pub const USE_SELECTION_FOR_FIND: &str = "use-selection-for-find";
 }
 
 /// 前にある文書のウィンドウかチャットのウィンドウに送る、「取り消す」が選ばれたことのイベント。
@@ -92,6 +101,42 @@ pub const MENU_COMMENTS: &str = "menu-comments";
 /// 前にある文書のウィンドウに送る、「コメントを追加」（「編集」とエディタのコンテキストメニュー）が選ばれたことの
 /// イベント（選んでいるタブの選んでいる範囲に、新しいスレッドの入力欄を出す）。
 pub const MENU_ADD_COMMENT: &str = "menu-add-comment";
+
+/// 「編集」の「検索」のサブメニューの名前。
+pub const FIND_MENU_LABEL: &str = "検索";
+
+/// 「検索」のサブメニューの項目（名前, ID, ショートカット, 前にある文書のウィンドウに送るイベント）。この順に並べる
+/// （docs/spec/app.md の「メニュー」・docs/spec/editor.md の「メニューとキー」）。画面は選んでいるタブに効かせる。
+pub const FIND_ITEMS: [(&str, &str, &str, &str); 5] = [
+    ("検索…", id::FIND, "CmdOrCtrl+F", "menu-find"),
+    (
+        "検索と置換…",
+        id::FIND_REPLACE,
+        "CmdOrCtrl+Alt+F",
+        "menu-find-replace",
+    ),
+    ("次を検索", id::FIND_NEXT, "CmdOrCtrl+G", "menu-find-next"),
+    (
+        "前を検索",
+        id::FIND_PREVIOUS,
+        "CmdOrCtrl+Shift+G",
+        "menu-find-previous",
+    ),
+    (
+        "選択部分を検索に使用",
+        id::USE_SELECTION_FOR_FIND,
+        "CmdOrCtrl+E",
+        "menu-use-selection-for-find",
+    ),
+];
+
+/// メニューの項目の ID が「検索」の項目のものなら、前にある文書のウィンドウに送るイベント。
+pub fn find_event(item_id: &str) -> Option<&'static str> {
+    FIND_ITEMS
+        .iter()
+        .find(|(_, id, _, _)| *id == item_id)
+        .map(|(_, _, _, event)| *event)
+}
 
 /// 「コメントを追加」の名前とショートカット（docs/spec/comments.md の「付ける」）。
 pub const ADD_COMMENT_LABEL: &str = "コメントを追加";
@@ -465,6 +510,8 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         .item(&PredefinedMenuItem::paste(app, Some("ペースト"))?)
         .item(&PredefinedMenuItem::select_all(app, Some("すべてを選択"))?)
         .separator()
+        .item(&find_menu(app)?)
+        .separator()
         .item(
             &MenuItemBuilder::with_id(id::ADD_COMMENT, ADD_COMMENT_LABEL)
                 .accelerator(ADD_COMMENT_ACCELERATOR)
@@ -472,6 +519,20 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .build(app)?,
         )
         .build()
+}
+
+/// 「編集」の「検索」のサブメニュー。開いたときは項目を押せない（[`set_find_items_enabled`]）。
+fn find_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
+    let mut menu = SubmenuBuilder::with_id(app, id::FIND_MENU, FIND_MENU_LABEL);
+    for (text, item_id, accelerator, _) in FIND_ITEMS {
+        menu = menu.item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .enabled(false)
+                .build(app)?,
+        );
+    }
+    menu.build()
 }
 
 /// 先頭に「サイドバーを隠す」（[`set_sidebar_item`]。開いたときは「サイドバーを表示」で押せない）、区切りのあとに
@@ -667,6 +728,11 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         }
         id::NEXT_TAB => step_tab(app, true),
         id::PREVIOUS_TAB => step_tab(app, false),
+        other if find_event(other).is_some() => {
+            if let Some(event) = find_event(other) {
+                send_to_front_document(app, event);
+            }
+        }
         other => {
             // 表のメニューは右クリックしたウィンドウ（前にある文書のウィンドウ）に出している。
             if let Some(choice) = table_context_choice(other)
@@ -833,6 +899,32 @@ pub fn set_print_item_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
             && let Err(e) = item.set_enabled(enabled)
         {
             eprintln!("{} を切り替えられない: {e}", id::PRINT);
+        }
+    }
+}
+
+/// 「編集」の「検索」の項目を押せるようにする・押せなくする（前に文書のウィンドウがないときは押せない）。
+pub fn set_find_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        let Some(find) = submenu.get(id::FIND_MENU) else {
+            continue;
+        };
+        let Some(find) = find.as_submenu() else {
+            continue;
+        };
+        for (_, item_id, _, _) in FIND_ITEMS {
+            if let Some(item) = find.get(item_id)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
         }
     }
 }
@@ -1107,6 +1199,38 @@ mod tests {
     }
 
     #[test]
+    fn 編集の検索には_5_つの項目がこの順で並ぶ() {
+        // APP-088
+        assert_eq!(FIND_MENU_LABEL, "検索");
+        let items: Vec<_> = FIND_ITEMS.iter().map(|(t, _, a, _)| (*t, *a)).collect();
+        assert_eq!(
+            items,
+            [
+                ("検索…", "CmdOrCtrl+F"),
+                ("検索と置換…", "CmdOrCtrl+Alt+F"),
+                ("次を検索", "CmdOrCtrl+G"),
+                ("前を検索", "CmdOrCtrl+Shift+G"),
+                ("選択部分を検索に使用", "CmdOrCtrl+E"),
+            ]
+        );
+    }
+
+    #[test]
+    fn 検索の項目は画面のイベントに対応する() {
+        // 画面（src/editor/edit-menu.ts）の MENU_FIND などと同じ名前。
+        assert_eq!(find_event(id::FIND), Some("menu-find"));
+        assert_eq!(find_event(id::FIND_REPLACE), Some("menu-find-replace"));
+        assert_eq!(find_event(id::FIND_NEXT), Some("menu-find-next"));
+        assert_eq!(find_event(id::FIND_PREVIOUS), Some("menu-find-previous"));
+        assert_eq!(
+            find_event(id::USE_SELECTION_FOR_FIND),
+            Some("menu-use-selection-for-find")
+        );
+        assert_eq!(find_event(id::FIND_MENU), None);
+        assert_eq!(find_event(id::UNDO), None);
+    }
+
+    #[test]
     fn 表示の最後はチャットで_ctrl_cmd_i() {
         let (text, item_id, accelerator) = CHAT_ITEM;
         assert_eq!((text, accelerator), ("チャット", "Ctrl+Cmd+I"));
@@ -1224,6 +1348,12 @@ mod tests {
             id::NEXT_TAB,
             id::PREVIOUS_TAB,
             id::CHAT,
+            id::FIND_MENU,
+            id::FIND,
+            id::FIND_REPLACE,
+            id::FIND_NEXT,
+            id::FIND_PREVIOUS,
+            id::USE_SELECTION_FOR_FIND,
             crate::recent::MENU_ID,
             crate::recent::CLEAR_ID,
         ];

@@ -283,6 +283,8 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
             .is_some_and(|status| status.dirty)
     });
     menu::set_revert_item_enabled(app, can_save_as && !missing && dirty);
+    // 「検索」の項目は、前に文書のウィンドウがあるときだけ押せる（docs/spec/editor.md の「メニューとキー」）。
+    menu::set_find_items_enabled(app, front.is_some());
     // 「プリント…」は、前にあるウィンドウが選んでいるタブのある文書のウィンドウのときだけ押せる（docs/spec/app.md）。
     menu::set_print_item_enabled(app, menu::print_item_enabled(front, empty));
 }

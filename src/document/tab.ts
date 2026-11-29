@@ -6,7 +6,7 @@ import type { AgentEditsBackend } from "../agent-edits/backend";
 import type { AgentEdit } from "../agent-edits/store";
 import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../comments/backend";
 import { type CommentsUi, createCommentsUi } from "../comments/comments";
-import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
+import { connectEditMenu, connectFindMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
 import { isMarkdownFileName } from "../editor/markdown";
 import type { PreviewBackend } from "../preview/backend";
@@ -567,22 +567,26 @@ export async function mountDocumentTab({
     }
   };
 
-  const disconnectMenu = await connectEditMenu(
-    {
-      // 表で表示している間も、人間の編集だけを戻す（表の中で編集している間は入力欄の文字）。
-      undo: () => {
-        if (mode === "table" && tableView) tableView.undo();
-        else editor.undo();
-        return true;
+  const [disconnectMenu, disconnectFind] = await Promise.all([
+    connectEditMenu(
+      {
+        // 表で表示している間も、人間の編集だけを戻す（表の中で編集している間は入力欄の文字）。
+        undo: () => {
+          if (mode === "table" && tableView) tableView.undo();
+          else editor.undo();
+          return true;
+        },
+        redo: () => {
+          if (mode === "table" && tableView) tableView.redo();
+          else editor.redo();
+          return true;
+        },
       },
-      redo: () => {
-        if (mode === "table" && tableView) tableView.redo();
-        else editor.redo();
-        return true;
-      },
-    },
-    listen,
-  );
+      listen,
+    ),
+    // 検索と置換は、テキストのエディタを出しているときだけ効く（docs/spec/editor.md の「検索」）。
+    connectFindMenu(editor.view, () => mode !== "table" && !previewHidesEditor(), listen),
+  ]);
   const disconnectAgentEdits = await agentEditsUi.connect(editor.view, {
     ytext,
     undoManager: editor.undoManager,
@@ -714,6 +718,7 @@ export async function mountDocumentTab({
     destroy() {
       editor.view.scrollDOM.removeEventListener("scroll", onScroll);
       disconnectMenu();
+      disconnectFind();
       disconnectAgentEdits();
       stopAgentEdits();
       disconnectComments();

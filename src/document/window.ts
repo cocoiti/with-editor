@@ -5,8 +5,13 @@ import {
 } from "../agent-edits/backend";
 import {
   listenOnCurrentWindow,
+  MENU_FIND,
+  MENU_FIND_NEXT,
+  MENU_FIND_PREVIOUS,
+  MENU_FIND_REPLACE,
   MENU_REDO,
   MENU_UNDO,
+  MENU_USE_SELECTION_FOR_FIND,
   type WindowListen,
 } from "../editor/edit-menu";
 import {
@@ -99,11 +104,16 @@ export const DOCUMENT_TABS = "document-tabs";
 
 /**
  * 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」「表で表示」「テキストで表示」
- * 「プレビューを横に表示」「プレビューだけを表示」「コメントを追加」、表の行・列のメニュー）。
+ * 「プレビューを横に表示」「プレビューだけを表示」「コメントを追加」「検索」の項目、表の行・列のメニュー）。
  */
 const TO_SELECTED_TAB = new Set([
   MENU_UNDO,
   MENU_REDO,
+  MENU_FIND,
+  MENU_FIND_REPLACE,
+  MENU_FIND_NEXT,
+  MENU_FIND_PREVIOUS,
+  MENU_USE_SELECTION_FOR_FIND,
   MENU_VIEW_TABLE,
   MENU_VIEW_TEXT,
   MENU_PREVIEW_SPLIT,
