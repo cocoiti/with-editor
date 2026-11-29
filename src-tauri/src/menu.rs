@@ -12,7 +12,9 @@
 //! 閉じる。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
 //! 「ファイル」の「別名で保存…」「複製…」は、送り切らせてから `crate::files::save_as`・`crate::files::duplicate` に
-//! 渡し、文書のウィンドウが 1 つもないときは押せない（[`set_save_as_items_enabled`]）。
+//! 渡し、文書のウィンドウが 1 つもないときは押せない（[`set_save_as_items_enabled`]）。その後の「名称変更…」は前にある
+//! 文書のウィンドウに [`MENU_RENAME`] を送って画面に枠を出させ、「移動…」は `crate::files::move_document` に渡す。
+//! どちらも、そのうえ `ファイルが見つかりません` の帯が出ているときは押せない（[`set_relocate_items_enabled`]）。
 //! 「ファイル」の最後の「文字コードを指定して開き直す」は、前にある文書のウィンドウの選んでいるタブの文書の文字コードに
 //! ✓ を付け、その文書がないとき・`ファイルが見つかりません` の帯が出ているときは押せない（[`set_reopen_items`]）。
 //! 選ばれたら `crate::reopen::request` に渡す（`docs/spec/files.md` の「開き直す」）。
@@ -48,6 +50,8 @@ pub mod id {
     pub const SAVE_ALL: &str = "save-all";
     pub const SAVE_AS: &str = "save-as";
     pub const DUPLICATE: &str = "duplicate";
+    pub const RENAME: &str = "rename";
+    pub const MOVE: &str = "move";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
@@ -264,6 +268,15 @@ pub const SAVE_AS_ITEMS: [(&str, &str, Option<&str>); 2] = [
     ("複製…", id::DUPLICATE, None),
 ];
 
+/// 「ファイル」の、「複製…」のすぐ後の項目（名前, ID, ショートカット）。この順に並べ、どちらにもキーを当てない
+/// （docs/spec/files.md の「名称変更と移動」）。前にある文書のウィンドウの選んでいるタブの文書に効き、「別名で保存…」を
+/// 押せないときと、その文書に `ファイルが見つかりません` の帯が出ているときは押せない（[`set_relocate_items_enabled`]）。
+pub const RELOCATE_ITEMS: [(&str, &str, Option<&str>); 2] =
+    [("名称変更…", id::RENAME, None), ("移動…", id::MOVE, None)];
+
+/// 「名称変更…」を選んだら、前にある文書のウィンドウに送るイベント。画面がそのウィンドウの中に名称変更の枠を出す。
+pub const MENU_RENAME: &str = "menu-rename";
+
 /// 「ファイル」の最後の、文字コードを指定して開き直すサブメニューの名前。
 pub const REOPEN_MENU_LABEL: &str = "文字コードを指定して開き直す";
 
@@ -288,8 +301,8 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
 ];
 
 /// 「新規作成」「開く…」「フォルダを開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」
-/// 「別名で保存…」「複製…」・区切り・「文字コードを指定して開き直す」の順に置く（docs/spec/files.md）。「別名で保存…」
-/// 「複製…」と開き直すサブメニューは、開いたときは押せない。
+/// 「別名で保存…」「複製…」「名称変更…」「移動…」・区切り・「文字コードを指定して開き直す」の順に置く
+/// （docs/spec/files.md）。「別名で保存…」から「移動…」までと開き直すサブメニューは、開いたときは押せない。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -304,7 +317,7 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
     for entry in DOCUMENT_ITEMS {
         menu = menu.item(&item(entry)?);
     }
-    for (text, item_id, accelerator) in SAVE_AS_ITEMS {
+    for (text, item_id, accelerator) in SAVE_AS_ITEMS.into_iter().chain(RELOCATE_ITEMS) {
         let mut entry = MenuItemBuilder::with_id(item_id, text).enabled(false);
         if let Some(accelerator) = accelerator {
             entry = entry.accelerator(accelerator);
@@ -446,6 +459,22 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::COMMENTS => send_to_front_document(app, MENU_COMMENTS),
         // エディタのコンテキストメニューは右クリックしたウィンドウ（前にある文書のウィンドウ）に出している。
         id::ADD_COMMENT | EDITOR_ADD_COMMENT => send_to_front_document(app, MENU_ADD_COMMENT),
+        id::RENAME => {
+            if let (Some(document), Some(label)) = (front_document(app), front_document_label(app))
+            {
+                let event = crate::closing::DocumentRef {
+                    document_id: document,
+                };
+                if let Err(e) = app.emit_to(label.as_str(), MENU_RENAME, event) {
+                    eprintln!("名称変更の枠を出せない: {e}");
+                }
+            }
+        }
+        id::MOVE => {
+            if let Some(document) = front_document(app) {
+                crate::files::move_document(app, document);
+            }
+        }
         // macOS はチェックの項目を押すとチェックを変えるので、画面の今の出し方に戻してから送る（画面は切り替えたら
         // 知らせ直す）。
         id::VIEW_TABLE | id::VIEW_TEXT => {
@@ -616,6 +645,26 @@ pub fn set_save_as_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) 
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
         for (_, item_id, _) in SAVE_AS_ITEMS {
+            if let Some(item) = submenu.get(item_id)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+    }
+}
+
+/// 「名称変更…」「移動…」を押せるようにする・押せなくする。
+pub fn set_relocate_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        for (_, item_id, _) in RELOCATE_ITEMS {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -819,6 +868,13 @@ mod tests {
     }
 
     #[test]
+    fn 複製のすぐ後に名称変更と移動がキーなしで並ぶ() {
+        let items: Vec<_> = RELOCATE_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(items, [("名称変更…", None), ("移動…", None)]);
+        assert_eq!(SAVE_AS_ITEMS.last().map(|(t, _, _)| *t), Some("複製…"));
+    }
+
+    #[test]
     fn 開き直す項目の_id_は文字コードの名前を付けて戻せる() {
         for charset in Charset::REOPEN_CHOICES {
             let item = reopen_item_id(charset);
@@ -966,6 +1022,8 @@ mod tests {
             id::SAVE_ALL,
             id::SAVE_AS,
             id::DUPLICATE,
+            id::RENAME,
+            id::MOVE,
             id::SETTINGS,
             id::CONNECTION,
             id::QUIT,

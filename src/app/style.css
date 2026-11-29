@@ -1554,3 +1554,70 @@ html:has(#app[data-kind="chat"]) body,
   font-size: 13px;
   opacity: 0.6;
 }
+
+/*
+ * 名称変更の枠（docs/spec/files.md の「名称変更の枠」）。文書のウィンドウの全体を覆う透明な層の上に、幅 360px の枠を
+ * エディタの上の中央に置く。
+ */
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 64px;
+  background: rgb(0 0 0 / 0.12);
+}
+
+.rename-dialog {
+  width: 360px;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13px;
+}
+
+.rename-dialog-title {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rename-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.rename-dialog-error {
+  margin: 6px 0 0;
+  color: var(--error);
+}
+
+.rename-dialog-error[hidden] {
+  display: none;
+}
+
+.rename-dialog-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.rename-dialog-buttons button {
+  min-width: 72px;
+  font: inherit;
+}

@@ -17,6 +17,7 @@ import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT } from "../preview/preview";
 import { RENDER_DEBOUNCE_MS } from "../preview/schedule";
 import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
 import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
+import { MENU_RENAME } from "./backend";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
 import {
   DOCUMENT_FLUSH,
@@ -80,9 +81,13 @@ async function setup(
   };
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
   const tabs = fakeTabsBackend([tabInfo("doc-1", info.name, info.path)]);
+  const renameDocument = vi.fn(
+    async (_documentId: string, _name: string): Promise<string | null> => null,
+  );
   const root = document.createElement("div");
   document.body.append(root);
   const win = await mountDocumentWindow(root, {
+    renameDocument,
     transport: () => backend.transport,
     listen: menu.listen,
     flushed,
@@ -98,7 +103,17 @@ async function setup(
   });
   windows.push(win);
   await win.synced;
-  return { backend, timers, menu, flushed, fileActions, root, win, view: win.editor.view };
+  return {
+    backend,
+    timers,
+    menu,
+    flushed,
+    fileActions,
+    renameDocument,
+    root,
+    win,
+    view: win.editor.view,
+  };
 }
 
 const banner = (win: DocumentWindow, id: string) =>
@@ -1125,6 +1140,62 @@ describe("プレビュー", () => {
     await flush();
     expect(win.selected.previewMode).toBe("editor");
     expect(previewMenu).toHaveBeenLastCalledWith("editor");
+  });
+});
+
+describe("名称変更の枠", () => {
+  it("メニューの「名称変更…」で枠を出し、ほかを操作できなくし、Esc で閉じてエディタにフォーカスを戻す（FILE-171）", async () => {
+    const { menu, win, view, renameDocument } = await setup("一\n");
+
+    menu.send(MENU_RENAME, { documentId: "doc-1" });
+
+    const dialog = win.renameDialog;
+    expect(dialog).not.toBeNull();
+    expect(dialog?.element.getAttribute("role")).toBe("dialog");
+    expect(dialog?.input.value).toBe("a.md");
+    expect(document.activeElement).toBe(dialog?.input);
+    expect(win.layout.tabBar.hasAttribute("inert")).toBe(true);
+    expect(win.layout.editor.hasAttribute("inert")).toBe(true);
+    // 枠が出ている間は、メニューの「取り消す」などを選んでいるタブに効かせない。
+    view.dispatch({ changes: { from: 0, insert: "人間" }, userEvent: "input.type" });
+    menu.send(MENU_UNDO);
+    expect(view.state.doc.toString()).toBe("人間一\n");
+
+    dialog?.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+    expect(win.renameDialog).toBeNull();
+    expect(dialog?.element.isConnected).toBe(false);
+    expect(win.layout.editor.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(view.contentDOM);
+    expect(renameDocument).not.toHaveBeenCalled();
+  });
+
+  it("「名称変更」で本体に頼み、理由の文が返れば枠を閉じずに出し、入力を変えたら消す（FILE-172）", async () => {
+    const { menu, win, renameDocument } = await setup("一\n");
+    renameDocument.mockResolvedValueOnce("“c.md” はすでにあります。別の名前にしてください。");
+    menu.send(MENU_RENAME, { documentId: "doc-1" });
+    const dialog = win.renameDialog;
+    if (!dialog) throw new Error("枠が出ていない");
+    dialog.input.value = "c.md";
+
+    dialog.element.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flush();
+
+    expect(renameDocument).toHaveBeenCalledWith("doc-1", "c.md");
+    expect(win.renameDialog).toBe(dialog);
+    const alert = dialog.element.querySelector<HTMLElement>('[role="alert"]');
+    expect(alert?.hidden).toBe(false);
+    expect(alert?.textContent).toBe("“c.md” はすでにあります。別の名前にしてください。");
+
+    dialog.input.value = "A.md";
+    dialog.input.dispatchEvent(new Event("input"));
+    expect(alert?.hidden).toBe(true);
+
+    dialog.element.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flush();
+
+    expect(renameDocument).toHaveBeenLastCalledWith("doc-1", "A.md");
+    expect(win.renameDialog).toBeNull();
   });
 });
 

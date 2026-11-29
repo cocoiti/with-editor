@@ -191,6 +191,8 @@ export interface DocumentTab {
   deactivate(): void;
   /** 枠に入れたあとに呼ぶ。覚えたスクロールの位置に戻し、エディタにフォーカスを置く。 */
   activate(): void;
+  /** エディタ（表で表示しているなら表、プレビューだけならプレビューの欄）にフォーカスを戻す（名称変更の枠を閉じたとき）。 */
+  focus(): void;
   destroy(): void;
 }
 
@@ -613,6 +615,13 @@ export async function mountDocumentTab({
       preview.activate();
       if (mode === "table" && tableView) tableView.activate();
       else focusContent();
+    },
+    focus() {
+      if (mode === "table" && tableView) {
+        // 今のスクロールの位置を覚えてから戻し、フォーカスだけを置く。
+        tableView.deactivate();
+        tableView.activate();
+      } else focusContent();
     },
     destroy() {
       disconnectMenu();

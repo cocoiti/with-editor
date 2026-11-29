@@ -55,7 +55,7 @@
 
 - 文書の ID は `doc-{番号}`（例 `doc-1`）。番号はアプリを起動してから文書を開いた（新しく作った・起動のときに控えから復元したを含む）順の通し番号で、1 から振る。画面と本体のやりとりで文書を指す ID と同じ値で、チャットのメッセージの `openDocuments`・`focusedDocumentId`（[chat.md](chat.md)）とコメントのスレッドの `documentId`（[comments.md](comments.md)）も同じ値を使う
 - 文書を閉じても、その番号はほかの文書に振り直さない。同じファイルを閉じて開き直すと、新しい番号になる
-- 文書のパスが変わっても（メニューの「別名で保存…」と `ファイルが見つかりません` の帯の「別の場所に保存」。[files.md](files.md) の「別名で保存と複製」）、文書の ID は変えない。「複製…」で開いた文書は別の文書で、新しい ID を振る
+- 文書のパスが変わっても（メニューの「別名で保存…」・「名称変更…」・「移動…」と `ファイルが見つかりません` の帯の「別の場所に保存」。[files.md](files.md) の「別名で保存と複製」「名称変更と移動」）、文書の ID は変えない。「複製…」で開いた文書は別の文書で、新しい ID を振る
 - 文書の ID はアプリを終了したら意味を失う。起動し直したあとに前の起動の ID を渡すと、たまたま同じ番号の別の文書を指すことがある
 - 入力に `path` を持つツール（`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`add_comment`）は、`path` か `documentId` のちょうど 1 つを受ける。両方を渡したとき・どちらもないときは `INVALID_ARGUMENT`
 - 任意で文書を絞るツール（`list_comments`）は、`path` か `documentId` のどちらか 1 つを受けられる。両方を渡したときは `INVALID_ARGUMENT`。どちらもなければ絞らない

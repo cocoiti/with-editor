@@ -18,6 +18,7 @@ pub mod merge;
 pub mod outline;
 pub mod preview;
 pub mod recovery;
+pub mod relocate;
 pub mod reopen;
 pub mod save;
 pub mod server;

@@ -548,3 +548,52 @@ test("FOLDER-026: サイドバーの幅を 300px にしたウィンドウを閉�
   await expect(separator(page)).toHaveAttribute("aria-valuenow", "240");
   expect(await left(tabBar(page))).toBeCloseTo(240, 0);
 });
+
+// ---- 名称変更のあとの一覧（docs/spec/files.md の FILE-183） ----
+// メニューの「名称変更…」は本体が送る `menu-rename`、枠の「名称変更」は `document_rename` に読み替える。名前を変えた本体は、
+// タブの並び（`document-tabs`）を新しい名前・パスにし、開いたフォルダの監視で `folder-changed` を送る（ここではそれを模す）。
+// ウィンドウの題名（`b.md — notes`）は本体が決めるので crates/with-editor-core/tests/acceptance/relocate.rs で確かめる。
+
+test("FILE-183: サイドバーから開いた a.md を「名称変更…」で b.md にすると、一覧から a.md の行が消えて b.md の行が出て、b.md の行が今の文書の行として強調される", async ({
+  page,
+}) => {
+  const tabsFake = new FakeTabs([]);
+  const fake = new FakeFolder(tabsFake, ROOT, "notes", { [ROOT]: NOTES });
+  const renamed: { documentId: string; name: string }[] = [];
+  await page.exposeFunction(
+    "__renameDocument",
+    async ({ documentId, name }: { documentId: string; name: string }) => {
+      renamed.push({ documentId, name });
+      await tabsFake.rename(documentId, name, `${ROOT}/${name}`);
+      fake.set(ROOT, [folder("sub"), file("b.md"), file("b.txt"), file("c.json")]);
+      await fake.changed(ROOT);
+      return null;
+    },
+  );
+  await fake.attach(page, {
+    document_rename: (args) =>
+      (
+        window as unknown as { __renameDocument: (a: unknown) => Promise<string | null> }
+      ).__renameDocument(args),
+  });
+  await page.goto("/");
+  await expect(tree(page)).toBeVisible();
+  await row(page, "a.md").click();
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-selected", "true");
+  await expect(row(page, "a.md")).toHaveAttribute("aria-selected", "true");
+  const id = tabsFake.selected();
+
+  await emitEvent(page, "menu-rename", { documentId: id });
+  const dialog = page.getByRole("dialog", { name: "名称変更" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox", { name: "名前" }).fill("b.md");
+  await dialog.getByRole("textbox", { name: "名前" }).press("Enter");
+
+  await expect(dialog).toHaveCount(0);
+  expect(renamed).toEqual([{ documentId: id, name: "b.md" }]);
+  await expect(row(page, "a.md")).toHaveCount(0);
+  await expect(row(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  await expect(row(page, "b.md")).toHaveCSS("background-color", HIGHLIGHT);
+  await expect(row(page, "b.txt")).toHaveAttribute("aria-selected", "false");
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+});
