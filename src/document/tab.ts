@@ -46,7 +46,12 @@ import {
   type LineEnding,
 } from "./cursor-status";
 import { createTabParts, type TabParts } from "./layout";
-import { createDocumentSync, type DocumentWindowInfo, type SyncTransport } from "./sync";
+import {
+  createDocumentSync,
+  type DocumentWindowInfo,
+  type MixedLineEndings,
+  type SyncTransport,
+} from "./sync";
 
 /** 文書の内容を入れる `Y.Text` の名前（本体の `with_editor_core::document::CONTENT`）。 */
 export const CONTENT = "content";
@@ -87,6 +92,13 @@ export const MENU_VIEW_TEXT = "menu-view-text";
 
 /** 表の文書のタブの中身の出し方。表の文書でなければ `null`。 */
 export type ViewMode = "table" | "text";
+
+/** 読んだファイルの LF と CRLF が混ざっていたときの帯（docs/spec/files.md の「改行コード」の「混ざっているとき」）。 */
+export const MIXED_LINE_ENDINGS_BANNER_ID = "mixed-line-endings";
+/** 数 `mixed` の、保存すると文書の改行コード `lineEnding` にそろう帯の文言。 */
+export const mixedLineEndingsMessage = (mixed: MixedLineEndings, lineEnding: LineEnding) =>
+  `改行コードが混ざっています（LF ${mixed.lf} 行・CRLF ${mixed.crlf} 行）。保存すると、すべて ${lineEnding} にそろえます。`;
+export const DISMISS_LABEL = "閉じる";
 
 /** 未保存の間にアプリの外でファイルが変わったときの帯（docs/spec/files.md の「未保存の変更があるとき」）。 */
 export const EXTERNAL_CHANGE_BANNER_ID = "external-change";
@@ -141,6 +153,8 @@ export interface SaveStatus {
   bom?: boolean;
   /** 保存するときに書く改行コード（下端の欄の改行コードの要素）。 */
   lineEnding?: LineEnding;
+  /** 読んだファイルの LF と CRLF が混ざっていたときの、その数（改行コードが混ざっていることの帯）。 */
+  mixedLineEndings?: MixedLineEndings | null;
 }
 
 export interface DocumentTabOptions {
@@ -354,6 +368,7 @@ export async function mountDocumentTab({
     encoding,
     bom,
     lineEnding,
+    mixedLineEndings,
   }: {
     error?: string | null;
     missing?: boolean;
@@ -363,6 +378,7 @@ export async function mountDocumentTab({
     encoding?: string;
     bom?: boolean;
     lineEnding?: LineEnding;
+    mixedLineEndings?: MixedLineEndings | null;
   }) => {
     encodingStatus.set(encoding ?? "UTF-8", bom ?? false);
     lineEndingStatus.set(lineEnding);
@@ -391,6 +407,22 @@ export async function mountDocumentTab({
         [KEEP_MINE_LABEL, fileActions.keepMine],
       ]),
     );
+    showMixedLineEndings(
+      mixedLineEndings ? mixedLineEndingsMessage(mixedLineEndings, lineEnding ?? "LF") : null,
+    );
+  };
+  /** 改行コードが混ざっていることの帯。文言が変わったときだけ作り直す（数え直して数が変わったとき）。 */
+  const showMixedLineEndings = (message: string | null) => {
+    const shown = parts.banners.querySelector<HTMLElement>(
+      `[data-banner="${MIXED_LINE_ENDINGS_BANNER_ID}"]`,
+    );
+    if (message === null) parts.hideBanner(MIXED_LINE_ENDINGS_BANNER_ID);
+    else if (shown?.querySelector("span")?.textContent !== message)
+      parts.showBanner(
+        MIXED_LINE_ENDINGS_BANNER_ID,
+        bannerWithButtons(message, [[DISMISS_LABEL, fileActions.dismissLineEndings]]),
+        "warning",
+      );
   };
   const sync = createDocumentSync(doc, transport, {
     setTimer,

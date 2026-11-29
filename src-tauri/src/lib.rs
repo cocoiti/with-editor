@@ -89,6 +89,7 @@ pub fn run() {
             commands::document::document_rename,
             commands::document::document_use_disk,
             commands::document::document_keep_mine,
+            commands::document::document_dismiss_line_endings,
             commands::document::document_reopen,
             commands::document::window_print,
             commands::agent_edits::agent_edits_connect,

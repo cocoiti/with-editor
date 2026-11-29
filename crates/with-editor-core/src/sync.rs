@@ -685,6 +685,14 @@ impl DocumentWindows {
         }
     }
 
+    /// ウィンドウ `label` の文書の、改行コードが混ざっていることの帯の「閉じる」
+    /// （[`Saver::dismiss_mixed_line_endings`]）。
+    pub fn dismiss_mixed_line_endings(&self, label: &str) {
+        if let Some(saver) = self.saver(label) {
+            saver.dismiss_mixed_line_endings();
+        }
+    }
+
     /// ウィンドウ `label` の文書の上書きの確かめのシートの「キャンセル」（[`Saver::cancel_overwrite`]）。
     pub fn cancel_overwrite(&self, label: &str) {
         if let Some(saver) = self.saver(label) {

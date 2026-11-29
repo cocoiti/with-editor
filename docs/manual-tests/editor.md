@@ -144,7 +144,7 @@ SPEC: [docs/spec/editor.md](../spec/editor.md)。アプリの WebView（WKWebVie
 
 準備
 - `~/Library/Application Support/local.with-editor.app/settings.json` の `editorFontFamily` を `"ui-monospace"`、`editorFontSize` を `14`、`lineWrapping` を `true` にする（項目を消してもよい。起動で既定値が足される）
-- 中身が `# 見出し\n本文\n` の `a.md`、200 文字の 1 行と `二` の行がある `a.txt` を用意し、`WITH_EDITOR_OPEN=<a.md の絶対パス> npm run tauri dev` で起動し、`a.txt` も開く
+- 中身が `# 見出し\n本文\n` の `a.md`、200 文字の 1 行と `二` の行がある（末尾に改行のない）`a.txt` を用意し（例: `printf '%s\n二' "$(printf 'あいうえおかきくけこ%.0s' {1..20})" > a.txt`）、`WITH_EDITOR_OPEN=<a.md の絶対パス> npm run tauri dev` で起動し、`a.txt` も開く
 
 操作と期待する結果（EDIT-040・EDIT-041: 拡大と縮小）
 1. `a.md` を選び、メニューの「表示」を開く

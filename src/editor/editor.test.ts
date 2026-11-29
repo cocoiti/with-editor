@@ -102,14 +102,14 @@ describe("mountEditor の表示", () => {
     }
   });
 
-  it("末尾が改行の文書では行番号は 1・2・3 だけが出る", () => {
+  it("末尾が改行の文書では、最後の改行の後の空の行にも行番号が出て 1・2・3・4 になる", () => {
     const { root } = setup("一\n二\n三\n", "c.txt");
     // 行番号の欄の幅を決める見えない要素（cm-gutterElement の最初の要素）は除く。
     const numbers = Array.from(
       root.querySelectorAll<HTMLElement>(".cm-lineNumbers .cm-gutterElement"),
       (gutter) => gutter.textContent,
     ).filter((text, i) => i > 0 && text !== "");
-    expect(numbers).toEqual(["1", "2", "3"]);
+    expect(numbers).toEqual(["1", "2", "3", "4"]);
   });
 
   it("長い行を折り返す", () => {
