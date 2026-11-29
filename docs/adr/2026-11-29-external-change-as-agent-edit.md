@@ -1,7 +1,7 @@
 ---
 status: accepted
 domain: agent-edits
-summary: 未保存でない文書に取り込んだアプリの外の変更は、取り込みの差分を「変わらない行が 1 行以上あるか」で分けたまとまりごとに、名前 アプリの外・灰色 #4b5563・editId ext-{番号} のエージェントの編集として本体で記録し、まとまりが 20 件を超えたら 1 件にする
+summary: "未保存でない文書に取り込んだアプリの外の変更は、取り込みの差分を「変わらない行が 1 行以上あるか」で分けたまとまりごとに、名前 アプリの外・灰色 #4b5563・editId ext-{番号} のエージェントの編集として本体で記録し、まとまりが 20 件を超えたら 1 件にする"
 related: [docs/spec/agent-edits.md, docs/spec/files.md, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/agent_edits.rs, crates/with-editor-core/src/merge.rs, src/agent-edits/]
 ---
 
