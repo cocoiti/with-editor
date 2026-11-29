@@ -354,10 +354,29 @@ impl DocumentState {
         caller: Option<&str>,
         target: std::ops::Range<usize>,
     ) -> Result<(), Conflict> {
+        self.check_since_any(base, caller, std::slice::from_ref(&target))
+            .map_err(|(_, conflict)| conflict)
+    }
+
+    /// [`Self::check_since`] を書く範囲 `targets`（バイトの範囲）のどれか 1 つでも重なるかに広げたもの。重なるときは
+    /// `targets` の順で最初に重なったものの番号（0 から）も返す（[`VersionLog::check_any`]）。
+    pub fn check_since_any(
+        &self,
+        base: u64,
+        caller: Option<&str>,
+        targets: &[std::ops::Range<usize>],
+    ) -> Result<(), (usize, Conflict)> {
         let content = self.content();
-        let target = utf16_len(&content[..target.start])..utf16_len(&content[..target.end]);
+        let offsets = utf16_offsets(
+            &content,
+            targets.iter().flat_map(|target| [target.start, target.end]),
+        );
+        let targets: Vec<std::ops::Range<u32>> = targets
+            .iter()
+            .map(|target| offsets[&target.start]..offsets[&target.end])
+            .collect();
         self.versions
-            .check(&self.doc.transact(), base, caller, target)
+            .check_any(&self.doc.transact(), base, caller, &targets)
     }
 
     /// エージェントの編集の記録。受け取った順。
@@ -472,6 +491,25 @@ fn sticky_range(
 /// `Y.Text` の位置の単位（UTF-16）での長さ。
 fn utf16_len(text: &str) -> u32 {
     u32::try_from(text.encode_utf16().count()).expect("文書の長さは u32 に収まる")
+}
+
+/// `text` のバイトのオフセット（文字の境目）ごとの、先頭からの UTF-16 の長さ。本文を 1 回だけ辿る。
+fn utf16_offsets(
+    text: &str,
+    offsets: impl IntoIterator<Item = usize>,
+) -> std::collections::HashMap<usize, u32> {
+    let mut sorted: Vec<usize> = offsets.into_iter().collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut result = std::collections::HashMap::with_capacity(sorted.len());
+    let mut byte = 0;
+    let mut utf16 = 0u32;
+    for offset in sorted {
+        utf16 += utf16_len(&text[byte..offset]);
+        byte = offset;
+        result.insert(offset, utf16);
+    }
+    result
 }
 
 /// 開いている文書を開いた順に持つ登録簿。`clone` しても同じ登録簿を指す。

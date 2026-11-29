@@ -60,12 +60,12 @@
 | `replace_text` | `path`・`oldText`・`newText`、任意で `baseVersion` | `{"editId", "startLine", "endLine", "version"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に）と、編集を入れたあとの文書の版 |
 | `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ）、任意で `baseVersion` | 同上（`text` が入った範囲） |
 | `replace_section` | `path`・`heading`・`content`、任意で `baseVersion` | 同上（`content` が入った範囲） |
-| `read_table` | `path`、任意で `startRow`・`endRow`（両端を含む） | `{"path", "rowCount", "columnCount", "startRow", "endRow", "rows", "truncated", "unclosedQuoteLine"}`。表の文書を表として読んだもの。細部は下の「read_table」 |
-| `set_cells` | `path`・`cells`（`[{"row", "column", "oldValue", "value"}]`、1〜1000 個） | `{"editId", "startRow", "endRow"}`。書いたセルの行の最小と最大。細部は下の「表のツールの細部」（以下の 4 つも同じ） |
-| `insert_rows` | `path`・`rows`（行ごとのセルの値の配列を並べた配列、1〜1000 行）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"row", "values"}`）のちょうど 1 つ） | `{"editId", "startRow", "endRow"}`。入れたあとの表での、入れた行の範囲 |
-| `delete_rows` | `path`・`rows`（`[{"row", "values"}]`、1〜1000 個） | `{"editId", "deletedCount"}`。`deletedCount` は消した行の数 |
-| `insert_columns` | `path`・`columns`（列ごとの上から下への値の配列を並べた配列、1〜100 列）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"column", "firstRowValue"}`）のちょうど 1 つ） | `{"editId", "startColumn", "endColumn"}`。入れたあとの表での、入れた列の範囲 |
-| `delete_columns` | `path`・`columns`（`[{"column", "firstRowValue"}]`、1〜100 個） | `{"editId", "deletedCount"}`。`deletedCount` は消した列の数 |
+| `read_table` | `path`、任意で `startRow`・`endRow`（両端を含む） | `{"path", "rowCount", "columnCount", "startRow", "endRow", "rows", "truncated", "unclosedQuoteLine", "version"}`。表の文書を表として読んだもの。`version` は範囲に依らず文書の版。細部は下の「read_table」 |
+| `set_cells` | `path`・`cells`（`[{"row", "column", "oldValue", "value"}]`、1〜1000 個）、任意で `baseVersion` | `{"editId", "startRow", "endRow", "version"}`。書いたセルの行の最小と最大と、編集を入れたあとの文書の版。細部は下の「表のツールの細部」（以下の 4 つも同じ） |
+| `insert_rows` | `path`・`rows`（行ごとのセルの値の配列を並べた配列、1〜1000 行）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"row", "values"}`）のちょうど 1 つ）、任意で `baseVersion` | `{"editId", "startRow", "endRow", "version"}`。入れたあとの表での、入れた行の範囲と、編集を入れたあとの文書の版 |
+| `delete_rows` | `path`・`rows`（`[{"row", "values"}]`、1〜1000 個）、任意で `baseVersion` | `{"editId", "deletedCount", "version"}`。`deletedCount` は消した行の数。`version` は編集を入れたあとの文書の版（以下の 2 つも同じ） |
+| `insert_columns` | `path`・`columns`（列ごとの上から下への値の配列を並べた配列、1〜100 列）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"column", "firstRowValue"}`）のちょうど 1 つ）、任意で `baseVersion` | `{"editId", "startColumn", "endColumn", "version"}`。入れたあとの表での、入れた列の範囲 |
+| `delete_columns` | `path`・`columns`（`[{"column", "firstRowValue"}]`、1〜100 個）、任意で `baseVersion` | `{"editId", "deletedCount", "version"}`。`deletedCount` は消した列の数 |
 | `read_chat_messages` | 任意で `includeReceived`（真偽、既定 `false`） | `{"messages", "hasMore"}`。人がアプリから送ったメッセージ。細部は [chat.md](chat.md) の「MCP のツール」 |
 | `post_chat_message` | `text` | `{"messageId", "sentAt"}`。チャットに返事を書く。細部は [chat.md](chat.md) の「MCP のツール」 |
 
@@ -77,7 +77,7 @@
   - `ファイルが見つかりません` の帯が出ている文書（[files.md](files.md)）も同じ定義で決める。ファイルがないことは返さない
   - `unsaved` が `true` のとき、ディスクのファイルはアプリの内容より古い。エージェントが自分のファイルの読み取り・テスト・git でディスクを読むと、保存前の内容を見ない
 - `list_documents`・`read_document` の `description` には、`unsaved` が `true` のときディスクのファイルはアプリの内容より古いこと、保存は人間が行いエージェントの編集は人間が保存するまでファイルに書かれないことを書く（1〜2 文の規則に収める）。`outputSchema` には `unsaved`（boolean、必須）を入れる
-- `list_documents`（各文書）・`read_document`・`get_outline` と、`replace_text`・`insert_text`・`replace_section` の `outputSchema` には `version`（integer、必須）を入れる。`replace_text`・`insert_text`・`replace_section` の `inputSchema` には任意の `baseVersion`（integer）を入れる
+- `list_documents`（各文書）・`read_document`・`get_outline`・`read_table` と、編集のツール（`replace_text`・`insert_text`・`replace_section` と表のツール `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`）の `outputSchema` には `version`（integer、必須）を入れる。編集のツールの `inputSchema` には任意の `baseVersion`（integer）を入れる
 - 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
@@ -100,12 +100,12 @@
 - 判定の順: エラーは次の順に調べ、最初に当たったもので返す: 入力の形の `INVALID_ARGUMENT`（`oldText` が空、位置が 0 個か 2 個以上、`baseVersion` が 1 以上の整数でない、など）→ `NOT_OPEN` → `UNSUPPORTED_DOCUMENT` → `baseVersion` が大きすぎる `INVALID_ARGUMENT` → `NOT_FOUND`・`AMBIGUOUS`・`HEADING_NOT_FOUND`・`HEADING_AMBIGUOUS` → `CONFLICT`
 
 ### 版と重なりの確かめ
-読み取りのツールは文書の版を返し、テキストの編集のツール（`replace_text`・`insert_text`・`replace_section`）は任意の `baseVersion` を受ける。`baseVersion` を渡すと、その版のあとにほかの人が変えた範囲が、今の本文の上で書く範囲に重なるときだけ、何も書かずに `CONFLICT` を返す。版が古いだけでは断らない（人間が別の所を打ち続けていても書ける）。`baseVersion` を渡さないときは確かめない（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。
+読み取りのツールは文書の版を返し、編集のツール（テキストの `replace_text`・`insert_text`・`replace_section` と、表のツール）は任意の `baseVersion` を受ける。`baseVersion` を渡すと、その版のあとにほかの人が変えた範囲が、今の本文の上で書く範囲に重なるときだけ、何も書かずに `CONFLICT` を返す。版が古いだけでは断らない（人間が別の所を打ち続けていても書ける）。`baseVersion` を渡さないときは確かめない（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。
 
 版:
 - 版は 1 以上の整数で、アプリを起動してからの、すべての文書の本文の変更の通し番号。本文を変えた 1 回の変更（人間の同期の 1 回分・エージェントの編集の 1 回・外部の変更の取り込み・エージェントの編集の取り消し・人間の取り消し・外部の変更の帯と上書きの確かめの「ディスクの内容にする」（[files.md](files.md)））ごとに 1 つ進める。本文を変えない変更（`oldText` と `newText` が同じ `replace_text` など）では進めない
 - 文書を開いたとき（新しく作ったときを含む）に新しい番号を 1 つ振り、それをその文書の開いたときの版にする。文書の版は、その文書の最後の変更の番号（変更がなければ開いたときの版）
-- 読み取りのツール（`list_documents`・`read_document`・`get_outline`）の `version` は、呼ばれた時点の正本での文書の版。編集のツールの結果の `version` は、その編集を入れたあとの文書の版で、続けて編集するときの `baseVersion` に使える
+- 読み取りのツール（`list_documents`・`read_document`・`get_outline`・`read_table`）の `version` は、呼ばれた時点の正本での文書の版。編集のツールの結果の `version` は、その編集を入れたあとの文書の版で、続けて編集するときの `baseVersion` に使える
 - 画面からまだ本体に送れていない人間の変更は版に入らない（`unsaved` と同じ）
 - チャットのメッセージの `openDocuments`（[chat.md](chat.md)）には版を入れない。送った時点の写しで今の版ではないため。`baseVersion` には読み取りのツールか編集のツールの結果の `version` を使う
 
@@ -120,6 +120,7 @@
 - `insert_text` の `before`・`after`: アンカーに一致した範囲
 - `insert_text` の `at`: 文書の先頭か末尾の 1 点。`sectionEnd`: 入れる位置の 1 点
 - `replace_section`: 節の本文の範囲（見出しの行は含めない）。本文が空なら、その位置の 1 点
+- 表のツール: 下の「表のツールの細部」の「書く範囲」
 
 重なり:
 - 両方が 1 文字以上の範囲なら、共通の文字があるとき重なる。端が接するだけ（すぐ前・すぐ後ろに打った）なら重ならない
@@ -130,8 +131,8 @@
 - 1 以上の整数でない（文字列・小数・0・負）ときは `INVALID_ARGUMENT`（入力の形の検査と同じ段）
 - 今のアプリ全体の通し番号より大きいときは、説明に文書の今の版を入れた `INVALID_ARGUMENT`
 - その文書の開いたときの版より小さい（閉じる前の同じパスの文書の版を含む）とき、または `baseVersion` より大きい版の記録が上限で捨てられているときは、確かめられないので `CONFLICT`
-- ほかの文書の版で、その文書の開いたときの版以上のものを渡されたときは見分けられず、その版のあとの変更だけを確かめる。3 つの編集のツールの説明（`description`）に「その文書の読み取りで返った version を渡す」ことを入れる
-- 説明（`description`）: `read_document` には「`version` を編集のツールの `baseVersion` に渡すと、読んだあとに変わった範囲への書き込みを断れる」ことを、`replace_text`・`insert_text`・`replace_section` には「`baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なるときは CONFLICT になる」ことを、1〜2 文の規則に収めて入れる
+- ほかの文書の版で、その文書の開いたときの版以上のものを渡されたときは見分けられず、その版のあとの変更だけを確かめる。編集のツール（テキストの 3 つと表のツール）の説明（`description`）に「その文書の読み取りで返った version を渡す」ことを入れる
+- 説明（`description`）: `read_document`・`read_table` には「`version` を編集のツールの `baseVersion` に渡すと、読んだあとに変わった範囲への書き込みを断れる」ことを、`replace_text`・`insert_text`・`replace_section` と表のツールには「`baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なるときは CONFLICT になる」ことを、1〜2 文の規則に収めて入れる
 
 ### read_table
 - 表の読み方（行・セル・`rowCount`・`columnCount`・閉じない引用符）は [table.md](table.md) の「表の読み方」の規則に従う
@@ -141,12 +142,13 @@
 - `startRow` が `endRow` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startRow` が `rowCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `rowCount` を入れる。`endRow` が `rowCount` より大きいときは `rowCount` までに切り詰めて返す
 - 0 行の表は、範囲の指定に依らずエラーにせず、`rowCount: 0`・`columnCount: 0`・`rows: []`・`truncated: false`・`startRow: null`・`endRow: null` を返す
 - `unclosedQuoteLine` は、形が正しくない表のとき閉じない引用符の開きの `"` があるテキストの行番号。形が正しい表では `null`
+- `version` は、範囲を指定したときも文書全体の版で、同じ時点の `read_document` の `version` と同じ（上の「版と重なりの確かめ」）。0 行の表でも返す
 - 説明（`description`）に「行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない」ことを入れる
 
 ### 表のツールの細部
-`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を表のツールと呼ぶ。表のツールは、行・列の番号で位置を指し、指した場所の今の値を照合してから書く（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。
+`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を表のツールと呼ぶ。表のツールは、行・列の番号で位置を指し、指した場所の今の値を照合してから書く。任意の `baseVersion` を渡すと、照合のあとに、その版のあとにほかの人が変えた範囲が書く範囲に重なるかを確かめる（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。
 
-- 説明（`description`）は日本語で 1〜2 文にし、「行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要る」ことを入れる。`insert_rows` の説明には「列を足すときは insert_columns を使う」ことを、`insert_columns` の説明には「行を足すときは insert_rows を使う」ことを入れる
+- 説明（`description`）は日本語で 1〜2 文にし、「行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要る」ことを入れる。`insert_rows` の説明には「列を足すときは insert_columns を使う」ことを、`insert_columns` の説明には「行を足すときは insert_rows を使う」ことを入れる。`baseVersion` の説明は上の「版と重なりの確かめ」の `description` の規則に従い、同じ 1〜2 文に収める
 - 番号: ツールを受け取った時点の正本を読んだ表（[table.md](table.md) の「表の読み方」）での番号で、1 以上の整数。1 回の呼び出しの中の番号は、すべて呼び出しの前の表での番号にする（`delete_rows` で 2 行と 3 行を指したら、元の 2 行目と 3 行目を消す）
 - 閉じない引用符のある表（`read_table` の `unclosedQuoteLine` が `null` でない表）でも、寛容に読んだ表で照合して書く
 - 値（`oldValue`・`value`・`values`・`firstRowValue`、`insert_rows` の `rows` と `insert_columns` の `columns` の値）は文字列で、`\r\n` を `\n` にしてから比べ、書く
@@ -169,8 +171,17 @@
 - 書いた結果、文書の内容が変わらないとき（`oldValue` と `value` が同じなど）も成功にし、エージェントの編集として記録する（`replace_text` と同じ）
 - 1 回の呼び出しは 1 つのエージェントの編集として記録し、`editId` は上の「編集のツールの細部」の通し番号を使う
 
+書く範囲（`baseVersion` を渡したとき、照合のあとに今の本文の上で決める）:
+- 1 回の呼び出しで本文に入れる変更（[table.md](table.md) の「表をテキストに書く規則」で決まるテキストの置き換え）のか所ごとの範囲と、照合した行・列のセルのテキストを書く範囲にする。重なりの決め方・ほかの人の変更の記録・`baseVersion` の検査は上の「版と重なりの確かめ」と同じで、どれか 1 つでも `baseVersion` より大きい版のほかの人の変更に重なれば `CONFLICT` を返す。何も書かず（全部か何もしないか）、エージェントの編集として記録せず、版も進めない
+- `set_cells`: 書くセルのテキストの範囲（引用符を含む）。セルが足りない行の足りない列に書くときは、その行の末尾の 1 点
+- `insert_rows`: 入れる位置の 1 点（`at: "start"` は 1 行目のテキストの先頭、`at: "end"` は本文の末尾、`before` は指した行のテキストの先頭、`after` は指した行の次の行の先頭か本文の末尾。0 行の表では本文の先頭）。`before`・`after` で指した行のテキスト（照合した行）も含める
+- `delete_rows`: 消す各行のテキスト（行の終わりの `\n` を含む。最後の行で本文が `\n` で終わらないときは、前の行の終わりの `\n` も含む）
+- `insert_columns`: 列を入れる各行の、テキストを入れる位置の 1 点（k 列目のセルのテキストの先頭、または行の末尾）。値が空で触らない行は含めない。`before`・`after` で指した列の 1 行目のセルのテキスト（照合したセル。1 行目にその列のセルがなければ 1 行目の末尾の 1 点）も含める
+- `delete_columns`: 消す各セルのテキストと、一緒に消す区切り文字。消す列の 1 行目のセルのテキスト（照合したセル）はこれに含まれる
+
 判定の順:
-- エラーは次の順に調べ、最初に当たったもので返す: 入力の形の `INVALID_ARGUMENT`（番号が 1 未満・整数でない、配列が空・上限を超える、位置が 0 個か 2 個以上、値が文字列でない、同じ番号・セルを 2 回、`at` が `"start"`・`"end"` でない、など）→ `NOT_OPEN` → `UNSUPPORTED_DOCUMENT` → `OUT_OF_RANGE` → 今の表に依る `INVALID_ARGUMENT`（長すぎる行・列、0 行の表への `insert_columns`、列がすべて消える `delete_columns`）→ `VALUE_MISMATCH`
+- エラーは次の順に調べ、最初に当たったもので返す: 入力の形の `INVALID_ARGUMENT`（番号が 1 未満・整数でない、配列が空・上限を超える、位置が 0 個か 2 個以上、値が文字列でない、同じ番号・セルを 2 回、`at` が `"start"`・`"end"` でない、`baseVersion` が 1 以上の整数でない、など）→ `NOT_OPEN` → `UNSUPPORTED_DOCUMENT` → `baseVersion` が大きすぎる `INVALID_ARGUMENT` → `OUT_OF_RANGE` → 今の表に依る `INVALID_ARGUMENT`（長すぎる行・列、0 行の表への `insert_columns`、列がすべて消える `delete_columns`）→ `VALUE_MISMATCH` → `CONFLICT`
+- 照合（`VALUE_MISMATCH`）が先で、1 つでも外れたら `CONFLICT` は確かめない
 - `OUT_OF_RANGE`: 行の番号が `rowCount` より大きい、列の番号が `columnCount` より大きい、0 行の表で列を指した（`at` は 0 行の表でも使える）
 
 ### 見出しの判定
@@ -243,6 +254,7 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - `INVALID_ARGUMENT: baseVersion（{baseVersion}）が今の version（{version}）より大きいです。read_document で読み直してください。`（`{version}` は文書の今の版）
 - `CONFLICT: oldText に一致した範囲を、version {baseVersion} のあとに人間が変更しました（今の version は {version}）。read_document で今の本文を読み直し、新しい version で呼び直してください。`（範囲の言い方は書く範囲により `oldText に一致した範囲`・`before に一致した範囲`・`after に一致した範囲`・`文書の先頭`・`文書の末尾`・`節「{見出しのパス}」の本文`・`節「{見出しのパス}」の末尾`。誰は `人間`・`エージェント「{エージェントの名前}」`・`アプリの外`で、`baseVersion` より大きい版の重なった変更のうち最も古いもの。`{version}` は文書の今の版）
 - `CONFLICT: version {baseVersion} のあとの変更を確かめられません（今の version は {version}）。read_document で読み直し、新しい version で呼び直してください。`
+- `CONFLICT: 2 行 3 列を、version {baseVersion} のあとに人間が変更しました（今の version は {version}）。read_table で読み直し、新しい version で呼び直してください。`（表のツールのとき。重なった書く範囲のうち入力の順で最初のものを表の位置で言う: `set_cells` は `{row} 行 {column} 列`、`insert_rows` の `before`・`after` と `delete_rows` は `{row} 行`、`insert_rows` の `at` は `表の先頭`・`表の末尾`、`insert_columns` の `before`・`after` と `delete_columns` は `{column} 列`、`insert_columns` の `at` は `表の左端`・`表の右端`。誰と `{version}` はテキストのツールと同じ。確かめられないときは上の文の `read_document` を `read_table` にする）
 
 ## 受け入れ条件
 - **MCP-002**: `Authorization` がない、または違うトークンのリクエストは HTTP 401 になる
@@ -311,3 +323,10 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-070**: `a.md` を開いて `read_document` の `version` を v とし、`a.md` を閉じて開き直したあとに `replace_text` を `baseVersion: v` で呼んだとき、text が `CONFLICT: version {v} のあとの変更を確かめられません` で始まるエラーになり、文書は変わらない
 - **MCP-071**: MCP-006 の文書で v を読んだあと、人間が `## リスク` の節の本文の `# コード` を `# コード2` に書き換えたとき、`replace_section` を `heading: "目的"`・`content: "新しい目的\n"`・`baseVersion: v` で呼ぶと成功し、`heading: "リスク"`・`content: "なし\n"`・`baseVersion: v` で呼ぶと説明に `節「企画 > リスク」の本文` を含む `CONFLICT` のエラーになり、`リスク` の節は変わらない
 - **MCP-072**: 中身が `一\n古い文\n三\n` の未保存の変更がない文書で v を読んだあと、アプリの外でファイルの 2 行目が `古い本文` に変わって文書に取り込まれた（[files.md](files.md) の「外部の変更」）とき、`replace_text` を `oldText: "古い本文"`・`newText: "新しい文"`・`baseVersion: v` で呼ぶと、説明に `アプリの外` を含む `CONFLICT` のエラーになり、文書は変わらない
+- **MCP-073**: `tools/list` の `read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` の `outputSchema` に `version`（`integer`、必須）があり、表のツールの 5 つの `inputSchema` に必須でない `baseVersion`（`integer`）がある。MCP-045 の `a.csv` に `read_table` を `startRow: 2`・`endRow: 2` で呼んだときの `version` は、同じ時点の範囲なしの `read_table` と `read_document` の `version` と同じになる
+- **MCP-074**: MCP-045 の `a.csv` で `read_table` の `version` を v とし、人間が 2 行 1 列の `りんご` を `青りんご` に書き換えたあと、`set_cells` を `cells: [{row: 3, column: 2, oldValue: "5", value: "6"}]`・`baseVersion: v` で呼んだとき、成功して文書が `名前,数\n青りんご,3\nみかん,6\n` になる。結果の `version` は、そのあとの `read_table` の `version` と同じになる
+- **MCP-075**: MCP-045 の `a.csv` で v を読んだあと、人間が 2 行 2 列を `4` にしてから `3` に戻したとき、`set_cells` を `cells: [{row: 2, column: 2, oldValue: "3", value: "9"}]`・`baseVersion: v` で呼ぶと、text が `CONFLICT: 2 行 2 列を、version {v} のあとに人間が変更しました` で始まるエラーになり、文書は変わらず、編集の一覧（[agent-edits.md](agent-edits.md)）も増えない。同じ呼び出しを `baseVersion` なしで行うと成功する
+- **MCP-076**: MCP-045 の `a.csv` で v を読んだあと、人間が 3 行 1 列の `みかん` を `夏みかん` に書き換えたとき、`delete_rows` を `rows: [{row: 3, values: ["夏みかん", "5"]}]`・`baseVersion: v` で呼ぶと、`CONFLICT: 3 行を` で始まるエラーになり、文書は変わらない。`rows: [{row: 3, values: ["みかん", "5"]}]`・`baseVersion: v` で呼ぶと、`CONFLICT` ではなく `VALUE_MISMATCH` のエラーになる
+- **MCP-077**: MCP-045 の `a.csv` で v を読んだあと、人間が 2 行 2 列を `4` に書き換えたとき、`insert_rows` を `after: {row: 2, values: ["りんご", "4"]}`・`rows: [["ぶどう", "7"]]`・`baseVersion: v` で呼ぶと、`CONFLICT: 2 行を` で始まるエラーになり、文書は変わらない。`at: "end"`・`rows: [["ぶどう", "7"]]`・`baseVersion: v` で呼ぶと成功し、文書の末尾に `ぶどう,7\n` が入る
+- **MCP-078**: MCP-045 の `a.csv` で v を読んだあと、人間が 2 行 2 列を `4` に書き換えたとき、`delete_columns` を `columns: [{column: 2, firstRowValue: "数"}]`・`baseVersion: v` で呼ぶと、`CONFLICT: 2 列を` で始まるエラーになり、文書は変わらない。`insert_columns` を `before: {column: 1, firstRowValue: "名前"}`・`columns: [["番号", "1", "2"]]`・`baseVersion: v` で呼ぶと成功し、文書が `番号,名前,数\n1,りんご,4\n2,みかん,5\n` になる
+- **MCP-079**: MCP-045 の `a.csv` に `set_cells`（`cells: [{row: 2, column: 2, oldValue: "3", value: "4"}]`）を `baseVersion: 0`・`baseVersion: "3"` で呼んだときは、どれも `INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。` のエラーになる。今の `read_table` の `version` より 1000 大きい値を渡したときは、説明に今の `version` を含む `INVALID_ARGUMENT` のエラーになる。`a.csv` を閉じて開き直したあとに、閉じる前の `read_table` の `version` を渡したときは、text が `CONFLICT: version {v} のあとの変更を確かめられません` で始まり `read_table` を含むエラーになる。どれも文書は変わらない

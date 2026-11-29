@@ -3,17 +3,18 @@
 //!
 //! 位置は行・列の番号で指し、指した場所の今の値を照合してから書く（`docs/adr/2026-11-29-mcp-edit-base-version-conflict.md`）。
 //! 入力の形の検査（`INVALID_ARGUMENT`）は文書を探す前に、`OUT_OF_RANGE` → 今の表に依る `INVALID_ARGUMENT` →
-//! `VALUE_MISMATCH` の順の検査は文書のロックを取ったまま、今の表（[`Table`]）に対して行う。
+//! `VALUE_MISMATCH` の順の検査は文書のロックを取ったまま、今の表（[`Table`]）に対して行う。照合のあとに、
+//! `baseVersion` の重なりを確かめる書く範囲（[`Plan::targets`]）も決める（確かめるのは呼び出し側）。
 //! 変更のテキストへの書き方は [`crate::table`]。
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 use rmcp::model::JsonObject;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{ErrorCode, ToolError, invalid_argument, path_arg, tool_error};
+use super::{ErrorCode, ToolError, base_version_arg, invalid_argument, path_arg, tool_error};
 use crate::table::{Change, Table, TableError};
 
 /// `set_cells`・`insert_rows`・`delete_rows` で 1 回に渡せる最大の数（セル・行）。
@@ -50,12 +51,16 @@ pub struct CellInput {
 
 /// `set_cells` の入力（`inputSchema` を示すためのもの。検査は [`SetCellsArgs`] で行う）。
 #[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SetCellsInput {
     /// 表の文書（.csv・.tsv）のファイルの絶対パス。
     pub path: String,
     /// 書き換えるセル（1〜1000 個）。同じセルを 2 回指せない。
     #[schemars(length(min = 1, max = 1000))]
     pub cells: Vec<CellInput>,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// 行の指定（番号と今の値の並び）。
@@ -70,6 +75,7 @@ pub struct RowRefInput {
 
 /// `insert_rows` の入力。位置は `at`・`before`・`after` のうちちょうど 1 つ。
 #[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct InsertRowsInput {
     /// 表の文書（.csv・.tsv）のファイルの絶対パス。
     pub path: String,
@@ -82,16 +88,23 @@ pub struct InsertRowsInput {
     pub before: Option<RowRefInput>,
     /// この行の後ろに入れる。
     pub after: Option<RowRefInput>,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// `delete_rows` の入力。
 #[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct DeleteRowsInput {
     /// 表の文書（.csv・.tsv）のファイルの絶対パス。
     pub path: String,
     /// 消す行（1〜1000 個）。番号はどれも呼び出しの前の表での番号で、同じ行を 2 回指せない。
     #[schemars(length(min = 1, max = 1000))]
     pub rows: Vec<RowRefInput>,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// 列の指定（番号と 1 行目の今の値）。
@@ -107,6 +120,7 @@ pub struct ColumnRefInput {
 
 /// `insert_columns` の入力。位置は `at`・`before`・`after` のうちちょうど 1 つ。
 #[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct InsertColumnsInput {
     /// 表の文書（.csv・.tsv）のファイルの絶対パス。
     pub path: String,
@@ -119,16 +133,23 @@ pub struct InsertColumnsInput {
     pub before: Option<ColumnRefInput>,
     /// この列の後ろに入れる。
     pub after: Option<ColumnRefInput>,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// `delete_columns` の入力。
 #[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct DeleteColumnsInput {
     /// 表の文書（.csv・.tsv）のファイルの絶対パス。
     pub path: String,
     /// 消す列（1〜100 個）。番号はどれも呼び出しの前の表での番号で、同じ列を 2 回指せない。
     #[schemars(length(min = 1, max = 100))]
     pub columns: Vec<ColumnRefInput>,
+    /// その文書の読み取りで返った version。渡すと、その版のあとにほかの人が変えた範囲に重なるときは何も書かずに CONFLICT になる。
+    #[schemars(range(min = 1))]
+    pub base_version: Option<u64>,
 }
 
 /// `set_cells`・`insert_rows` の結果。
@@ -141,6 +162,8 @@ pub struct RowsEditOutput {
     pub start_row: usize,
     /// 書いた・入れた行の最後の番号（呼び出しの後の表で）。
     pub end_row: usize,
+    /// 編集を入れたあとの文書の版。続けて編集するときの baseVersion に使える。
+    pub version: u64,
 }
 
 /// `insert_columns` の結果。
@@ -153,6 +176,8 @@ pub struct ColumnsEditOutput {
     pub start_column: usize,
     /// 入れた列の最後の番号（呼び出しの後の表で）。
     pub end_column: usize,
+    /// 編集を入れたあとの文書の版。続けて編集するときの baseVersion に使える。
+    pub version: u64,
 }
 
 /// `delete_rows`・`delete_columns` の結果。
@@ -163,12 +188,17 @@ pub struct DeleteEditOutput {
     pub edit_id: String,
     /// 消した行・列の数。
     pub deleted_count: usize,
+    /// 編集を入れたあとの文書の版。続けて編集するときの baseVersion に使える。
+    pub version: u64,
 }
 
-/// 今の表に対して決めた変更と、結果に返す番号。
+/// 今の表に対して決めた変更と、結果に返す番号と、`baseVersion` の重なりを確かめる書く範囲。
 pub(super) struct Plan<T> {
     pub changes: Vec<Change>,
     pub result: T,
+    /// 書く範囲（今の本文のバイトの範囲。空なら 1 点）を、エラーの文での言い方（`2 行 3 列` など）ごとに
+    /// 入力の順に並べたもの（`docs/spec/mcp.md` の「表のツールの細部」の「書く範囲」）。
+    pub targets: Vec<(String, Vec<Range<usize>>)>,
 }
 
 /// 検査した行の指定。
@@ -208,6 +238,7 @@ pub(super) struct CellEdit {
 pub(super) struct SetCellsArgs {
     pub path: String,
     pub cells: Vec<CellEdit>,
+    pub base_version: Option<u64>,
 }
 
 impl SetCellsArgs {
@@ -233,7 +264,11 @@ impl SetCellsArgs {
             }
             cells.push(cell);
         }
-        Ok(Self { path, cells })
+        Ok(Self {
+            path,
+            cells,
+            base_version: base_version_arg(args)?,
+        })
     }
 
     /// 今の表で照合し、セルを書き換える変更と、書いたセルの行の最小と最大を決める。
@@ -261,9 +296,23 @@ impl SetCellsArgs {
         let rows = self.cells.iter().map(|cell| cell.row);
         let start = rows.clone().min().unwrap_or(1);
         let end = rows.max().unwrap_or(1);
+        // 書くセルのテキスト。セルが足りない行の足りない列は、その行の末尾の 1 点。
+        let targets = self
+            .cells
+            .iter()
+            .map(|cell| {
+                let row = &table.rows[cell.row - 1];
+                let range = row
+                    .cells
+                    .get(cell.column - 1)
+                    .map_or(row.end..row.end, |c| c.start..c.end);
+                (format!("{} 行 {} 列", cell.row, cell.column), vec![range])
+            })
+            .collect();
         Ok(Plan {
             changes,
             result: (start, end),
+            targets,
         })
     }
 }
@@ -274,6 +323,7 @@ pub(super) struct InsertRowsArgs {
     pub path: String,
     pub rows: Vec<Vec<String>>,
     pub position: TablePosition<RowRef>,
+    pub base_version: Option<u64>,
 }
 
 impl InsertRowsArgs {
@@ -290,6 +340,7 @@ impl InsertRowsArgs {
             path,
             rows,
             position,
+            base_version: base_version_arg(args)?,
         })
     }
 
@@ -323,9 +374,22 @@ impl InsertRowsArgs {
             }
         };
         let changes = table.insert_rows(at, &self.rows).map_err(internal)?;
+        // 入れる位置の 1 点と、before・after で照合した行のテキスト。
+        let point = changes.first().map_or(0, |change| change.start);
+        let mut ranges: Vec<Range<usize>> = std::iter::once(point..point).collect();
+        let name = match &self.position {
+            TablePosition::Start => "表の先頭".to_owned(),
+            TablePosition::End => "表の末尾".to_owned(),
+            TablePosition::Before(target) | TablePosition::After(target) => {
+                let row = &table.rows[target.row - 1];
+                ranges.push(row.start..row.end);
+                format!("{} 行", target.row)
+            }
+        };
         Ok(Plan {
             changes,
             result: (at, at + self.rows.len() - 1),
+            targets: vec![(name, ranges)],
         })
     }
 }
@@ -335,6 +399,7 @@ impl InsertRowsArgs {
 pub(super) struct DeleteRowsArgs {
     pub path: String,
     pub rows: Vec<RowRef>,
+    pub base_version: Option<u64>,
 }
 
 impl DeleteRowsArgs {
@@ -353,7 +418,11 @@ impl DeleteRowsArgs {
             }
             rows.push(row);
         }
-        Ok(Self { path, rows })
+        Ok(Self {
+            path,
+            rows,
+            base_version: base_version_arg(args)?,
+        })
     }
 
     /// 今の表で照合し、行を消す変更と、消した行の数を決める。
@@ -366,9 +435,28 @@ impl DeleteRowsArgs {
         }
         let rows: Vec<usize> = self.rows.iter().map(|target| target.row).collect();
         let changes = table.delete_rows(&rows).map_err(internal)?;
+        // 消す各行のテキスト（行の終わりの `\n` を含む）。最後の行で本文が `\n` で終わらないときは、前の行の
+        // 終わりの `\n` も含む。
+        let targets = self
+            .rows
+            .iter()
+            .map(|target| {
+                let row = &table.rows[target.row - 1];
+                let start = if row.next == row.end && row.start > 0 {
+                    row.start - 1
+                } else {
+                    row.start
+                };
+                (
+                    format!("{} 行", target.row),
+                    std::iter::once(start..row.next).collect(),
+                )
+            })
+            .collect();
         Ok(Plan {
             changes,
             result: rows.len(),
+            targets,
         })
     }
 }
@@ -379,6 +467,7 @@ pub(super) struct InsertColumnsArgs {
     pub path: String,
     pub columns: Vec<Vec<String>>,
     pub position: TablePosition<ColumnRef>,
+    pub base_version: Option<u64>,
 }
 
 impl InsertColumnsArgs {
@@ -395,6 +484,7 @@ impl InsertColumnsArgs {
             path,
             columns,
             position,
+            base_version: base_version_arg(args)?,
         })
     }
 
@@ -431,9 +521,30 @@ impl InsertColumnsArgs {
             }
         };
         let changes = table.insert_columns(at, &self.columns).map_err(internal)?;
+        // 列を入れる各行の、テキストを入れる位置の 1 点（触らない行は変更がないので入らない）と、before・after で
+        // 照合した 1 行目のセルのテキスト（セルがなければ 1 行目の末尾の 1 点）。
+        let mut ranges: Vec<Range<usize>> = changes
+            .iter()
+            .map(|change| change.start..change.start)
+            .collect();
+        let name = match &self.position {
+            TablePosition::Start => "表の左端".to_owned(),
+            TablePosition::End => "表の右端".to_owned(),
+            TablePosition::Before(target) | TablePosition::After(target) => {
+                let first = &table.rows[0];
+                ranges.push(
+                    first
+                        .cells
+                        .get(target.column - 1)
+                        .map_or(first.end..first.end, |cell| cell.start..cell.end),
+                );
+                format!("{} 列", target.column)
+            }
+        };
         Ok(Plan {
             changes,
             result: (at, at + self.columns.len() - 1),
+            targets: vec![(name, ranges)],
         })
     }
 }
@@ -443,6 +554,7 @@ impl InsertColumnsArgs {
 pub(super) struct DeleteColumnsArgs {
     pub path: String,
     pub columns: Vec<ColumnRef>,
+    pub base_version: Option<u64>,
 }
 
 impl DeleteColumnsArgs {
@@ -461,7 +573,11 @@ impl DeleteColumnsArgs {
             }
             columns.push(column);
         }
-        Ok(Self { path, columns })
+        Ok(Self {
+            path,
+            columns,
+            base_version: base_version_arg(args)?,
+        })
     }
 
     /// 今の表で照合し、列を消す変更と、消した列の数を決める。
@@ -480,11 +596,49 @@ impl DeleteColumnsArgs {
         }
         let columns: Vec<usize> = self.columns.iter().map(|target| target.column).collect();
         let changes = table.delete_columns(&columns).map_err(internal)?;
+        let targets = self
+            .columns
+            .iter()
+            .map(|target| {
+                (
+                    format!("{} 列", target.column),
+                    deleted_column_ranges(table, &columns, target.column),
+                )
+            })
+            .collect();
         Ok(Plan {
             changes,
             result: columns.len(),
+            targets,
         })
     }
+}
+
+/// `delete_columns` で `columns` を消すときに、そのうちの `column` 列について消す各行のセルのテキストと、一緒に
+/// 消す区切り文字（[`Table::delete_columns`] と同じ決め方: 1 列目から続けて消す列は後ろの、ほかの列は前の区切り文字）。
+fn deleted_column_ranges(table: &Table, columns: &[usize], column: usize) -> Vec<Range<usize>> {
+    let mut sorted = columns.to_vec();
+    sorted.sort_unstable();
+    table
+        .rows
+        .iter()
+        .filter(|row| column <= row.cells.len())
+        .map(|row| {
+            let cells = &row.cells;
+            let prefix = sorted
+                .iter()
+                .filter(|&&c| c <= cells.len())
+                .zip(1..)
+                .take_while(|(c, expected)| **c == *expected)
+                .count();
+            let cell = &cells[column - 1];
+            if column <= prefix {
+                cell.start..cells.get(column).map_or(cell.end, |next| next.start)
+            } else {
+                cells[column - 2].end..cell.end
+            }
+        })
+        .collect()
 }
 
 /// 行の番号が今の表にあるか。
@@ -998,6 +1152,141 @@ mod tests {
             parse(json!({"path": "/a.csv", "columns": many}))
                 .unwrap_err()
                 .starts_with("INVALID_ARGUMENT: columns は 1〜100 個")
+        );
+    }
+
+    /// 書く範囲を、言い方と本文のテキストの組にする（1 点は「|」の前後の文字で示す）。
+    fn targets_text(
+        content: &str,
+        targets: &[(String, Vec<Range<usize>>)],
+    ) -> Vec<(String, Vec<String>)> {
+        targets
+            .iter()
+            .map(|(name, ranges)| {
+                let texts = ranges
+                    .iter()
+                    .map(|range| {
+                        if range.is_empty() {
+                            format!("@{}", range.start)
+                        } else {
+                            content[range.clone()].to_owned()
+                        }
+                    })
+                    .collect();
+                (name.clone(), texts)
+            })
+            .collect()
+    }
+
+    fn names(targets: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+        targets
+            .iter()
+            .map(|(name, texts)| {
+                (
+                    (*name).to_owned(),
+                    texts.iter().map(|t| (*t).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn set_cells_targets_are_the_cells_in_input_order() {
+        let content = "a,\"b,c\"\nx\n";
+        let args = SetCellsArgs::parse(&object(
+            json!({"path": "/a.csv", "baseVersion": 3, "cells": [
+                {"row": 2, "column": 2, "oldValue": "", "value": "z"},
+                {"row": 1, "column": 2, "oldValue": "b,c", "value": "y"},
+            ]}),
+        ))
+        .unwrap();
+        assert_eq!(args.base_version, Some(3));
+        let plan = args.plan(&table(content)).unwrap();
+        // セルが足りない行の足りない列は行の末尾の 1 点。引用符を含む。
+        assert_eq!(
+            targets_text(content, &plan.targets),
+            names(&[("2 行 2 列", &["@9"]), ("1 行 2 列", &["\"b,c\""])])
+        );
+    }
+
+    #[test]
+    fn row_tool_targets_follow_the_spec() {
+        let insert = |extra: Value| {
+            let mut args = object(json!({"path": "/a.csv", "rows": [["x"]]}));
+            args.extend(object(extra));
+            let plan = InsertRowsArgs::parse(&args)
+                .unwrap()
+                .plan(&table(FRUITS))
+                .unwrap();
+            targets_text(FRUITS, &plan.targets)
+        };
+        assert_eq!(
+            insert(json!({"at": "start"})),
+            names(&[("表の先頭", &["@0"])])
+        );
+        assert_eq!(
+            insert(json!({"at": "end"})),
+            names(&[("表の末尾", &[&format!("@{}", FRUITS.len())])])
+        );
+        assert_eq!(
+            insert(json!({"after": {"row": 2, "values": ["りんご", "3"]}})),
+            names(&[(
+                "2 行",
+                &[&format!("@{}", FRUITS.find("みかん").unwrap()), "りんご,3"]
+            )])
+        );
+
+        let content = "a\nb\nc";
+        let plan = DeleteRowsArgs::parse(&object(json!({"path": "/a.csv", "rows": [
+            {"row": 3, "values": ["c"]}, {"row": 1, "values": ["a"]}]})))
+        .unwrap()
+        .plan(&table(content))
+        .unwrap();
+        // 最後の行で本文が \n で終わらないときは、前の行の終わりの \n も含む。
+        assert_eq!(
+            targets_text(content, &plan.targets),
+            names(&[("3 行", &["\nc"]), ("1 行", &["a\n"])])
+        );
+    }
+
+    #[test]
+    fn column_tool_targets_follow_the_spec() {
+        let content = "名前,数\nりんご\nみかん,5\n";
+        let plan = InsertColumnsArgs::parse(&object(json!({"path": "/a.csv", "columns": [["色"]],
+            "after": {"column": 2, "firstRowValue": "数"}})))
+        .unwrap()
+        .plan(&table(content))
+        .unwrap();
+        // 値が空で触らない行（セルが 1 つの 2 行）は含めない。照合した 1 行目のセルも含める。
+        assert_eq!(
+            targets_text(content, &plan.targets),
+            names(&[(
+                "2 列",
+                &[
+                    &format!("@{}", content.find("\n").unwrap()),
+                    &format!("@{}", content.len() - 1),
+                    "数"
+                ]
+            )])
+        );
+        let plan = InsertColumnsArgs::parse(&object(
+            json!({"path": "/a.csv", "columns": [["x"]], "at": "start"}),
+        ))
+        .unwrap()
+        .plan(&table(content))
+        .unwrap();
+        assert_eq!(plan.targets[0].0, "表の左端");
+
+        let content = "a,b,c\nd\ne,f,g\n";
+        let plan = DeleteColumnsArgs::parse(&object(json!({"path": "/a.csv", "columns": [
+            {"column": 3, "firstRowValue": "c"}, {"column": 1, "firstRowValue": "a"}]})))
+        .unwrap()
+        .plan(&table(content))
+        .unwrap();
+        // 1 列目から続けて消す列は後ろの、ほかの列は前の区切り文字を含む。セルのない行は含めない。
+        assert_eq!(
+            targets_text(content, &plan.targets),
+            names(&[("3 列", &[",c", ",g"]), ("1 列", &["a,", "d", "e,"])])
         );
     }
 }
