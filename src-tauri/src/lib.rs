@@ -8,6 +8,7 @@ mod files;
 mod folder_panel;
 mod folders;
 mod menu;
+mod recent;
 mod recovery;
 mod relaunch;
 mod reopen;
@@ -219,6 +220,8 @@ pub fn run() {
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());
             app.manage(relaunch::SessionState::default());
+            // 最近使った項目の記録を読み、メニューの「最近使った項目を開く」を出す（docs/spec/files.md の「記録」）。
+            recent::manage(app.handle(), &data_dir);
             terminate::install(app.handle());
             // ウィンドウを残す設定と前回の終わり方で、前回のウィンドウを開き直すかを決める（docs/spec/app.md の
             // 「起動と終了」）。開き直すときは、控えがあればウィンドウを開く前に復元を尋ねる。開き直さないときは、
@@ -258,7 +261,11 @@ pub fn run() {
             }
             // 終了（Cmd+Q・Dock のメニューの「終了」・ログアウト）は、未保存を確かめてからここに来る
             // （closing::request_quit・terminate）。MCP サーバを止める。
-            RunEvent::Ready => menu::update_alternate_quit(app),
+            RunEvent::Ready => {
+                menu::update_alternate_quit(app);
+                // 起動のときに読んだ最近使った項目を、OS に渡したメニューに入れる。
+                recent::update_menu(app);
+            }
             RunEvent::Exit => {
                 relaunch::finish(app);
                 recovery::finish(app);

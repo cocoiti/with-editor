@@ -16,7 +16,7 @@ use tauri::{
 use with_editor_core::{
     document::Registry,
     files::{CANNOT_CREATE_TITLE, CANNOT_OPEN_TITLE, Notice},
-    sync::{DocumentWindows, OpenedWindow, SyncError},
+    sync::{DocumentWindows, OpenedWindow, Relocation, SyncError},
     text::Charset,
 };
 
@@ -67,6 +67,7 @@ pub fn open_document_window<R: Runtime>(app: AppHandle<R>, path: String) -> Resu
 }
 
 /// [`open_document_window`] の本体。メニューや起動のときからも呼ぶ。開いた（前に出した）ウィンドウを返す。
+/// 開いたパスを最近使った項目の先頭に足す（`crate::recent::record`）。
 /// 開けなかったときは、知らせるダイアログ（題名 `開けません`）を返す。
 pub fn open_document_window_at<R: Runtime>(
     app: &AppHandle<R>,
@@ -76,15 +77,17 @@ pub fn open_document_window_at<R: Runtime>(
         .state::<DocumentWindows>()
         .open(&app.state::<Registry>(), path)
         .map_err(|e| e.notice())?;
-    present(app, &opened).map_err(|e| Notice {
+    let window = present(app, &opened).map_err(|e| Notice {
         title: CANNOT_OPEN_TITLE,
         body: format!("開けません: {e}"),
-    })
+    })?;
+    crate::recent::record(app, &opened.document.path());
+    Ok(window)
 }
 
 /// 保存先を決める画面で決めた `chosen` に空のファイルを作り、文書のウィンドウを出す（`DocumentWindows::create`）。
-/// そのパスの文書をすでに開いていれば、ファイルを空にせずそのウィンドウを前に出す。
-/// 作れなかったときは、知らせるダイアログ（題名 `作れません`）を返す。
+/// そのパスの文書をすでに開いていれば、ファイルを空にせずそのウィンドウを前に出す。作ったパスを最近使った項目の
+/// 先頭に足す。作れなかったときは、知らせるダイアログ（題名 `作れません`）を返す。
 pub fn create_document_window_at<R: Runtime>(
     app: &AppHandle<R>,
     chosen: &Path,
@@ -93,10 +96,12 @@ pub fn create_document_window_at<R: Runtime>(
         .state::<DocumentWindows>()
         .create(&app.state::<Registry>(), chosen)
         .map_err(|e| e.notice())?;
-    present(app, &created).map_err(|e| Notice {
+    let window = present(app, &created).map_err(|e| Notice {
         title: CANNOT_CREATE_TITLE,
         body: format!("作れません: {e}"),
-    })
+    })?;
+    crate::recent::record(app, &created.document.path());
+    Ok(window)
 }
 
 /// 開いた文書をタブに置いて選び（`docs/spec/app.md` の「開く先」）、そのウィンドウを最小化から戻して前に出す。
@@ -312,10 +317,17 @@ pub fn document_rename<R: Runtime>(
     name: String,
 ) -> Result<Option<String>, String> {
     check_tab(&window, &document_id)?;
-    Ok(document_windows
-        .rename(&registry, &document_id, &name)
-        .err()
-        .map(|e| e.message()))
+    match document_windows.rename(&registry, &document_id, &name) {
+        Ok(Relocation::Relocated(_)) => {
+            // 新しいパスを最近使った項目の先頭に足す（前のパスは残す）。
+            if let Some(document) = document_windows.document(&document_id) {
+                crate::recent::record(window.app_handle(), &document.path());
+            }
+            Ok(None)
+        }
+        Ok(Relocation::Unchanged) => Ok(None),
+        Err(e) => Ok(Some(e.message())),
+    }
 }
 
 /// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、タブの文書 `document_id` のまだ本体に送っていない変更を

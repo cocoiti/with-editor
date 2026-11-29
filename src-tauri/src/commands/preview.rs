@@ -103,5 +103,6 @@ pub fn preview_open_link<R: Runtime>(
         );
         return Ok(LinkOutcome::Dialog);
     }
+    crate::recent::record(&app, &opened.document.path());
     Ok(LinkOutcome::Opened)
 }
