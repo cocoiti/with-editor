@@ -125,7 +125,7 @@ export class FakeTabs {
     await page.exposeFunction("__fakeTabs", (cmd: string, args: unknown) => this.handle(cmd, args));
     await page.addInitScript(() => {
       const w = window as unknown as Record<string, unknown>;
-      const channels: Record<string, { onmessage: (m: number[]) => void }> = {};
+      const channels: Record<string, { onmessage: (m: ArrayLike<number>) => void }> = {};
       w.__tabChannels = channels;
       w.__callTabs = async (cmd: string, args: unknown) => {
         const result = (await (
@@ -135,7 +135,7 @@ export class FakeTabs {
         if (result.error !== undefined) throw result.error;
         return result.value;
       };
-      w.__deliverToTab = (id: string, bytes: number[]) => {
+      w.__deliverToTab = (id: string, bytes: ArrayLike<number>) => {
         channels[id]?.onmessage(bytes);
       };
     });
@@ -399,14 +399,21 @@ export class FakeTabs {
   private send(id: string, message: Uint8Array): void {
     const page = this.page;
     if (!page) return;
-    const bytes = Array.from(message);
+    // ページへは base64 の文字列で渡す。数の配列のまま渡すと、Playwright が数を 1 つずつ包んで送るため、
+    // 100 万文字の文書（約 1MB の更新）では受け渡しが重く、CI の負荷によっては 5 秒の待ちを超えた（#116）。
+    const encoded = toBase64(message);
     this.outgoing = this.outgoing.then(() =>
       page.evaluate(
         ([i, b]) => {
-          const w = window as unknown as { __deliverToTab: (id: string, m: number[]) => void };
-          w.__deliverToTab(i as string, b as number[]);
+          const w = window as unknown as {
+            __deliverToTab: (id: string, m: ArrayLike<number>) => void;
+          };
+          const binary = atob(b);
+          const bytes = new Uint8Array(binary.length);
+          for (let k = 0; k < binary.length; k += 1) bytes[k] = binary.charCodeAt(k);
+          w.__deliverToTab(i, bytes);
         },
-        [id, bytes] as const,
+        [id, encoded] as const,
       ),
     );
   }

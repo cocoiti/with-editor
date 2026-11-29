@@ -138,6 +138,21 @@ describe("createPreview", () => {
     expect(preview.pane.querySelector("p")?.textContent).toHaveLength(999_999);
   });
 
+  it("1,000,001 文字の文書の末尾で 1 文字ずつ 2 回消すと、0.5 秒以内に描く（PREVIEW-015）", async () => {
+    const { ytext, timers, preview } = setup("aaaaaaaaa\n".repeat(100_000) + "b");
+    preview.setMode("split");
+    expect(message(preview).textContent).toBe(TOO_LARGE_MESSAGE);
+
+    ytext.delete(ytext.length - 1, 1);
+    ytext.delete(ytext.length - 1, 1);
+    expect(ytext.length).toBe(999_999);
+    expect(message(preview).textContent).toBe(TOO_LARGE_MESSAGE);
+    await timers.advance(500);
+    expect(message(preview).hidden).toBe(true);
+    expect(preview.pane.querySelector("p")?.textContent).toContain("aaaaaaaaa");
+    expect(timers.pending()).toBe(0);
+  });
+
   it("「エディタだけ」の間は描かず、出したときに今の内容で描く", async () => {
     const { ytext, timers, preview } = setup("# a\n");
     ytext.insert(ytext.length, "\n## b\n");
