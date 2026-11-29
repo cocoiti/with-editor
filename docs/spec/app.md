@@ -322,7 +322,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - WebView のデータ（`~/Library/WebKit/` の下）は引き継がない
 
 #### 設定ファイル
-- 場所はアプリのデータのフォルダの `settings.json`（macOS では `~/Library/Application Support/local.with-editor.desktop/settings.json`）。フォルダがなければ作る
+- 場所はアプリのデータのフォルダの `settings.json`（macOS では `~/Library/Application Support/local.with-editor.desktop/settings.json`）。フォルダがなければ作る。トークンも同じファイルに平文で置く（[ADR](../adr/2026-11-30-settings-file-in-app-data.md)）
 - 形は `{"port": 39217, "token": "<64 文字の小文字の 16 進数>", "editorFontFamily": "ui-monospace", "editorFontSize": 14, "lineWrapping": true}` の JSON
 - 書くときは同じフォルダの一時ファイルに書いてから置き換える。ファイルの権限は 0600（持ち主だけが読み書きできる）にする
 - ないとき: 既定のポートと新しいトークン、エディタの表示の設定の既定値（上の「設定」の表）で作る
