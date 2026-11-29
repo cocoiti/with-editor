@@ -16,6 +16,7 @@ export const TAB_SELECT_NUMBER = "tab_select_number";
 export const TAB_STEP = "tab_step";
 export const TAB_CLOSE = "tab_close";
 export const DOCUMENT_VIEW_MODE = "document_view_mode";
+export const DOCUMENT_PREVIEW_MODE = "document_preview_mode";
 
 /**
  * `document_sync` で、どの文書のメッセージかを渡すヘッダ（src-tauri/src/commands/document.rs の
@@ -94,6 +95,15 @@ export async function notifyUnsent(documentId: string, unsent: boolean): Promise
  */
 export async function tauriViewMenu(mode: "table" | "text" | null): Promise<void> {
   await invoke(DOCUMENT_VIEW_MODE, { mode });
+}
+
+/**
+ * 呼んだウィンドウの選んでいるタブのプレビューの出し方（`"editor"`・`"split"`・`"only"`、Markdown の文書でなければ
+ * `null`）を本体に知らせる。本体は、前にある文書のウィンドウのものでメニューの「表示」の「プレビューを横に表示」
+ * 「プレビューだけを表示」のチェックと押せるかを決める（docs/spec/preview.md の「配置と切り替え」）。
+ */
+export async function tauriPreviewMenu(mode: "editor" | "split" | "only" | null): Promise<void> {
+  await invoke(DOCUMENT_PREVIEW_MODE, { mode });
 }
 
 /** 帯のボタン（「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」）で本体に頼むこと。 */

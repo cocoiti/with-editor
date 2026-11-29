@@ -7,6 +7,15 @@ import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../
 import { type CommentsUi, createCommentsUi } from "../comments/comments";
 import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
+import { isMarkdownFileName } from "../editor/markdown";
+import {
+  createPreview,
+  MENU_PREVIEW_ONLY,
+  MENU_PREVIEW_SPLIT,
+  nextPreviewMode,
+  type Preview,
+  type PreviewMode,
+} from "../preview/preview";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { createTableView, type TableView } from "../table/grid";
 import { delimiterForName } from "../table/table";
@@ -119,7 +128,10 @@ export interface DocumentTabOptions {
   notify(message: string, ms: number): void;
   /** このタブを選んでいるか。 */
   isSelected(): boolean;
-  /** 表で表示かテキストで表示か（{@link DocumentTab.viewMode}）が変わったとき。 */
+  /**
+   * 表で表示かテキストで表示か（{@link DocumentTab.viewMode}）、またはプレビューの出し方・出せるか
+   * （{@link DocumentTab.previewMode}）が変わったとき。
+   */
   onViewModeChange?(): void;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
@@ -143,6 +155,12 @@ export interface DocumentTab {
   readonly table: TableView | null;
   /** 表で表示・テキストで表示にする。表の文書でなければ何もしない。 */
   setViewMode(mode: ViewMode): void;
+  /** Markdown の文書なら、プレビューの出し方（docs/spec/preview.md）。Markdown の文書でなければ `null`。 */
+  readonly previewMode: PreviewMode | null;
+  /** プレビューの欄と境目。 */
+  readonly preview: Preview;
+  /** プレビューの出し方を変える。Markdown の文書でなければ何もしない。 */
+  setPreviewMode(mode: PreviewMode): void;
   /** 文書のファイル名が変わった（「別の場所に保存」）。表の文書かどうかと、ハイライトを決め直す。 */
   rename(name: string): void;
   /** 本体から正本の内容が初めて届いたら解決する。 */
@@ -276,13 +294,16 @@ export async function mountDocumentTab({
       return true;
     },
   });
+  /** プレビューだけを表示しているか（プレビューを作ったら決まる）。 */
+  let previewHidesEditor = () => false;
   const commentsUi = createCommentsUi(parts.comments, doc, ytext, {
     listen,
     backend: comments,
     reveal: () => {
       if (isSelected()) revealComments?.();
     },
-    isTable: () => mode === "table",
+    // 表で表示・プレビューだけを表示しているときは、エディタを隠している。
+    isEditorHidden: () => mode === "table" || previewHidesEditor(),
     flush: () => sync.flush(),
   });
   // 選んでいない間のスクロールの位置。変更が入るたびに位置をずらす（docs/spec/sync.md の SYNC-012）。
@@ -317,6 +338,40 @@ export async function mountDocumentTab({
       }),
     ],
   });
+
+  const preview = createPreview({
+    host: parts.editor,
+    editor: editor.view.dom,
+    ytext,
+    setTimer,
+  });
+  let markdown = isMarkdownFileName(info.name);
+  previewHidesEditor = () => preview.mode === "only";
+  /** エディタを出しているならエディタに、プレビューだけならプレビューの欄にフォーカスを置く。 */
+  const focusContent = () => {
+    if (preview.mode === "only") preview.pane.focus();
+    else {
+      placeDomSelection(editor.view);
+      editor.view.focus();
+    }
+  };
+  /** プレビューの出し方を変える（docs/spec/preview.md の「配置と切り替え」）。 */
+  const setPreviewMode = (next: PreviewMode) => {
+    if (!markdown || next === preview.mode) return;
+    const editorWasHidden = preview.mode === "only";
+    preview.setMode(next);
+    if (isSelected() && (editorWasHidden || next === "only")) focusContent();
+    onViewModeChange?.();
+  };
+  /** メニューの「プレビューを横に表示」「プレビューだけを表示」。 */
+  const choosePreview = (chosen: "split" | "only") => {
+    if (!markdown) {
+      // 本体がチェックを戻せるよう、今の出し方を知らせ直す。
+      onViewModeChange?.();
+      return;
+    }
+    setPreviewMode(nextPreviewMode(preview.mode, chosen));
+  };
 
   const showUnclosedBanner = (line: number | null) => {
     if (line === null || mode !== "table") {
@@ -397,6 +452,15 @@ export async function mountDocumentTab({
     if (next === name) return;
     name = next;
     editor.setFileName(next);
+    const wasMarkdown = markdown;
+    markdown = isMarkdownFileName(next);
+    if (wasMarkdown && !markdown) {
+      // Markdown の文書でなくなったら「エディタだけ」に戻す。
+      const editorWasHidden = preview.mode === "only";
+      preview.setMode("editor");
+      if (editorWasHidden && isSelected()) focusContent();
+    }
+    if (wasMarkdown !== markdown) onViewModeChange?.();
     const delimiter = delimiterForName(next);
     if (delimiter) {
       const wasTable = mode !== null;
@@ -443,6 +507,8 @@ export async function mountDocumentTab({
     }),
     listen(MENU_VIEW_TABLE, () => setViewMode("table")),
     listen(MENU_VIEW_TEXT, () => setViewMode("text")),
+    listen(MENU_PREVIEW_SPLIT, () => choosePreview("split")),
+    listen(MENU_PREVIEW_ONLY, () => choosePreview("only")),
     listen(MENU_ADD_COMMENT, () => commentsUi.startNew()),
     listen(TABLE_CONTEXT_MENU, (payload) => {
       const id = (payload as { id?: unknown } | null)?.id;
@@ -467,10 +533,16 @@ export async function mountDocumentTab({
       return tableView;
     },
     setViewMode,
+    get previewMode() {
+      return markdown ? preview.mode : null;
+    },
+    preview,
+    setPreviewMode,
     rename,
     deactivate() {
       scroll = editor.view.scrollSnapshot();
       tableView?.deactivate();
+      preview.deactivate();
     },
     activate() {
       const view = editor.view;
@@ -480,11 +552,9 @@ export async function mountDocumentTab({
         scroll = null;
         view.dispatch({ effects: effect });
       }
+      preview.activate();
       if (mode === "table" && tableView) tableView.activate();
-      else {
-        placeDomSelection(view);
-        view.focus();
-      }
+      else focusContent();
     },
     destroy() {
       disconnectMenu();
@@ -492,6 +562,7 @@ export async function mountDocumentTab({
       disconnectComments();
       unlisten.forEach((stop) => stop());
       tableView?.destroy();
+      preview.destroy();
       sync.destroy();
       editor.destroy();
       doc.destroy();

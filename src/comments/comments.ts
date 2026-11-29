@@ -19,8 +19,8 @@ export interface CommentsUiOptions {
   backend: CommentsBackend;
   /** 右の欄を「コメント」にして出す（このタブを選んでいるときだけ効く）。 */
   reveal(): void;
-  /** 表で表示しているか（その間は「コメントを追加」を出さない）。 */
-  isTable(): boolean;
+  /** エディタを隠しているか（表で表示・プレビューだけを表示。その間は「コメントを追加」を出さない）。 */
+  isEditorHidden(): boolean;
   /** 画面で打ったばかりの変更を本体に送り切る（付ける範囲の文字を本体が辿れるように）。 */
   flush(): Promise<unknown>;
 }
@@ -46,14 +46,14 @@ export function createCommentsUi(
   host: HTMLElement,
   doc: Y.Doc,
   ytext: Y.Text,
-  { listen, backend, reveal, isTable, flush }: CommentsUiOptions,
+  { listen, backend, reveal, isEditorHidden, flush }: CommentsUiOptions,
 ): CommentsUi {
   const store = createCommentsStore(doc, ytext);
   let view: EditorView | null = null;
 
   const scrollTo = (threadId: string) => {
     const thread = store.thread(threadId);
-    if (!view || !thread || isTable()) return;
+    if (!view || !thread || isEditorHidden()) return;
     const range = store.range(thread);
     // 範囲は選ばず、カーソルも動かさない。範囲がなくなったスレッドはスクロールしない。
     if (range) view.dispatch({ effects: EditorView.scrollIntoView(range.from, { y: "center" }) });
@@ -73,7 +73,7 @@ export function createCommentsUi(
   };
 
   const focusEditor = () => {
-    if (!isTable()) view?.focus();
+    if (!isEditorHidden()) view?.focus();
   };
 
   const panel = createCommentsPanel({
@@ -121,7 +121,7 @@ export function createCommentsUi(
   store.subscribe(render);
   render();
 
-  const canAdd = () => !!view && !isTable() && !view.state.selection.main.empty;
+  const canAdd = () => !!view && !isEditorHidden() && !view.state.selection.main.empty;
 
   return {
     store,

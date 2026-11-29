@@ -28,8 +28,10 @@ import {
   tauriFileActions,
   tauriSyncTransport,
   tauriTabsBackend,
+  tauriPreviewMenu,
   tauriViewMenu,
 } from "./backend";
+import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT, type PreviewMode } from "../preview/preview";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU, tauriContextMenu } from "../table/context-menu";
 import { createDocumentLayout, type DocumentLayout, type SideMode, type TabParts } from "./layout";
 import type { SyncTransport } from "./sync";
@@ -78,12 +80,17 @@ export type { FileActions } from "./backend";
 /** 本体がタブの並びと選んでいるタブを送るイベント（src-tauri/src/tabs.rs）。 */
 export const DOCUMENT_TABS = "document-tabs";
 
-/** 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」「表で表示」「テキストで表示」、表の行・列のメニュー）。 */
+/**
+ * 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」「表で表示」「テキストで表示」
+ * 「プレビューを横に表示」「プレビューだけを表示」「コメントを追加」、表の行・列のメニュー）。
+ */
 const TO_SELECTED_TAB = new Set([
   MENU_UNDO,
   MENU_REDO,
   MENU_VIEW_TABLE,
   MENU_VIEW_TEXT,
+  MENU_PREVIEW_SPLIT,
+  MENU_PREVIEW_ONLY,
   TABLE_CONTEXT_MENU,
   MENU_ADD_COMMENT,
 ]);
@@ -117,6 +124,11 @@ export interface DocumentWindowOptions {
    * チェックと押せるかを合わせてもらう。単体テストでは模したものを渡す。
    */
   viewMenu?: (mode: ViewMode | null) => Promise<void>;
+  /**
+   * 選んでいるタブのプレビューの出し方（Markdown の文書でなければ `null`）を本体に知らせ、メニューの
+   * 「プレビューを横に表示」「プレビューだけを表示」のチェックと押せるかを合わせてもらう。単体テストでは模したものを渡す。
+   */
+  previewMenu?: (mode: PreviewMode | null) => Promise<void>;
   /** 表の行の番号・列の見出しのメニューを出す。単体テストでは模したものを渡す。 */
   contextMenu?: ShowContextMenu;
   /** 単体テストで時計を差し替える。 */
@@ -255,6 +267,7 @@ export async function mountDocumentWindow(
     editorMenu = tauriEditorContextMenu,
     tabs: tabsBackend = tauriTabsBackend,
     viewMenu = tauriViewMenu,
+    previewMenu = tauriPreviewMenu,
     contextMenu = tauriContextMenu,
     setTimer,
   }: DocumentWindowOptions = {},
@@ -285,6 +298,9 @@ export async function mountDocumentWindow(
   const reportViewMode = (tab: DocumentTab) => {
     viewMenu(tab.viewMode).catch((error: unknown) =>
       console.error("表示の切り替えを本体に知らせられません", error),
+    );
+    previewMenu(tab.previewMode).catch((error: unknown) =>
+      console.error("プレビューの出し方を本体に知らせられません", error),
     );
   };
   /** 本体に知らせた「コメントを追加」を押せるか。 */

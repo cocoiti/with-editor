@@ -25,7 +25,7 @@ use with_editor_core::{
 use crate::{
     closing::front_document_label,
     commands::comments::CommentTargets,
-    menu::{self, ViewMode},
+    menu::{self, PreviewMode, ViewMode},
 };
 
 /// 文書のウィンドウの画面に、タブの並びと選んでいるタブを送るイベント。中身は [`TabsPayload`]。
@@ -68,19 +68,24 @@ pub fn selection_source<R: Runtime>(app: AppHandle<R>) -> SelectionSource {
     })
 }
 
-/// 文書のウィンドウごとの、選んでいるタブの出し方（画面が `document_view_mode` で知らせる。表の文書でなければ
-/// `None`）。メニューの「表で表示」「テキストで表示」は、前にある文書のウィンドウのものに合わせる。
-#[derive(Debug, Default)]
-pub struct ViewModes(Mutex<HashMap<String, Option<ViewMode>>>);
+/// 文書のウィンドウごとの、選んでいるタブの出し方（画面がコマンドで知らせる。当たらない文書なら `None`）。
+#[derive(Debug)]
+pub struct WindowModes<T>(Mutex<HashMap<String, Option<T>>>);
 
-impl ViewModes {
+impl<T> Default for WindowModes<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: Copy> WindowModes<T> {
     /// ウィンドウ `label` の出し方を `mode` にする。
-    pub fn set(&self, label: &str, mode: Option<ViewMode>) {
+    pub fn set(&self, label: &str, mode: Option<T>) {
         self.lock().insert(label.to_owned(), mode);
     }
 
     /// ウィンドウ `label` の出し方。知らされていなければ `None`。
-    pub fn get(&self, label: &str) -> Option<ViewMode> {
+    pub fn get(&self, label: &str) -> Option<T> {
         self.lock().get(label).copied().flatten()
     }
 
@@ -89,10 +94,18 @@ impl ViewModes {
         self.lock().remove(label);
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Option<ViewMode>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Option<T>>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
+
+/// 表の文書の出し方（`document_view_mode`。表の文書でなければ `None`）。メニューの「表で表示」「テキストで表示」は、
+/// 前にある文書のウィンドウのものに合わせる。
+pub type ViewModes = WindowModes<ViewMode>;
+
+/// Markdown の文書のプレビューの出し方（`document_preview_mode`。Markdown の文書でなければ `None`）。メニューの
+/// 「プレビューを横に表示」「プレビューだけを表示」は、前にある文書のウィンドウのものに合わせる。
+pub type PreviewModes = WindowModes<PreviewMode>;
 
 /// 画面に送る 1 つのタブ。
 #[derive(Debug, Clone, Serialize)]
@@ -175,13 +188,16 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// 「次のタブを表示」「前のタブを表示」は、前にある文書のウィンドウ `front` にタブが 2 つ以上あるときだけ押せる。
-/// 「表で表示」「テキストで表示」は `front` の選んでいるタブの出し方に合わせる。「コメントを追加」は `front` の
+/// 「表で表示」「テキストで表示」「プレビューを横に表示」「プレビューだけを表示」は `front` の選んでいるタブの
+/// 出し方に合わせる。「コメントを追加」は `front` の
 /// 選んでいるタブで文字を選んでいるときだけ押せる。
 pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     let enabled = front.is_some_and(|label| app.state::<TabState>().lock().can_step(label));
     menu::set_tab_items_enabled(app, enabled);
     let mode = front.and_then(|label| app.state::<ViewModes>().get(label));
     menu::set_view_mode_items(app, mode);
+    let preview = front.and_then(|label| app.state::<PreviewModes>().get(label));
+    menu::set_preview_mode_items(app, preview);
     let can_comment = front.is_some_and(|label| app.state::<CommentTargets>().get(label));
     menu::set_add_comment_enabled(app, can_comment);
 }

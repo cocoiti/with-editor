@@ -47,6 +47,8 @@ pub mod id {
     pub const ADD_COMMENT: &str = "add-comment";
     pub const VIEW_TABLE: &str = "view-table";
     pub const VIEW_TEXT: &str = "view-text";
+    pub const PREVIEW_SPLIT: &str = "preview-split";
+    pub const PREVIEW_ONLY: &str = "preview-only";
     pub const NEXT_TAB: &str = "next-tab";
     pub const PREVIOUS_TAB: &str = "previous-tab";
     pub const CHAT: &str = "chat";
@@ -99,6 +101,44 @@ pub fn view_mode_states(mode: Option<ViewMode>) -> [(bool, bool); 2] {
     [
         (enabled, mode == Some(ViewMode::Table)),
         (enabled, mode == Some(ViewMode::Text)),
+    ]
+}
+
+/// 前にある文書のウィンドウに送る、「プレビューを横に表示」「プレビューだけを表示」が選ばれたことのイベント
+/// （選んでいるタブに効く。docs/spec/preview.md の「配置と切り替え」）。
+pub const MENU_PREVIEW_SPLIT: &str = "menu-preview-split";
+pub const MENU_PREVIEW_ONLY: &str = "menu-preview-only";
+
+/// 「表示」の、表の出し方の項目のあとの、Markdown の文書のプレビューの項目（名前, ID, ショートカット）。この順に並べる。
+pub const PREVIEW_ITEMS: [(&str, &str, Option<&str>); 2] = [
+    (
+        "プレビューを横に表示",
+        id::PREVIEW_SPLIT,
+        Some("CmdOrCtrl+Shift+V"),
+    ),
+    ("プレビューだけを表示", id::PREVIEW_ONLY, None),
+];
+
+/// Markdown の文書のタブの中身の出し方（画面が `document_preview_mode` で知らせる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewMode {
+    /// エディタだけ。
+    Editor,
+    /// エディタとプレビュー。
+    Split,
+    /// プレビューだけ。
+    Only,
+}
+
+/// 前にある文書のウィンドウの選んでいるタブのプレビューの出し方 `mode`（Markdown の文書でない・前に文書の
+/// ウィンドウがないときは `None`）での、「プレビューを横に表示」「プレビューだけを表示」の（押せるか, チェック）。
+/// [`PREVIEW_ITEMS`] の順。
+pub fn preview_mode_states(mode: Option<PreviewMode>) -> [(bool, bool); 2] {
+    let enabled = mode.is_some();
+    [
+        (enabled, mode == Some(PreviewMode::Split)),
+        (enabled, mode == Some(PreviewMode::Only)),
     ]
 }
 
@@ -242,9 +282,11 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         .build()
 }
 
-/// 先頭に「表で表示」「テキストで表示」、区切りのあとに文書の表示の項目（docs/spec/agent-edits.md の
-/// 「エージェントの編集」など）、区切りのあとに「チャット」を置く。表の出し方の項目は、前にある文書のウィンドウの選んでいるタブが表の文書の
-/// ときだけ押せる（[`set_view_mode_items`]）。開いたときは押せない。
+/// 先頭に「表で表示」「テキストで表示」、区切りのあとに「プレビューを横に表示」「プレビューだけを表示」、区切りの
+/// あとに文書の表示の項目（docs/spec/agent-edits.md の「エージェントの編集」など）、区切りのあとに「チャット」を
+/// 置く。表の出し方の項目は、前にある文書のウィンドウの選んでいるタブが表の文書のときだけ押せる
+/// （[`set_view_mode_items`]）。プレビューの項目は、Markdown の文書のときだけ押せる（[`set_preview_mode_items`]）。
+/// 開いたときはどちらも押せない。
 fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let mut menu = SubmenuBuilder::new(app, name);
     for (text, item_id) in VIEW_MODE_ITEMS {
@@ -254,6 +296,16 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .checked(false)
                 .build(app)?,
         );
+    }
+    menu = menu.separator();
+    for (text, item_id, accelerator) in PREVIEW_ITEMS {
+        let mut item = CheckMenuItemBuilder::with_id(item_id, text)
+            .enabled(false)
+            .checked(false);
+        if let Some(accelerator) = accelerator {
+            item = item.accelerator(accelerator);
+        }
+        menu = menu.item(&item.build(app)?);
     }
     menu = menu.separator();
     for (text, item_id, accelerator) in VIEW_ITEMS {
@@ -320,6 +372,15 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 MENU_VIEW_TABLE
             } else {
                 MENU_VIEW_TEXT
+            };
+            send_to_front_document(app, event);
+        }
+        id::PREVIEW_SPLIT | id::PREVIEW_ONLY => {
+            tabs::update_menu(app, front_document_label(app).as_deref());
+            let event = if event.id().as_ref() == id::PREVIEW_SPLIT {
+                MENU_PREVIEW_SPLIT
+            } else {
+                MENU_PREVIEW_ONLY
             };
             send_to_front_document(app, event);
         }
@@ -425,6 +486,30 @@ pub fn set_view_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<ViewMode
     let states = view_mode_states(mode);
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
         for ((_, item_id), (enabled, checked)) in VIEW_MODE_ITEMS.into_iter().zip(states) {
+            if let Some(item) = submenu.get(item_id)
+                && let Some(item) = item.as_check_menuitem()
+                && let Err(e) = item
+                    .set_enabled(enabled)
+                    .and_then(|()| item.set_checked(checked))
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+    }
+}
+
+/// 「プレビューを横に表示」「プレビューだけを表示」のチェックと押せるかを、前にある文書のウィンドウの出し方 `mode`
+/// に合わせる。
+pub fn set_preview_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<PreviewMode>) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    let states = preview_mode_states(mode);
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        for ((_, item_id, _), (enabled, checked)) in PREVIEW_ITEMS.into_iter().zip(states) {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_check_menuitem()
                 && let Err(e) = item
@@ -572,6 +657,44 @@ mod tests {
     }
 
     #[test]
+    fn 表で表示のあとにプレビューを横に表示とプレビューだけを表示が並ぶ() {
+        let items: Vec<_> = PREVIEW_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(
+            items,
+            [
+                ("プレビューを横に表示", Some("CmdOrCtrl+Shift+V")),
+                ("プレビューだけを表示", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn プレビューの項目は_markdown_の文書のときだけ押せ_今の出し方にチェックを付ける() {
+        assert_eq!(preview_mode_states(None), [(false, false), (false, false)]);
+        assert_eq!(
+            preview_mode_states(Some(PreviewMode::Editor)),
+            [(true, false), (true, false)]
+        );
+        assert_eq!(
+            preview_mode_states(Some(PreviewMode::Split)),
+            [(true, true), (true, false)]
+        );
+        assert_eq!(
+            preview_mode_states(Some(PreviewMode::Only)),
+            [(true, false), (true, true)]
+        );
+    }
+
+    #[test]
+    fn 画面のプレビューの出し方の名前を読む() {
+        let read = |json: &str| serde_json::from_str::<Option<PreviewMode>>(json).unwrap();
+        assert_eq!(read("\"editor\""), Some(PreviewMode::Editor));
+        assert_eq!(read("\"split\""), Some(PreviewMode::Split));
+        assert_eq!(read("\"only\""), Some(PreviewMode::Only));
+        assert_eq!(read("null"), None);
+    }
+
+    #[test]
     fn 画面の出し方の名前を読む() {
         let read = |json: &str| serde_json::from_str::<Option<ViewMode>>(json).unwrap();
         assert_eq!(read("\"table\""), Some(ViewMode::Table));
@@ -607,6 +730,8 @@ mod tests {
             EDITOR_ADD_COMMENT,
             id::VIEW_TABLE,
             id::VIEW_TEXT,
+            id::PREVIEW_SPLIT,
+            id::PREVIEW_ONLY,
             id::NEXT_TAB,
             id::PREVIOUS_TAB,
             id::CHAT,

@@ -155,6 +155,7 @@ export class FakeTabs {
         document_save_as: () => null,
         // 選んでいるタブの出し方（メニューの「表で表示」「テキストで表示」のため）。window.__IPC_CALLS__ に残る。
         document_view_mode: () => null,
+        document_preview_mode: () => null,
         document_use_disk: () => null,
         document_keep_mine: () => null,
         // 表の行の番号・列の見出しのメニュー。項目は window.__IPC_CALLS__ に残り、選んだことはイベント

@@ -69,6 +69,7 @@ pub fn run() {
             commands::tabs::tab_step,
             commands::tabs::tab_close,
             commands::tabs::document_view_mode,
+            commands::tabs::document_preview_mode,
             commands::table::table_context_menu,
             commands::chat::chat_send,
             commands::chat::chat_messages,
@@ -126,6 +127,7 @@ pub fn run() {
                     }
                     app.state::<closing::Closing>().closed(label);
                     app.state::<tabs::ViewModes>().remove(label);
+                    app.state::<tabs::PreviewModes>().remove(label);
                     app.state::<commands::comments::CommentTargets>()
                         .remove(label);
                     let no_windows = app.state::<TabState>().lock().is_empty();
@@ -175,6 +177,7 @@ pub fn run() {
                 .mcp()
                 .set_selection_source(tabs::selection_source(app.handle().clone()));
             app.manage(tabs::ViewModes::default());
+            app.manage(tabs::PreviewModes::default());
             app.manage(commands::comments::CommentTargets::default());
             app.manage(windows::ChatPlacement::default());
             app.manage(commands::chat::ChatDraft::default());
