@@ -2,8 +2,9 @@
 //!
 //! アプリ（このクレートの `with-editor` のバイナリ）を本当に起動し、10 秒待ってからプロセスが動いていること・
 //! ウィンドウが出ていること・MCP の `list_documents` が成功することを確かめる。ウィンドウを出してキーにするので、
-//! 手元の macOS で `make check-launch`（`make check` の段の 1 つ）からだけ流す（`#[ignore]`）。CI（Linux）は
-//! Tauri のクレートをビルドしない（`docs/adr/2026-11-28-ci-excludes-tauri-crate.md`）。`make check-launch` は
+//! `make check-launch` からだけ流す（`#[ignore]`）。手元の macOS では `make check` の段の 1 つ、CI では Mac mini の
+//! macOS 本体の runner の `launch` のジョブ（`.github/workflows/ci.yml`）。CI の Linux のジョブは Tauri のクレートを
+//! ビルドしない（`docs/adr/2026-11-28-ci-excludes-tauri-crate.md`）。`make check-launch` は
 //! `tauri/custom-protocol` を付けてビルドし、画面のビルド（`dist/`）を埋め込む（付けないと開発用の URL を開く）。
 //!
 //! 読み替え:
