@@ -553,3 +553,89 @@ async fn folder_028_an_empty_folder_window_in_front_keeps_focused_and_becomes_th
     client.cancel().await?;
     server.stop().await
 }
+
+#[tokio::test]
+async fn folder_010_a_document_inside_a_closed_folder_is_located_under_its_parent_rows()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let folder = notes(&server)?;
+    fs::write(folder.join("sub").join("deep.md"), "deep\n")?;
+    let windows = DocumentWindows::new();
+    let mut tabs = Tabs::new();
+    let label = tabs.open_folder(&folder).window().to_owned();
+    let a = FakeWindow::open(&windows, &server, &folder.join("a.md"))?;
+    let deep = FakeWindow::open(&windows, &server, &folder.join("sub").join("deep.md"))?;
+    tabs.place_in(Some(&label), &a.label);
+    tabs.place_in(Some(&label), &deep.label);
+
+    // 今の文書の行は、開いたフォルダからたどった sub の中の deep.md（親の行は sub）。
+    let path = windows.document(&deep.label).unwrap().path();
+    assert_eq!(
+        folders::relative_names(&folder, &path),
+        Some(vec!["sub".to_owned(), "deep.md".to_owned()])
+    );
+    assert!(names(&folder.join("sub")).contains(&"deep.md".to_owned()));
+    server.stop().await
+}
+
+#[test]
+fn folder_018_a_folder_with_10000_files_is_listed_within_1_second() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let many = fs::canonicalize(dir.path())?.join("many");
+    fs::create_dir(&many)?;
+    for i in 0..10_000 {
+        fs::write(many.join(format!("f{i}.md")), "")?;
+    }
+    let started = Instant::now();
+    let listed = folders::list(&many)?;
+    let took = started.elapsed();
+    assert_eq!(listed.len(), 10_000);
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn folder_022_a_deleted_file_leaves_the_list_but_its_tab_stays_missing() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let folder = notes(&server)?;
+    let windows = DocumentWindows::new().without_watching();
+    let mut tabs = Tabs::new();
+    let label = tabs.open_folder(&folder).window().to_owned();
+    let a = FakeWindow::open(&windows, &server, &folder.join("a.md"))?;
+    tabs.place_in(Some(&label), &a.label);
+    let (_watcher, rx) = watch(&folder)?;
+
+    fs::remove_file(folder.join("a.md"))?;
+    assert!(changed_within(&rx, &folder, WITHIN));
+    assert!(!names(&folder).contains(&"a.md".to_owned()));
+    // タブには触れない（ファイルの監視の知らせが届くと、ファイルが見つかりませんの帯）。
+    windows.check_file(&a.label);
+    assert!(windows.save_status(&a.label).unwrap().missing);
+    assert_eq!(
+        tabs.window(&label).unwrap().selected(),
+        Some(a.label.as_str())
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn folder_025_a_binary_file_in_the_sidebar_is_not_opened() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let folder = notes(&server)?;
+    fs::write(folder.join("img.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?;
+    let windows = DocumentWindows::new();
+    let mut tabs = Tabs::new();
+    let label = tabs.open_folder(&folder).window().to_owned();
+    assert!(names(&folder).contains(&"img.png".to_owned()));
+
+    let error = windows
+        .open(&server.registry, folder.join("img.png"))
+        .unwrap_err();
+    let notice = error.notice();
+    assert_eq!(notice.title, "開けません");
+    assert_eq!(notice.body, "テキストのファイルではないため開けません");
+    assert!(windows.is_empty());
+    assert!(tabs.window(&label).unwrap().tabs().is_empty());
+    server.stop().await
+}

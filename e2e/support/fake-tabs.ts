@@ -11,7 +11,10 @@ import { emitEvent, type IpcHandlers, mockIpc } from "./mock-ipc";
 export interface TabsPayload {
   revision: number;
   tabs: { documentId: string; name: string; path: string; dirty: boolean }[];
-  selected: string;
+  /** 選んでいるタブの文書の ID（タブが 0 個のフォルダのウィンドウでは null）。 */
+  selected: string | null;
+  /** フォルダのウィンドウの開いたフォルダ（docs/spec/folders.md）。フォルダを開いていないウィンドウでは付けない。 */
+  folder?: { path: string; name: string };
 }
 
 /** 開いておくファイル。 */
@@ -67,16 +70,19 @@ class FakeDocument {
 export class FakeTabs {
   private readonly docs = new Map<string, FakeDocument>();
   private order: string[] = [];
-  private selectedId: string;
+  private selectedId: string | null;
   private revision = 1;
   private nextId = 1;
   private page: Page | null = null;
   private outgoing: Promise<void> = Promise.resolve();
 
+  /** フォルダのウィンドウにするときの開いたフォルダ（`page.goto` の前に置く。e2e/support/fake-folder.ts）。 */
+  folder: { path: string; name: string } | null = null;
+
   /** `files` をこの順にタブにし、`selected` 番目（0 から。省略するといちばん右）を選ぶ。 */
   constructor(files: FakeFile[], selected = files.length - 1) {
     for (const file of files) this.add(file);
-    this.selectedId = this.order[selected];
+    this.selectedId = this.order[selected] ?? null;
   }
 
   /** 文書の ID（左から `doc-1`・`doc-2`…）。 */
@@ -84,8 +90,13 @@ export class FakeTabs {
     return [...this.order];
   }
 
-  selected(): string {
+  selected(): string | null {
     return this.selectedId;
+  }
+
+  /** 開いているファイル（パスが同じもの）の文書の ID。 */
+  idOfPath(path: string): string | undefined {
+    return this.order.find((id) => this.doc(id).path === path);
   }
 
   /** 文書 `id` の正本の内容（MCP の `read_document` が読むもの）。 */
@@ -108,6 +119,7 @@ export class FakeTabs {
         return { documentId: id, name: d.name, path: d.path, dirty: d.dirty };
       }),
       selected: this.selectedId,
+      ...(this.folder ? { folder: this.folder } : {}),
     };
   }
 
@@ -196,7 +208,9 @@ export class FakeTabs {
 
   /** 新しいファイルを、選んでいるタブのすぐ右に開いて選ぶ（Cmd+O）。文書の ID を返す。 */
   async open(file: FakeFile): Promise<string> {
-    const id = this.add(file, this.order.indexOf(this.selectedId) + 1);
+    const at =
+      this.selectedId === null ? this.order.length : this.order.indexOf(this.selectedId) + 1;
+    const id = this.add(file, at);
     this.selectedId = id;
     await this.changed();
     return id;
@@ -293,8 +307,8 @@ export class FakeTabs {
     const index = this.order.indexOf(id);
     if (index < 0) return;
     this.order.splice(index, 1);
-    if (this.selectedId === id && this.order.length > 0) {
-      this.selectedId = this.order[Math.min(index, this.order.length - 1)];
+    if (this.selectedId === id) {
+      this.selectedId = this.order[Math.min(index, this.order.length - 1)] ?? null;
     }
   }
 
@@ -334,7 +348,7 @@ export class FakeTabs {
       }
       case "step": {
         if (this.order.length > 1) {
-          const i = this.order.indexOf(this.selectedId);
+          const i = this.selectedId === null ? 0 : this.order.indexOf(this.selectedId);
           const next = (i + (a.forward ? 1 : -1) + this.order.length) % this.order.length;
           this.selectedId = this.order[next];
           void this.changed();
