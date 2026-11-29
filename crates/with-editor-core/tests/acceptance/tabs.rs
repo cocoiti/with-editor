@@ -113,7 +113,7 @@ impl App {
     /// ウィンドウ `label` の選んでいるタブの文書の名前と、題名。
     fn title(&self, label: &str) -> String {
         let window = self.tabs.window(label).expect("ウィンドウがある");
-        let selected = window.selected();
+        let selected = window.selected().unwrap();
         let document = self.windows.document(selected).expect("文書がある");
         let dirty = self.windows.save_status(selected).expect("状態").dirty;
         window_title(&document.name(), dirty)
@@ -138,7 +138,7 @@ async fn app_037_cmd_o_opens_b_as_a_second_tab_of_the_same_window() -> anyhow::R
     assert_eq!(first.window(), second.window());
     let window = app.tabs.window(first.window()).unwrap();
     assert_eq!(window.tabs(), [wa.label.clone(), wb.label.clone()]);
-    assert_eq!(window.selected(), wb.label);
+    assert_eq!(window.selected().unwrap(), wb.label);
     assert_eq!(app.title(first.window()), "b.md");
     assert_eq!(listed_names(&client).await?, ["a.md", "b.md"]);
     client.cancel().await?;
@@ -169,14 +169,14 @@ async fn app_039_closing_the_selected_tab_selects_the_right_one_then_the_left_on
 
     let window = app.tabs.window(&label).unwrap();
     assert_eq!(window.tabs(), [wa.label.clone(), wc.label.clone()]);
-    assert_eq!(window.selected(), wc.label);
+    assert_eq!(window.selected().unwrap(), wc.label);
     assert_eq!(listed_names(&client).await?, ["a.md", "c.md"]);
 
     // 続けて c.md（選んでいる、いちばん右のタブ）を閉じると、左の a.md が選ばれる。
     assert_eq!(app.close_tab(&server, &wc.label), Some(false));
     let window = app.tabs.window(&label).unwrap();
     assert_eq!(window.tabs(), std::slice::from_ref(&wa.label));
-    assert_eq!(window.selected(), wa.label);
+    assert_eq!(window.selected().unwrap(), wa.label);
     assert_eq!(listed_names(&client).await?, ["a.md"]);
     client.cancel().await?;
     server.stop().await
@@ -233,7 +233,7 @@ async fn app_042_next_previous_and_number_select_tabs_and_wrap_around() -> anyho
         labels.push(w.label);
         window = placed.window().to_owned();
     }
-    let selected = |tabs: &Tabs| tabs.window(&window).unwrap().selected().to_owned();
+    let selected = |tabs: &Tabs| tabs.window(&window).unwrap().selected().unwrap().to_owned();
     app.tabs.select(&labels[0]);
 
     // Ctrl+Tab（右へ）・Cmd+Shift+]（右へ）・Ctrl+Tab（右端から左端へ回る）。
@@ -268,7 +268,11 @@ async fn app_045_replace_text_on_a_background_tab_reaches_its_document_and_is_re
     let (wa, placed) = app.open(&server, &a)?;
     let (wb, _) = app.open(&server, &b)?;
     assert_eq!(
-        app.tabs.window(placed.window()).unwrap().selected(),
+        app.tabs
+            .window(placed.window())
+            .unwrap()
+            .selected()
+            .unwrap(),
         wb.label
     );
     let client = server.connect_as("claude-code").await?;
@@ -318,7 +322,7 @@ async fn app_047_opening_without_a_document_window_makes_one_window_with_one_tab
     assert_eq!(app.tabs.windows().len(), 1);
     let window = app.tabs.window(placed.window()).unwrap();
     assert_eq!(window.tabs(), std::slice::from_ref(&wa.label));
-    assert_eq!(window.selected(), wa.label);
+    assert_eq!(window.selected().unwrap(), wa.label);
     server.stop().await
 }
 
@@ -346,7 +350,10 @@ async fn app_048_settings_in_front_still_opens_in_the_last_focused_document_wind
             window: label.clone()
         }
     );
-    assert_eq!(app.tabs.window(&label).unwrap().selected(), wb.label);
+    assert_eq!(
+        app.tabs.window(&label).unwrap().selected().unwrap(),
+        wb.label
+    );
     assert_eq!(app.tabs.windows().len(), 1);
     server.stop().await
 }
@@ -388,7 +395,7 @@ async fn app_052_closing_an_unselected_tab_keeps_the_selected_tab() -> anyhow::R
 
     let w = app.tabs.window(&window).unwrap();
     assert_eq!(w.tabs(), [labels[1].clone(), labels[2].clone()]);
-    assert_eq!(w.selected(), labels[1]);
+    assert_eq!(w.selected().unwrap(), labels[1]);
     server.stop().await
 }
 
@@ -554,7 +561,10 @@ async fn file_058_opening_a_background_tab_again_selects_it_without_adding_a_tab
     let (wa, placed) = app.open(&server, &a)?;
     let (wb, _) = app.open(&server, &b)?;
     let label = placed.window().to_owned();
-    assert_eq!(app.tabs.window(&label).unwrap().selected(), wb.label);
+    assert_eq!(
+        app.tabs.window(&label).unwrap().selected().unwrap(),
+        wb.label
+    );
 
     let again = app.windows.open(&server.registry, &a)?;
     let placement = app.tabs.place(&again.label);
@@ -568,7 +578,7 @@ async fn file_058_opening_a_background_tab_again_selects_it_without_adding_a_tab
     );
     let window = app.tabs.window(&label).unwrap();
     assert_eq!(window.tabs(), [wa.label.clone(), wb.label.clone()]);
-    assert_eq!(window.selected(), wa.label);
+    assert_eq!(window.selected().unwrap(), wa.label);
     assert_eq!(app.title(&label), "a.md");
     server.stop().await
 }
@@ -584,7 +594,10 @@ async fn file_060_title_shows_only_the_selected_tab_and_cmd_s_writes_the_selecte
     let (wa, placed) = app.open(&server, &a)?;
     let (wb, _) = app.open(&server, &b)?;
     let label = placed.window().to_owned();
-    assert_eq!(app.tabs.window(&label).unwrap().selected(), wb.label);
+    assert_eq!(
+        app.tabs.window(&label).unwrap().selected().unwrap(),
+        wb.label
+    );
     let client = server.connect().await?;
 
     structured(
@@ -604,7 +617,7 @@ async fn file_060_title_shows_only_the_selected_tab_and_cmd_s_writes_the_selecte
     // b.md のタブを選んで Cmd+S: b.md のファイルが今書かれる。
     assert_eq!(fs::metadata(&b)?.modified()?, old);
     app.windows
-        .save(app.tabs.window(&label).unwrap().selected())?;
+        .save(app.tabs.window(&label).unwrap().selected().unwrap())?;
     assert!(fs::metadata(&b)?.modified()? > old);
     assert_eq!(read(&b), "二\n");
     assert_eq!(read(&a), "一\n");

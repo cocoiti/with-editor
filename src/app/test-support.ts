@@ -15,7 +15,7 @@ export function connectionInfo(port = 39217, token = "a".repeat(64)): Connection
   };
 }
 
-/** 本体を模したもの。`emit` で接続情報が変わったことを送る。`fileDialogs` に出させた画面（開く・新規作成）が入る。 */
+/** 本体を模したもの。`emit` で接続情報が変わったことを送る。`fileDialogs` に出させた画面（開く・新規作成・フォルダを開く）が入る。 */
 export function fakeBackend(initial = connectionInfo()) {
   let info = initial;
   const handlers = new Set<(info: ConnectionInfo) => void>();
@@ -23,7 +23,7 @@ export function fakeBackend(initial = connectionInfo()) {
     info = next;
     handlers.forEach((h) => h(next));
   };
-  const fileDialogs: ("open" | "new")[] = [];
+  const fileDialogs: ("open" | "new" | "folder")[] = [];
   const backend: AppBackend = {
     connectionInfo: async () => info,
     changePort: async (input) => {
@@ -48,6 +48,9 @@ export function fakeBackend(initial = connectionInfo()) {
     },
     newFile: async () => {
       fileDialogs.push("new");
+    },
+    openFolder: async () => {
+      fileDialogs.push("folder");
     },
   };
   return { backend, emit, current: () => info, fileDialogs };

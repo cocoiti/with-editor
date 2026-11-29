@@ -31,6 +31,13 @@ import {
   tauriPreviewMenu,
   tauriViewMenu,
 } from "./backend";
+import {
+  FOLDER_CHANGED,
+  FOLDER_SIDEBAR,
+  type FolderBackend,
+  tauriFolderBackend,
+} from "../folders/backend";
+import { createFolderSidebar, type FolderSidebar } from "../folders/sidebar";
 import { type PreviewBackend, tauriPreviewBackend } from "../preview/backend";
 import { MENU_PREVIEW_ONLY, MENU_PREVIEW_SPLIT, type PreviewMode } from "../preview/preview";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU, tauriContextMenu } from "../table/context-menu";
@@ -134,6 +141,8 @@ export interface DocumentWindowOptions {
   contextMenu?: ShowContextMenu;
   /** プレビューのリンクと手元の画像のために本体とやりとりする。単体テストでは模したものを渡す。 */
   previewBackend?: (documentId: string) => PreviewBackend;
+  /** フォルダのウィンドウのサイドバーのために本体とやりとりする。単体テストでは模したものを渡す。 */
+  folders?: FolderBackend;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -156,15 +165,20 @@ export interface DocumentWindowLayout extends Omit<TabParts, "side" | "comments"
 export interface DocumentWindow {
   readonly layout: DocumentWindowLayout;
   readonly tabBar: TabBar;
+  /** フォルダのウィンドウのサイドバー。フォルダのウィンドウでなければ `null`。 */
+  readonly sidebar: FolderSidebar | null;
   /** タブの文書。左から順（作りかけのものは入らない）。 */
   readonly tabs: readonly DocumentTab[];
-  /** 選んでいるタブの文書。 */
+  /** 選んでいるタブの文書（タブが 0 個のフォルダのウィンドウでは読めない）。 */
   readonly selected: DocumentTab;
   /** 選んでいるタブの文書の `Y.Doc`・情報・エディタ。 */
   readonly doc: DocumentTab["doc"];
   readonly info: DocumentTab["info"];
   readonly editor: DocumentTab["editor"];
-  /** 最初に選んでいたタブの文書に、本体から正本の内容が初めて届いたら解決する。 */
+  /**
+   * 最初に選んでいたタブの文書に、本体から正本の内容が初めて届いたら解決する（フォルダのウィンドウでは、サイドバーが
+   * 開いたフォルダの中身を初めて読み終えるのも待つ）。
+   */
   readonly synced: Promise<void>;
   /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
   applyTabs(state: TabsState): Promise<void>;
@@ -273,6 +287,7 @@ export async function mountDocumentWindow(
     previewMenu = tauriPreviewMenu,
     contextMenu = tauriContextMenu,
     previewBackend = tauriPreviewBackend,
+    folders = tauriFolderBackend,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
@@ -299,11 +314,11 @@ export async function mountDocumentWindow(
   let revision = -1;
   let destroyed = false;
   const router = createEventRouter(listen, () => shown?.documentId ?? null);
-  const reportViewMode = (tab: DocumentTab) => {
-    viewMenu(tab.viewMode).catch((error: unknown) =>
+  const reportViewMode = (tab: DocumentTab | null) => {
+    viewMenu(tab?.viewMode ?? null).catch((error: unknown) =>
       console.error("表示の切り替えを本体に知らせられません", error),
     );
-    previewMenu(tab.previewMode).catch((error: unknown) =>
+    previewMenu(tab?.previewMode ?? null).catch((error: unknown) =>
       console.error("プレビューの出し方を本体に知らせられません", error),
     );
   };
@@ -378,14 +393,27 @@ export async function mountDocumentWindow(
     reportCommentTarget();
   };
 
+  /** サイドバーに当てた、選んでいるタブの文書。 */
+  let revealed: string | null | undefined;
+  const updateSidebar = (state: TabsState) => {
+    if (!sidebar) return;
+    const path = order.find((tab) => tab.documentId === state.selected)?.path ?? null;
+    const reveal = state.selected !== revealed;
+    revealed = state.selected;
+    sidebar
+      .setCurrent(path, reveal)
+      .catch((error: unknown) => console.error("サイドバーに今の文書を出せません", error));
+  };
+
   const apply = async (state: TabsState) => {
     if (destroyed || state.revision < revision) return;
     revision = state.revision;
     order = state.tabs;
     wanted = state.selected;
     // タブを選んだら、そのタブの印を消す。
-    tabBar.setMark(state.selected, null);
-    tabBar.render(order, state.selected);
+    if (state.selected !== null) tabBar.setMark(state.selected, null);
+    tabBar.render(order, state.selected ?? "");
+    updateSidebar(state);
     const ids = new Set(order.map((tab) => tab.documentId));
     for (const [documentId, entry] of entries) {
       if (ids.has(documentId)) continue;
@@ -398,6 +426,15 @@ export async function mountDocumentWindow(
     }
     // 「別の場所に保存」で名前が変わったタブの文書は、表の文書かどうかを決め直す（docs/spec/table.md）。
     for (const info of order) entries.get(info.documentId)?.tab?.rename(info.name);
+    if (state.selected === null) {
+      // タブが 0 個のフォルダのウィンドウ（docs/spec/folders.md の「フォルダのウィンドウ」）。
+      shown?.deactivate();
+      shown = null;
+      layout.showEmpty();
+      reportViewMode(null);
+      reportCommentTarget();
+      return;
+    }
     const entry = entries.get(state.selected);
     if (!entry) return;
     const tab = await entry.promise;
@@ -430,15 +467,39 @@ export async function mountDocumentWindow(
   };
   window.addEventListener("keydown", onKeyDown, true);
 
+  const initial = await tabsBackend.current();
+  // フォルダのウィンドウなら、左端にサイドバーを置く（docs/spec/folders.md）。
+  const sidebar = initial.folder
+    ? createFolderSidebar({ folder: initial.folder, backend: folders })
+    : null;
+  if (sidebar) layout.setSidebar(sidebar.element);
   const unlisten = await Promise.all([
     listen(DOCUMENT_TABS, (payload) => void enqueue(payload as TabsState)),
     listen(MENU_AGENT_EDITS, () => layout.toggleSide("agent-edits")),
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
+    ...(sidebar
+      ? [
+          listen(FOLDER_CHANGED, (payload) => {
+            const paths = (payload as { paths?: unknown }).paths;
+            if (!Array.isArray(paths)) return;
+            sidebar
+              .refresh(paths.filter((p): p is string => typeof p === "string"))
+              .catch((error: unknown) => console.error("サイドバーを読み直せません", error));
+          }),
+          listen(FOLDER_SIDEBAR, (payload) => {
+            sidebar.setVisible((payload as { visible?: unknown }).visible !== false);
+          }),
+        ]
+      : []),
   ]);
-  const initial = await tabsBackend.current();
-  await enqueue(initial);
-  const first = entries.get(initial.selected);
-  const synced = first ? first.promise.then((tab) => tab.synced) : Promise.resolve();
+  // 読み込んでいる間に変わっていれば、新しい知らせのほうが先に当たり、古いものは捨てる。
+  const latest = await tabsBackend.current();
+  await enqueue(latest);
+  const first = latest.selected === null ? undefined : entries.get(latest.selected);
+  const synced = Promise.all([
+    first ? first.promise.then((tab) => tab.synced) : Promise.resolve(),
+    sidebar?.ready,
+  ]).then(() => undefined);
 
   const selected = () => {
     if (!shown) throw new Error("選んでいるタブの文書がまだありません");
@@ -468,6 +529,7 @@ export async function mountDocumentWindow(
   return {
     layout: windowLayout,
     tabBar,
+    sidebar,
     get tabs() {
       return order
         .map((info) => entries.get(info.documentId)?.tab)
@@ -494,6 +556,7 @@ export async function mountDocumentWindow(
       for (const entry of entries.values()) entry.tab?.destroy();
       entries.clear();
       router.destroy();
+      sidebar?.destroy();
     },
   };
 }

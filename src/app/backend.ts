@@ -35,6 +35,8 @@ export interface AppBackend {
   openFile(): Promise<void>;
   /** 保存先を決める画面を出す（docs/spec/files.md の「新しく作る」）。画面を出したら戻る。 */
   newFile(): Promise<void>;
+  /** フォルダを選ぶ画面を出す（docs/spec/folders.md の「フォルダを開く」）。画面を出したら戻る。 */
+  openFolder(): Promise<void>;
 }
 
 /** Tauri の IPC で本体を呼ぶ。 */
@@ -46,6 +48,7 @@ export const tauriBackend: AppBackend = {
     listen<ConnectionInfo>(CONNECTION_INFO_CHANGED, (event) => handler(event.payload)),
   openFile: () => invoke<void>("open_file_dialog"),
   newFile: () => invoke<void>("new_file_dialog"),
+  openFolder: () => invoke<void>("open_folder_dialog"),
 };
 
 /** 本体が返した失敗を、画面に出す文にする。 */

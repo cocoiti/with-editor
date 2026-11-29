@@ -23,7 +23,7 @@
 - 1つの決定を1ファイルにし、`docs/adr/<YYYY-MM-DD>-<短い英語の名前>.md` に書く（例 `docs/adr/2026-11-28-tauri-desktop-app.md`）。日付は決めた日。並行する PR でぶつからないよう連番にせず、ドメインごとのフォルダにも分けない
 - 先頭に frontmatter を書く
   - `status`: `accepted`（承認）/ `superseded`（置き換え済み）/ `deprecated`（廃止）/ `withdrawn`（取り下げ）
-  - `domain`: SPEC の領域のファイル名から `.md` を除いたもの（`app`・`files`・`editor`・`sync`・`mcp`・`agent-edits`・`table`・`chat`・`comments`）。領域をまたぐものは `cross`
+  - `domain`: SPEC の領域のファイル名から `.md` を除いたもの（`app`・`files`・`folders`・`editor`・`sync`・`mcp`・`agent-edits`・`table`・`chat`・`comments`）。領域をまたぐものは `cross`
   - `summary`: 決定の要点を1文で
   - `related`: 関係する SPEC のファイルとコードのパスの配列（任意）
   - `superseded_by`: 置き換えた ADR のファイル名から `.md` を除いたもの（`status` が `superseded` のとき）
@@ -65,6 +65,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | comments | 2 | [index/comments.md](index/comments.md) |
 | cross | 6 | [index/cross.md](index/cross.md) |
 | files | 8 | [index/files.md](index/files.md) |
+| folders | 1 | [index/folders.md](index/folders.md) |
 | mcp | 8 | [index/mcp.md](index/mcp.md) |
 | preview | 2 | [index/preview.md](index/preview.md) |
 | sync | 1 | [index/sync.md](index/sync.md) |

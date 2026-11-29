@@ -16,6 +16,7 @@ use std::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use with_editor_core::{
+    folders::{folder_name, folder_window_title},
     mcp::{HumanSelection, SelectionSource},
     save::window_title,
     sync::DocumentWindows,
@@ -46,9 +47,18 @@ impl TabState {
         self.lock().window_of(document).map(str::to_owned)
     }
 
-    /// ウィンドウ `label` の選んでいるタブの文書の ID。
+    /// ウィンドウ `label` の選んでいるタブの文書の ID（タブが 0 個のフォルダのウィンドウなら `None`）。
     pub fn selected(&self, label: &str) -> Option<String> {
-        self.lock().window(label).map(|w| w.selected().to_owned())
+        self.lock()
+            .window(label)
+            .and_then(|w| w.selected().map(str::to_owned))
+    }
+
+    /// ウィンドウ `label` がフォルダのウィンドウなら、開いたフォルダ。
+    pub fn folder(&self, label: &str) -> Option<std::path::PathBuf> {
+        self.lock()
+            .window(label)
+            .and_then(|w| w.folder().map(std::path::Path::to_owned))
     }
 }
 
@@ -121,6 +131,16 @@ pub struct TabInfo {
     pub dirty: bool,
 }
 
+/// フォルダのウィンドウの開いたフォルダ（`docs/spec/folders.md`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderInfo {
+    /// シンボリックリンクを解いた先の絶対パス。
+    pub path: String,
+    /// フォルダの名前（サイドバーの見出しと題名）。
+    pub name: String,
+}
+
 /// [`DOCUMENT_TABS`] の中身と、`document_window_tabs` の戻り値。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,20 +149,26 @@ pub struct TabsPayload {
     pub revision: u64,
     /// タブ。左から順。
     pub tabs: Vec<TabInfo>,
-    /// 選んでいるタブの文書の ID。
-    pub selected: String,
+    /// 選んでいるタブの文書の ID。タブが 0 個のフォルダのウィンドウなら `None`。
+    pub selected: Option<String>,
+    /// フォルダのウィンドウなら、開いたフォルダ。
+    pub folder: Option<FolderInfo>,
 }
 
 /// ウィンドウ `label` のタブ。ウィンドウがなければ `None`。
 pub fn payload<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<TabsPayload> {
-    let (revision, documents, selected) = {
+    let (revision, documents, selected, folder) = {
         let tabs = app.state::<TabState>();
         let tabs = tabs.lock();
         let window = tabs.window(label)?;
         (
             tabs.revision(),
             window.tabs().to_vec(),
-            window.selected().to_owned(),
+            window.selected().map(str::to_owned),
+            window.folder().map(|folder| FolderInfo {
+                path: folder.to_string_lossy().into_owned(),
+                name: folder_name(folder),
+            }),
         )
     };
     let document_windows = app.state::<DocumentWindows>();
@@ -165,7 +191,25 @@ pub fn payload<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<TabsPayloa
         revision,
         tabs,
         selected,
+        folder,
     })
+}
+
+/// ウィンドウの題名。フォルダのウィンドウは後ろにフォルダの名前を足し、タブが 0 個ならフォルダの名前だけにする。
+/// 選んでいるタブの文書がまだ登録にない（作りかけ）なら `None`（題名を変えない）。
+fn title_of(payload: &TabsPayload) -> Option<String> {
+    let selected = payload
+        .selected
+        .as_ref()
+        .and_then(|id| payload.tabs.iter().find(|tab| &tab.document_id == id))
+        .map(|tab| (tab.name.as_str(), tab.dirty));
+    match (&payload.folder, selected) {
+        (Some(folder), selected) if selected.is_some() || payload.selected.is_none() => {
+            Some(folder_window_title(selected, &folder.name))
+        }
+        (None, Some((name, dirty))) => Some(window_title(name, dirty)),
+        _ => None,
+    }
 }
 
 /// ウィンドウ `label` のタブが変わった（並び・選んでいるタブ・名前・未保存の印）。画面に送り、題名とメニューを
@@ -173,11 +217,8 @@ pub fn payload<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<TabsPayloa
 pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if let Some(payload) = payload(app, label) {
         if let Some(window) = app.get_webview_window(label)
-            && let Some(selected) = payload
-                .tabs
-                .iter()
-                .find(|tab| tab.document_id == payload.selected)
-            && let Err(e) = window.set_title(&window_title(&selected.name, selected.dirty))
+            && let Some(title) = title_of(&payload)
+            && let Err(e) = window.set_title(&title)
         {
             eprintln!("{label} の題名を変えられない: {e}");
         }
@@ -203,6 +244,18 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     let can_comment = front.is_some_and(|label| app.state::<CommentTargets>().get(label));
     menu::set_add_comment_enabled(app, can_comment);
     menu::set_reopen_items(app, front.and_then(|label| reopenable(app, label)));
+    // タブが 0 個のフォルダのウィンドウが前にあるときは、文書の表示の項目を押せない（docs/spec/folders.md）。
+    let empty = front.is_some_and(|label| {
+        app.state::<TabState>()
+            .lock()
+            .window(label)
+            .is_some_and(|w| w.selected().is_none())
+    });
+    menu::set_document_view_items_enabled(app, !empty);
+    let sidebar = front
+        .filter(|label| app.state::<TabState>().folder(label).is_some())
+        .map(|label| app.state::<crate::folders::SidebarHidden>().visible(label));
+    menu::set_sidebar_item(app, sidebar);
 }
 
 /// ウィンドウ `label` の選んでいるタブの文書を開き直せるなら、その文書の文字コード（`ファイルが見つかりません` の帯が

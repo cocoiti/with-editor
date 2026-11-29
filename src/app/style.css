@@ -243,6 +243,162 @@ html:has(#app[data-kind="document"]) body,
   white-space: nowrap;
 }
 
+/*
+ * フォルダのウィンドウ（docs/spec/folders.md の「フォルダのウィンドウ」）: 左端（上端から下端の欄の上まで）にサイドバーを
+ * 置き、タブの列・帯の欄・エディタ・右の欄はその右に並べる。下端の欄はウィンドウの幅いっぱい。サイドバーを隠すと、
+ * 1 列目の幅がなくなってタブの列とエディタが左端から始まる。
+ */
+.document-window[data-folder] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.document-window[data-folder] > .document-tab-bar,
+.document-window[data-folder] > .document-banners {
+  grid-column: 2 / -1;
+}
+
+.document-window[data-folder] > .document-editor {
+  grid-column: 2;
+}
+
+.document-window[data-folder] > .document-side {
+  grid-column: 3;
+}
+
+/* タブが 0 個のときは右の欄を出さず、エディタの場所の中央に薄い色で案内を出す。 */
+.document-window[data-empty] > .document-side {
+  display: none;
+}
+
+.document-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.document-empty-message {
+  margin: 0;
+  opacity: 0.5;
+}
+
+.folder-sidebar {
+  grid-column: 1;
+  grid-row: 1 / 4;
+  box-sizing: border-box;
+  min-height: 0;
+  display: flex;
+  background: var(--panel);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.folder-sidebar[hidden] {
+  display: none;
+}
+
+.folder-sidebar-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.folder-sidebar-title {
+  flex: none;
+  padding: 8px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.folder-tree[hidden],
+.folder-sidebar-message[hidden] {
+  display: none;
+}
+
+.folder-tree-spacer {
+  position: relative;
+}
+
+/* 行の高さは 24px。字下げは行ごとに左の余白で付ける（8px + 1 段ごとに 16px）。 */
+.folder-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  height: 24px;
+  padding-right: 8px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+.folder-row[data-current] {
+  background: rgba(37, 99, 235, 0.15);
+}
+
+.folder-tree:focus .folder-row[data-focused] {
+  outline: 2px solid Highlight;
+  outline: 2px solid -webkit-focus-ring-color;
+  outline-offset: -2px;
+}
+
+.folder-row-twisty {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.folder-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-row-error {
+  color: var(--muted);
+}
+
+.folder-sidebar-message {
+  padding: 8px;
+  color: var(--muted);
+}
+
+/* 境目は 1px の線で、つかめる幅は線の左右 2.5px ずつの 6px。 */
+.folder-sidebar-separator {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 1px;
+  background: var(--border);
+  outline: none;
+}
+
+.folder-sidebar-separator::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -2.5px;
+  right: -2.5px;
+  cursor: col-resize;
+}
+
+.folder-sidebar-separator:focus-visible {
+  background: #2563eb;
+}
+
 .document-status-content {
   flex: 1 1 auto;
   min-width: 0;

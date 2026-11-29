@@ -75,7 +75,11 @@ fn dirty(windows: &DocumentWindows, label: &str) -> bool {
 
 /// ウィンドウの題名（選んでいるタブの文書の名前と `●`）。
 fn title(windows: &DocumentWindows, tabs: &Tabs, window: &str) -> String {
-    let selected = tabs.window(window).expect("ウィンドウがある").selected();
+    let selected = tabs
+        .window(window)
+        .expect("ウィンドウがある")
+        .selected()
+        .unwrap();
     let document = windows.document(selected).expect("文書がある");
     window_title(&document.name(), dirty(windows, selected))
 }
@@ -155,7 +159,12 @@ impl TwoEdited {
 
     fn selected(&self) -> String {
         let window = self.tabs.window_of(&self.wa.label).unwrap();
-        self.tabs.window(window).unwrap().selected().to_owned()
+        self.tabs
+            .window(window)
+            .unwrap()
+            .selected()
+            .unwrap()
+            .to_owned()
     }
 }
 
@@ -178,7 +187,10 @@ async fn file_086_save_all_writes_only_unsaved_documents_of_every_window() -> an
     let mut second = Tabs::new();
     let wb = FakeWindow::open(&windows, &server, &b)?;
     let second_window = second.place(&wb.label).window().to_owned();
-    assert_eq!(first.window(&first_window).unwrap().selected(), wc.label);
+    assert_eq!(
+        first.window(&first_window).unwrap().selected().unwrap(),
+        wc.label
+    );
 
     // b.md はエージェントが編集し、a.md は人間が打った直後（まだ正本に届いていない）。
     structured(
@@ -213,8 +225,14 @@ async fn file_086_save_all_writes_only_unsaved_documents_of_every_window() -> an
     }
     assert_eq!(title(&windows, &first, &first_window), "c.md");
     assert_eq!(title(&windows, &second, &second_window), "b.md");
-    assert_eq!(first.window(&first_window).unwrap().selected(), wc.label);
-    assert_eq!(second.window(&second_window).unwrap().selected(), wb.label);
+    assert_eq!(
+        first.window(&first_window).unwrap().selected().unwrap(),
+        wc.label
+    );
+    assert_eq!(
+        second.window(&second_window).unwrap().selected().unwrap(),
+        wb.label
+    );
 
     // 続けて何も編集せずにもう一度押す: どのファイルの更新日時も変わらない。
     let old_a = make_old(&a)?;
@@ -399,7 +417,7 @@ async fn file_090_close_button_dot_follows_any_unsaved_tab_of_the_window() -> an
 
     // a.md のタブを選んで Cmd+S: 点が消える。
     tabs.select(&wa.label);
-    windows.save(tabs.window(&window).unwrap().selected())?;
+    windows.save(tabs.window(&window).unwrap().selected().unwrap())?;
     assert!(!close_button_dot(&windows, &tabs, &window));
 
     // b.md に x と打つと点が出て、Cmd+Z で消すと点が消える。

@@ -163,7 +163,7 @@ async fn preview_030_file_link_opens_a_tab_in_the_same_window_and_selects_it_the
     assert_eq!(placed.window(), window);
     let w = tabs.window(&window).unwrap();
     assert_eq!(w.tabs(), [wa.label.clone(), wb.label.clone()]);
-    assert_eq!(w.selected(), wb.label);
+    assert_eq!(w.selected().unwrap(), wb.label);
     assert_eq!(tabs.windows().len(), 1);
     assert_eq!(listed_names(&client).await?, ["a.md", "b.md"]);
 
@@ -176,7 +176,7 @@ async fn preview_030_file_link_opens_a_tab_in_the_same_window_and_selects_it_the
     assert!(matches!(placed, Placement::Selected { .. }), "{placed:?}");
     let w = tabs.window(&window).unwrap();
     assert_eq!(w.tabs(), [wa.label.clone(), wb.label.clone()]);
-    assert_eq!(w.selected(), wb.label);
+    assert_eq!(w.selected().unwrap(), wb.label);
     assert_eq!(listed_names(&client).await?, ["a.md", "b.md"]);
     client.cancel().await?;
     server.stop().await

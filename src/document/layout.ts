@@ -10,6 +10,9 @@ export const SIDE_MODES: readonly (readonly [SideMode, string])[] = [
   ["comments", "コメント"],
 ];
 
+/** タブが 0 個のフォルダのウィンドウで、エディタの場所の中央に出す文（docs/spec/folders.md の「フォルダのウィンドウ」）。 */
+export const EMPTY_FOLDER_MESSAGE = "サイドバーからファイルを選んでください";
+
 /** 右の欄の切り替えの読み上げの名前。 */
 export const SIDE_SWITCHER_LABEL = "右の欄";
 
@@ -64,6 +67,13 @@ export interface DocumentLayout {
   readonly current: TabParts | null;
   /** 選んでいるタブの部品を入れる（前のタブの部品は外す）。 */
   showTab(parts: TabParts): void;
+  /**
+   * タブが 0 個（フォルダのウィンドウだけ）: 前のタブの部品を外し、エディタの場所に {@link EMPTY_FOLDER_MESSAGE} を出す。
+   * 帯の欄は高さを取らず、右の欄と下端の欄の中身は出さない。
+   */
+  showEmpty(): void;
+  /** フォルダのウィンドウ: ウィンドウの左端（上端から下端の欄の上まで）にサイドバー `element` を置く。 */
+  setSidebar(element: HTMLElement): void;
   /** 右の欄を出す・隠す。出すときは、隠す前に出していた方を出す。 */
   setSideVisible(visible: boolean): void;
   /** 右の欄の中身を `mode` に切り替える（出す・隠すは変えない）。 */
@@ -140,6 +150,11 @@ export function createDocumentLayout(): DocumentLayout {
   element.append(tabBar, side, statusBar);
   let current: TabParts | null = null;
   let mode: SideMode = "agent-edits";
+  const empty = part("document-editor document-empty");
+  const emptyMessage = document.createElement("p");
+  emptyMessage.className = "document-empty-message";
+  emptyMessage.textContent = EMPTY_FOLDER_MESSAGE;
+  empty.append(emptyMessage);
 
   const buttons = SIDE_MODES.map(([value, label]) => {
     const button = document.createElement("button");
@@ -197,6 +212,8 @@ export function createDocumentLayout(): DocumentLayout {
         current.banners.remove();
         current.editor.remove();
       }
+      empty.remove();
+      delete element.dataset.empty;
       // 並びは「タブの列・帯の欄・エディタ・右の欄・下端の欄」。
       tabBar.after(parts.banners);
       parts.banners.after(parts.editor);
@@ -204,6 +221,21 @@ export function createDocumentLayout(): DocumentLayout {
       statusBar.replaceChildren(parts.statusBar);
       current = parts;
       applyMode();
+    },
+    showEmpty() {
+      if (current) {
+        current.banners.remove();
+        current.editor.remove();
+      }
+      current = null;
+      sideContent.replaceChildren();
+      statusBar.replaceChildren();
+      tabBar.after(empty);
+      element.dataset.empty = "true";
+    },
+    setSidebar(sidebar) {
+      element.dataset.folder = "true";
+      element.prepend(sidebar);
     },
     setSideVisible(visible) {
       side.hidden = !visible;

@@ -17,6 +17,7 @@
 | [app.md](app.md) | アプリの起動・設定 |
 | [editor.md](editor.md) | エディタ |
 | [files.md](files.md) | ファイルを開く・新しく作る |
+| [folders.md](folders.md) | フォルダとサイドバー |
 | [sync.md](sync.md) | 同時の変更の収束 |
 | [agent-edits.md](agent-edits.md) | エージェントの編集の見え方 |
 | [table.md](table.md) | 表の文書 |

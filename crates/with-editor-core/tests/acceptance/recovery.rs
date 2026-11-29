@@ -689,7 +689,10 @@ async fn file_114_restored_tabs_are_newest_first_and_the_newest_is_selected_and_
         .collect();
     assert_eq!(tab_paths, [b.clone(), a.clone()], "新しい順に左から");
     assert_eq!(
-        app.windows.document(window.selected()).unwrap().path(),
+        app.windows
+            .document(window.selected().unwrap())
+            .unwrap()
+            .path(),
         b,
         "新しいほうのタブが選ばれる"
     );
