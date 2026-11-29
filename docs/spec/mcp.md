@@ -100,7 +100,7 @@
 - `list_documents`（各文書）・`read_document`・`get_outline`・`read_table` と、編集のツール（`replace_text`・`insert_text`・`replace_section` と表のツール `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`）の `outputSchema` には `version`（integer、必須）を入れる。編集のツールの `inputSchema` には任意の `baseVersion`（integer）を入れる
 - `active` と `focused`（真偽値）: 人間がどの文書を見ているかを示す。呼ばれた時点の本体のタブとウィンドウの状態で決める
   - `active`: その文書のタブが、そのタブのある文書のウィンドウで選んでいるタブ（[app.md](app.md) の「選んでいるタブ」）なら `true`。文書のウィンドウごとにちょうど 1 つの文書が `true` になる
-  - `focused`: その文書が、最後に前面にあった文書のウィンドウ（[app.md](app.md) の用語）の選んでいるタブの文書なら `true`。開いている文書が 1 つ以上あれば、すべての文書のうちちょうど 1 つが `true` になる。チャットのメッセージの `focusedDocumentId`（[chat.md](chat.md) の「人が選んでいる文書」）と同じ文書を指す。`focused` が `true` の文書は `active` も `true`
+  - `focused`: その文書が、最後に前面にあった文書のウィンドウ（[app.md](app.md) の用語。それがタブ 0 個のフォルダのウィンドウなら、タブのある文書のウィンドウのうちいちばん最近にキーウィンドウになったもの。[folders.md](folders.md)）の選んでいるタブの文書なら `true`。開いている文書が 1 つ以上あれば、すべての文書のうちちょうど 1 つが `true` になる。チャットのメッセージの `focusedDocumentId`（[chat.md](chat.md) の「人が選んでいる文書」）と同じ文書を指す。`focused` が `true` の文書は `active` も `true`
   - 人間がタブを選んだ・文書のウィンドウを前面にしたあと 0.5 秒以内に呼んだときも、選んだ・前面にしたあとの値を返す
   - `list_documents` の `description` には、`focused` が `true` の文書が人間が最後に見ていた文書であることを書く（1〜2 文の規則に収める）。`outputSchema` には `active`・`focused`（boolean、必須）を入れる
 - `list_documents` の `description` には、`documentId` は文書のパスが変わっても変わらず、どのツールでも `path` の代わりに使えることを書く（1〜2 文の規則に収める）。`list_documents`（`documents` の各要素）と `read_document` の `outputSchema` には `documentId`（string、必須）を入れる
