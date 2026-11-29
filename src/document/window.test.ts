@@ -32,12 +32,15 @@ import { MENU_PRINT } from "./print";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
 import {
   DOCUMENT_FLUSH,
+  DOCUMENT_FOLLOWED,
   DOCUMENT_IMPORTED,
   DOCUMENT_SAVE_STATUS,
   type DocumentWindow,
   type DocumentWindowOptions,
   EXTERNAL_CHANGE_BANNER_ID,
   EXTERNAL_CHANGE_MESSAGE,
+  FOLLOWED_NOTICE_MS,
+  followedMessage,
   IMPORTED_MESSAGE,
   IMPORTED_NOTICE_MS,
   MISSING_BANNER_ID,
@@ -672,6 +675,20 @@ describe("タブ", () => {
     await select("doc-1");
     expect(saveBanner(win)?.textContent).toBe(message);
     expect(tab("doc-2").parts.banners.childElementCount).toBe(0);
+  });
+
+  it("名前・場所の変更を追いかけたら、新しいファイル名の知らせを 3 秒出し、選んでいないタブでは出さない", async () => {
+    const { menu, timers, win } = await setupTabs();
+
+    menu.send(DOCUMENT_FOLLOWED, { documentId: "doc-2", name: "c.md" });
+    expect(toast(win)?.hidden).toBe(true);
+    menu.send(DOCUMENT_FOLLOWED, { documentId: "doc-1", name: "b.md" });
+    expect(toast(win)?.hidden).toBe(false);
+    expect(toast(win)?.textContent).toBe(followedMessage("b.md"));
+    expect(toast(win)?.textContent).toBe("ファイルの名前または場所が変わりました: b.md");
+    expect(win.layout.banners.childElementCount).toBe(0);
+    await timers.advance(FOLLOWED_NOTICE_MS);
+    expect(toast(win)?.hidden).toBe(true);
   });
 
   it("選んでいないタブの文書に外部の変更を取り込んでも知らせは出さない", async () => {

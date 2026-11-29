@@ -33,6 +33,7 @@ use yrs::{
 use crate::{
     document::{Document, OpenError, Opened, Registry, Restored},
     files::{self, CreateError, DuplicateError, SaveAsError},
+    follow::Follow,
     recovery::{Backup, Backups},
     relocate::{self, MoveError, Relocated, RenameError},
     reopen::ReopenError,
@@ -225,17 +226,39 @@ pub type SaveStatusListener = Arc<dyn Fn(&str, &str, &SaveStatus) + Send + Sync>
 /// 文書のウィンドウの文書に、外部の変更を取り込んだことを受け取る。引数はウィンドウのラベル。
 pub type ImportedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// 文書のウィンドウの文書のファイルの名前・場所がアプリの外で変わり、追いかけたことを受け取る。引数はウィンドウの
+/// ラベル・元のパス・新しいパス。
+pub type FollowedListener = Arc<dyn Fn(&str, &Path, &Path) + Send + Sync>;
+
 /// 開いている文書（ID `doc-{連番}`）と、その同期の窓口・保存（`docs/spec/files.md`）。
 /// `clone` しても同じものを指す。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct DocumentWindows {
     inner: Arc<Mutex<Windows>>,
     listener: Option<SaveStatusListener>,
     imported: Option<ImportedListener>,
+    followed: Option<FollowedListener>,
     /// ファイルを監視しない（テストで監視の知らせを [`DocumentWindows::check_file`] に差し替える）。
     unwatched: bool,
     /// 未保存の変更の控え（`docs/spec/files.md` の「未保存の変更の控え」）。
     backups: Option<Backups>,
+    /// アプリの外で名前・場所が変わったファイルの追いかけ方（`docs/spec/files.md` の「名前の変更・移動を追いかける」）。
+    /// `None` なら追いかけない。
+    follow: Option<Follow>,
+}
+
+impl Default for DocumentWindows {
+    fn default() -> Self {
+        Self {
+            inner: Arc::default(),
+            listener: None,
+            imported: None,
+            followed: None,
+            unwatched: false,
+            backups: None,
+            follow: Some(Follow::system()),
+        }
+    }
 }
 
 impl fmt::Debug for DocumentWindows {
@@ -278,11 +301,8 @@ impl DocumentWindows {
     /// 文書のウィンドウの保存の状態が変わるたびに `listener` で知らせる。
     pub fn with_save_status_listener(listener: SaveStatusListener) -> Self {
         Self {
-            inner: Arc::default(),
             listener: Some(listener),
-            imported: None,
-            unwatched: false,
-            backups: None,
+            ..Self::default()
         }
     }
 
@@ -307,6 +327,19 @@ impl DocumentWindows {
     /// 文書のウィンドウの文書に外部の変更を取り込むたびに `listener` で知らせる。
     pub fn with_imported_listener(mut self, listener: ImportedListener) -> Self {
         self.imported = Some(listener);
+        self
+    }
+
+    /// 文書のウィンドウの文書のファイルの名前・場所の変更を追いかけるたびに `listener` で知らせる。
+    pub fn with_followed_listener(mut self, listener: FollowedListener) -> Self {
+        self.followed = Some(listener);
+        self
+    }
+
+    /// これから開く文書のファイルの名前・場所の変更を `follow` で追いかける（既定は [`Follow::system`]。テストで
+    /// 手がかりの作り方やホームのフォルダを差し替える）。`None` なら追いかけない。
+    pub fn with_follow(mut self, follow: Option<Follow>) -> Self {
+        self.follow = follow;
         self
     }
 
@@ -335,11 +368,38 @@ impl DocumentWindows {
             let forward: save::ImportListener = Arc::new(move || listener(&label));
             forward
         });
-        Saver::start_backed(
+        let followed = self.followed.clone().map(|listener| {
+            let label = label.to_owned();
+            let forward: save::FollowListener =
+                Arc::new(move |from: &Path, to: &Path| listener(&label, from, to));
+            forward
+        });
+        let following = self.follow.clone().map(|follow| {
+            // 新しいパスが、ほかのウィンドウの文書（`ファイルが見つかりません` の帯が出ている文書を含む）のパスか。
+            let windows = Arc::downgrade(&self.inner);
+            let label = label.to_owned();
+            let taken: save::TakenCheck = Arc::new(move |path: &Path| {
+                windows.upgrade().is_some_and(|windows| {
+                    windows
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .windows
+                        .iter()
+                        .any(|(other, w)| *other != label && w.document.path() == path)
+                })
+            });
+            save::Following { follow, taken }
+        });
+        Saver::start_following(
             Arc::clone(document),
-            save::Listeners { status, imported },
+            save::Listeners {
+                status,
+                imported,
+                followed,
+            },
             !self.unwatched,
             self.backups.as_ref(),
+            following,
         )
     }
 

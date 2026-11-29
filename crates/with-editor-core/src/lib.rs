@@ -12,6 +12,7 @@ pub mod document;
 pub mod edit;
 pub mod files;
 pub mod folders;
+pub mod follow;
 pub mod lines;
 pub mod mcp;
 pub mod merge;

@@ -49,6 +49,11 @@ pub const DOCUMENT_SAVE_STATUS: &str = "document-save-status";
 /// 文書のウィンドウに、ある文書に外部の変更を取り込んだことを知らせるイベント。中身は [`DocumentRef`]。
 pub const DOCUMENT_IMPORTED: &str = "document-imported";
 
+/// 文書のウィンドウに、ある文書のファイルの名前・場所がアプリの外で変わり、追いかけたことを知らせるイベント。中身は
+/// `{documentId, name}`（`name` は新しいファイル名）。選んでいるタブの文書なら、画面が右下に知らせ
+/// `ファイルの名前または場所が変わりました: {name}` を出す（`docs/spec/files.md` の「名前の変更・移動を追いかける」）。
+pub const DOCUMENT_FOLLOWED: &str = "document-followed";
+
 /// 送り切った返事を待つ長さ。画面が応えないときも、保存・閉じる・終了を止めない。
 pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 

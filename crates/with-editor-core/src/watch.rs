@@ -5,6 +5,10 @@
 //! 作り直しのあとも、同じパスのファイルとして追い続けるため。そのパスに当たる変化を知ったら [`DEBOUNCE`] 待ち、
 //! その間に続けて起きた変化をまとめてから、作るときに渡した関数を 1 回呼ぶ。何が変わったかは呼ばれた側が
 //! ファイルを読んで確かめる（`crate::save`）。
+//!
+//! ファイルのフォルダがなくなったら（フォルダごと消された・名前が変わった）、その上のフォルダのうちあるもののいちばん
+//! 近いものを監視し、知らせのたびに監視するフォルダを決め直す（`docs/spec/files.md` の「名前の変更・移動を追いかける」の
+//! 「監視の付け替え」。`docs/adr/2026-11-30-follow-renamed-file-by-bookmark.md`）。
 
 use std::{
     ffi::OsString,
@@ -21,14 +25,31 @@ pub const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// 1 つのファイルの監視。捨てると監視をやめる。
 pub struct FileWatcher {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
     target: Arc<Mutex<Target>>,
 }
 
 struct Inner {
     watcher: RecommendedWatcher,
-    /// 監視しているフォルダ（監視を始められなかったときは `None`）。
-    watching: Option<PathBuf>,
+    /// 監視しているフォルダ（監視を始められなかったときは `None`）と、そのフォルダを指すもの（同じパスに作り直された
+    /// フォルダを見分ける）。
+    watching: Option<(PathBuf, Option<Identity>)>,
+}
+
+/// フォルダを指すもの（デバイスと inode）。
+type Identity = (u64, u64);
+
+fn identity(dir: &Path) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(dir).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 /// 監視するファイルのフォルダと名前。
@@ -46,7 +67,8 @@ impl Target {
         }
     }
 
-    /// `event` がこのファイルに当たるか。パスのない知らせや、フォルダそのものの変化（フォルダが消えたなど）も当たるとする。
+    /// `event` がこのファイルに当たるか。パスのない知らせや、フォルダそのもの・その上のフォルダの変化（フォルダが
+    /// 消えた・名前が変わった・作り直された、など）も当たるとする。
     fn concerns(&self, event: &Event) -> bool {
         event.paths.is_empty()
             || event.need_rescan()
@@ -55,6 +77,16 @@ impl Target {
                     || path == &self.dir
                     || self.dir.starts_with(path)
             })
+    }
+
+    /// 監視するフォルダ: ファイルのフォルダか、それがなければ（フォルダごと消された・動かされた）その上のフォルダの
+    /// うち、あるもののいちばん近いもの。
+    fn nearest_dir(&self) -> PathBuf {
+        self.dir
+            .ancestors()
+            .find(|dir| dir.is_dir())
+            .unwrap_or(&self.dir)
+            .to_owned()
     }
 }
 
@@ -72,7 +104,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl FileWatcher {
     /// `path` のファイルの監視を始める。変化を知ったら `delay` 待ってから `on_change` を呼ぶ（呼ぶのは監視の専用のスレッド）。
-    /// フォルダを監視できないとき（フォルダがない、など）も作り、その理由を記録に残す。
+    /// フォルダを監視できないとき（フォルダがない、など）も作り、その理由を記録に残す。フォルダがなければ、その上の
+    /// フォルダのうちあるもののいちばん近いものを監視し、知らせのたびに（`on_change` を呼ぶ前に）監視するフォルダを
+    /// 決め直す（フォルダが作り直されたら、そのフォルダの監視に戻す）。
     pub fn start(
         path: &Path,
         delay: Duration,
@@ -93,50 +127,69 @@ impl FileWatcher {
                 }
             }
         })?;
+        let inner = Arc::new(Mutex::new(Inner {
+            watcher,
+            watching: None,
+        }));
         std::thread::Builder::new()
             .name(format!("watch {}", path.display()))
-            .spawn(move || {
-                // 監視（`watcher`）を捨てると送る側がなくなり、ここで終わる。
-                while rx.recv().is_ok() {
-                    std::thread::sleep(delay);
-                    while rx.try_recv().is_ok() {}
-                    on_change();
+            .spawn({
+                // 監視（`watcher`）を捨てると送る側がなくなり、ここで終わる。持ち続けないよう弱い参照にする。
+                let inner = Arc::downgrade(&inner);
+                let target = Arc::clone(&target);
+                move || {
+                    while rx.recv().is_ok() {
+                        std::thread::sleep(delay);
+                        while rx.try_recv().is_ok() {}
+                        let Some(inner) = inner.upgrade() else {
+                            return;
+                        };
+                        let dir = lock(&target).nearest_dir();
+                        watch_dir(&inner, &dir);
+                        drop(inner);
+                        on_change();
+                    }
                 }
             })
             .map_err(notify::Error::io)?;
-        let watcher = Self {
-            inner: Mutex::new(Inner {
-                watcher,
-                watching: None,
-            }),
-            target,
-        };
-        watcher.watch(path);
+        let watcher = Self { inner, target };
+        watcher.watch();
         Ok(watcher)
     }
 
-    /// 監視するファイルを `path` に変える（「別の場所に保存」のあと）。
+    /// 監視するファイルを `path` に変える（「別の場所に保存」・名称変更と移動・名前の変更を追いかけたあと）。
     pub fn set_path(&self, path: &Path) {
         *lock(&self.target) = Target::new(path);
-        self.watch(path);
+        self.watch();
     }
 
-    /// `path` のフォルダを監視する。前に監視していたフォルダと違えば、そちらはやめる。
-    fn watch(&self, path: &Path) {
-        let dir = Target::new(path).dir;
-        let mut inner = lock(&self.inner);
-        if inner.watching.as_deref() == Some(dir.as_path()) {
-            return;
-        }
-        if let Some(old) = inner.watching.take()
-            && let Err(e) = inner.watcher.unwatch(&old)
-        {
-            eprintln!("{} の監視をやめられない: {e}", old.display());
-        }
-        match inner.watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            Ok(()) => inner.watching = Some(dir),
-            Err(e) => eprintln!("{} を監視できない: {e}", dir.display()),
-        }
+    /// 今のファイルのフォルダ（なければ、その上のいちばん近いフォルダ）を監視する。
+    fn watch(&self) {
+        let dir = lock(&self.target).nearest_dir();
+        watch_dir(&self.inner, &dir);
+    }
+}
+
+/// `dir` を監視する。前に監視していたフォルダと違えば（同じパスに作り直されたフォルダも）、そちらはやめる。
+fn watch_dir(inner: &Mutex<Inner>, dir: &Path) {
+    let id = identity(dir);
+    let mut inner = lock(inner);
+    if inner
+        .watching
+        .as_ref()
+        .is_some_and(|(watching, watched)| watching == dir && *watched == id)
+    {
+        return;
+    }
+    if let Some((old, _)) = inner.watching.take()
+        && let Err(e) = inner.watcher.unwatch(&old)
+        && old.is_dir()
+    {
+        eprintln!("{} の監視をやめられない: {e}", old.display());
+    }
+    match inner.watcher.watch(dir, RecursiveMode::NonRecursive) {
+        Ok(()) => inner.watching = Some((dir.to_owned(), id)),
+        Err(e) => eprintln!("{} を監視できない: {e}", dir.display()),
     }
 }
 
@@ -241,6 +294,59 @@ mod tests {
         let before = count.load(Ordering::SeqCst);
         fs::write(&b, "変更").unwrap();
 
+        assert!(wait_until(|| count.load(Ordering::SeqCst) > before));
+    }
+
+    #[test]
+    fn フォルダの名前が変わったら知らせる() {
+        let (_dir, base) = canonical_dir();
+        fs::create_dir(base.join("x")).unwrap();
+        let a = base.join("x/a.md");
+        fs::write(&a, "a").unwrap();
+        let (_watcher, count) = counting(&a);
+
+        fs::rename(base.join("x"), base.join("z")).unwrap();
+
+        assert!(wait_until(|| count.load(Ordering::SeqCst) > 0));
+    }
+
+    #[test]
+    fn フォルダごと消されたら上のフォルダを見て_作り直されたら知らせる() {
+        let (_dir, base) = canonical_dir();
+        let x = base.join("x");
+        fs::create_dir(&x).unwrap();
+        let a = x.join("a.md");
+        fs::write(&a, "a").unwrap();
+        let (watcher, count) = counting(&a);
+
+        fs::remove_dir_all(&x).unwrap();
+        assert!(wait_until(|| count.load(Ordering::SeqCst) > 0));
+        // 知らせのあとは、あるもののいちばん近いフォルダ（`base`）を見る。
+        assert!(wait_until(|| {
+            lock(&watcher.inner)
+                .watching
+                .as_ref()
+                .map(|(d, _)| d.clone())
+                == Some(base.clone())
+        }));
+        std::thread::sleep(DEBOUNCE * 2);
+        let before = count.load(Ordering::SeqCst);
+
+        fs::create_dir(&x).unwrap();
+        fs::write(&a, "b").unwrap();
+
+        assert!(wait_until(|| count.load(Ordering::SeqCst) > before));
+        // 作り直されたフォルダの監視に戻し、そのあとの変化も知らせる。
+        assert!(wait_until(|| {
+            lock(&watcher.inner)
+                .watching
+                .as_ref()
+                .map(|(d, _)| d.clone())
+                == Some(x.clone())
+        }));
+        std::thread::sleep(DEBOUNCE * 2);
+        let before = count.load(Ordering::SeqCst);
+        fs::write(&a, "c").unwrap();
         assert!(wait_until(|| count.load(Ordering::SeqCst) > before));
     }
 

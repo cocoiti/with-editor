@@ -38,6 +38,12 @@
 //! 戻すとき（[`Saver::revert`]）も、文書の文字コードで読んで同じように入れる
 //! （`docs/adr/2026-11-29-revert-to-saved-as-external-diff.md`）。
 //!
+//! 作るときに追いかけ方（[`Following`]）を渡すと、開いたとき・書けたとき・ファイルを読めたときにファイルの手がかり
+//! （`crate::follow::Bookmark`）を覚え、監視の知らせで読んだときにパスにファイルがなければ、手がかりから今の場所を
+//! 得て、条件を満たせば文書をそのパスの文書に付け替える（[`Checked::Followed`]。`docs/spec/files.md` の「名前の変更・
+//! 移動を追いかける」。`docs/adr/2026-11-30-follow-renamed-file-by-bookmark.md`）。付け替えは「名称変更…」「移動…」
+//! （[`Saver::relocate`]）と同じく書き込みのロックの中で行い、そのあと新しいパスのファイルを外部の変更と同じに扱う。
+//!
 //! 作るときに控え（[`Backups`]）を渡すと、本文が変わったら・未保存でなくなったら控えに知らせる
 //! （`docs/spec/files.md` の「未保存の変更の控え」）。知らせは文書のロックの中で送り、本文の変更と同じ順に届ける。
 //! 文書を閉じたら（[`Saver::stop`]）控えを消す。
@@ -60,6 +66,7 @@ use yrs::{GetString, TextRef};
 
 use crate::{
     document::{CONTENT, Document, LineEnding},
+    follow::{Bookmark, Follow},
     merge,
     recovery::{Backups, DocumentBackup},
     relocate::Relocated,
@@ -349,11 +356,34 @@ pub type StatusListener = Arc<dyn Fn(&SaveStatus) + Send + Sync>;
 /// 外部の変更を取り込んだことを受け取る。
 pub type ImportListener = Arc<dyn Fn() + Send + Sync>;
 
+/// アプリの外で名前・場所が変わったファイルを追いかけたことを受け取る。引数は元のパスと新しいパス。
+pub type FollowListener = Arc<dyn Fn(&Path, &Path) + Send + Sync>;
+
 /// 保存の知らせを受け取る関数。
 #[derive(Clone, Default)]
 pub struct Listeners {
     pub status: Option<StatusListener>,
+    /// 外部の変更を取り込んだとき。追いかけたときに取り込んだのは知らせない（`followed` だけを知らせる）。
     pub imported: Option<ImportListener>,
+    pub followed: Option<FollowListener>,
+}
+
+/// 新しいパスをアプリで開いているほかの文書のパスか（追いかけない）を答える関数。
+pub type TakenCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// 名前の変更・移動の追いかけ方（[`Saver::start_following`]）。
+#[derive(Clone)]
+pub struct Following {
+    pub follow: Follow,
+    pub taken: TakenCheck,
+}
+
+impl fmt::Debug for Following {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Following")
+            .field("follow", &self.follow)
+            .finish_non_exhaustive()
+    }
 }
 
 /// ファイルを読んで確かめた結果（[`Saver::check_file`]）。
@@ -373,6 +403,9 @@ pub enum Checked {
     NotText,
     /// ファイルがない。
     Missing,
+    /// パスにファイルがなかったので、手がかりから得た新しいパスに文書を付け替えた（新しいパスのファイルは外部の変更と
+    /// 同じに扱った）。
+    Followed,
     /// 読めなかった（権限がない、など）。何も変えない。
     Unreadable,
 }
@@ -391,7 +424,6 @@ pub struct Copied {
 pub struct Saver {
     shared: Arc<Shared>,
     observer: String,
-    watcher: Mutex<Option<FileWatcher>>,
 }
 
 struct Shared {
@@ -404,6 +436,10 @@ struct Shared {
     listeners: Listeners,
     /// 未保存の変更の控え。
     backup: Option<DocumentBackup>,
+    /// 名前の変更・移動の追いかけ方（なければ追いかけない）。
+    following: Option<Following>,
+    /// ファイルの監視（監視しないときは `None`）。
+    watcher: Mutex<Option<FileWatcher>>,
 }
 
 #[derive(Debug)]
@@ -430,6 +466,8 @@ struct State {
     disk: Option<String>,
     /// `disk` は帯が出ていないときに上書きの確かめで読んだもので、シートの答えを待っている（帯はまだ出さない）。
     confirming: bool,
+    /// 最後に開いた・書いた・読めたときのファイルの手がかり（追いかけるとき）。
+    bookmark: Option<Bookmark>,
     stopped: bool,
 }
 
@@ -497,6 +535,21 @@ impl Saver {
         watching: bool,
         backups: Option<&Backups>,
     ) -> Self {
+        Self::start_following(document, listeners, watching, backups, None)
+    }
+
+    /// [`Saver::start_backed`] と同じ。ただし `following` があれば、アプリの外で名前・場所が変わったファイルを追いかける
+    /// （[`Checked::Followed`]）。
+    pub fn start_following(
+        document: Arc<Document>,
+        listeners: Listeners,
+        watching: bool,
+        backups: Option<&Backups>,
+        following: Option<Following>,
+    ) -> Self {
+        let bookmark = following
+            .as_ref()
+            .and_then(|f| f.follow.remember(&document.path()));
         let backup = backups.map(|backups| backups.watch(&document));
         let observer = format!("save:{}", NEXT_OBSERVER.fetch_add(1, Ordering::Relaxed));
         let shared = {
@@ -519,6 +572,7 @@ impl Saver {
                     bom,
                     disk: None,
                     confirming: false,
+                    bookmark,
                     stopped: false,
                 }),
                 writing: Mutex::new(()),
@@ -530,6 +584,8 @@ impl Saver {
                 }),
                 listeners,
                 backup,
+                following,
+                watcher: Mutex::new(None),
             });
             if changed {
                 shared.backup(true);
@@ -546,9 +602,9 @@ impl Saver {
                 .expect("文書のロックの中では、ほかのトランザクションはない");
             shared
         };
-        let watcher = watching.then(|| {
+        if watching {
             let weak: Weak<Shared> = Arc::downgrade(&shared);
-            FileWatcher::start(&shared.document.path(), watch::DEBOUNCE, move || {
+            let watcher = FileWatcher::start(&shared.document.path(), watch::DEBOUNCE, move || {
                 if let Some(shared) = weak.upgrade() {
                     shared.check_file();
                 }
@@ -559,13 +615,10 @@ impl Saver {
                     shared.document.path().display()
                 );
             })
-            .ok()
-        });
-        Self {
-            shared,
-            observer,
-            watcher: Mutex::new(watcher.flatten()),
+            .ok();
+            *shared.watcher() = watcher;
         }
+        Self { shared, observer }
     }
 
     /// 保存する文書。
@@ -643,9 +696,7 @@ impl Saver {
     /// 書けなかったときはパスを変えない（`保存できません: {理由}` の帯を出す）。
     pub fn save_as(&self, path: &Path) -> Result<(), SaveError> {
         self.shared.save_as(path)?;
-        if let Some(watcher) = &*self.watcher.lock().unwrap_or_else(|e| e.into_inner()) {
-            watcher.set_path(&self.shared.document.path());
-        }
+        self.shared.watch_current_path();
         Ok(())
     }
 
@@ -655,10 +706,8 @@ impl Saver {
     /// 動かせなかったときは何も変えない。やめたあとは動かさずに `None`。
     pub fn relocate(&self, to: &Path) -> Result<Option<Relocated>, SaveError> {
         let relocated = self.shared.relocate(to)?;
-        if relocated.is_some()
-            && let Some(watcher) = &*self.watcher.lock().unwrap_or_else(|e| e.into_inner())
-        {
-            watcher.set_path(&self.shared.document.path());
+        if relocated.is_some() {
+            self.shared.watch_current_path();
         }
         Ok(relocated)
     }
@@ -690,7 +739,8 @@ impl Saver {
     }
 
     /// ファイルを読み、最後に書いた内容と比べる。違えば、未保存でないか未保存の変更と重ならなければ外部の変更として
-    /// 取り込み、重なれば外部の変更の帯を出す（ファイルの監視から呼ぶ）。
+    /// 取り込み、重なれば外部の変更の帯を出す（ファイルの監視から呼ぶ）。ファイルがなければ、追いかけられれば新しい
+    /// パスに付け替えて [`Checked::Followed`]、追いかけられなければ `ファイルが見つかりません` の帯を出す。
     pub fn check_file(&self) -> Checked {
         self.shared.check_file()
     }
@@ -722,12 +772,9 @@ impl Saver {
         if let Some(backup) = &self.shared.backup {
             backup.stop();
         }
-        drop(
-            self.watcher
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take(),
-        );
+        // 監視のロックを外してから捨てる。
+        let watcher = self.shared.watcher().take();
+        drop(watcher);
         let state = self.shared.document.lock();
         let _ = state.doc().unobserve_update_v1(self.observer.as_str());
     }
@@ -755,6 +802,25 @@ impl Shared {
 
     fn writing(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn watcher(&self) -> MutexGuard<'_, Option<FileWatcher>> {
+        self.watcher.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 監視の先を文書の今のパスにする。
+    fn watch_current_path(&self) {
+        if let Some(watcher) = &*self.watcher() {
+            watcher.set_path(&self.document.path());
+        }
+    }
+
+    /// 文書の今のパスのファイルの手がかりを覚え直す（追いかけるとき。書き込みのロックの中で呼ぶ）。
+    fn remember(&self) {
+        if let Some(following) = &self.following {
+            let bookmark = following.follow.remember(&self.document.path());
+            self.state().bookmark = bookmark;
+        }
     }
 
     /// 正本が変わって本文が `content` になった（文書のロックの中から呼ばれる）。
@@ -831,6 +897,8 @@ impl Shared {
                     state.confirming = false;
                 }
                 self.backup(changed);
+                drop(document);
+                self.remember();
             }
             Err(e) if e.is_missing() => {
                 let mut state = self.state();
@@ -1065,6 +1133,7 @@ impl Shared {
             let changed = document.content() != self.state().written;
             self.backup(changed || self.state().unsent);
         }
+        self.remember();
         // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
         self.publish(true);
         Ok(Some(relocated))
@@ -1104,38 +1173,84 @@ impl Shared {
         }
         let path = self.document.path();
         let checked = match fs::read(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.mark_missing();
-                Checked::Missing
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match self.follow(&path) {
+                Some(followed) => followed,
+                None => {
+                    self.mark_missing();
+                    Checked::Missing
+                }
+            },
             Err(e) => {
                 eprintln!("{} を読めない: {e}", path.display());
                 Checked::Unreadable
             }
-            Ok(bytes) => match self.decode(bytes) {
-                Err(reason) => {
-                    // 外で書かれた内容を、人間が保存するまで上書きしない。最後に書いた内容も変えない。帯は後に読んだ
-                    // 内容に合う方だけを出す。
-                    let charset = self.document.lock().charset();
-                    let mut state = self.state();
-                    state.missing = false;
-                    state.invalid_encoding = (reason == NotText::Invalid).then(|| charset.name());
-                    state.not_text = reason == NotText::Binary;
-                    state.disk = None;
-                    state.confirming = false;
-                    match reason {
-                        NotText::Binary => Checked::NotText,
-                        NotText::Invalid => Checked::InvalidEncoding,
-                    }
-                }
-                Ok(content) => self.external(content, Reading::Watch),
-            },
+            Ok(bytes) => {
+                self.remember();
+                self.take_read(bytes)
+            }
         };
+        if checked == Checked::Followed {
+            // 題名（ファイル名）が変わるので、状態が同じでも知らせる。内容を取り込んだときも、追いかけた知らせだけを出す。
+            self.publish(true);
+            if let Some(followed) = &self.listeners.followed {
+                followed(&path, &self.document.path());
+            }
+            return checked;
+        }
         self.publish(false);
         if checked == Checked::Imported {
             self.notify_imported();
         }
         checked
+    }
+
+    /// 読めたファイルの中身 `bytes` を外部の変更として扱う（書き込みのロックの中で呼ぶ。知らせはしない）。
+    fn take_read(&self, bytes: Vec<u8>) -> Checked {
+        match self.decode(bytes) {
+            Err(reason) => {
+                // 外で書かれた内容を、人間が保存するまで上書きしない。最後に書いた内容も変えない。帯は後に読んだ
+                // 内容に合う方だけを出す。
+                let charset = self.document.lock().charset();
+                let mut state = self.state();
+                state.missing = false;
+                state.invalid_encoding = (reason == NotText::Invalid).then(|| charset.name());
+                state.not_text = reason == NotText::Binary;
+                state.disk = None;
+                state.confirming = false;
+                match reason {
+                    NotText::Binary => Checked::NotText,
+                    NotText::Invalid => Checked::InvalidEncoding,
+                }
+            }
+            Ok(content) => self.external(content, Reading::Watch),
+        }
+    }
+
+    /// パス `from` にファイルがないとき: 手がかりから今の場所を得て、条件（ファイルがある・ゴミ箱の中でない・ほかの
+    /// 開いている文書のパスでない）を満たせば、「名称変更…」と同じく文書をそのパスの文書にし（控えの書き先・監視の先も
+    /// 変える）、新しいパスのファイルを外部の変更と同じに扱って [`Checked::Followed`] を返す。追いかけられなければ何も
+    /// 変えずに `None`（書き込みのロックの中で呼ぶ。知らせはしない）。
+    fn follow(&self, from: &Path) -> Option<Checked> {
+        let following = self.following.as_ref()?;
+        let bookmark = self.state().bookmark.clone()?;
+        let to = following.follow.target(&bookmark, from)?;
+        if (following.taken)(&to) {
+            return None;
+        }
+        let bytes = fs::read(&to)
+            .map_err(|e| eprintln!("追いかけた {} を読めない: {e}", to.display()))
+            .ok()?;
+        {
+            let document = self.document.lock();
+            self.document.set_path(to.clone());
+            // 控えの書き先を新しいパスにする（未保存なら待ってから新しいパスに書き、元のパスの控えを消す）。
+            let changed = document.content() != self.state().written;
+            self.backup(changed || self.state().unsent);
+        }
+        self.watch_current_path();
+        self.remember();
+        self.take_read(bytes);
+        Some(Checked::Followed)
     }
 
     /// [`Saver::reopen`] の中身。
@@ -1320,7 +1435,7 @@ mod tests {
     fn status_only(listener: StatusListener) -> Listeners {
         Listeners {
             status: Some(listener),
-            imported: None,
+            ..Listeners::default()
         }
     }
 
@@ -1696,6 +1811,7 @@ mod tests {
             imported: Some(Arc::new(move || {
                 counted.fetch_add(1, Ordering::SeqCst);
             })),
+            followed: None,
         };
         (listeners, count)
     }
@@ -2463,7 +2579,7 @@ mod tests {
     fn 閉じるときの保存でなくなったと知ったときも作らない() {
         let (_dir, path, document) = open(b"a");
         let saver = Saver::start(Arc::clone(&document), Listeners::default());
-        drop(saver.watcher.lock().unwrap().take());
+        drop(saver.shared.watcher().take());
         fs::remove_file(&path).unwrap();
         append(&document, "b");
 
@@ -2987,5 +3103,163 @@ mod tests {
         );
         assert_eq!(document.content(), "abc\nx");
         assert_eq!(saver.status(), dirty());
+    }
+
+    /// テストが決めた場所を返す手がかり。
+    #[derive(Default)]
+    struct MovedTo(Mutex<Option<PathBuf>>);
+
+    impl crate::follow::Locator for MovedTo {
+        fn remember(&self, path: &Path) -> Option<Bookmark> {
+            path.exists().then(|| Bookmark::new(Vec::new()))
+        }
+
+        fn locate(&self, _bookmark: &Bookmark) -> Option<PathBuf> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// 追いかけた・取り込んだ知らせの記録。
+    #[derive(Clone, Default)]
+    struct Heard {
+        followed: Arc<Mutex<Vec<(PathBuf, PathBuf)>>>,
+        imported: Arc<AtomicU64>,
+        names: Arc<Mutex<Vec<String>>>,
+    }
+
+    /// `document` を監視せずに、`locator` で追いかける保存を始める。`taken` を返すパスは開いているほかの文書のパスとする。
+    fn following(
+        document: &Arc<Document>,
+        locator: Arc<MovedTo>,
+        taken: Option<PathBuf>,
+    ) -> (Saver, Heard) {
+        let heard = Heard::default();
+        let listeners = Listeners {
+            status: Some(Arc::new({
+                let names = heard.names.clone();
+                let document = Arc::downgrade(document);
+                move |_: &SaveStatus| {
+                    if let Some(document) = document.upgrade() {
+                        names.lock().unwrap().push(document.name());
+                    }
+                }
+            })),
+            imported: Some(Arc::new({
+                let imported = heard.imported.clone();
+                move || {
+                    imported.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
+            followed: Some(Arc::new({
+                let followed = heard.followed.clone();
+                move |from: &Path, to: &Path| {
+                    followed
+                        .lock()
+                        .unwrap()
+                        .push((from.to_owned(), to.to_owned()));
+                }
+            })),
+        };
+        let saver = Saver::start_following(
+            Arc::clone(document),
+            listeners,
+            false,
+            None,
+            Some(Following {
+                follow: Follow::new(locator, None),
+                taken: Arc::new(move |path: &Path| taken.as_deref() == Some(path)),
+            }),
+        );
+        (saver, heard)
+    }
+
+    #[test]
+    fn ファイルがなく手がかりの場所にあれば付け替えて知らせ_書くのは新しいパス() {
+        let (_dir, a, document) = open(b"one\n");
+        let a = fs::canonicalize(a).unwrap();
+        let locator = Arc::new(MovedTo::default());
+        let (saver, heard) = following(&document, Arc::clone(&locator), None);
+        append(&document, "x");
+        let b = a.with_file_name("b.md");
+        fs::rename(&a, &b).unwrap();
+        *locator.0.lock().unwrap() = Some(b.clone());
+
+        assert_eq!(saver.check_file(), Checked::Followed);
+
+        assert_eq!(document.path(), b);
+        assert_eq!(heard.names.lock().unwrap().last().unwrap(), "b.md");
+        assert_eq!(*heard.followed.lock().unwrap(), [(a.clone(), b.clone())]);
+        let status = saver.status();
+        assert!(!status.missing);
+        assert!(status.dirty);
+        assert_eq!(document.content(), "one\nx");
+        assert!(matches!(saver.save(), Ok(Saved::Written)));
+        assert_eq!(fs::read_to_string(&b).unwrap(), "one\nx");
+        assert!(!a.exists());
+    }
+
+    #[test]
+    fn 追いかけた先の内容が違えば取り込むが_取り込みの知らせは出さない() {
+        let (_dir, a, document) = open(b"one\ntwo\n");
+        let a = fs::canonicalize(a).unwrap();
+        let locator = Arc::new(MovedTo::default());
+        let (saver, heard) = following(&document, Arc::clone(&locator), None);
+        let b = a.with_file_name("b.md");
+        fs::rename(&a, &b).unwrap();
+        fs::write(&b, "one\nchanged\n").unwrap();
+        *locator.0.lock().unwrap() = Some(b.clone());
+
+        assert_eq!(saver.check_file(), Checked::Followed);
+
+        assert_eq!(document.content(), "one\nchanged\n");
+        assert!(!saver.status().dirty);
+        assert_eq!(heard.imported.load(Ordering::SeqCst), 0);
+        assert_eq!(heard.followed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ほかの開いている文書のパス_場所を得られない_手がかりがないときは帯を出す() {
+        let (_dir, a, document) = open(b"one\n");
+        let a = fs::canonicalize(a).unwrap();
+        let b = a.with_file_name("b.md");
+        let locator = Arc::new(MovedTo::default());
+        let (saver, heard) = following(&document, Arc::clone(&locator), Some(b.clone()));
+        fs::rename(&a, &b).unwrap();
+
+        // 場所を得られない。
+        assert_eq!(saver.check_file(), Checked::Missing);
+        // ほかの開いている文書のパス。
+        *locator.0.lock().unwrap() = Some(b.clone());
+        assert_eq!(saver.check_file(), Checked::Missing);
+        assert_eq!(document.path(), a);
+        assert!(saver.status().missing);
+        assert!(heard.followed.lock().unwrap().is_empty());
+
+        // 開いたときにファイルがなかった（手がかりがない）文書は追いかけない。
+        let c = a.with_file_name("c.md");
+        let (other, _) = Registry::new().open(&b).unwrap();
+        fs::rename(&b, &c).unwrap();
+        let (gone, _) = following(&other, Arc::clone(&locator), None);
+        *locator.0.lock().unwrap() = Some(c);
+        // `MovedTo::remember` はファイルがないと手がかりを作らない。
+        assert_eq!(gone.check_file(), Checked::Missing);
+    }
+
+    #[test]
+    fn 帯が出たあとに追いかけられるようになれば付け替えて帯を消す() {
+        let (_dir, a, document) = open(b"one\n");
+        let a = fs::canonicalize(a).unwrap();
+        let locator = Arc::new(MovedTo::default());
+        let (saver, _heard) = following(&document, Arc::clone(&locator), None);
+        let b = a.with_file_name("b.md");
+        fs::rename(&a, &b).unwrap();
+        assert_eq!(saver.check_file(), Checked::Missing);
+        assert!(saver.status().missing);
+
+        *locator.0.lock().unwrap() = Some(b.clone());
+        assert_eq!(saver.check_file(), Checked::Followed);
+
+        assert!(!saver.status().missing);
+        assert_eq!(document.path(), b);
     }
 }

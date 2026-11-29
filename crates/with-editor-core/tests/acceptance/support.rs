@@ -985,3 +985,72 @@ impl EventStream {
         }
     }
 }
+
+/// 名前の変更・移動の追いかけ方。`root` の `.Trash` をホームのフォルダのゴミ箱とする。macOS では OS の手がかり（NSURL の
+/// ブックマーク）を使う。ほかの OS（CI の Linux）は追いかけないので、ブックマークの代わりに、ファイルを指すもの
+/// （デバイスと inode）で `root` の中を探す手がかりに差し替える（名前を変えても・同じボリュームの中で動かしても同じ
+/// ファイルを指し、写して元を消すと別のファイルになるのはブックマークと同じ）。
+pub fn follow(root: &Path) -> with_editor_core::follow::Follow {
+    use with_editor_core::follow::{Follow, SystemLocator};
+    if cfg!(target_os = "macos") {
+        Follow::new(Arc::new(SystemLocator), Some(root.to_owned()))
+    } else {
+        Follow::new(
+            Arc::new(InodeLocator {
+                root: root.to_owned(),
+            }),
+            Some(root.to_owned()),
+        )
+    }
+}
+
+/// ファイルを指すもの（デバイスと inode）で `root` の中を探す手がかり（[`follow`]）。
+struct InodeLocator {
+    root: PathBuf,
+}
+
+#[cfg(unix)]
+impl with_editor_core::follow::Locator for InodeLocator {
+    fn remember(&self, path: &Path) -> Option<with_editor_core::follow::Bookmark> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        let mut bytes = meta.dev().to_le_bytes().to_vec();
+        bytes.extend(meta.ino().to_le_bytes());
+        Some(with_editor_core::follow::Bookmark::new(bytes))
+    }
+
+    fn locate(&self, bookmark: &with_editor_core::follow::Bookmark) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        let bytes = bookmark.as_bytes();
+        let dev = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
+        let ino = u64::from_le_bytes(bytes.get(8..16)?.try_into().ok()?);
+        let mut dirs = vec![self.root.clone()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    dirs.push(entry.path());
+                } else if meta.is_file() && meta.dev() == dev && meta.ino() == ino {
+                    return Some(entry.path());
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(not(unix))]
+impl with_editor_core::follow::Locator for InodeLocator {
+    fn remember(&self, _path: &Path) -> Option<with_editor_core::follow::Bookmark> {
+        None
+    }
+
+    fn locate(&self, _bookmark: &with_editor_core::follow::Bookmark) -> Option<PathBuf> {
+        None
+    }
+}
