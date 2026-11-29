@@ -641,7 +641,7 @@ async fn file_131_a_json_backup_is_restored_and_a_binary_file_is_not_opened_and_
         panic!("a.json のタブが 1 つ開く");
     };
     assert_eq!(window.document.name(), "a.json");
-    assert_eq!(window.document.path(), json_file);
+    assert_eq!(window.document.path().unwrap(), json_file);
     assert_eq!(app.content(&window.label), "{\"a\": 1}\nx");
     app.quit(Answer::DontSave).await?;
 
@@ -685,14 +685,15 @@ async fn file_114_restored_tabs_are_newest_first_and_the_newest_is_selected_and_
     let tab_paths: Vec<PathBuf> = window
         .tabs()
         .iter()
-        .map(|label| app.windows.document(label).unwrap().path())
+        .map(|label| app.windows.document(label).unwrap().path().unwrap())
         .collect();
     assert_eq!(tab_paths, [b.clone(), a.clone()], "新しい順に左から");
     assert_eq!(
         app.windows
             .document(window.selected().unwrap())
             .unwrap()
-            .path(),
+            .path()
+            .unwrap(),
         b,
         "新しいほうのタブが選ばれる"
     );
@@ -1000,7 +1001,7 @@ async fn restore_skips_a_path_that_became_a_folder_and_opens_the_rest() -> anyho
     let app = App::launch(&data).await?;
     let (opened, notices) = app.restore(&mut Tabs::new());
     assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].document.path(), a);
+    assert_eq!(opened[0].document.path().unwrap(), a);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].title, "開けません");
     assert!(data.backup_of(&b).is_some());
@@ -1050,5 +1051,37 @@ async fn file_153_backup_after_reopening_as_shift_jis_keeps_the_encoding_and_res
         "下端の欄の文字コード: {status:?}"
     );
     client.cancel().await?;
+    app.quit(Answer::DontSave).await
+}
+
+#[tokio::test]
+async fn file_245_untitled_is_not_backed_up_and_imports_external_changes_after_the_first_save()
+-> anyhow::Result<()> {
+    let data = Data::new()?;
+    let app = App::launch(&data).await?;
+    let window = FakeWindow::open_untitled(&app.windows, &app.server.registry)?;
+    window.type_at_end(&app.windows, "x")?;
+    app.wait(Duration::from_secs(3));
+    tokio::time::sleep(SETTLE).await;
+    assert!(data.entries().is_empty(), "控えは増えない");
+
+    let n = data.files().join("n.md");
+    app.windows
+        .save_untitled(&app.server.registry, &window.label, &n)?;
+    assert_eq!(read(&n), "x");
+    // 監視の知らせ（2 秒以内）は `check_file` を呼ぶことにする。
+    replace_externally(&n, "外で書いた\n".as_bytes())?;
+    assert_eq!(
+        app.windows.check_file(&window.label),
+        Some(with_editor_core::save::Checked::Imported)
+    );
+    assert_eq!(app.content(&window.label), "外で書いた\n");
+    assert!(!app.status(&window.label).dirty);
+
+    // 最初の保存のあとは、ファイルのある文書と同じに控える。
+    window.process(&app.windows)?;
+    window.type_at_end(&app.windows, "追記")?;
+    app.wait(TWO_SECONDS);
+    assert!(eventually(WITHIN, || data.backup_of(&n).is_some()).await);
     app.quit(Answer::DontSave).await
 }

@@ -19,11 +19,12 @@ use crate::{
     files::show_notice,
 };
 
-/// 呼んだウィンドウのタブの文書 `document_id` の、シンボリックリンクを解いた先のパス。
+/// 呼んだウィンドウのタブの文書 `document_id` の、シンボリックリンクを解いた先のパス。名称未設定の文書は `None`
+/// （文書のフォルダがないので、相対パスを解かない）。
 fn document_path<R: Runtime>(
     window: &WebviewWindow<R>,
     document_id: &str,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<Option<std::path::PathBuf>, String> {
     check_tab(window, document_id)?;
     window
         .state::<DocumentWindows>()
@@ -42,7 +43,7 @@ pub async fn preview_image<R: Runtime>(
 ) -> Result<Response, String> {
     let path = document_path(&window, &document_id)?;
     // 20 MB までのファイルを読むので、画面のスレッドを止めないよう別のスレッドで読む。
-    tauri::async_runtime::spawn_blocking(move || preview::read_image(&path, &target))
+    tauri::async_runtime::spawn_blocking(move || preview::read_image(path.as_deref(), &target))
         .await
         .map_err(|e| e.to_string())?
         .map(Response::new)
@@ -73,7 +74,7 @@ pub fn preview_open_link<R: Runtime>(
     target: String,
 ) -> Result<LinkOutcome, String> {
     let path = document_path(&window, &document_id)?;
-    let file = match preview::link_target(&path, &target) {
+    let file = match preview::link_target(path.as_deref(), &target) {
         Ok(file) => file,
         Err(LinkError::NotFound) => return Ok(LinkOutcome::NotFound),
         Err(LinkError::NotAFile { name }) => return Ok(LinkOutcome::NotOpenable { name }),
@@ -103,6 +104,6 @@ pub fn preview_open_link<R: Runtime>(
         );
         return Ok(LinkOutcome::Dialog);
     }
-    crate::recent::record(&app, &opened.document.path());
+    crate::recent::record_document(&app, &opened.document);
     Ok(LinkOutcome::Opened)
 }

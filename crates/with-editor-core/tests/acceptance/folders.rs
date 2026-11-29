@@ -336,7 +336,7 @@ async fn folder_015_cmd_o_in_a_folder_window_opens_outside_files_in_that_window(
         folders::folder_window_title(Some(("out.md", false)), "notes"),
         "out.md — notes"
     );
-    let path = windows.document(&out.label).unwrap().path();
+    let path = windows.document(&out.label).unwrap().path().unwrap();
     assert_eq!(
         folders::relative_names(&folder, &path),
         None,
@@ -587,7 +587,7 @@ async fn folder_010_a_document_inside_a_closed_folder_is_located_under_its_paren
     tabs.place_in(Some(&label), &deep.label);
 
     // 今の文書の行は、開いたフォルダからたどった sub の中の deep.md（親の行は sub）。
-    let path = windows.document(&deep.label).unwrap().path();
+    let path = windows.document(&deep.label).unwrap().path().unwrap();
     assert_eq!(
         folders::relative_names(&folder, &path),
         Some(vec!["sub".to_owned(), "deep.md".to_owned()])

@@ -92,11 +92,13 @@ pub fn target_path(input: &Value) -> Option<PathBuf> {
 
 /// 開いている文書を書き換えようとしているなら、止める理由の文。
 pub fn deny_reason(registry: &Registry, input: &Value) -> Option<String> {
+    // 名称未設定の文書はパスを持たないので、どの対象のパスとも合わない（`find` はパスのある文書だけを返す）。
     let document = registry.find(target_path(input)?)?;
+    let target = document.path()?;
     let unsaved = document.lock().unsaved();
     let mut reason = format!(
         "{} は with-editor で開いている文書で、人間が同時に編集しています。Edit・Write などでファイルを書き換えず、MCP の with-editor のツールを使ってください（read_document で読み、replace_text・insert_text・replace_section で編集。表の文書は read_table・set_cells などを使う）。",
-        document.path().display()
+        target.display()
     );
     if unsaved {
         reason.push_str(UNSAVED_NOTE);
@@ -184,7 +186,7 @@ mod tests {
         assert!(
             reason.starts_with(&format!(
                 "{} は with-editor で開いている文書で、",
-                document.path().display()
+                document.path().unwrap().display()
             )),
             "{reason}"
         );

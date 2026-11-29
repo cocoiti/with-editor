@@ -647,7 +647,7 @@ async fn file_050_save_as_an_open_document_shows_a_dialog_and_changes_nothing() 
         })
     );
     assert_eq!(read(&b), "b\n");
-    assert_eq!(windows.document(&window.label).unwrap().path(), a);
+    assert_eq!(windows.document(&window.label).unwrap().path().unwrap(), a);
     assert!(windows.save_status(&window.label).unwrap().missing);
     server.stop().await
 }

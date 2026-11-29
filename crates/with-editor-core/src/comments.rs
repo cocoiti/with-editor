@@ -138,8 +138,8 @@ pub struct Thread {
     pub thread_id: String,
     /// スレッドの付いた文書の ID（`doc-{番号}`）。
     pub document_id: String,
-    /// 文書の今のパス。
-    pub path: String,
+    /// 文書の今のパス。名称未設定の文書（まだ保存していない文書）は `null`。
+    pub path: Option<String>,
     /// `open` か `resolved`。
     pub state: ThreadState,
     /// 範囲の文字がすべて消えたか。
@@ -349,7 +349,7 @@ fn views(
     include: impl Fn(&StoredThread) -> bool,
 ) -> Vec<ThreadPayload> {
     let document_id = document.id().to_owned();
-    let path = document.path().display().to_string();
+    let path = document.path().map(|p| p.display().to_string());
     let doc = state.doc();
     let text = doc.get_or_insert_text(CONTENT);
     let txn = doc.transact();
@@ -1049,7 +1049,7 @@ mod tests {
         assert!(
             document
                 .lock()
-                .import_external(&path, "追加\n一\n古い文\n三\n")
+                .import_external(path.as_deref(), "追加\n一\n古い文\n三\n")
         );
         let thread = only(&f.comments, &document);
         assert_eq!((thread.start_line, thread.end_line), (3, 3));

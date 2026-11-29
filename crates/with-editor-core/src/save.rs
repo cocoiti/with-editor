@@ -267,6 +267,16 @@ impl From<Unrepresentable> for SaveError {
 }
 
 impl SaveError {
+    /// 名称未設定の文書（パスがない）なので書かなかったこと。名称未設定の文書は最初の保存（保存先の画面）でだけ書く
+    /// （`docs/spec/files.md` の「新しく作る」の「最初の保存」）。
+    pub fn untitled() -> Self {
+        Self {
+            kind: io::ErrorKind::NotFound,
+            reason: "まだ保存していない文書です".to_owned(),
+            missing: false,
+        }
+    }
+
     /// ファイルがなくなったため書かなかったこと。
     pub fn missing() -> Self {
         Self {
@@ -552,10 +562,13 @@ impl Saver {
         backups: Option<&Backups>,
         following: Option<Following>,
     ) -> Self {
+        // 名称未設定の文書（パスがない）は控えず、監視も追いかけもしない（`docs/spec/files.md` の「新しく作る」）。
+        let file = document.path();
         let bookmark = following
             .as_ref()
-            .and_then(|f| f.follow.remember(&document.path()));
-        let backup = backups.map(|backups| backups.watch(&document));
+            .zip(file.as_deref())
+            .and_then(|(f, path)| f.follow.remember(path));
+        let backup = backups.and_then(|backups| backups.watch(&document));
         let observer = format!("save:{}", NEXT_OBSERVER.fetch_add(1, Ordering::Relaxed));
         let shared = {
             let state = document.lock();
@@ -609,18 +622,15 @@ impl Saver {
                 .expect("文書のロックの中では、ほかのトランザクションはない");
             shared
         };
-        if watching {
+        if let Some(file) = file.filter(|_| watching) {
             let weak: Weak<Shared> = Arc::downgrade(&shared);
-            let watcher = FileWatcher::start(&shared.document.path(), watch::DEBOUNCE, move || {
+            let watcher = FileWatcher::start(&file, watch::DEBOUNCE, move || {
                 if let Some(shared) = weak.upgrade() {
                     shared.check_file();
                 }
             })
             .map_err(|e| {
-                eprintln!(
-                    "{} の監視を始められない: {e}",
-                    shared.document.path().display()
-                );
+                eprintln!("{} の監視を始められない: {e}", file.display());
             })
             .ok();
             *shared.watcher() = watcher;
@@ -705,6 +715,15 @@ impl Saver {
         self.shared.save_as(path)?;
         self.shared.watch_current_path();
         Ok(())
+    }
+
+    /// 名称未設定の文書の今の内容を `path`（シンボリックリンクを解決したパス）に、改行 LF・BOM のない UTF-8（名称未設定の
+    /// 文書の改行コード・文字コード）で書き、文書をそのパスの文書にする（`docs/spec/files.md` の「新しく作る」の
+    /// 「最初の保存」）。書き方は「別名で保存…」と同じ（[`create_file`]）。書けなかったときは文書を変えず、帯も出さない
+    /// （呼ぶ側がダイアログで知らせる）。書いたら `true`、やめたあとは書かずに `false`。この保存は監視も控えもしないので、
+    /// 書けたら呼ぶ側が保存を始め直す。
+    pub fn save_first(&self, path: &Path) -> Result<bool, SaveError> {
+        self.shared.save_first(path)
     }
 
     /// 文書のファイルを `to`（新しいパス）に動かし、文書をそのパスの文書にする（メニューの「名称変更…」「移動…」。
@@ -817,15 +836,19 @@ impl Shared {
 
     /// 監視の先を文書の今のパスにする。
     fn watch_current_path(&self) {
-        if let Some(watcher) = &*self.watcher() {
-            watcher.set_path(&self.document.path());
+        if let Some(watcher) = &*self.watcher()
+            && let Some(path) = self.document.path()
+        {
+            watcher.set_path(&path);
         }
     }
 
     /// 文書の今のパスのファイルの手がかりを覚え直す（追いかけるとき。書き込みのロックの中で呼ぶ）。
     fn remember(&self) {
-        if let Some(following) = &self.following {
-            let bookmark = following.follow.remember(&self.document.path());
+        if let Some(following) = &self.following
+            && let Some(path) = self.document.path()
+        {
+            let bookmark = following.follow.remember(&path);
             self.state().bookmark = bookmark;
         }
     }
@@ -965,7 +988,9 @@ impl Shared {
                 Err(e) => return Err(e),
             }
         }
-        let path = self.document.path();
+        let Some(path) = self.document.path() else {
+            return Err(SaveError::untitled());
+        };
         let (content, result) = match self.snapshot() {
             Ok((content, bytes)) => {
                 let result = match mode {
@@ -1017,7 +1042,7 @@ impl Shared {
     /// シートか帯で尋ねる）、未保存なら `false` を返す。未保存でなければ取り込んだあとの本文がファイルと同じになるので、
     /// 書いてよい。ファイルがない・読めないときは書かずに、その帯を出してエラーを返す。
     fn check_before_writing(&self, reading: Reading) -> Result<bool, SaveError> {
-        let path = self.document.path();
+        let path = self.document.path().ok_or_else(SaveError::untitled)?;
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1124,6 +1149,20 @@ impl Shared {
         result
     }
 
+    /// [`Saver::save_first`] の中身。
+    fn save_first(&self, path: &Path) -> Result<bool, SaveError> {
+        let _writing = self.writing();
+        if self.state().stopped {
+            return Ok(false);
+        }
+        let (content, bytes) = self.snapshot()?;
+        create_file(path, &bytes)?;
+        self.record(content, &Ok(()), Some(crate::document::resolve(path)));
+        // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
+        self.publish(true);
+        Ok(true)
+    }
+
     /// 文書のファイルを `to` に動かし、動かせたら文書のパスを変える。動かしたことによるファイルの変化は、書き込みの
     /// ロックの中でパスを変えるので、監視の知らせで読むときには新しいパスを読む（外部の変更とも、なくなったこととも
     /// 扱わない）。
@@ -1132,7 +1171,8 @@ impl Shared {
         if self.state().stopped {
             return Ok(None);
         }
-        let relocated = crate::relocate::relocate_file(&self.document.path(), to)?;
+        let from = self.document.path().ok_or_else(SaveError::untitled)?;
+        let relocated = crate::relocate::relocate_file(&from, to)?;
         self.repoint(to.to_owned());
         self.remember();
         // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
@@ -1172,7 +1212,9 @@ impl Shared {
         if self.state().stopped {
             return Checked::Unchanged;
         }
-        let path = self.document.path();
+        let Some(path) = self.document.path() else {
+            return Checked::Unchanged;
+        };
         let checked = match fs::read(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => match self.follow(&path) {
                 Some(followed) => followed,
@@ -1193,8 +1235,10 @@ impl Shared {
         if checked == Checked::Followed {
             // 題名（ファイル名）が変わるので、状態が同じでも知らせる。内容を取り込んだときも、追いかけた知らせだけを出す。
             self.publish(true);
-            if let Some(followed) = &self.listeners.followed {
-                followed(&path, &self.document.path());
+            if let Some(followed) = &self.listeners.followed
+                && let Some(to) = self.document.path()
+            {
+                followed(&path, &to);
             }
             return checked;
         }
@@ -1272,7 +1316,9 @@ impl Shared {
             }
         }
         // ファイルがなくなっていたときの帯は、監視の知らせ（`check_file`）で出す。
-        let bytes = fs::read(self.document.path()).map_err(ReopenError::Unreadable)?;
+        // 名称未設定の文書には読み直すファイルがない（シートは出さない）。
+        let path = self.document.path().ok_or(ReopenError::Closed)?;
+        let bytes = fs::read(path).map_err(ReopenError::Unreadable)?;
         let decoded =
             text::decode_with(bytes, charset).map_err(|_| ReopenError::Invalid(charset))?;
         self.take_reloaded(decoded);
@@ -1291,7 +1337,9 @@ impl Shared {
                 return Err(RevertError::Missing);
             }
         }
-        let bytes = match fs::read(self.document.path()) {
+        // 名称未設定の文書には戻すファイルがない（シートは出さない）。
+        let path = self.document.path().ok_or(RevertError::Closed)?;
+        let bytes = match fs::read(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // 監視の知らせを待たずに帯を出す（以後は監視で知ったときと同じ）。
                 self.mark_missing();
@@ -1402,7 +1450,7 @@ impl Shared {
             state.disk = None;
             state.confirming = false;
         }
-        document.import_external(&self.document.path(), &theirs);
+        document.import_external(self.document.path().as_deref(), &theirs);
         let written = document.last_written().to_owned();
         let changed = document.content() != written;
         let mut state = self.state();
@@ -2693,7 +2741,7 @@ mod tests {
         saver.save_as(&b).unwrap();
 
         assert_eq!(fs::read_to_string(&b).unwrap(), "ab");
-        assert_eq!(document.path(), b);
+        assert_eq!(document.path().unwrap(), b);
         assert_eq!(document.name(), "b.md");
         assert_eq!(saver.status(), SaveStatus::default());
         assert_eq!(rx.try_iter().last(), Some(SaveStatus::default()));
@@ -2716,7 +2764,7 @@ mod tests {
         let error = saver.save_as(&dir.path().join("none/b.md")).unwrap_err();
 
         assert_eq!(saver.status().error, Some(error.message()));
-        assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+        assert_eq!(document.path().unwrap(), fs::canonicalize(&path).unwrap());
     }
 
     #[test]
@@ -2739,7 +2787,7 @@ mod tests {
             }
         );
         assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFa\r\n");
-        assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+        assert_eq!(document.path().unwrap(), fs::canonicalize(&path).unwrap());
         assert!(saver.status().dirty);
         assert_eq!(saver.status().error, None);
     }
@@ -2756,7 +2804,7 @@ mod tests {
         let relocated = saver.relocate(&to).unwrap();
 
         assert_eq!(relocated, Some(Relocated::Moved));
-        assert_eq!(document.path(), to);
+        assert_eq!(document.path().unwrap(), to);
         assert_eq!(fs::read(&to).unwrap(), b"theirs\n");
         assert!(!path.exists());
         let status = saver.status();
@@ -2772,7 +2820,7 @@ mod tests {
         let error = saver.relocate(&dir.path().join("none/b.md")).unwrap_err();
 
         assert!(!error.reason().is_empty());
-        assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+        assert_eq!(document.path().unwrap(), fs::canonicalize(&path).unwrap());
         assert_eq!(saver.status(), SaveStatus::default());
     }
 
@@ -3213,6 +3261,34 @@ mod tests {
     }
 
     #[test]
+    fn 名称未設定の文書は追いかけない_最初の保存のあとは追いかける() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new();
+        let document = registry.open_untitled();
+        let locator = Arc::new(MovedTo::default());
+        *locator.0.lock().unwrap() = Some(dir.path().join("elsewhere.md"));
+        let (saver, heard) = following(&document, Arc::clone(&locator), None);
+        append(&document, "x");
+
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert_eq!(document.path(), None);
+        assert!(heard.followed.lock().unwrap().is_empty());
+
+        let n = dir.path().join("n.md");
+        assert!(saver.save_first(&n).unwrap());
+        drop(saver);
+        let n = fs::canonicalize(&n).unwrap();
+        let (saver, heard) = following(&document, Arc::clone(&locator), None);
+        let b = n.with_file_name("b.md");
+        fs::rename(&n, &b).unwrap();
+        *locator.0.lock().unwrap() = Some(b.clone());
+
+        assert_eq!(saver.check_file(), Checked::Followed);
+        assert_eq!(document.path().as_deref(), Some(b.as_path()));
+        assert_eq!(*heard.followed.lock().unwrap(), [(n, b)]);
+    }
+
+    #[test]
     fn ファイルがなく手がかりの場所にあれば付け替えて知らせ_書くのは新しいパス() {
         let (_dir, a, document) = open(b"one\n");
         let a = fs::canonicalize(a).unwrap();
@@ -3225,7 +3301,7 @@ mod tests {
 
         assert_eq!(saver.check_file(), Checked::Followed);
 
-        assert_eq!(document.path(), b);
+        assert_eq!(document.path().as_deref(), Some(b.as_path()));
         assert_eq!(heard.names.lock().unwrap().last().unwrap(), "b.md");
         assert_eq!(*heard.followed.lock().unwrap(), [(a.clone(), b.clone())]);
         let status = saver.status();
@@ -3270,7 +3346,7 @@ mod tests {
         // ほかの開いている文書のパス。
         *locator.0.lock().unwrap() = Some(b.clone());
         assert_eq!(saver.check_file(), Checked::Missing);
-        assert_eq!(document.path(), a);
+        assert_eq!(document.path().as_deref(), Some(a.as_path()));
         assert!(saver.status().missing);
         assert!(heard.followed.lock().unwrap().is_empty());
 
@@ -3299,6 +3375,6 @@ mod tests {
         assert_eq!(saver.check_file(), Checked::Followed);
 
         assert!(!saver.status().missing);
-        assert_eq!(document.path(), b);
+        assert_eq!(document.path().as_deref(), Some(b.as_path()));
     }
 }

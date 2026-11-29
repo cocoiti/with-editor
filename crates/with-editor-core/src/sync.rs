@@ -385,7 +385,9 @@ impl DocumentWindows {
                         .unwrap_or_else(|e| e.into_inner())
                         .windows
                         .iter()
-                        .any(|(other, w)| *other != label && w.document.path() == path)
+                        .any(|(other, w)| {
+                            *other != label && w.document.path().as_deref() == Some(path)
+                        })
                 })
             });
             save::Following { follow, taken }
@@ -490,26 +492,62 @@ impl DocumentWindows {
         Ok(self.add(document).0)
     }
 
-    /// 保存先を決める画面で決めた `chosen` に空のファイルを作り、その文書のウィンドウのラベルを返す
-    /// （`docs/spec/files.md` の「新しく作る」）。拡張子がなければ `.md` を足す（[`files::new_file_path`]）。
-    /// そのパスの文書をすでに開いていれば、ファイルを空にせず、その文書のウィンドウのラベルを返す。
-    /// 既にあるファイルを空にするのは、`chosen` がそのまま作るパスのとき（OS の置き換えの確かめを経たとき）だけ。
-    /// `.md` を足した名前のファイルが既にあれば、空にせず [`CreateError::Exists`]。
-    pub fn create(
+    /// 空の名称未設定の文書を登録簿に開き（[`Registry::open_untitled`]）、その文書のウィンドウのラベルを返す
+    /// （`docs/spec/files.md` の「新しく作る」）。ファイルは作らず、監視も控えもしない。
+    pub fn open_untitled(&self, registry: &Registry) -> OpenedWindow {
+        self.add(registry.open_untitled()).0
+    }
+
+    /// 名称未設定の文書 `label` を、保存先の画面で決めた `chosen` に書き、文書をそのパスのファイルのある文書にする
+    /// （`docs/spec/files.md` の「新しく作る」の「最初の保存」）。拡張子がなければ `.md` を足す
+    /// （[`files::new_file_path`]）。そのパス（シンボリックリンクは解決した先）をアプリで開いていれば書かずに
+    /// [`SaveAsError::AlreadyOpen`]、`.md` を足した名前のファイル・フォルダが既にあれば書かずに
+    /// [`SaveAsError::Create`]（[`CreateError::Exists`]）、書けなかったときは [`SaveAsError::Save`]（帯は出さない）。
+    /// どの場合も、書かなかったときは文書を名称未設定のまま変えない。書けたら文書の ID・タブはそのままに、ファイルの
+    /// 監視と控えを始める。そのウィンドウがない・名称未設定の文書でないときは何もしない。
+    pub fn save_untitled(
         &self,
         registry: &Registry,
+        label: &str,
         chosen: impl AsRef<Path>,
-    ) -> Result<OpenedWindow, CreateError> {
+    ) -> Result<(), SaveAsError> {
+        let Some(saver) = self.saver(label) else {
+            return Ok(());
+        };
+        let document = Arc::clone(saver.document());
+        if !document.is_untitled() {
+            return Ok(());
+        }
         let chosen = chosen.as_ref();
         let path = files::new_file_path(chosen);
-        if registry.find(&path).is_none() {
-            if path == chosen {
-                files::create_empty(&path)?;
-            } else {
-                files::create_new_empty(&path)?;
-            }
+        if registry.find(&path).is_some() {
+            return Err(SaveAsError::AlreadyOpen { path });
         }
-        self.open(registry, &path).map_err(CreateError::Open)
+        if path != chosen && fs::symlink_metadata(&path).is_ok() {
+            return Err(SaveAsError::Create(CreateError::Exists { path }));
+        }
+        // シンボリックリンクを決めたら、リンクを普通のファイルで置き換えず、たどった先に書く。
+        let resolved = crate::document::resolve(&path);
+        if !saver.save_first(&resolved).map_err(SaveAsError::Save)? {
+            return Ok(());
+        }
+        // ファイルのある文書として、監視と控えのある保存を始め直す（名称未設定の間は持たない）。
+        let restarted = Arc::new(self.start_saver(label, &document));
+        let replaced = {
+            let mut windows = self.lock();
+            match windows.windows.get_mut(label) {
+                Some(window) if Arc::ptr_eq(&window.saver, &saver) => {
+                    Some(std::mem::replace(&mut window.saver, Arc::clone(&restarted)))
+                }
+                _ => None,
+            }
+        };
+        match replaced {
+            Some(old) => old.stop(),
+            // 書いている間に閉じた。
+            None => restarted.stop(),
+        }
+        Ok(())
     }
 
     /// 文書のウィンドウが 1 つもないか。
@@ -695,8 +733,14 @@ impl DocumentWindows {
         let Some(saver) = self.saver(label) else {
             return Ok(Saved::Written);
         };
+        let Some(current) = saver.document().path() else {
+            // 名称未設定の文書の「別名で保存…」は最初の保存にする。
+            return self
+                .save_untitled(registry, label, chosen)
+                .map(|()| Saved::Written);
+        };
         let chosen = chosen.as_ref();
-        let path = files::save_as_path(chosen, &saver.document().path());
+        let path = files::save_as_path(chosen, &current);
         if let Some(open) = registry.find(&path) {
             if Arc::ptr_eq(&open, saver.document()) {
                 return saver.save().map_err(SaveAsError::Save);
@@ -728,8 +772,12 @@ impl DocumentWindows {
         let Some(saver) = self.saver(label) else {
             return Ok(None);
         };
+        // 名称未設定の文書は複製しない（「複製…」は押せない）。
+        let Some(current) = saver.document().path() else {
+            return Ok(None);
+        };
         let chosen = chosen.as_ref();
-        let path = files::save_as_path(chosen, &saver.document().path());
+        let path = files::save_as_path(chosen, &current);
         if registry.find(&path).is_some() {
             return Err(DuplicateError::AlreadyOpen { path });
         }
@@ -765,7 +813,10 @@ impl DocumentWindows {
             return Ok(Relocation::Unchanged);
         };
         let name = relocate::rename_name(input)?;
-        let current = saver.document().path();
+        // 名称未設定の文書は名称変更しない（「名称変更…」は押せない）。
+        let Some(current) = saver.document().path() else {
+            return Ok(Relocation::Unchanged);
+        };
         if current.file_name() == Some(std::ffi::OsStr::new(name)) {
             return Ok(Relocation::Unchanged);
         }
@@ -802,7 +853,10 @@ impl DocumentWindows {
             return Ok(Relocation::Unchanged);
         };
         let folder = crate::document::resolve(folder.as_ref());
-        let current = saver.document().path();
+        // 名称未設定の文書は移動しない（「移動…」は押せない）。
+        let Some(current) = saver.document().path() else {
+            return Ok(Relocation::Unchanged);
+        };
         if current.parent() == Some(folder.as_path()) {
             return Ok(Relocation::Unchanged);
         }
@@ -970,7 +1024,7 @@ mod tests {
             lead: 0,
         };
         document.lock().apply_agent_edit(
-            &document.path(),
+            document.path().as_deref(),
             "edit-1".into(),
             Editor {
                 session_id: None,
@@ -1215,82 +1269,181 @@ mod tests {
         assert!(windows.is_empty());
     }
 
+    /// 名称未設定の文書を開き、`content` を打ったことにする。
+    fn untitled_with(
+        windows: &DocumentWindows,
+        registry: &Registry,
+        content: &str,
+    ) -> OpenedWindow {
+        let opened = windows.open_untitled(registry);
+        let state = opened.document.lock();
+        let text = state.doc().get_or_insert_text(CONTENT);
+        text.insert(&mut state.doc().transact_mut(), 0, content);
+        drop(state);
+        opened
+    }
+
     #[test]
-    fn create_makes_an_empty_file_and_opens_it() {
+    fn open_untitled_makes_no_file_and_names_with_the_smallest_unused_number() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Registry::new();
         let windows = DocumentWindows::new();
 
-        let created = windows.create(&registry, dir.path().join("memo")).unwrap();
+        let first = windows.open_untitled(&registry);
+        let second = windows.open_untitled(&registry);
+        let third = windows.open_untitled(&registry);
 
-        assert!(created.new);
-        assert_eq!(created.document.name(), "memo.md");
-        assert_eq!(fs::read(dir.path().join("memo.md")).unwrap(), b"");
-        assert!(!dir.path().join("memo").exists());
-        let state = created.document.lock();
-        assert_eq!(state.content(), "");
-        assert!(!state.bom());
-        assert_eq!(state.line_ending(), crate::document::LineEnding::Lf);
+        assert!(first.new);
+        assert_eq!(first.document.name(), "名称未設定");
+        assert_eq!(second.document.name(), "名称未設定 2");
+        assert_eq!(third.document.name(), "名称未設定 3");
+        assert_eq!(first.document.path(), None);
+        assert!(first.document.is_untitled());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        {
+            let state = first.document.lock();
+            assert_eq!(state.content(), "");
+            assert_eq!(state.last_written(), "");
+            assert!(!state.bom());
+            assert_eq!(state.charset(), Charset::UTF_8);
+            assert_eq!(state.line_ending(), crate::document::LineEnding::Lf);
+        }
+        assert_eq!(
+            windows.save_status(&first.label).map(|s| s.dirty),
+            Some(false)
+        );
+
+        // 閉じた番号は空き、次に使う。ほかの文書の名前は変えない。
+        windows.close(&registry, &first.label);
+        assert_eq!(
+            windows.open_untitled(&registry).document.name(),
+            "名称未設定"
+        );
+        assert_eq!(
+            windows.open_untitled(&registry).document.name(),
+            "名称未設定 4"
+        );
+        assert_eq!(second.document.name(), "名称未設定 2");
     }
 
     #[test]
-    fn create_empties_an_existing_file_that_is_not_open() {
-        let (dir, registry, _) = open("中身\n");
+    fn save_untitled_writes_lf_utf8_and_keeps_the_document_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new();
         let windows = DocumentWindows::new();
+        let opened = untitled_with(&windows, &registry, "一行目\nあ");
+        assert_eq!(
+            windows.save_status(&opened.label).map(|s| s.dirty),
+            Some(true)
+        );
 
-        let created = windows.create(&registry, dir.path().join("a.md")).unwrap();
+        windows
+            .save_untitled(&registry, &opened.label, dir.path().join("new"))
+            .unwrap();
 
-        assert!(created.new);
-        assert_eq!(fs::read(dir.path().join("a.md")).unwrap(), b"");
-        assert_eq!(created.document.content(), "");
+        let path = fs::canonicalize(dir.path().join("new.md")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), "一行目\nあ".as_bytes());
+        assert_eq!(opened.document.path(), Some(path.clone()));
+        assert_eq!(opened.document.name(), "new.md");
+        assert_eq!(opened.document.id(), opened.label);
+        assert_eq!(
+            windows.save_status(&opened.label).map(|s| s.dirty),
+            Some(false)
+        );
+        assert!(registry.find(&path).is_some());
+        // 名前は空き、次の名称未設定の文書が使う。
+        assert_eq!(
+            windows.open_untitled(&registry).document.name(),
+            "名称未設定"
+        );
+        // そのあとはファイルのある文書と同じに保存する。
+        windows.save(&opened.label).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), "一行目\nあ".as_bytes());
     }
 
     #[test]
-    fn create_on_an_open_document_keeps_the_file_and_returns_its_window() {
-        let (_dir, registry, path) = open("中身\n");
+    fn save_untitled_does_not_write_when_the_name_cannot_be_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new();
         let windows = DocumentWindows::new();
-        let opened = windows.open(&registry, &path).unwrap();
-
-        let again = windows.create(&registry, &path).unwrap();
-
-        assert!(!again.new);
-        assert_eq!(again.label, opened.label);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "中身\n");
-        assert_eq!(registry.list().len(), 1);
-    }
-
-    #[test]
-    fn create_does_not_empty_an_existing_file_reached_by_adding_md() {
-        let (dir, registry, _) = open("中身\n");
+        let open_path = dir.path().join("a.md");
+        fs::write(&open_path, "開いている\n").unwrap();
+        windows.open(&registry, &open_path).unwrap();
         fs::write(dir.path().join("memo.md"), "残す\n").unwrap();
-        let windows = DocumentWindows::new();
+        let opened = untitled_with(&windows, &registry, "x");
 
-        let error = windows
-            .create(&registry, dir.path().join("memo"))
+        let exists = windows
+            .save_untitled(&registry, &opened.label, dir.path().join("memo"))
             .unwrap_err();
+        assert_eq!(exists.first_save_notice().body, "memo.md は既にあります");
+        let open = windows
+            .save_untitled(&registry, &opened.label, &open_path)
+            .unwrap_err();
+        assert_eq!(open.first_save_notice().body, "すでに開いている文書です");
 
-        assert!(matches!(error, CreateError::Exists { .. }));
-        assert_eq!(error.notice().body, "memo.md は既にあります");
         assert_eq!(
             fs::read_to_string(dir.path().join("memo.md")).unwrap(),
             "残す\n"
         );
+        assert_eq!(fs::read_to_string(&open_path).unwrap(), "開いている\n");
         assert!(!dir.path().join("memo").exists());
-        assert!(windows.is_empty());
+        assert!(opened.document.is_untitled());
+        assert_eq!(opened.document.name(), "名称未設定");
+        let status = windows.save_status(&opened.label).unwrap();
+        assert!(status.dirty);
+        assert_eq!(status.error, None);
     }
 
     #[test]
-    fn create_makes_a_file_of_any_extension() {
+    fn save_untitled_replaces_a_file_that_is_not_open() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Registry::new();
         let windows = DocumentWindows::new();
+        let b = dir.path().join("b.md");
+        fs::write(&b, "古い\n").unwrap();
+        let opened = untitled_with(&windows, &registry, "新しい内容");
 
-        windows
-            .create(&registry, dir.path().join("a.json"))
-            .unwrap();
+        windows.save_untitled(&registry, &opened.label, &b).unwrap();
 
-        assert_eq!(fs::read(dir.path().join("a.json")).unwrap(), b"");
-        assert_eq!(registry.list().len(), 1);
+        assert_eq!(fs::read_to_string(&b).unwrap(), "新しい内容");
+        assert_eq!(opened.document.name(), "b.md");
+    }
+
+    #[test]
+    fn untitled_documents_are_not_saved_renamed_moved_or_duplicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new();
+        let windows = DocumentWindows::new();
+        let opened = untitled_with(&windows, &registry, "x");
+
+        assert!(windows.save(&opened.label).is_err());
+        assert_eq!(
+            windows.rename(&registry, &opened.label, "b.md").unwrap(),
+            Relocation::Unchanged
+        );
+        assert_eq!(
+            windows
+                .move_to(&registry, &opened.label, dir.path())
+                .unwrap(),
+            Relocation::Unchanged
+        );
+        assert!(
+            windows
+                .duplicate(&registry, &opened.label, dir.path().join("c.md"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            windows.revert(&opened.label),
+            Err(RevertError::Closed)
+        ));
+        assert!(matches!(
+            windows.reopen(&opened.label, Charset::UTF_8),
+            Err(ReopenError::Closed)
+        ));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(opened.document.is_untitled());
+        assert_eq!(windows.save_status(&opened.label).unwrap().error, None);
     }
 
     #[test]
@@ -1315,7 +1468,7 @@ mod tests {
     #[test]
     fn typed_text_is_unsaved_until_saved_and_closing_does_not_write() {
         let (_dir, registry, windows, window) = synced("本文\n");
-        let path = registry.list()[0].path().to_owned();
+        let path = registry.list()[0].path().unwrap();
 
         windows
             .receive("doc-1", &window.type_at(0, "人間"))
@@ -1363,11 +1516,11 @@ mod tests {
 
         let b = fs::canonicalize(dir.path().join("b.md")).unwrap();
         assert_eq!(fs::read_to_string(&b).unwrap(), "本文\n");
-        assert_eq!(registry.list()[0].path(), b);
+        assert_eq!(registry.list()[0].path().unwrap(), b);
         assert!(registry.find(&path).is_none());
         // パスが変わっても文書の ID（ラベル）は変わらない。
         assert_eq!(registry.list()[0].id(), "doc-1");
-        assert_eq!(registry.find_by_id("doc-1").unwrap().path(), b);
+        assert_eq!(registry.find_by_id("doc-1").unwrap().path().unwrap(), b);
         assert_eq!(got.lock().unwrap().last().map(String::as_str), Some("b.md"));
         assert!(!windows.save_status("doc-1").unwrap().missing);
         // 閉じたら、新しいパスの文書が登録簿から外れる。
@@ -1399,7 +1552,7 @@ mod tests {
         assert_eq!(fs::read_link(&link).unwrap(), real);
         assert_eq!(fs::read_to_string(&real).unwrap(), "本文\n");
         let resolved = fs::canonicalize(&real).unwrap();
-        assert_eq!(windows.document("doc-1").unwrap().path(), resolved);
+        assert_eq!(windows.document("doc-1").unwrap().path().unwrap(), resolved);
         assert!(!windows.save_status("doc-1").unwrap().missing);
     }
 
@@ -1483,7 +1636,7 @@ mod tests {
             .unwrap();
 
         let saved = fs::canonicalize(dir.path().join("Makefile2")).unwrap();
-        assert_eq!(windows.document("doc-1").unwrap().path(), saved);
+        assert_eq!(windows.document("doc-1").unwrap().path().unwrap(), saved);
         assert!(!dir.path().join("Makefile2.md").exists());
     }
 
@@ -1514,14 +1667,17 @@ mod tests {
         assert!(opened.new);
         assert_eq!(fs::read(&copy).unwrap(), "\u{FEFF}一\r\n追記".as_bytes());
         assert_eq!(opened.document.content(), "一\n追記");
-        assert_eq!(opened.document.path(), fs::canonicalize(&copy).unwrap());
+        assert_eq!(
+            opened.document.path().unwrap(),
+            fs::canonicalize(&copy).unwrap()
+        );
         let status = windows.save_status(&opened.label).unwrap();
         assert!(!status.dirty);
         assert!(status.bom);
         // 元の文書は変わらない。
         assert!(windows.save_status("doc-1").unwrap().dirty);
         assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBF\xE4\xB8\x80\r\n");
-        assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+        assert_eq!(document.path().unwrap(), fs::canonicalize(&path).unwrap());
         assert_eq!(registry.list().len(), 2);
     }
 

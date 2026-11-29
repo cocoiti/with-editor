@@ -46,7 +46,7 @@ export interface AppBackend {
   onConnectionInfo(handler: (info: ConnectionInfo) => void): Promise<() => void>;
   /** ファイルを選ぶ画面を出す（docs/spec/files.md の「開く」）。画面を出したら戻る。 */
   openFile(): Promise<void>;
-  /** 保存先を決める画面を出す（docs/spec/files.md の「新しく作る」）。画面を出したら戻る。 */
+  /** 名称未設定の文書を開く（docs/spec/files.md の「新しく作る」）。保存先の画面は出さない。 */
   newFile(): Promise<void>;
   /** フォルダを選ぶ画面を出す（docs/spec/folders.md の「フォルダを開く」）。画面を出したら戻る。 */
   openFolder(): Promise<void>;
@@ -65,7 +65,7 @@ export const tauriBackend: AppBackend = {
   onConnectionInfo: (handler) =>
     listen<ConnectionInfo>(CONNECTION_INFO_CHANGED, (event) => handler(event.payload)),
   openFile: () => invoke<void>("open_file_dialog"),
-  newFile: () => invoke<void>("new_file_dialog"),
+  newFile: () => invoke<void>("new_document"),
   openFolder: () => invoke<void>("open_folder_dialog"),
   onDropTarget: (handler) =>
     getCurrentWebviewWindow().listen(DROP_TARGET, (event) =>

@@ -73,8 +73,8 @@ pub enum Author {
 pub struct OpenDocument {
     /// 文書の ID（`doc-{番号}`）。
     pub document_id: String,
-    /// 開いている文書のパス（解決した先）。
-    pub path: String,
+    /// 開いている文書のパス（解決した先）。名称未設定の文書（まだ保存していない文書）は null。
+    pub path: Option<String>,
     /// ファイル名。
     pub name: String,
     /// 行の数。

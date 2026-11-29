@@ -633,7 +633,7 @@ async fn file_231_the_sidebar_highlights_the_new_name_and_the_title_follows() ->
     assert!(names.contains(&"b.md".to_owned()), "{names:?}");
     let document = windows.document(&window.label).unwrap();
     assert_eq!(
-        folders::relative_names(&p, &document.path()),
+        folders::relative_names(&p, &document.path().expect("パスがある")),
         Some(vec!["b.md".to_owned()])
     );
     let dirty = windows.save_status(&window.label).unwrap().dirty;
@@ -671,7 +671,11 @@ async fn file_232_a_deleted_folder_that_comes_back_clears_the_banner() -> anyhow
 }
 
 fn listed_path(windows: &DocumentWindows, label: &str) -> PathBuf {
-    windows.document(label).expect("開いている").path()
+    windows
+        .document(label)
+        .expect("開いている")
+        .path()
+        .expect("パスがある")
 }
 
 #[tokio::test]

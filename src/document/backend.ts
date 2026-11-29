@@ -29,10 +29,10 @@ export const DOCUMENT_ID_HEADER = "document-id";
 /** 画面に出す 1 つのタブ（本体の `TabInfo`）。 */
 export interface TabInfo {
   documentId: string;
-  /** ファイル名。 */
+  /** ファイル名。名称未設定の文書は `名称未設定` などの名前。 */
   name: string;
-  /** 絶対パス。 */
-  path: string;
+  /** 絶対パス。名称未設定の文書（docs/spec/files.md の「新しく作る」）は `null`。 */
+  path: string | null;
   /** 未保存の印。 */
   dirty: boolean;
 }

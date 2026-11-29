@@ -174,7 +174,7 @@ async fn file_155_choosing_an_open_document_shows_a_dialog_and_changes_nothing()
     );
     assert_eq!(read(&b), "b\n");
     assert_eq!(
-        windows.document(&window.label).unwrap().path(),
+        windows.document(&window.label).unwrap().path().unwrap(),
         fs::canonicalize(&a)?
     );
     assert!(windows.save_status(&window.label).unwrap().dirty);
@@ -435,7 +435,7 @@ async fn file_164_replacing_an_unopened_file_and_an_existing_md_for_a_name_witho
     );
     assert_eq!(read(&memo), "メモ\n");
     assert_eq!(
-        windows.document(&other.label).unwrap().path(),
+        windows.document(&other.label).unwrap().path().unwrap(),
         fs::canonicalize(&b)?
     );
     server.stop().await

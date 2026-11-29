@@ -32,7 +32,7 @@ describe("createStartActions", () => {
     expect(actions.openFile).not.toHaveBeenCalled();
   });
 
-  it("「ファイルを開く」はファイルを選ぶ画面を、「新規作成」は保存先を決める画面を出させる", () => {
+  it("「ファイルを開く」はファイルを選ぶ画面を出させ、「新規作成」は名称未設定の文書を開かせる", () => {
     const actions = fakeActions();
     const element = createStartActions(actions);
 

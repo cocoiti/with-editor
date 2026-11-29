@@ -128,11 +128,13 @@ pub struct Document {
     state: Mutex<DocumentState>,
 }
 
-/// 文書のパス（解決したもの）とファイル名。
+/// 文書のパス（解決したもの）とファイル名。名称未設定の文書（`docs/spec/files.md` の「新しく作る」）はパスを持たず、
+/// 名前の番号（`名称未設定` は 1、`名称未設定 {n}` は n）を持つ。
 #[derive(Debug, Clone)]
 struct Location {
-    path: PathBuf,
+    path: Option<PathBuf>,
     name: String,
+    untitled: Option<u32>,
 }
 
 impl Location {
@@ -141,8 +143,37 @@ impl Location {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Self { path, name }
+        Self {
+            path: Some(path),
+            name,
+            untitled: None,
+        }
     }
+
+    fn untitled(number: u32) -> Self {
+        Self {
+            path: None,
+            name: untitled_name(number),
+            untitled: Some(number),
+        }
+    }
+}
+
+/// 名称未設定の文書の名前の頭（`docs/spec/files.md` の「新しく作る」）。
+pub const UNTITLED_NAME: &str = "名称未設定";
+
+/// 番号 `number` の名称未設定の文書の名前。1 は `名称未設定`、2 以上は `名称未設定 {n}`（TextEdit と同じ）。
+pub fn untitled_name(number: u32) -> String {
+    if number <= 1 {
+        UNTITLED_NAME.to_owned()
+    } else {
+        format!("{UNTITLED_NAME} {number}")
+    }
+}
+
+/// 使われている番号 `used` にない最小の番号（1 から）。
+fn smallest_unused(used: &[u32]) -> u32 {
+    (1..).find(|n| !used.contains(n)).expect("番号は尽きない")
 }
 
 /// 文書のロックの中で触る状態。
@@ -176,7 +207,7 @@ impl Document {
     /// 登録簿 `registry` に開く文書を作る（文書の ID を振り、アプリの外の編集の通し番号と版を登録簿と共有する）。
     fn new(
         registry: &Registry,
-        path: PathBuf,
+        location: Location,
         content: &str,
         line_ending: LineEnding,
         charset: Charset,
@@ -198,7 +229,7 @@ impl Document {
         let comments = CommentStore::default();
         comments.observe(&text);
         Self {
-            location: RwLock::new(Location::new(path)),
+            location: RwLock::new(location),
             id,
             state: Mutex::new(DocumentState {
                 doc,
@@ -219,14 +250,24 @@ impl Document {
         self.location.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 解決したパス（登録簿のパス）。
-    pub fn path(&self) -> PathBuf {
+    /// 解決したパス（登録簿のパス）。名称未設定の文書（最初の保存の前）は `None`。
+    pub fn path(&self) -> Option<PathBuf> {
         self.location().path.clone()
     }
 
-    /// ファイル名。
+    /// ファイル名。名称未設定の文書は `名称未設定`・`名称未設定 2` などの名前。
     pub fn name(&self) -> String {
         self.location().name.clone()
+    }
+
+    /// 名称未設定の文書（ファイルを持たない文書）か。
+    pub fn is_untitled(&self) -> bool {
+        self.location().path.is_none()
+    }
+
+    /// 名称未設定の文書なら、その名前の番号。
+    fn untitled_number(&self) -> Option<u32> {
+        self.location().untitled
     }
 
     /// 文書の ID（`doc-{番号}`）。
@@ -236,7 +277,7 @@ impl Document {
 
     /// パスが `resolved` か。
     fn is_at(&self, resolved: &Path) -> bool {
-        self.location().path == resolved
+        self.location().path.as_deref() == Some(resolved)
     }
 
     /// 文書のパスを `resolved`（解決したパス）に変える（「別の場所に保存」で書けたとき）。
@@ -324,7 +365,7 @@ impl DocumentState {
     /// 含む）の上に当てる（[`merge::rebase`]）。トランザクションの出どころは [`EXTERNAL_ORIGIN`]。当てた差分は
     /// まとまり（[`merge::hunks`]）ごとにアプリの外の編集として記録する（`path` は文書のパス）。最後に書いた内容と
     /// 同じなら何もせず `false` を返す。
-    pub fn import_external(&mut self, path: &Path, theirs: &str) -> bool {
+    pub fn import_external(&mut self, path: Option<&Path>, theirs: &str) -> bool {
         if theirs == self.last_written {
             return false;
         }
@@ -339,7 +380,7 @@ impl DocumentState {
                 let id = self.external_edit_ids.next();
                 self.record(AgentEdit {
                     id,
-                    path: path.to_owned(),
+                    path: path.map(Path::to_owned),
                     editor: Editor::external(),
                     at,
                     tool: EditTool::ExternalChange,
@@ -466,7 +507,7 @@ impl DocumentState {
     /// トランザクションの origin は `id`（画面で人間の編集と分けるため）。
     pub fn apply_agent_edit(
         &mut self,
-        path: &Path,
+        path: Option<&Path>,
         id: String,
         editor: Editor,
         tool: EditTool,
@@ -486,7 +527,7 @@ impl DocumentState {
     /// 前と後のテキスト（`docs/spec/agent-edits.md` の「表のツールの編集」）。origin は `id`。
     pub fn apply_agent_changes(
         &mut self,
-        path: &Path,
+        path: Option<&Path>,
         id: String,
         editor: Editor,
         tool: EditTool,
@@ -526,7 +567,7 @@ impl DocumentState {
         self.versions.finish_agent_edit();
         self.record(AgentEdit {
             id,
-            path: path.to_owned(),
+            path: path.map(Path::to_owned),
             editor,
             at: SystemTime::now(),
             tool,
@@ -667,7 +708,7 @@ impl Registry {
         }
         let document = Arc::new(Document::new(
             self,
-            resolved,
+            Location::new(resolved),
             &content,
             line_ending,
             charset,
@@ -687,7 +728,7 @@ impl Registry {
         }
         let document = Arc::new(Document::new(
             self,
-            resolved,
+            Location::new(resolved),
             &copied.content,
             copied.line_ending,
             copied.charset,
@@ -695,6 +736,27 @@ impl Registry {
         ));
         documents.push(Arc::clone(&document));
         (document, Opened::New)
+    }
+
+    /// 空の名称未設定の文書を開いて登録する（`docs/spec/files.md` の「新しく作る」）。名前は、開いている名称未設定の
+    /// 文書が使っていない最小の番号のもの（`名称未設定`・`名称未設定 2` …）。文字コードは `UTF-8`（BOM なし）、改行は
+    /// LF、最後に書いた内容は空。ファイルは作らない。
+    pub fn open_untitled(&self) -> Arc<Document> {
+        let mut documents = self.documents();
+        let used: Vec<u32> = documents
+            .iter()
+            .filter_map(|d| d.untitled_number())
+            .collect();
+        let document = Arc::new(Document::new(
+            self,
+            Location::untitled(smallest_unused(&used)),
+            "",
+            LineEnding::Lf,
+            Charset::UTF_8,
+            false,
+        ));
+        documents.push(Arc::clone(&document));
+        document
     }
 
     /// 控え `backup` から文書を開いて登録する（`docs/spec/files.md` の「復元」）。ファイルがあれば読み（文字コードは、
@@ -770,7 +832,7 @@ impl Registry {
         }
         let document = Arc::new(Document::new(
             self,
-            resolved,
+            Location::new(resolved),
             &content,
             line_ending,
             charset,
@@ -885,7 +947,7 @@ mod tests {
         assert_eq!(opened, Opened::New);
         assert_eq!(doc_a.content(), "一\n二\n");
         assert_eq!(doc_a.name(), "a.md");
-        assert_eq!(doc_a.path(), fs::canonicalize(&a).unwrap());
+        assert_eq!(doc_a.path().unwrap(), fs::canonicalize(&a).unwrap());
         let names: Vec<_> = registry
             .list()
             .iter()
@@ -1050,7 +1112,7 @@ mod tests {
 
         let found = registry.find(&link).unwrap();
 
-        assert_eq!(found.path(), fs::canonicalize(&a).unwrap());
+        assert_eq!(found.path().unwrap(), fs::canonicalize(&a).unwrap());
     }
 
     fn editor() -> Editor {
@@ -1066,7 +1128,7 @@ mod tests {
         let path = write(&dir, "a.md", content.as_bytes());
         let (document, _) = Registry::new().open(&path).unwrap();
         document.lock().apply_agent_edit(
-            &document.path(),
+            document.path().as_deref(),
             "edit-1".into(),
             editor(),
             EditTool::ReplaceText,
@@ -1139,7 +1201,7 @@ mod tests {
         let edit = crate::edit::replace_text("古い文\n", "古い文", "新しい文").unwrap();
 
         document.lock().apply_agent_edit(
-            &document.path(),
+            document.path().as_deref(),
             "edit-1".into(),
             editor(),
             EditTool::ReplaceText,
@@ -1210,7 +1272,7 @@ mod tests {
         let (records, mut events) = document.agent_edits_and_subscribe();
         let edit = crate::edit::replace_text("ac", "a", "d").unwrap();
         document.lock().apply_agent_edit(
-            &document.path(),
+            document.path().as_deref(),
             "edit-2".into(),
             editor(),
             EditTool::ReplaceText,
@@ -1246,7 +1308,7 @@ mod tests {
 
         let imported = document
             .lock()
-            .import_external(&document.path(), "一\n二\n変更済み\n");
+            .import_external(document.path().as_deref(), "一\n二\n変更済み\n");
 
         assert!(imported);
         assert_eq!(document.content(), "一追記\n二\n変更済み\n");
@@ -1269,7 +1331,7 @@ mod tests {
 
         document
             .lock()
-            .import_external(&document.path(), "一\n🎉二\n三\n四\n変更\n");
+            .import_external(document.path().as_deref(), "一\n🎉二\n三\n四\n変更\n");
 
         let state = document.lock();
         let ids: Vec<_> = state.agent_edits().iter().map(|e| e.id.as_str()).collect();
@@ -1314,8 +1376,8 @@ mod tests {
         let (doc_a, _) = registry.open(&a).unwrap();
         let (doc_b, _) = registry.open(&b).unwrap();
 
-        doc_a.lock().import_external(&doc_a.path(), "A\n");
-        doc_b.lock().import_external(&doc_b.path(), "B\n");
+        doc_a.lock().import_external(doc_a.path().as_deref(), "A\n");
+        doc_b.lock().import_external(doc_b.path().as_deref(), "B\n");
 
         assert_eq!(doc_a.lock().agent_edits()[0].id, "ext-1");
         assert_eq!(doc_b.lock().agent_edits()[0].id, "ext-2");
@@ -1329,7 +1391,7 @@ mod tests {
 
         document
             .lock()
-            .import_external(&document.path(), "一\n三\n");
+            .import_external(document.path().as_deref(), "一\n三\n");
 
         let state = document.lock();
         let [edit] = state.agent_edits() else {
@@ -1347,7 +1409,9 @@ mod tests {
         let (document, _) = Registry::new().open(&path).unwrap();
         insert_at(&document, 1, "b");
 
-        document.lock().import_external(&document.path(), "ab");
+        document
+            .lock()
+            .import_external(document.path().as_deref(), "ab");
 
         assert!(document.lock().agent_edits().is_empty());
     }
@@ -1380,7 +1444,7 @@ mod tests {
         insert_at(&document, 0, "前");
         document
             .lock()
-            .import_external(&document.path(), "一追記\n後\n");
+            .import_external(document.path().as_deref(), "一追記\n後\n");
         assert_eq!(document.content(), "前一追記\n後\n");
         assert!(document.lock().unsaved());
     }
@@ -1402,7 +1466,9 @@ mod tests {
             })
             .unwrap();
 
-        document.lock().import_external(&document.path(), "🎉b\n");
+        document
+            .lock()
+            .import_external(document.path().as_deref(), "🎉b\n");
 
         assert_eq!(document.content(), "🎉b\n");
         assert_eq!(
@@ -1418,10 +1484,18 @@ mod tests {
         let (document, _) = Registry::new().open(&path).unwrap();
         insert_at(&document, 1, "b");
 
-        assert!(!document.lock().import_external(&document.path(), "a"));
+        assert!(
+            !document
+                .lock()
+                .import_external(document.path().as_deref(), "a")
+        );
         assert_eq!(document.content(), "ab");
         // 今の内容と同じなら、文書は変えずに最後に書いた内容だけを進める。
-        assert!(document.lock().import_external(&document.path(), "ab"));
+        assert!(
+            document
+                .lock()
+                .import_external(document.path().as_deref(), "ab")
+        );
         assert_eq!(document.content(), "ab");
         assert_eq!(document.lock().last_written(), "ab");
     }

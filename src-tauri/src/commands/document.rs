@@ -33,10 +33,10 @@ pub const DOCUMENT_ID_HEADER: &str = "document-id";
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentWindowInfo {
-    /// ファイル名。
+    /// ファイル名。名称未設定の文書は `名称未設定` などの名前。
     pub name: String,
-    /// 絶対パス。
-    pub path: String,
+    /// 絶対パス。名称未設定の文書（`docs/spec/files.md` の「新しく作る」）は `None`。
+    pub path: Option<String>,
     /// 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けていれば `None`。
     pub save_error: Option<String>,
     /// ファイルがなくなっている（「ファイルが見つかりません」の帯）。
@@ -83,27 +83,21 @@ pub fn open_document_window_at<R: Runtime>(
         title: CANNOT_OPEN_TITLE,
         body: format!("開けません: {e}"),
     })?;
-    crate::recent::record(app, &opened.document.path());
+    crate::recent::record_document(app, &opened.document);
     Ok(window)
 }
 
-/// 保存先を決める画面で決めた `chosen` に空のファイルを作り、文書のウィンドウを出す（`DocumentWindows::create`）。
-/// そのパスの文書をすでに開いていれば、ファイルを空にせずそのウィンドウを前に出す。作ったパスを最近使った項目の
-/// 先頭に足す。作れなかったときは、知らせるダイアログ（題名 `作れません`）を返す。
-pub fn create_document_window_at<R: Runtime>(
-    app: &AppHandle<R>,
-    chosen: &Path,
-) -> Result<WebviewWindow<R>, Notice> {
-    let created = app
+/// 空の名称未設定の文書を開き（`DocumentWindows::open_untitled`）、最後に前面にあった文書のウィンドウのタブで出す
+/// （文書のウィンドウがなければ作り、開始ウィンドウを閉じる。`docs/spec/files.md` の「新しく作る」）。ファイルは作らず、
+/// 最近使った項目にも足さない。ウィンドウを出せなかったときは、知らせるダイアログ（題名 `作れません`）を返す。
+pub fn open_untitled_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, Notice> {
+    let opened = app
         .state::<DocumentWindows>()
-        .create(&app.state::<Registry>(), chosen)
-        .map_err(|e| e.notice())?;
-    let window = present(app, &created).map_err(|e| Notice {
+        .open_untitled(&app.state::<Registry>());
+    present(app, &opened).map_err(|e| Notice {
         title: CANNOT_CREATE_TITLE,
         body: format!("作れません: {e}"),
-    })?;
-    crate::recent::record(app, &created.document.path());
-    Ok(window)
+    })
 }
 
 /// 開いた文書をタブに置いて選び（`docs/spec/app.md` の「開く先」）、そのウィンドウを最小化から戻して前に出す。
@@ -219,7 +213,9 @@ pub fn document_sync_connect<R: Runtime>(
         .unwrap_or_default();
     Ok(DocumentWindowInfo {
         name: document.name(),
-        path: document.path().to_string_lossy().into_owned(),
+        path: document
+            .path()
+            .map(|path| path.to_string_lossy().into_owned()),
         save_error: status.error,
         missing: status.missing,
         invalid_encoding: status.invalid_encoding,
@@ -347,7 +343,7 @@ pub fn document_rename<R: Runtime>(
         Ok(Relocation::Relocated(_)) => {
             // 新しいパスを最近使った項目の先頭に足す（前のパスは残す）。
             if let Some(document) = document_windows.document(&document_id) {
-                crate::recent::record(window.app_handle(), &document.path());
+                crate::recent::record_document(window.app_handle(), &document);
             }
             Ok(None)
         }

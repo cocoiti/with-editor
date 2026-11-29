@@ -13,11 +13,17 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::{
+    files::{Notice, SaveAsError},
     save::{
-        MISSING_MESSAGE, OverwriteAnswer, OverwriteConfirmation, Saved, overwrite_confirmation,
+        MISSING_MESSAGE, OverwriteAnswer, OverwriteConfirmation, Saved, SavedUnsaved,
+        overwrite_confirmation,
     },
     sync::DocumentWindows,
 };
+
+/// 名称未設定の文書の最初の保存の、保存先の画面の結果（`docs/spec/files.md` の「新しく作る」の「最初の保存」）。
+/// `None` は画面を取り消したこと。`Some` は決めたパスに書こうとした結果（[`DocumentWindows::save_untitled`]）。
+pub type FirstSaved = Option<Result<(), SaveAsError>>;
 
 /// 1 個の文書の確かめのダイアログの、書いてから閉じるボタン。
 pub const SAVE: &str = "保存";
@@ -141,6 +147,9 @@ pub enum Step {
         document: String,
         dialog: OverwriteConfirmation,
     },
+    /// 名称未設定の文書 `document` のタブを選んでから、最初の保存の保存先の画面を出す（`docs/spec/files.md` の
+    /// 「新しく作る」の「最初の保存」）。結果は [`CloseFlow::untitled_answered`] で返す。
+    SaveUntitled { document: String },
     /// 文書 `document` のタブを選んでから、閉じられないときのダイアログを出す。
     CannotClose {
         document: String,
@@ -156,6 +165,7 @@ pub enum Step {
 enum Waiting {
     Confirm(Vec<String>),
     Overwrite(String),
+    SaveUntitled(String),
     CannotClose(String),
 }
 
@@ -172,6 +182,8 @@ pub struct CloseFlow {
     problems: HashMap<String, String>,
     /// 確かめの「保存」で上書きの確かめが要った文書。尋ねる順（左のタブから）。
     overwrites: VecDeque<String>,
+    /// 確かめの「保存」で最初の保存の画面を出す名称未設定の文書。ダイアログの並びの順。
+    untitled: VecDeque<String>,
     waiting: Option<Waiting>,
     cancelled: bool,
 }
@@ -201,12 +213,17 @@ impl CloseFlow {
                     }
                 }
                 Waiting::Overwrite(document) => Self::overwrite(targets, document),
+                Waiting::SaveUntitled(document) => Step::SaveUntitled { document },
                 Waiting::CannotClose(document) => self.cannot_close(windows, document),
             };
         }
         if let Some(document) = self.overwrites.pop_front() {
             self.waiting = Some(Waiting::Overwrite(document.clone()));
             return Self::overwrite(targets, document);
+        }
+        if let Some(document) = self.untitled.pop_front() {
+            self.waiting = Some(Waiting::SaveUntitled(document.clone()));
+            return Step::SaveUntitled { document };
         }
         // ファイルが見つからない文書は数えず、閉じられないときのダイアログに回す。
         let unsaved: Vec<Target> = targets
@@ -274,7 +291,8 @@ impl CloseFlow {
 
     /// 確かめのダイアログで `answer` が押された。「保存」「すべて保存」なら、ダイアログに出した文書を今の内容で書く
     /// （ファイルがなくなっていれば作らない）。書けなかった文書と同期できていない文書は、閉じられないときのダイアログに
-    /// 回す。上書きの確かめが要った文書は書かずに、上書きの確かめに回す。「保存しない」なら、同期できていない文書も
+    /// 回す。上書きの確かめが要った文書は書かずに、上書きの確かめに回す。名称未設定の文書は書かずに、ダイアログの並びの
+    /// 順に最初の保存の画面に回す（[`Step::SaveUntitled`]）。「保存しない」なら、同期できていない文書も
     /// 書かずにそのまま閉じる。
     pub fn confirmed(&mut self, windows: &DocumentWindows, answer: Answer) {
         let Some(Waiting::Confirm(documents)) = self.waiting.take() else {
@@ -287,6 +305,8 @@ impl CloseFlow {
                     if answer == Answer::DontSave {
                         // 変更を捨てると決めたので、同期できていない分が含まれても尋ね直さずに閉じる（SYNC-015）。
                         self.discarded.insert(document.clone());
+                    } else if windows.document(&document).is_some_and(|d| d.is_untitled()) {
+                        self.untitled.push_back(document.clone());
                     } else {
                         match windows.write_for_close(&document) {
                             Ok(Saved::NeedsConfirmation) => {
@@ -336,6 +356,35 @@ impl CloseFlow {
         }
     }
 
+    /// 最初の保存の保存先の画面（[`Step::SaveUntitled`]）の結果 `saved` を受け取る。取り消したとき（`None`）と、
+    /// `すでに開いている文書です`・`{足した名前} は既にあります` で書かなかったときは、閉じる・終了をやめる（まだ画面を
+    /// 出していない名称未設定の文書の画面も出さない）。後の 2 つは知らせるダイアログを返すので、呼ぶ側が出してから
+    /// [`CloseFlow::next`] に進む。書けなかったときは、閉じられないときのダイアログ（本文 `保存できません: {理由}`）に
+    /// 回す（`docs/spec/files.md` の「閉じる」）。
+    pub fn untitled_answered(&mut self, saved: FirstSaved) -> Option<Notice> {
+        let Some(Waiting::SaveUntitled(document)) = self.waiting.take() else {
+            return None;
+        };
+        match saved {
+            None => {
+                self.cancelled = true;
+                None
+            }
+            Some(Ok(())) => {
+                self.written(&document, Ok(()));
+                None
+            }
+            Some(Err(SaveAsError::Save(e))) => {
+                self.written(&document, Err(e));
+                None
+            }
+            Some(Err(e)) => {
+                self.cancelled = true;
+                Some(e.first_save_notice())
+            }
+        }
+    }
+
     /// 閉じられないときのダイアログで、「保存せずに閉じる」（`discard`）か「キャンセル」が押された。
     pub fn cannot_close_answered(&mut self, discard: bool) {
         let Some(Waiting::CannotClose(document)) = self.waiting.take() else {
@@ -346,6 +395,83 @@ impl CloseFlow {
             self.discarded.insert(document);
         } else {
             self.cancelled = true;
+        }
+    }
+}
+
+/// メニューの「すべて保存」（`docs/spec/files.md` の「すべて保存」）の 1 回。渡した順（ウィンドウの前から、ウィンドウの
+/// 中はタブの左から）に、未保存の文書を 1 つずつ書く。未保存の名称未設定の文書の順番が来たら書かずに
+/// [`SaveAllStep::SaveUntitled`] を返し、呼ぶ側が最初の保存の画面を出して [`SaveAllFlow::untitled_answered`] で
+/// 結果を返す。画面を 1 つ取り消したら、それより後の名称未設定の文書は画面を出さずに飛ばし、ファイルのある文書は
+/// 書き続ける。
+#[derive(Debug, Default)]
+pub struct SaveAllFlow {
+    queue: VecDeque<String>,
+    /// 最初の保存の画面を取り消した（後の名称未設定の文書は飛ばす）。
+    untitled_cancelled: bool,
+    waiting: Option<String>,
+}
+
+/// 「すべて保存」で次にすること。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveAllStep {
+    /// 名称未設定の文書 `document` のタブを選んで、そのウィンドウを前に出し、最初の保存の保存先の画面を出す。
+    SaveUntitled { document: String },
+    /// 書き終えた。
+    Done,
+}
+
+impl SaveAllFlow {
+    /// 文書 `documents`（文書の ID。ウィンドウの前から順に、ウィンドウの中はタブの左から順）で始める。
+    pub fn new(documents: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            queue: documents.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// 次の未保存の名称未設定の文書の順番が来るまで、ファイルのある未保存の文書を書く（[`DocumentWindows::save_all`]。
+    /// 書けなかった・飛ばした文書は帯で知らせる）。画面の答えを待っている間は、同じものを返す。
+    pub fn next(&mut self, windows: &DocumentWindows) -> SaveAllStep {
+        if let Some(document) = &self.waiting {
+            return SaveAllStep::SaveUntitled {
+                document: document.clone(),
+            };
+        }
+        while let Some(document) = self.queue.pop_front() {
+            let untitled = windows.document(&document).is_some_and(|d| d.is_untitled());
+            if untitled {
+                // 空の名称未設定の文書は未保存でないので、画面を出さない。
+                let dirty = windows
+                    .save_status(&document)
+                    .is_some_and(|status| status.dirty);
+                if dirty && !self.untitled_cancelled {
+                    self.waiting = Some(document.clone());
+                    return SaveAllStep::SaveUntitled { document };
+                }
+                continue;
+            }
+            for (document, saved) in windows.save_all(std::slice::from_ref(&document)) {
+                if let SavedUnsaved::Failed(e) = saved {
+                    eprintln!("{document} を保存できない: {e}");
+                }
+            }
+        }
+        SaveAllStep::Done
+    }
+
+    /// 最初の保存の保存先の画面の結果 `saved` を受け取る。取り消したら、後の名称未設定の文書の画面を出さない。書かな
+    /// かったとき（書けなかったときを含む）は、知らせるダイアログ（題名 `保存できません`）を返すので、呼ぶ側が出して
+    /// 閉じてから [`SaveAllFlow::next`] に進む。
+    pub fn untitled_answered(&mut self, saved: FirstSaved) -> Option<Notice> {
+        self.waiting.take()?;
+        match saved {
+            None => {
+                self.untitled_cancelled = true;
+                None
+            }
+            Some(Ok(())) => None,
+            Some(Err(e)) => Some(e.first_save_notice()),
         }
     }
 }
@@ -398,7 +524,7 @@ mod tests {
 
     struct Fixture {
         dir: tempfile::TempDir,
-        _registry: Registry,
+        registry: Registry,
         windows: DocumentWindows,
         targets: Vec<Target>,
     }
@@ -433,7 +559,7 @@ mod tests {
                 .collect();
             Self {
                 dir,
-                _registry: registry,
+                registry,
                 windows,
                 targets,
             }
@@ -455,6 +581,28 @@ mod tests {
 
         fn id(&self, index: usize) -> String {
             self.targets[index].document.clone()
+        }
+
+        /// 名称未設定の文書を開いて閉じる対象の最後に足し、`content` があれば打つ。その文書の ID を返す。
+        fn untitled(&mut self, content: &str) -> String {
+            let opened = self.windows.open_untitled(&self.registry);
+            if !content.is_empty() {
+                append(&opened.document, content);
+            }
+            self.targets.push(Target {
+                document: opened.label.clone(),
+                file_name: opened.document.name(),
+                name: opened.document.name(),
+            });
+            opened.label
+        }
+
+        /// 名称未設定の文書 `document` を `name` に最初の保存で書く（保存先の画面で決めたことにする）。
+        fn save_untitled(&self, document: &str, name: &str) -> FirstSaved {
+            Some(
+                self.windows
+                    .save_untitled(&self.registry, document, self.dir.path().join(name)),
+            )
         }
 
         /// 別のプログラムが `name` を書き換える。
@@ -776,5 +924,181 @@ mod tests {
         flow.confirmed(&f.windows, Answer::DontSave);
         assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
         assert_eq!(f.read("a.md"), "a");
+    }
+
+    #[test]
+    fn 空の名称未設定の文書は数えずに閉じる() {
+        let mut f = Fixture::new(&[]);
+        f.untitled("");
+        let mut flow = CloseFlow::new([]);
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
+    }
+
+    #[test]
+    fn 名称未設定の文書は保存で最初の保存の画面を出し_取り消したら閉じない() {
+        let mut f = Fixture::new(&[]);
+        let untitled = f.untitled("x");
+        let mut flow = CloseFlow::new([]);
+        let Step::Confirm { dialog, .. } = flow.next(&f.windows, &f.targets) else {
+            panic!("確かめる");
+        };
+        assert_eq!(dialog.title, "“名称未設定” への変更を保存しますか？");
+        flow.confirmed(&f.windows, Answer::Save);
+        let step = flow.next(&f.windows, &f.targets);
+        assert_eq!(
+            step,
+            Step::SaveUntitled {
+                document: untitled.clone()
+            }
+        );
+        assert_eq!(flow.next(&f.windows, &f.targets), step, "答えるまで同じ");
+        assert_eq!(flow.untitled_answered(None), None);
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Cancelled);
+        assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 0);
+        assert!(f.windows.save_status(&untitled).unwrap().dirty);
+    }
+
+    #[test]
+    fn 名称未設定の文書は決めたパスに書いてから閉じる() {
+        let mut f = Fixture::new(&["a.md"]);
+        f.edit(0, "1");
+        let untitled = f.untitled("打った");
+        let mut flow = CloseFlow::new([]);
+        flow.next(&f.windows, &f.targets);
+        flow.confirmed(&f.windows, Answer::Save);
+        assert_eq!(f.read("a.md"), "a1", "ファイルのある文書は先に書く");
+        assert_eq!(
+            flow.next(&f.windows, &f.targets),
+            Step::SaveUntitled {
+                document: untitled.clone()
+            }
+        );
+        assert_eq!(
+            flow.untitled_answered(f.save_untitled(&untitled, "d")),
+            None
+        );
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
+        assert_eq!(f.read("d.md"), "打った");
+    }
+
+    #[test]
+    fn 名称未設定の文書を保存しないなら作らずに閉じる() {
+        let mut f = Fixture::new(&[]);
+        f.untitled("x");
+        let mut flow = CloseFlow::new([]);
+        flow.next(&f.windows, &f.targets);
+        flow.confirmed(&f.windows, Answer::DontSave);
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
+        assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn 名称未設定の文書の名前が使えなければ知らせて閉じるのをやめる() {
+        let mut f = Fixture::new(&["a.md"]);
+        let untitled = f.untitled("x");
+        let mut flow = CloseFlow::new([]);
+        flow.next(&f.windows, &f.targets);
+        flow.confirmed(&f.windows, Answer::Save);
+        flow.next(&f.windows, &f.targets);
+        let notice = flow.untitled_answered(f.save_untitled(&untitled, "a.md"));
+        assert_eq!(
+            notice,
+            Some(Notice {
+                title: "保存できません",
+                body: "すでに開いている文書です".into(),
+            })
+        );
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Cancelled);
+        assert_eq!(f.read("a.md"), "a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 名称未設定の文書を書けなければ閉じられないと尋ねる() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut f = Fixture::new(&[]);
+        let locked = f.dir.path().join("ro");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(locked.join("probe"), "").is_ok() {
+            eprintln!("root で動いているので飛ばす");
+            return;
+        }
+        let untitled = f.untitled("x");
+        let mut flow = CloseFlow::new([]);
+        flow.next(&f.windows, &f.targets);
+        flow.confirmed(&f.windows, Answer::Save);
+        flow.next(&f.windows, &f.targets);
+        assert_eq!(
+            flow.untitled_answered(f.save_untitled(&untitled, "ro/c.md")),
+            None
+        );
+        let Step::CannotClose { document, dialog } = flow.next(&f.windows, &f.targets) else {
+            panic!("閉じられないと尋ねる");
+        };
+        assert_eq!(document, untitled);
+        assert_eq!(dialog.body, "保存できません: 書き込みの権限がありません");
+        flow.cannot_close_answered(true);
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn すべて保存は順に書き_名称未設定の文書で画面を出し_取り消したら後の画面を出さない() {
+        let mut f = Fixture::new(&["a.md", "b.md"]);
+        f.edit(0, "1");
+        let first = f.untitled("一");
+        let empty = f.untitled("");
+        let second = f.untitled("二");
+        // b.md は名称未設定の文書より後ろに並べる。
+        let mut order: Vec<String> = vec![f.id(0), first.clone(), empty, second, f.id(1)];
+        f.edit(1, "2");
+        let mut flow = SaveAllFlow::new(order.drain(..));
+
+        assert_eq!(
+            flow.next(&f.windows),
+            SaveAllStep::SaveUntitled {
+                document: first.clone()
+            }
+        );
+        assert_eq!(f.read("a.md"), "a1");
+        assert_eq!(f.read("b.md"), "a", "順番が来るまで書かない");
+        assert_eq!(flow.untitled_answered(None), None);
+        assert_eq!(flow.next(&f.windows), SaveAllStep::Done);
+        assert_eq!(
+            f.read("b.md"),
+            "a2",
+            "取り消したあともファイルのある文書は書く"
+        );
+        assert!(f.windows.save_status(&first).unwrap().dirty);
+    }
+
+    #[test]
+    fn すべて保存で書けなかった名称未設定の文書は知らせてから次に進む() {
+        let mut f = Fixture::new(&["a.md"]);
+        let first = f.untitled("一");
+        let second = f.untitled("二");
+        let mut flow = SaveAllFlow::new([first.clone(), second.clone(), f.id(0)]);
+
+        assert_eq!(
+            flow.next(&f.windows),
+            SaveAllStep::SaveUntitled {
+                document: first.clone()
+            }
+        );
+        let notice = flow.untitled_answered(f.save_untitled(&first, "a.md"));
+        assert_eq!(
+            notice.map(|n| n.body).as_deref(),
+            Some("すでに開いている文書です")
+        );
+        assert_eq!(
+            flow.next(&f.windows),
+            SaveAllStep::SaveUntitled {
+                document: second.clone()
+            }
+        );
+        assert_eq!(flow.untitled_answered(f.save_untitled(&second, "n")), None);
+        assert_eq!(flow.next(&f.windows), SaveAllStep::Done);
+        assert_eq!(f.read("n.md"), "二");
     }
 }

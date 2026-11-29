@@ -123,10 +123,10 @@ pub type PreviewModes = WindowModes<PreviewMode>;
 #[serde(rename_all = "camelCase")]
 pub struct TabInfo {
     pub document_id: String,
-    /// ファイル名。
+    /// ファイル名。名称未設定の文書は `名称未設定` などの名前。
     pub name: String,
-    /// 絶対パス（タブのツールチップと、同じ名前のタブの区別に使う）。
-    pub path: String,
+    /// 絶対パス（タブのツールチップと、同じ名前のタブの区別に使う）。名称未設定の文書は `None`。
+    pub path: Option<String>,
     /// 未保存の印。
     pub dirty: bool,
 }
@@ -182,7 +182,9 @@ pub fn payload<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<TabsPayloa
             Some(TabInfo {
                 document_id: id,
                 name: document.name(),
-                path: document.path().to_string_lossy().into_owned(),
+                path: document
+                    .path()
+                    .map(|path| path.to_string_lossy().into_owned()),
                 dirty,
             })
         })
@@ -238,9 +240,10 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// 「表で表示」「テキストで表示」「プレビューを横に表示」「プレビューだけを表示」は `front` の選んでいるタブの
 /// 出し方に合わせる。「コメントを追加」は `front` の
 /// 選んでいるタブで文字を選んでいるときだけ押せる。「別名で保存…」「複製…」は文書のウィンドウが 1 つでもあり、`front` がタブ 0 個の
-/// フォルダのウィンドウでないときに押せる。「名称変更…」「移動…」は、そのうえ `front` の選んでいるタブの文書に
-/// `ファイルが見つかりません` の帯が出ていないときに押せる。「最後に保存した版に戻す」は、そのうえその文書が未保存の
-/// ときに押せる。
+/// フォルダのウィンドウでないときに押せる（「複製…」は、そのうえ選んでいるタブの文書が名称未設定の文書でないとき）。
+/// 「名称変更…」「移動…」は、そのうえ `front` の選んでいるタブの文書に `ファイルが見つかりません` の帯が出ておらず、
+/// 名称未設定の文書でないときに押せる。「最後に保存した版に戻す」は、そのうえその文書が未保存のときに押せる。
+/// 名称未設定の文書は文字コードを指定して開き直せない（`docs/spec/files.md` の「新しく作る」）。
 pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     let enabled = front.is_some_and(|label| app.state::<TabState>().lock().can_step(label));
     menu::set_tab_items_enabled(app, enabled);
@@ -266,7 +269,9 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     // 文書のウィンドウが 1 つもないとき・タブが 0 個のフォルダのウィンドウが前にあるときは、「別名で保存…」「複製…」を
     // 押せない（docs/spec/files.md）。
     let can_save_as = !app.state::<DocumentWindows>().is_empty() && !empty;
-    menu::set_save_as_items_enabled(app, can_save_as);
+    // 選んでいるタブの文書が名称未設定の文書なら、「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」は押せない。
+    let untitled = front.is_some_and(|label| selected_is_untitled(app, label));
+    menu::set_save_as_items_enabled(app, can_save_as, !untitled);
     // 「名称変更…」「移動…」は、そのうえ選んでいるタブの文書に `ファイルが見つかりません` の帯が出ているときも押せない。
     let missing = front.is_some_and(|label| {
         app.state::<TabState>()
@@ -274,7 +279,7 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
             .and_then(|document| app.state::<DocumentWindows>().save_status(&document))
             .is_some_and(|status| status.missing)
     });
-    menu::set_relocate_items_enabled(app, can_save_as && !missing);
+    menu::set_relocate_items_enabled(app, can_save_as && !missing && !untitled);
     // 「最後に保存した版に戻す」は、そのうえ選んでいるタブの文書が未保存のときだけ押せる。
     let dirty = front.is_some_and(|label| {
         app.state::<TabState>()
@@ -282,16 +287,27 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
             .and_then(|document| app.state::<DocumentWindows>().save_status(&document))
             .is_some_and(|status| status.dirty)
     });
-    menu::set_revert_item_enabled(app, can_save_as && !missing && dirty);
+    menu::set_revert_item_enabled(app, can_save_as && !missing && !untitled && dirty);
     // 「検索」の項目は、前に文書のウィンドウがあるときだけ押せる（docs/spec/editor.md の「メニューとキー」）。
     menu::set_find_items_enabled(app, front.is_some());
     // 「プリント…」は、前にあるウィンドウが選んでいるタブのある文書のウィンドウのときだけ押せる（docs/spec/app.md）。
     menu::set_print_item_enabled(app, menu::print_item_enabled(front, empty));
 }
 
+/// ウィンドウ `label` の選んでいるタブの文書が名称未設定の文書か。
+fn selected_is_untitled<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
+    app.state::<TabState>()
+        .selected(label)
+        .and_then(|document| app.state::<DocumentWindows>().document(&document))
+        .is_some_and(|document| document.is_untitled())
+}
+
 /// ウィンドウ `label` の選んでいるタブの文書を開き直せるなら、その文書の文字コード（`ファイルが見つかりません` の帯が
-/// 出ている文書は開き直せない。docs/spec/files.md の「開き直す」の「入口と一覧」）。
+/// 出ている文書と名称未設定の文書は開き直せない。docs/spec/files.md の「開き直す」の「入口と一覧」）。
 fn reopenable<R: Runtime>(app: &AppHandle<R>, label: &str) -> Option<Charset> {
+    if selected_is_untitled(app, label) {
+        return None;
+    }
     let document = app.state::<TabState>().selected(label)?;
     let status = app.state::<DocumentWindows>().save_status(&document)?;
     if status.missing {

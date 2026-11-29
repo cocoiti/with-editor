@@ -76,7 +76,7 @@ pub fn restore_rest<R: Runtime>(
     // 知らせは、選ぶタブの画面が初めてつないだときに出す（`recovery::restore_backups` が印を付ける）。
     for window in &restored.opened {
         if let Err(e) = present(app, window) {
-            eprintln!("{} を出せない: {e}", window.document.path().display());
+            eprintln!("{} を出せない: {e}", window.document.name());
         }
     }
     tabs::select_and_show(app, &newest);

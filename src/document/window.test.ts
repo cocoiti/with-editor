@@ -1,3 +1,4 @@
+import { language } from "@codemirror/language";
 import { getSearchQuery, openSearchPanel } from "@codemirror/search";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -118,6 +119,7 @@ async function setup(
     setTimer: timers.setTimer,
   });
   windows.push(win);
+  tabs.onChange((state) => void win.applyTabs(state));
   await win.synced;
   return {
     backend,
@@ -128,6 +130,7 @@ async function setup(
     renameDocument,
     root,
     win,
+    tabs,
     view: win.editor.view,
   };
 }
@@ -452,6 +455,29 @@ describe("mountDocumentWindow", () => {
       encoding: "UTF-8",
     });
     expect(element?.getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("名称未設定の文書は、文字コードの要素を押せず Markdown としてハイライトし、最初の保存のあとは拡張子で決める（FILE-243・EDIT-034）", async () => {
+    const { menu, win, tabs, view } = await setup("# 見出し\n", { name: "名称未設定", path: null });
+    const element = win.layout.statusBar.querySelector<HTMLButtonElement>(".encoding-status");
+    expect(element?.textContent).toBe("UTF-8");
+    expect(element?.getAttribute("aria-disabled")).toBe("true");
+    element?.click();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(view.state.facet(language)).not.toBeNull();
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      dirty: true,
+      error: null,
+      missing: false,
+      encoding: "UTF-8",
+    });
+    expect(element?.getAttribute("aria-disabled")).toBe("true");
+
+    // 最初の保存で n.txt にした。
+    tabs.change({ tabs: [tabInfo("doc-1", "n.txt", "/tmp/n.txt")] });
+    await flush();
+    expect(element?.getAttribute("aria-disabled")).toBe("false");
+    expect(view.state.facet(language)).toBeNull();
   });
 
   it("本体が開き直したと知らせたら、表示の名前の知らせを 3 秒出す", async () => {
@@ -1131,6 +1157,15 @@ describe("プレビュー", () => {
     expect(previewMenu).toHaveBeenLastCalledWith("editor");
     expect(pane(win).hidden).toBe(true);
     expect(win.layout.editor.dataset.preview).toBeUndefined();
+  });
+
+  it("名称未設定の文書ではプレビューを出せる（PREVIEW-037）", async () => {
+    const { win, menu } = await setup("# 見出し\n", { name: "名称未設定", path: null });
+    expect(win.selected.previewMode).toBe("editor");
+
+    menu.send(MENU_PREVIEW_SPLIT);
+    expect(win.selected.previewMode).toBe("split");
+    expect(pane(win).hidden).toBe(false);
   });
 
   it("Markdown でない文書では出せず、本体には null を知らせる（PREVIEW-002）", async () => {

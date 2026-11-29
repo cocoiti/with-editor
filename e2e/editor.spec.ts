@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { FakeTabs } from "./support/fake-tabs";
 
 // 人間の編集（docs/spec/editor.md）の受け入れテスト。
 // IPC を使わない入口 /e2e/fixtures/editor.html?name=...&content=... でエディタを開いて確かめる。
@@ -280,4 +281,41 @@ test("EDIT-012: 0.6 秒あけて打った文字は別々に、間をあけずに
 
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(text).toBe("a");
+});
+
+// 名称未設定の文書（docs/spec/files.md の「新しく作る」）。名前に拡張子がないので IPC を使わない入口では開けず、
+// 入口は本番と同じ `/`（ラベル `window-1`）にして、本体（タブの並び・正本）は e2e/support/fake-tabs.ts で模す。
+// 「Cmd+N」は本体が `path: null`・`name: "名称未設定"` のタブを足すこと、最初の保存で n.txt にしたことは本体がタブの
+// 名前とパスを変えて `document-tabs` を送ることに読み替える。
+
+test("EDIT-034: Cmd+N で開いた 名称未設定 に # 見出し と打つと a.md の見出しと同じく太字で大きく出て、最初の保存で n.txt にするとハイライトされなくなる", async ({
+  page,
+}) => {
+  const tabs = new FakeTabs([{ name: "a.md", content: "# 見出し\n本文\n" }]);
+  await tabs.attach(page);
+  await page.goto("/");
+  await expect(page.locator(".cm-content")).toContainText("# 見出し");
+  const markdownHeading = await styleOf(page, "見出し");
+  const plain = await styleOf(page, "本文");
+  expect(markdownHeading.weight).toBeGreaterThanOrEqual(600);
+  expect(markdownHeading.size).toBeGreaterThan(plain.size);
+
+  const id = await tabs.open({ name: "名称未設定", path: null, content: "" });
+  await expect(
+    page.locator(".document-tab-bar").getByRole("tab", { name: /^名称未設定( |$)/ }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".cm-content")).not.toContainText("見出し");
+  await page.locator(".cm-content").click();
+  await page.keyboard.insertText("# 見出し");
+  await expect.poll(() => tabs.content(id)).toBe("# 見出し");
+
+  await expect.poll(() => styleOf(page, "見出し")).toEqual(markdownHeading);
+
+  await tabs.firstSave(id, "n.txt");
+  await expect(
+    page.locator(".document-tab-bar").getByRole("tab", { name: /^n\.txt( |$)/ }),
+  ).toBeVisible();
+  await expect.poll(() => styleOf(page, "見出し")).toEqual(plain);
+  expect((await styleOf(page, "見出し")).weight).toBeLessThan(600);
+  await expect(page.locator(".cm-content")).toContainText("# 見出し");
 });

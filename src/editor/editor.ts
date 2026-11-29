@@ -16,6 +16,8 @@ export interface EditorOptions {
   ytext: Y.Text;
   /** 文書のファイル名。拡張子でハイライトの有無を決める。 */
   fileName: string;
+  /** 名称未設定の文書（docs/spec/files.md の「新しく作る」）か。名称未設定の文書は Markdown としてハイライトする。 */
+  untitled?: boolean;
   /** ほかの領域の拡張（docs/spec/agent-edits.md の強調・カーソルなど）。 */
   extensions?: Extension[];
 }
@@ -28,8 +30,8 @@ export interface EditorHandle {
   undo(): boolean;
   /** 戻した人間の編集を 1 つやり直す。やり直すものがなければ false。 */
   redo(): boolean;
-  /** 文書のファイル名が変わった（「別の場所に保存」）。拡張子でハイライトの有無を決め直す。 */
-  setFileName(fileName: string): void;
+  /** 文書のファイル名が変わった（「別の場所に保存」・最初の保存）。拡張子でハイライトの有無を決め直す。 */
+  setFileName(fileName: string, untitled?: boolean): void;
   /** エディタと人間の取り消しの履歴を捨てる。 */
   destroy(): void;
 }
@@ -53,7 +55,7 @@ export function createHumanUndoManager(ytext: Y.Text): Y.UndoManager {
  */
 export function mountEditor(
   root: HTMLElement,
-  { ytext, fileName, extensions = [] }: EditorOptions,
+  { ytext, fileName, untitled = false, extensions = [] }: EditorOptions,
 ): EditorHandle {
   const undoManager = createHumanUndoManager(ytext);
   const appearance = createAppearanceTheme();
@@ -65,7 +67,7 @@ export function mountEditor(
       drawSelection(),
       dropCursor(),
       EditorView.lineWrapping,
-      language.of(languageForFileName(fileName)),
+      language.of(languageForFileName(fileName, untitled)),
       editorSearch({ stopCapturing: () => undoManager.stopCapturing() }),
       keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
       yCollab(ytext, null, { undoManager }),
@@ -81,8 +83,8 @@ export function mountEditor(
     undoManager,
     undo: () => undoManager.undo() != null,
     redo: () => undoManager.redo() != null,
-    setFileName(name) {
-      view.dispatch({ effects: language.reconfigure(languageForFileName(name)) });
+    setFileName(name, untitledName = false) {
+      view.dispatch({ effects: language.reconfigure(languageForFileName(name, untitledName)) });
     },
     destroy() {
       detachAppearance();

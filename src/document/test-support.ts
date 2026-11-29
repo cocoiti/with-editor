@@ -101,7 +101,11 @@ export async function flush(): Promise<void> {
 }
 
 /** 単体テスト用の、1 つのタブの情報。 */
-export function tabInfo(documentId: string, name = "a.md", path = `/tmp/${name}`): TabInfo {
+export function tabInfo(
+  documentId: string,
+  name = "a.md",
+  path: string | null = `/tmp/${name}`,
+): TabInfo {
   return { documentId, name, path, dirty: false };
 }
 

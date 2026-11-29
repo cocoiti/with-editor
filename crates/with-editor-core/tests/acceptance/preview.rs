@@ -27,7 +27,7 @@ use with_editor_core::{
     tabs::{Placement, Tabs},
 };
 
-use crate::support::{TestServer, call, structured};
+use crate::support::{FakeWindow, TestServer, call, structured};
 
 /// 100×50 の PNG。
 const PNG_100X50: &[u8] = &[
@@ -79,8 +79,11 @@ fn preview_025_relative_images_and_percent_encoded_folder_names_are_read_from_th
     fs::write(x.join("img/b.png"), PNG_100X50)?;
     fs::write(x.join("img c/b.png"), PNG_100X50)?;
 
-    assert_eq!(read_image(&a, "img/b.png"), Ok(PNG_100X50.to_vec()));
-    assert_eq!(read_image(&a, "img%20c/b.png"), Ok(PNG_100X50.to_vec()));
+    assert_eq!(read_image(Some(&a), "img/b.png"), Ok(PNG_100X50.to_vec()));
+    assert_eq!(
+        read_image(Some(&a), "img%20c/b.png"),
+        Ok(PNG_100X50.to_vec())
+    );
     rt.block_on(server.stop())
 }
 
@@ -95,15 +98,15 @@ fn preview_026_missing_image_is_not_found_and_non_image_key_is_unsupported_witho
     let key = ssh.join("id_rsa");
     fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n")?;
 
-    assert_eq!(read_image(&a, "none.png"), Err(ImageError::NotFound));
+    assert_eq!(read_image(Some(&a), "none.png"), Err(ImageError::NotFound));
     assert_eq!(
-        read_image(&a, "../.ssh/id_rsa"),
+        read_image(Some(&a), "../.ssh/id_rsa"),
         Err(ImageError::Unsupported)
     );
 
     // 中身を読もうとすれば失敗するようにしても、理由は「この種類の画像は出せません」のまま（中身を読まない）。
     make_unreadable(&key)?;
-    let unreadable = read_image(&a, "../.ssh/id_rsa");
+    let unreadable = read_image(Some(&a), "../.ssh/id_rsa");
     make_readable(&key)?;
     assert_eq!(unreadable, Err(ImageError::Unsupported));
     rt.block_on(server.stop())
@@ -120,11 +123,11 @@ fn preview_028_image_over_20_mb_is_too_large_without_reading_it() -> anyhow::Res
         file.set_len(MB21)?;
     }
 
-    assert_eq!(read_image(&a, "big.png"), Err(ImageError::TooLarge));
+    assert_eq!(read_image(Some(&a), "big.png"), Err(ImageError::TooLarge));
 
     // 中身を読もうとすれば失敗するようにしても、理由は「大きすぎます」のまま（中身を読まない）。
     make_unreadable(&big)?;
-    let unreadable = read_image(&a, "big.png");
+    let unreadable = read_image(Some(&a), "big.png");
     make_readable(&big)?;
     assert_eq!(unreadable, Err(ImageError::TooLarge));
     rt.block_on(server.stop())
@@ -155,7 +158,7 @@ async fn preview_030_file_link_opens_a_tab_in_the_same_window_and_selects_it_the
     let window = tabs.place(&wa.label).window().to_owned();
 
     // `次` を押す: リンクの `#目的` は無視して b.md を解き、押したウィンドウのタブに開く。
-    let target = link_target(&a, "b.md#目的").expect("b.md を解ける");
+    let target = link_target(Some(&a), "b.md#目的").expect("b.md を解ける");
     assert_eq!(fs::canonicalize(&target)?, fs::canonicalize(&b)?);
     let wb = windows.open(&server.registry, &target)?;
     let placed = tabs.place_in(Some(&window), &wb.label);
@@ -169,7 +172,7 @@ async fn preview_030_file_link_opens_a_tab_in_the_same_window_and_selects_it_the
 
     // a.md のタブに戻ってもう一度 `次` を押す: タブは増えず b.md のタブを選ぶ。
     tabs.select(&wa.label);
-    let target = link_target(&a, "b.md#目的").expect("b.md を解ける");
+    let target = link_target(Some(&a), "b.md#目的").expect("b.md を解ける");
     let again = windows.open(&server.registry, &target)?;
     assert_eq!(again.label, wb.label);
     let placed = tabs.place_in(Some(&window), &again.label);
@@ -194,10 +197,10 @@ async fn preview_031_links_to_a_missing_file_and_a_binary_file_open_nothing() ->
     let wa = windows.open(&server.registry, &a)?;
     let window = tabs.place(&wa.label).window().to_owned();
 
-    assert_eq!(link_target(&a, "none.md"), Err(LinkError::NotFound));
+    assert_eq!(link_target(Some(&a), "none.md"), Err(LinkError::NotFound));
 
     // b.png は解けるが、開くとバイナリと分かり、タブは増えない。
-    let target = link_target(&a, "b.png").expect("b.png を解ける");
+    let target = link_target(Some(&a), "b.png").expect("b.png を解ける");
     let opened = windows.open(&server.registry, &target);
     assert!(
         matches!(opened, Err(OpenError::Binary { .. })),
@@ -210,5 +213,30 @@ async fn preview_031_links_to_a_missing_file_and_a_binary_file_open_nothing() ->
     );
     assert_eq!(listed_names(&client).await?, ["a.md"]);
     client.cancel().await?;
+    server.stop().await
+}
+
+/// 本体の側: 名称未設定の文書（パスがない）では相対パスの画像を解かず、最初の保存のあとはそのフォルダで解く。
+/// プレビューの欄が出ること・枠の文言・描き直しは `e2e/preview.spec.ts` で確かめる。
+#[tokio::test]
+async fn preview_037_untitled_does_not_resolve_relative_images_until_the_first_save()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    fs::write(server.dir().join("b.png"), PNG_100X50)?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open_untitled(&windows, &server.registry)?;
+    window.type_at_end(&windows, "![図](b.png)\n")?;
+    let document = windows.document(&window.label).unwrap();
+
+    assert_eq!(
+        read_image(document.path().as_deref(), "b.png"),
+        Err(ImageError::NotFound)
+    );
+
+    windows.save_untitled(&server.registry, &window.label, server.dir().join("n.md"))?;
+    assert_eq!(
+        read_image(document.path().as_deref(), "b.png"),
+        Ok(PNG_100X50.to_vec())
+    );
     server.stop().await
 }

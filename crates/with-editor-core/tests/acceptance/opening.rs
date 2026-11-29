@@ -354,7 +354,7 @@ async fn file_216_files_opened_at_once_are_added_to_recent_items_in_order() -> a
 
     let opened = open(&windows, &server, &mut tabs, &[p, q], None);
     for document in &opened.documents {
-        recent.add(document.path());
+        recent.add(document.path().unwrap());
     }
 
     let labels: Vec<String> = recent.entries().into_iter().map(|e| e.label).collect();

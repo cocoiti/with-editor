@@ -12,7 +12,7 @@ use tauri::{
     menu::{MenuItemBuilder, PredefinedMenuItem, Submenu},
 };
 use with_editor_core::{
-    document::Registry,
+    document::{Document, Registry},
     files::{CANNOT_OPEN_TITLE, Notice},
     recent::{self, RecentFile, RecentItems},
     sync::DocumentWindows,
@@ -64,6 +64,14 @@ pub fn record<R: Runtime>(app: &AppHandle<R>, path: &Path) {
     }
 }
 
+/// 人間が開いた・最初の保存で書いた・パスを変えた文書 `document` のパスを一覧の先頭に足す（[`record`]）。名称未設定の
+/// 文書（パスがない）は足さない（`docs/spec/files.md` の「足す時点」）。
+pub fn record_document<R: Runtime>(app: &AppHandle<R>, document: &Document) {
+    if let Some(path) = document.path() {
+        record(app, &path);
+    }
+}
+
 /// 「メニューを消去」: 一覧を空にして記録を書く。開いている文書・タブは変えない。
 pub fn clear<R: Runtime>(app: &AppHandle<R>) {
     if let Some(recent) = app.try_state::<RecentItems>() {
@@ -88,7 +96,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, path: &Path) {
         }
     };
     match present(app, &opened) {
-        Ok(_) => record(app, &opened.document.path()),
+        Ok(_) => record_document(app, &opened.document),
         Err(e) => crate::files::show_notice(
             app,
             &Notice {

@@ -37,7 +37,7 @@ export interface CommentPayload {
 export interface ThreadPayload {
   threadId: string;
   documentId: string;
-  path: string;
+  path: string | null;
   state: "open" | "resolved";
   rangeDeleted: boolean;
   startLine: number;

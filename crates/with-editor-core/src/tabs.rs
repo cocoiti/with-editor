@@ -536,6 +536,19 @@ pub fn tab_names(paths: &[&Path]) -> Vec<String> {
         .collect()
 }
 
+/// 同じウィンドウのタブ（パスと文書の名前）から、タブの名前を決める。パスのあるタブは [`tab_names`] で決め、名称未設定の
+/// 文書（パスが `None`）は文書の名前（`名称未設定` など。どれも違う名前）をそのまま使い、ほかのタブと比べない。
+pub fn document_tab_names(tabs: &[(Option<&Path>, &str)]) -> Vec<String> {
+    let paths: Vec<&Path> = tabs.iter().filter_map(|(path, _)| *path).collect();
+    let mut named = tab_names(&paths).into_iter();
+    tabs.iter()
+        .map(|(path, name)| match path {
+            Some(_) => named.next().unwrap_or_default(),
+            None => (*name).to_owned(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,6 +595,20 @@ mod tests {
             ["a.md — x/notes", "a.md — y/notes", "b.md", "a.md — w"]
         );
         assert_eq!(tab_names(&[Path::new("/a.md")]), ["a.md"]);
+    }
+
+    #[test]
+    fn 名称未設定の文書のタブは名前をそのまま使いほかのタブと比べない() {
+        let tabs = [
+            (Some(Path::new("/d/x/a.md")), "a.md"),
+            (None, "名称未設定"),
+            (Some(Path::new("/d/y/a.md")), "a.md"),
+            (None, "名称未設定 2"),
+        ];
+        assert_eq!(
+            document_tab_names(&tabs),
+            ["a.md — x", "名称未設定", "a.md — y", "名称未設定 2"]
+        );
     }
 
     #[test]

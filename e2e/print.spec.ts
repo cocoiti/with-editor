@@ -238,7 +238,7 @@ test("EDIT-017: エージェントの編集の強調とカーソル・コメン�
   let comments: FakeComments | null = null;
   const fake = await openTabs(page, [{ name: "a.md", content: SOURCE }], 0, (tabs) => {
     comments = new FakeComments(
-      (id) => ({ text: tabs.doc(id).text, path: tabs.doc(id).path }),
+      (id) => ({ text: tabs.doc(id).text, path: tabs.doc(id).path ?? "" }),
       () => tabs.sent(),
     );
     return comments;

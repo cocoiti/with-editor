@@ -249,7 +249,12 @@ impl App {
         let plan = relaunch::plan_reopen(&self.windows, &self.server.registry, record, backups);
         for window in &plan.windows {
             for (id, _) in &window.tabs {
-                let path = self.windows.document(id).expect("開いた文書がある").path();
+                let path = self
+                    .windows
+                    .document(id)
+                    .expect("開いた文書がある")
+                    .path()
+                    .unwrap();
                 let fake = FakeWindow::open(&self.windows, &self.server, &path)?;
                 assert_eq!(&fake.label, id, "開いた文書の画面がつながる");
                 self.fakes.insert(id.clone(), fake);
@@ -316,6 +321,25 @@ impl App {
         let fake = FakeWindow::open(&self.windows, &self.server, path)?;
         let id = fake.label.clone();
         self.tabs.lock().unwrap().place(&id);
+        self.fakes.insert(id.clone(), fake);
+        self.start_window = false;
+        self.writer.touch();
+        Ok(id)
+    }
+
+    /// Cmd+N で名称未設定の文書を開く（`new_window` なら新しい文書のウィンドウ、そうでなければ最後に前面にあった文書の
+    /// ウィンドウのタブ）。文書の ID を返す。
+    fn open_untitled(&mut self, new_window: bool) -> anyhow::Result<String> {
+        let fake = FakeWindow::open_untitled(&self.windows, &self.server.registry)?;
+        let id = fake.label.clone();
+        {
+            let mut tabs = self.tabs.lock().unwrap();
+            if new_window {
+                tabs.place_in_new_window(&id);
+            } else {
+                tabs.place(&id);
+            }
+        }
         self.fakes.insert(id.clone(), fake);
         self.start_window = false;
         self.writer.touch();
@@ -1163,5 +1187,50 @@ async fn folder_029_a_folder_window_reopens_with_its_sidebar_and_tabs() -> anyho
         app.tabs.lock().unwrap().window(&front).unwrap().folder(),
         Some(empty.as_path())
     );
+    app.quit(QuitChoice::Default, true).await
+}
+
+#[tokio::test]
+async fn app_096_untitled_tabs_are_not_recorded_and_untitled_only_windows_are_not_reopened()
+-> anyhow::Result<()> {
+    let data = Data::new()?;
+    let a = data.write("a.md", "一\n")?;
+    let mut app = App::launch(&data, true).await?;
+    app.open(&a)?;
+    let untitled = app.open_untitled(false)?;
+    app.type_at_end(&untitled, "打った")?;
+    let untitled_2 = app.open_untitled(true)?;
+    assert_eq!(
+        app.windows.document(&untitled_2).unwrap().name(),
+        "名称未設定 2"
+    );
+    // 名称未設定のタブを選んで Cmd+Q を押し、確かめのダイアログで「保存しない」を押す。
+    app.select(&untitled);
+    app.quit(QuitChoice::Default, true).await?;
+
+    let session = data.session().expect("session.json がある");
+    let windows = session["windows"].as_array().unwrap();
+    assert_eq!(
+        windows.len(),
+        1,
+        "名称未設定の文書だけのウィンドウは書かない"
+    );
+    let paths: Vec<&str> = windows[0]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec![path_str(&a)]);
+    assert_eq!(
+        windows[0]["selected"], 0,
+        "選んでいた名称未設定のタブの左の a.md"
+    );
+
+    let app = App::launch(&data, true).await?;
+    assert_eq!(app.layout(), vec![(names(&["a.md"]), Some(0))]);
+    let client = app.client().await?;
+    assert_eq!(listed_names(&client).await?, names(&["a.md"]));
+    client.cancel().await?;
     app.quit(QuitChoice::Default, true).await
 }

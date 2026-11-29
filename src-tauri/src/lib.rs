@@ -71,7 +71,7 @@ pub fn run() {
             commands::app::regenerate_token,
             commands::document::open_document_window,
             commands::files::open_file_dialog,
-            commands::files::new_file_dialog,
+            commands::files::new_document,
             commands::folders::open_folder_dialog,
             commands::folders::folder_list,
             commands::folders::folder_watch,

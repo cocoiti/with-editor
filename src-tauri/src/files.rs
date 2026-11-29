@@ -6,25 +6,29 @@
 //! 保存先を決める画面・警告のダイアログは、本体（Rust）から dialog のプラグインで出す。画面（WebView）には
 //! dialog のプラグインの権限を与えない（`docs/adr/2026-11-28-file-dialogs-from-rust.md`）。
 //! どの画面にも絞り込みを置かない（どの拡張子も選べる。`docs/adr/2026-11-29-open-any-text-file.md`）。
-//! 名前の決め方・空のファイルを作ること・ダイアログの文は `with_editor_core::files` に置く。
+//! 名前の決め方・保存先の画面の既定・ダイアログの文は `with_editor_core::files` に置く。
+//! 「新規作成」は画面を出さずに名称未設定の文書を開き、ファイルは最初の保存（[`first_save`]）で初めて作る
+//! （`docs/adr/2026-11-30-untitled-document-before-first-save.md`）。
 //! 書けた・作れた・動かせたパスは最近使った項目の先頭に足す（`crate::recent::record`）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{
     DialogExt, FileDialogBuilder, FilePath, MessageDialogButtons, MessageDialogKind,
 };
 use with_editor_core::{
+    closing::FirstSaved,
     document::Registry,
-    files::{CANNOT_CREATE_TITLE, DEFAULT_NEW_FILE_NAME, Notice, copy_name},
+    files::{CANNOT_CREATE_TITLE, Notice, copy_name, first_save_directory, untitled_file_name},
+    recent::RecentItems,
     relocate::MOVE_PROMPT,
     save::Saved,
     sync::{DocumentWindows, Relocation},
 };
 
 use crate::{
-    commands::document::{create_document_window_at, present_in},
+    commands::document::{open_untitled_window, present_in},
     tabs::TabState,
 };
 
@@ -47,46 +51,101 @@ pub fn open_file<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// 保存先を決める画面を出し、決めたパスに空のファイルを作って新しいタブで開く。取り消したら何も作らない。
-/// すでにあるファイルを選んだときの置き換えの確かめは OS の画面が出す。
+/// 空の名称未設定の文書を新しいタブで開く（メニューの「新規作成」と開始ウィンドウの「新規作成」。
+/// `docs/spec/files.md` の「新しく作る」）。保存先の画面は出さず、ファイルも作らない。
 pub fn new_file<R: Runtime>(app: &AppHandle<R>) {
-    let handle = app.clone();
-    app.dialog()
-        .file()
-        .set_file_name(DEFAULT_NEW_FILE_NAME)
-        .set_can_create_directories(true)
-        .save_file(move |chosen| {
-            let Some(path) = chosen.and_then(local_path) else {
-                return;
-            };
-            if let Err(notice) = create_document_window_at(&handle, &path) {
-                show_notice(&handle, &notice);
-            }
-        });
+    if let Err(notice) = open_untitled_window(app) {
+        show_notice(app, &notice);
+    }
 }
 
 /// 文書 `label`（文書の ID）の保存先を決める画面を、その文書のウィンドウのシートで出す。名前の欄の既定は `name`。
-/// 今のファイルのフォルダがあればそこから選ぶ（なければ OS の既定の場所）。新しいフォルダを作れ、絞り込みは置かない。
+/// 場所の既定は今のファイルのフォルダ（名称未設定の文書は [`first_save_directory`]）。フォルダがなければ OS の既定の
+/// 場所。新しいフォルダを作れ、絞り込みは置かない。
 fn save_dialog<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
     name: String,
 ) -> Option<FileDialogBuilder<R>> {
     let document = app.state::<DocumentWindows>().document(label)?;
-    let path = document.path();
+    let owner = app.state::<TabState>().window_of(label);
+    let directory = match document.path() {
+        Some(path) => path.parent().map(Path::to_owned),
+        None => {
+            let folder = owner
+                .as_deref()
+                .and_then(|owner| app.state::<TabState>().folder(owner));
+            let recent = app
+                .try_state::<RecentItems>()
+                .and_then(|recent| recent.paths().into_iter().next());
+            let home = app.path().home_dir().ok();
+            first_save_directory(folder.as_deref(), recent.as_deref(), home.as_deref())
+        }
+    };
     let mut dialog = app
         .dialog()
         .file()
         .set_file_name(name)
         .set_can_create_directories(true);
-    if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
+    if let Some(dir) = directory.filter(|dir| dir.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
-    let owner = app.state::<TabState>().window_of(label);
     if let Some(window) = owner.and_then(|owner| app.get_webview_window(&owner)) {
         dialog = dialog.set_parent(&window);
     }
     Some(dialog)
+}
+
+/// 名称未設定の文書 `label` の最初の保存（`docs/spec/files.md` の「新しく作る」の「最初の保存」）。その文書のタブを
+/// 選んでウィンドウを最小化から戻して前に出し、名前の欄が `{名前}.md` の保存先の画面をそのウィンドウのシートで出し、
+/// 決めたパスに書く。書けたら最近使った項目の先頭に足す。結果（取り消したら `None`）を main thread で `then` に渡す。
+/// 呼ぶ前に、画面の変更を送り切らせておく（`crate::closing::flush_then`）。
+pub fn ask_first_save<R: Runtime>(
+    app: &AppHandle<R>,
+    label: String,
+    then: impl FnOnce(&AppHandle<R>, FirstSaved) + Send + 'static,
+) {
+    let Some(name) = app
+        .state::<DocumentWindows>()
+        .document(&label)
+        .filter(|d| d.is_untitled())
+        .map(|d| untitled_file_name(&d.name()))
+    else {
+        then(app, None);
+        return;
+    };
+    crate::tabs::select_and_show(app, &label);
+    let Some(dialog) = save_dialog(app, &label, name) else {
+        then(app, None);
+        return;
+    };
+    let handle = app.clone();
+    dialog.save_file(move |chosen| {
+        let chosen = chosen.and_then(local_path);
+        crate::closing::on_main(&handle, move |app| {
+            let saved = chosen.map(|path| {
+                let windows = app.state::<DocumentWindows>();
+                let saved = windows.save_untitled(&app.state::<Registry>(), &label, &path);
+                if saved.is_ok()
+                    && let Some(document) = windows.document(&label)
+                {
+                    crate::recent::record_document(app, &document);
+                }
+                saved
+            });
+            then(app, saved);
+        });
+    });
+}
+
+/// メニューの「保存」「別名で保存…」での名称未設定の文書の最初の保存（[`ask_first_save`]）。書かなかったときは
+/// 題名 `保存できません` のダイアログで知らせる。
+pub fn first_save<R: Runtime>(app: &AppHandle<R>, label: String) {
+    ask_first_save(app, label, |app, saved| {
+        if let Some(Err(e)) = saved {
+            show_notice(app, &e.first_save_notice());
+        }
+    });
 }
 
 /// 文書 `label`（文書の ID）を、保存先を決める画面で決めたパスに書き、文書をそのパスの文書にする（メニューの
@@ -95,13 +154,15 @@ fn save_dialog<R: Runtime>(
 /// 書けなかったことは帯で知らせる。今のパスを決めたときはメニューの「保存」と同じに上書きを確かめる。
 /// 呼ぶ前に、画面の変更を送り切らせておく（`crate::closing::flush_then`）。
 pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
-    let Some(name) = app
-        .state::<DocumentWindows>()
-        .document(&label)
-        .map(|d| d.name())
-    else {
+    let Some(document) = app.state::<DocumentWindows>().document(&label) else {
         return;
     };
+    // 名称未設定の文書の「別名で保存…」は最初の保存にする。
+    if document.is_untitled() {
+        first_save(app, label);
+        return;
+    }
+    let name = document.name();
     let Some(dialog) = save_dialog(app, &label, name) else {
         return;
     };
@@ -118,7 +179,7 @@ pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
             // 書けたパスを最近使った項目の先頭に足す（前のパスは残す）。
             Ok(Saved::Written) => {
                 if let Some(document) = handle.state::<DocumentWindows>().document(&label) {
-                    crate::recent::record(&handle, &document.path());
+                    crate::recent::record_document(&handle, &document);
                 }
             }
             Ok(Saved::NeedsConfirmation) => {
@@ -174,7 +235,7 @@ pub fn duplicate<R: Runtime>(app: &AppHandle<R>, label: String) {
             // 元の文書のタブを選び、そのすぐ右に置く（docs/spec/app.md の「開く先」）。
             let window = app.state::<TabState>().lock().select(&label);
             match present_in(&app, window.as_deref(), &opened) {
-                Ok(_) => crate::recent::record(&app, &opened.document.path()),
+                Ok(_) => crate::recent::record_document(&app, &opened.document),
                 Err(e) => show_notice(
                     &app,
                     &Notice {
@@ -198,7 +259,10 @@ pub fn move_document<R: Runtime>(app: &AppHandle<R>, label: String) {
     let Some(document) = app.state::<DocumentWindows>().document(&label) else {
         return;
     };
-    let path = document.path();
+    // 名称未設定の文書は動かせない（「移動…」は押せない）。
+    let Some(path) = document.path() else {
+        return;
+    };
     let directory = path.parent().filter(|dir| dir.is_dir());
     let owner = app.state::<TabState>().window_of(&label);
     let handle = app.clone();
@@ -226,7 +290,7 @@ pub fn move_document<R: Runtime>(app: &AppHandle<R>, label: String) {
                             if let Some(document) =
                                 handle.state::<DocumentWindows>().document(&label)
                             {
-                                crate::recent::record(&handle, &document.path());
+                                crate::recent::record_document(&handle, &document);
                             }
                             relocated.notice()
                         }

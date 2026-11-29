@@ -91,7 +91,7 @@ pub fn open_paths<R: Runtime>(
         &mut AppPresenter { app },
     );
     for document in &opened.documents {
-        crate::recent::record(app, &document.path());
+        crate::recent::record_document(app, document);
     }
     if let Some(last) = &opened.last {
         tabs::select_and_show(app, last);

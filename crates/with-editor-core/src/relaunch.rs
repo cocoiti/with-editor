@@ -631,13 +631,18 @@ fn window_record(
     let selected = window.selected();
     let mut tabs = Vec::new();
     let mut selected_index = None;
+    // 選んでいるタブを書かなかった（名称未設定の文書など）ときは、その右の最初の書いたタブ、なければ左の最後のタブを選ぶ。
+    let mut selected_skipped = false;
     for id in window.tabs() {
-        let Some(document) = documents.document(id) else {
+        let is_selected = selected == Some(id.as_str());
+        // 名称未設定の文書（パスがない）のタブは書かない（`docs/spec/app.md` の「ウィンドウの記録」）。
+        let Some(path) = documents.document(id).and_then(|document| document.path()) else {
+            selected_skipped |= is_selected;
             continue;
         };
-        let path = document.path();
         let Some(path) = path.to_str() else {
             eprintln!("{} はパスが UTF-8 でないので記録しない", path.display());
+            selected_skipped |= is_selected;
             continue;
         };
         let encoding = documents
@@ -645,8 +650,9 @@ fn window_record(
             .map(|status| status.encoding)
             .unwrap_or_else(|| Charset::UTF_8.name().to_owned());
         let shown = screen.tabs.get(id).copied().unwrap_or_default();
-        if selected == Some(id.as_str()) {
+        if is_selected || (selected_skipped && selected_index.is_none()) {
             selected_index = Some(tabs.len());
+            selected_skipped = false;
         }
         tabs.push(TabRecord {
             path: path.to_owned(),
@@ -679,7 +685,11 @@ fn window_record(
             width,
             height,
         }),
-        selected: selected_index.or((!tabs.is_empty()).then_some(0)),
+        selected: selected_index.or_else(|| match tabs.len() {
+            0 => None,
+            n if selected_skipped => Some(n - 1),
+            _ => Some(0),
+        }),
         tabs,
         right_pane: screen.right_pane,
         folder,
@@ -1324,7 +1334,7 @@ mod tests {
         let opened: Vec<(String, PathBuf)> = restored
             .opened
             .iter()
-            .map(|w| (w.label.clone(), w.document.path()))
+            .map(|w| (w.label.clone(), w.document.path().unwrap()))
             .collect();
         assert_eq!(
             opened,

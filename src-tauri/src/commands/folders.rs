@@ -124,7 +124,7 @@ pub fn folder_open_file<R: Runtime>(
         }
     };
     match present_in(&app, Some(window.label()), &opened) {
-        Ok(_) => crate::recent::record(&app, &opened.document.path()),
+        Ok(_) => crate::recent::record_document(&app, &opened.document),
         Err(e) => show_notice(
             &app,
             &folders::open_error_notice(&std::io::Error::other(e.to_string())),

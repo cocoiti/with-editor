@@ -14,9 +14,11 @@
 //! 「ファイル」の「フォルダを開く…」の次のサブメニュー「最近使った項目を開く」の中身と選ばれたときの処理は
 //! `crate::recent` に置く（`docs/spec/files.md` の「最近使った項目」）。
 //! 「ファイル」の「別名で保存…」「複製…」は、送り切らせてから `crate::files::save_as`・`crate::files::duplicate` に
-//! 渡し、文書のウィンドウが 1 つもないときは押せない（[`set_save_as_items_enabled`]）。その後の「名称変更…」は前にある
+//! 渡し、文書のウィンドウが 1 つもないときは押せない（[`set_save_as_items_enabled`]。「複製…」は名称未設定の文書でも
+//! 押せない）。その後の「名称変更…」は前にある
 //! 文書のウィンドウに [`MENU_RENAME`] を送って画面に枠を出させ、「移動…」は `crate::files::move_document` に渡す。
-//! どちらも、そのうえ `ファイルが見つかりません` の帯が出ているときは押せない（[`set_relocate_items_enabled`]）。
+//! どちらも、そのうえ `ファイルが見つかりません` の帯が出ているとき・名称未設定の文書のときは押せない
+//! （[`set_relocate_items_enabled`]）。
 //! その後の「最後に保存した版に戻す」は `crate::revert::request` に渡し、そのうえ選んでいるタブの文書が未保存のとき
 //! だけ押せる（[`set_revert_item_enabled`]）。
 //! 「ファイル」の最後の「文字コードを指定して開き直す」は、前にある文書のウィンドウの選んでいるタブの文書の文字コードに
@@ -827,8 +829,9 @@ pub fn set_document_view_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: 
     }
 }
 
-/// 「別名で保存…」「複製…」を押せるようにする・押せなくする（文書のウィンドウが 1 つもないときは押せない）。
-pub fn set_save_as_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+/// 「別名で保存…」（`enabled`）と「複製…」（`enabled` で、名称未設定の文書でない `duplicable`）を押せるようにする・
+/// 押せなくする（文書のウィンドウが 1 つもないときは押せない）。
+pub fn set_save_as_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool, duplicable: bool) {
     let Some(menu) = app.menu() else {
         return;
     };
@@ -837,6 +840,7 @@ pub fn set_save_as_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) 
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
         for (_, item_id, _) in SAVE_AS_ITEMS {
+            let enabled = enabled && (item_id != id::DUPLICATE || duplicable);
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)

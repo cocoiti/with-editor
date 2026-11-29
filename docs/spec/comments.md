@@ -22,7 +22,7 @@
 - 形: `{"threadId", "documentId", "path", "state", "rangeDeleted", "startLine", "endLine", "quotedText", "currentText", "comments", "createdAt", "resolvedAt"}`
   - `threadId`: `thread-{番号}`（例 `thread-1`）。番号はアプリを起動してからの通し番号で 1 から、文書をまたいで振る。閉じた文書のスレッドの番号もほかのスレッドに振り直さない
   - `documentId`: スレッドの付いた文書の ID（[mcp.md](mcp.md) の「文書の指し方」の文書の ID）
-  - `path`: 文書の今のパス（[mcp.md](mcp.md) の `list_documents` の `path` と同じ）。「別名で保存…」（帯の「別の場所に保存」を含む。[files.md](files.md) の「別名で保存と複製」）・「名称変更…」・「移動…」（[files.md](files.md) の「名称変更と移動」）・アプリの外での名前の変更・移動の追いかけ（[files.md](files.md) の「名前の変更・移動を追いかける」）でパスが変われば、変わったあとのもの
+  - `path`: 文書の今のパス（[mcp.md](mcp.md) の `list_documents` の `path` と同じ。名称未設定の文書は `null`）。「別名で保存…」（帯の「別の場所に保存」を含む。[files.md](files.md) の「別名で保存と複製」）・「名称変更…」・「移動…」（[files.md](files.md) の「名称変更と移動」）・アプリの外での名前の変更・移動の追いかけ（[files.md](files.md) の「名前の変更・移動を追いかける」）でパスが変われば、変わったあとのもの
   - `state`: `"open"` か `"resolved"`
   - `rangeDeleted`: 範囲の文字がすべて消えたかどうか（下の「範囲」）
   - `startLine`・`endLine`: 今の範囲の最初の文字と最後の文字の行（[mcp.md](mcp.md) の「行」と同じ数え方で 1 から）。範囲が改行で終わるときは、その改行を除いた最後の文字の行にする。`rangeDeleted` が `true` なら、範囲がなくなった位置の行を両方に入れる
