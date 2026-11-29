@@ -122,7 +122,7 @@ async fn file_012_new_md_is_created_empty_and_opened() -> anyhow::Result<()> {
     assert_eq!(fs::read(&new)?, b"");
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&new), "name": "new.md", "lineCount": 1, "kind": "text"}])
+        json!([{"path": path_str(&new), "name": "new.md", "lineCount": 1, "kind": "text", "unsaved": false}])
     );
     client.cancel().await?;
     server.stop().await
@@ -178,7 +178,7 @@ async fn file_021_symlink_to_an_open_file_returns_its_window() -> anyhow::Result
     assert_eq!(again.label, first.label);
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 1, "kind": "text"}])
+        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 1, "kind": "text", "unsaved": false}])
     );
     client.cancel().await?;
     server.stop().await
@@ -226,7 +226,7 @@ async fn file_024_default_name_of_the_save_dialog_is_untitled_md() -> anyhow::Re
     assert_eq!(fs::read(&chosen)?, b"");
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&chosen), "name": "untitled.md", "lineCount": 1, "kind": "text"}])
+        json!([{"path": path_str(&chosen), "name": "untitled.md", "lineCount": 1, "kind": "text", "unsaved": false}])
     );
     client.cancel().await?;
     server.stop().await
@@ -312,7 +312,7 @@ async fn file_057_other_extension_is_not_created_and_csv_is() -> anyhow::Result<
     assert_eq!(fs::read(&chosen)?, b"");
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&chosen), "name": "new.csv", "lineCount": 1, "kind": "table"}])
+        json!([{"path": path_str(&chosen), "name": "new.csv", "lineCount": 1, "kind": "table", "unsaved": false}])
     );
     client.cancel().await?;
     server.stop().await
@@ -749,7 +749,7 @@ async fn file_068_unwritable_file_on_cmd_w_and_save_asks_cannot_close() -> anyho
     );
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 2, "kind": "text"}])
+        json!([{"path": path_str(&a), "name": "a.md", "lineCount": 2, "kind": "text", "unsaved": true}])
     );
 
     // もう一度 Cmd+W から「保存」・「保存せずに閉じる」。

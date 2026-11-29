@@ -281,7 +281,7 @@ fn replace_in_window(
 
 /// 画面の「取り消す」に当たる変更: 記録の範囲を消して、範囲の始まりに消したテキストを入れる。
 /// 戻り値は、取り消しのあとの、戻したテキストの範囲（Cmd+Z で戻すときに使う）。
-fn revert_in_window(
+pub(crate) fn revert_in_window(
     window: &FakeWindow,
     windows: &DocumentWindows,
     payload: &AgentEditPayload,
