@@ -16,12 +16,16 @@
 //!
 //! ファイルは `crate::watch` で監視し、変化を知ったら読んで確かめる（[`Saver::check_file`]）。読むのも書き込みと
 //! 同じく 1 つずつにし、自分が書いている途中の内容を外部の変更と取り違えない。読んだ時点の文書が未保存でなければ
-//! 取り込み、作るときに渡した関数で知らせる。未保存なら取り込まず、読んだ内容を「ディスクの内容」として覚えて
+//! 取り込み、作るときに渡した関数で知らせる。未保存でも、未保存の変更と行の単位で重ならなければ
+//! （[`merge::overlaps`]）同じく取り込む。重なれば取り込まず、読んだ内容を「ディスクの内容」として覚えて
 //! 外部の変更の帯を出させ（[`SaveStatus::external_change`]）、人間が [`Saver::use_disk`]・[`Saver::keep_mine`] で
-//! 選ぶのを待つ（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
+//! 選ぶのを待つ。重なるかは、読んだのと同じロック（書き込みと文書のロック）の中で決め、取り込み終えるまで離さない
+//! （`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）。
 //!
 //! メニューの「保存」と閉じる・終了の確かめの「保存」では、書く前に書き込みと同じロックの中でファイルを読み、
-//! 最後に書いた内容とも今の本文とも違えば書かずに [`Saved::NeedsConfirmation`] を返す（上書きの確かめ）。
+//! 未保存で最後に書いた内容とも今の本文とも違えば、重ならなくても書かずに [`Saved::NeedsConfirmation`] を返す
+//! （上書きの確かめ）。帯が出ていなかったときにシートで「キャンセル」されたら（[`Saver::cancel_overwrite`]）、
+//! 読んだ内容を監視で知ったときと同じに扱う。
 //! メニューの「すべて保存」では、尋ねずに書かずに飛ばし、外部の変更の帯を出す（[`SavedUnsaved::ExternalChange`]）。
 //! 監視の知らせを待っている（[`watch::DEBOUNCE`]）間の変更もここで見つける。
 //!
@@ -43,6 +47,7 @@ use yrs::{GetString, TextRef};
 
 use crate::{
     document::{CONTENT, Document, LineEnding, decode},
+    merge,
     watch::{self, FileWatcher},
 };
 
@@ -291,7 +296,8 @@ pub struct SaveStatus {
     pub missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった（[`NOT_UTF8_MESSAGE`] の帯を出す）。
     pub not_utf8: bool,
-    /// 未保存の間にアプリの外でファイルが変わり、取り込んでいない（[`EXTERNAL_CHANGE_MESSAGE`] の帯を出す）。
+    /// 未保存の間にアプリの外でファイルが未保存の変更と重なる内容に変わり、取り込んでいない
+    /// （[`EXTERNAL_CHANGE_MESSAGE`] の帯を出す）。
     pub external_change: bool,
 }
 
@@ -314,9 +320,10 @@ pub enum Checked {
     /// 最後に書いた内容と同じ（自分が書いたことによる変化を含む）か、未保存の間に今の本文と同じ内容に変わったので、
     /// 文書を変えずにそれを最後に書いた内容にした。
     Unchanged,
-    /// 外部の変更を取り込んだ（未保存でなかった）。
+    /// 外部の変更を取り込んだ（未保存でなかったか、未保存の変更と重ならなかった）。
     Imported,
-    /// 未保存の間に違う内容に変わったので、取り込まずに外部の変更の帯を出した。
+    /// 未保存の間に、未保存の変更と重なる内容に変わったので、取り込まずに外部の変更の帯を出した（上書きの確かめでは、
+    /// 重ならなくても取り込まずに尋ねた）。
     Asked,
     /// UTF-8 として正しくない内容に変わっていたので取り込まなかった。
     NotUtf8,
@@ -357,9 +364,23 @@ struct State {
     missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった。
     not_utf8: bool,
-    /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。
+    /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。上書きの確かめの
+    /// シートで尋ねている間も持つ（`confirming`）。
     disk: Option<String>,
+    /// `disk` は帯が出ていないときに上書きの確かめで読んだもので、シートの答えを待っている（帯はまだ出さない）。
+    confirming: bool,
     stopped: bool,
+}
+
+/// 読んだファイルの内容が、最後に書いた内容とも今の本文とも違い、未保存だったときの扱い。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// 監視の知らせ・シートの「キャンセル」: 未保存の変更と重ならなければ取り込み、重なれば帯を出す。
+    Watch,
+    /// メニューの「保存」・閉じる・終了の確かめの「保存」の上書きの確かめ: 取り込まずにシートで尋ねる。
+    Sheet,
+    /// メニューの「すべて保存」の上書きの確かめ: 取り込まずに帯を出す。
+    Banner,
 }
 
 impl State {
@@ -369,7 +390,7 @@ impl State {
             error: self.error.as_ref().map(SaveError::message),
             missing: self.missing,
             not_utf8: self.not_utf8,
-            external_change: self.disk.is_some(),
+            external_change: self.disk.is_some() && !self.confirming,
         }
     }
 
@@ -417,6 +438,7 @@ impl Saver {
                     missing: false,
                     not_utf8: false,
                     disk: None,
+                    confirming: false,
                     stopped: false,
                 }),
                 writing: Mutex::new(()),
@@ -475,7 +497,7 @@ impl Saver {
     /// [`Saved::NeedsConfirmation`] を返す。未保存でなければ外部の変更として取り込んでから書く
     /// （`ファイルが見つかりません` の帯が出ている間は確かめない）。
     pub fn save(&self) -> Result<Saved, SaveError> {
-        self.shared.save(Mode::Create, true)
+        self.shared.save(Mode::Create, Some(Reading::Sheet))
     }
 
     /// 未保存なら今の内容を書く（メニューの「すべて保存」。`docs/spec/files.md` の「すべて保存」）。未保存でなければ
@@ -488,7 +510,7 @@ impl Saver {
 
     /// 上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなっていれば作る。
     pub fn overwrite(&self) -> Result<(), SaveError> {
-        self.shared.save(Mode::Create, false).map(|_| ())
+        self.shared.save(Mode::Create, None).map(|_| ())
     }
 
     /// 今の内容を書く（閉じる・終了の確かめの「保存」「すべて保存」）。ファイルがなくなっていれば、作らずに
@@ -497,7 +519,7 @@ impl Saver {
         if self.status().missing {
             return Err(SaveError::missing());
         }
-        self.shared.save(Mode::Existing, true)
+        self.shared.save(Mode::Existing, Some(Reading::Sheet))
     }
 
     /// 閉じる・終了の確かめから出した上書きの確かめの「上書き保存」: 確かめずに今の内容を書く。ファイルがなくなって
@@ -506,7 +528,7 @@ impl Saver {
         if self.status().missing {
             return Err(SaveError::missing());
         }
-        self.shared.save(Mode::Existing, false).map(|_| ())
+        self.shared.save(Mode::Existing, None).map(|_| ())
     }
 
     /// 外部の変更の帯・上書きの確かめの「ディスクの内容にする」: 文書を今の本文からディスクの内容への差分で
@@ -522,6 +544,13 @@ impl Saver {
         self.shared.resolve(false);
     }
 
+    /// 上書きの確かめのシートの「キャンセル」: 何も書かない。シートを出す前に帯が出ていなかったら、シートのために
+    /// 読んだ内容を監視で知ったときと同じに扱う（未保存の変更と重なれば帯を出し、重ならなければ取り込んで知らせる）。
+    /// 帯が出ていたとき・シートで尋ねていないときは何もしない。
+    pub fn cancel_overwrite(&self) {
+        self.shared.cancel_overwrite();
+    }
+
     /// 今の内容を `path`（シンボリックリンクを解決したパス）に書き、文書をそのパスの文書にする（帯の「別の場所に保存」）。
     /// ウィンドウの題名・監視の先が変わり、帯を消す。書けなかったときはパスを変えない。
     pub fn save_as(&self, path: &Path) -> Result<(), SaveError> {
@@ -532,8 +561,8 @@ impl Saver {
         Ok(())
     }
 
-    /// ファイルを読み、最後に書いた内容と比べる。違えば、未保存でなければ外部の変更として取り込み、未保存なら外部の
-    /// 変更の帯を出す（ファイルの監視から呼ぶ）。
+    /// ファイルを読み、最後に書いた内容と比べる。違えば、未保存でないか未保存の変更と重ならなければ外部の変更として
+    /// 取り込み、重なれば外部の変更の帯を出す（ファイルの監視から呼ぶ）。
     pub fn check_file(&self) -> Checked {
         self.shared.check_file()
     }
@@ -638,6 +667,7 @@ impl Shared {
                 state.missing = false;
                 state.not_utf8 = false;
                 state.disk = None;
+                state.confirming = false;
             }
             Err(e) if e.is_missing() => {
                 let mut state = self.state();
@@ -650,8 +680,8 @@ impl Shared {
         }
     }
 
-    /// 今の内容を書く。`check` なら、書く前に上書きの確かめをする。
-    fn save(&self, mode: Mode, check: bool) -> Result<Saved, SaveError> {
+    /// 今の内容を書く。`check` があれば、書く前に上書きの確かめをする（要るときの扱いは `check`）。
+    fn save(&self, mode: Mode, check: Option<Reading>) -> Result<Saved, SaveError> {
         let _writing = self.writing();
         self.save_locked(mode, check)
     }
@@ -669,7 +699,7 @@ impl Shared {
                 return SavedUnsaved::Missing;
             }
         }
-        match self.save_locked(Mode::Existing, true) {
+        match self.save_locked(Mode::Existing, Some(Reading::Banner)) {
             Ok(Saved::Written) => SavedUnsaved::Written,
             Ok(Saved::NeedsConfirmation) => SavedUnsaved::ExternalChange,
             Err(e) if e.is_missing() => SavedUnsaved::Missing,
@@ -678,12 +708,14 @@ impl Shared {
     }
 
     /// [`Shared::save`] の中身（書き込みのロックの中で呼ぶ）。
-    fn save_locked(&self, mode: Mode, check: bool) -> Result<Saved, SaveError> {
+    fn save_locked(&self, mode: Mode, check: Option<Reading>) -> Result<Saved, SaveError> {
         if self.state().stopped {
             return Ok(Saved::Written);
         }
-        if check && !self.state().missing {
-            match self.check_before_writing() {
+        if let Some(reading) = check
+            && !self.state().missing
+        {
+            match self.check_before_writing(reading) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Saved::NeedsConfirmation),
                 Err(e) => return Err(e),
@@ -707,10 +739,10 @@ impl Shared {
     }
 
     /// 上書きの確かめ（書き込みのロックの中で呼ぶ）。ファイルを読み、最後に書いた内容か今の本文と同じなら（UTF-8 として
-    /// 正しくないときも）書いてよいとして `true` を返す。違えば外部の変更として扱い（未保存なら帯を出す）、未保存なら
-    /// `false` を返す。未保存でなければ取り込んだあとの本文がファイルと同じになるので、書いてよい。ファイルがない・
-    /// 読めないときは書かずに、その帯を出してエラーを返す。
-    fn check_before_writing(&self) -> Result<bool, SaveError> {
+    /// 正しくないときも）書いてよいとして `true` を返す。違えば外部の変更として扱い（未保存なら `reading` のとおり
+    /// シートか帯で尋ねる）、未保存なら `false` を返す。未保存でなければ取り込んだあとの本文がファイルと同じになるので、
+    /// 書いてよい。ファイルがない・読めないときは書かずに、その帯を出してエラーを返す。
+    fn check_before_writing(&self, reading: Reading) -> Result<bool, SaveError> {
         let path = self.document.path();
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -729,7 +761,7 @@ impl Shared {
         let Some((theirs, _, _)) = decode(bytes) else {
             return Ok(true);
         };
-        let checked = self.external(theirs);
+        let checked = self.external(theirs, reading);
         self.publish(false);
         match checked {
             Checked::Asked => Ok(false),
@@ -750,6 +782,7 @@ impl Shared {
             let Some(disk) = self.state().disk.take() else {
                 return;
             };
+            self.state().confirming = false;
             // 入れる変更の通知（`changed`）で比べる相手を先にディスクの内容にし、途中の状態を知らせない。
             self.state().written = disk.clone();
             if use_disk {
@@ -773,6 +806,27 @@ impl Shared {
         }
         state.missing = true;
         state.disk = None;
+        state.confirming = false;
+    }
+
+    /// 上書きの確かめのシートの「キャンセル」（[`Saver::cancel_overwrite`]）。
+    fn cancel_overwrite(&self) {
+        let _writing = self.writing();
+        let disk = {
+            let mut state = self.state();
+            if state.stopped || !std::mem::take(&mut state.confirming) {
+                return;
+            }
+            state.disk.take()
+        };
+        let Some(disk) = disk else {
+            return;
+        };
+        let checked = self.external(disk, Reading::Watch);
+        self.publish(false);
+        if checked == Checked::Imported {
+            self.notify_imported();
+        }
     }
 
     fn notify_imported(&self) {
@@ -819,9 +873,10 @@ impl Shared {
                     state.missing = false;
                     state.not_utf8 = true;
                     state.disk = None;
+                    state.confirming = false;
                     Checked::NotUtf8
                 }
-                Some((theirs, _, _)) => self.external(theirs),
+                Some((theirs, _, _)) => self.external(theirs, Reading::Watch),
             },
         };
         self.publish(false);
@@ -831,11 +886,11 @@ impl Shared {
         checked
     }
 
-    /// 読んだ UTF-8 の内容 `theirs`（改行は LF）を、読んだ時点の文書が未保存かどうかで扱う（書き込みのロックの中で
-    /// 呼ぶ）。知らせはしない。
-    fn external(&self, theirs: String) -> Checked {
-        // 文書のロックの中で比べて入れ、最後に書いた内容と未保存かをそろえる。入れた変更の通知（`changed`）も、
-        // このロックの中で届く。
+    /// 読んだ UTF-8 の内容 `theirs`（改行は LF）を、読んだ時点の文書が未保存かどうかと、未保存なら `reading` で扱う
+    /// （書き込みのロックの中で呼ぶ）。知らせはしない。
+    fn external(&self, theirs: String, reading: Reading) -> Checked {
+        // 文書のロックの中で比べ、重なるかを決めて入れ、最後に書いた内容と未保存かをそろえる。決めてから入れ終える
+        // までロックを離さないので、間にほかの変更は割り込まない。入れた変更の通知（`changed`）も、このロックの中で届く。
         let mut document = self.document.lock();
         let content = document.content();
         {
@@ -845,6 +900,7 @@ impl Shared {
             if theirs == state.written {
                 // 帯が出ていれば、ファイルが元に戻ったので消す。未保存の印はそのまま。
                 state.disk = None;
+                state.confirming = false;
                 return Checked::Unchanged;
             }
             if theirs == content {
@@ -853,15 +909,30 @@ impl Shared {
                 state.written = theirs;
                 state.changed = false;
                 state.disk = None;
+                state.confirming = false;
                 return Checked::Unchanged;
             }
             if state.unsaved(&content) {
-                state.disk = Some(theirs);
-                return Checked::Asked;
+                if state.disk.is_some() {
+                    // 帯が出ている（シートで尋ねている）間は、重ならなくなっても取り込まずにディスクの内容を差し替える。
+                    state.disk = Some(theirs);
+                    return Checked::Asked;
+                }
+                let ask = match reading {
+                    // 今の本文は上で読んだもの（保存の状態のロックの中では正本のトランザクションを取らない）。
+                    Reading::Watch => merge::overlaps(document.last_written(), &content, &theirs),
+                    Reading::Sheet | Reading::Banner => true,
+                };
+                if ask {
+                    state.confirming = reading == Reading::Sheet;
+                    state.disk = Some(theirs);
+                    return Checked::Asked;
+                }
             }
             // 取り込みの通知で比べる相手を先に読んだ内容にし、途中の状態（未保存）を知らせない。
             state.written = theirs.clone();
             state.disk = None;
+            state.confirming = false;
         }
         document.import_external(&self.document.path(), &theirs);
         let written = document.last_written().to_owned();
@@ -1463,10 +1534,183 @@ mod tests {
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "外");
         assert_eq!(document.content(), "ab");
-        assert_eq!(saver.status(), asking());
+        assert_eq!(
+            saver.status(),
+            dirty(),
+            "シートの答えを待つ間は帯を出さない"
+        );
         assert_eq!(imports.load(Ordering::SeqCst), 0);
         saver.overwrite_for_close().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+    }
+
+    /// `一\n二\n三\n四\n五\n` の文書を開き、`line` 行目（1 から）の末尾に `人間` と打つ。
+    fn five_typed(line: usize) -> (tempfile::TempDir, PathBuf, Arc<Document>) {
+        let (dir, path, document) = open(FIVE.as_bytes());
+        {
+            let state = document.lock();
+            let text = state.doc().get_or_insert_text(CONTENT);
+            let at: usize = FIVE
+                .split_inclusive('\n')
+                .take(line)
+                .map(|l| l.chars().count())
+                .sum();
+            let at = u32::try_from(at - 1).unwrap();
+            text.insert(&mut state.doc().transact_mut(), at, "人間");
+        }
+        (dir, path, document)
+    }
+
+    const FIVE: &str = "一\n二\n三\n四\n五\n";
+
+    #[test]
+    fn 未保存でも重ならなければ取り込み_未保存のまま知らせ_次の保存は確かめずに書く() {
+        let (_dir, path, document) = five_typed(1);
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
+        let before = document.lock().version();
+
+        fs::write(&path, "一\n二\n三\n外の変更\n五\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Imported);
+
+        assert_eq!(document.content(), "一人間\n二\n三\n外の変更\n五\n");
+        assert_eq!(document.lock().last_written(), "一\n二\n三\n外の変更\n五\n");
+        assert_eq!(saver.status(), dirty(), "帯は出ず、印は残る");
+        assert_eq!(imports.load(Ordering::SeqCst), 1);
+        {
+            let state = document.lock();
+            let [edit] = state.agent_edits() else {
+                panic!("アプリの外の編集が 1 件");
+            };
+            assert_eq!(edit.editor, crate::agent_edits::Editor::external());
+            assert_eq!(edit.inserted, "外の変更");
+            // 版の記録にもアプリの外の変更として残る（`docs/spec/mcp.md` の「版と重なりの確かめ」）。
+            let at = "一人間\n二\n三\n".len();
+            assert_eq!(
+                state.check_since(before, None, at..at + "外の変更".len()),
+                Err(crate::versions::Conflict::Overlap {
+                    author: crate::versions::Author::External
+                })
+            );
+            assert_eq!(state.check_since(before, None, 0..0), Ok(()));
+        }
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "一\n二\n三\n外の変更\n五\n"
+        );
+
+        assert_eq!(saver.save(), Ok(Saved::Written));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "一人間\n二\n三\n外の変更\n五\n"
+        );
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn 未保存の変更と同じ行か隣の行が変わったら帯を出す() {
+        for (typed, theirs) in [
+            (3, "一\n二\n外の変更\n四\n五\n"),
+            (2, "一\n二\n外の変更\n四\n五\n"),
+        ] {
+            let (_dir, path, document) = five_typed(typed);
+            let (listeners, imports) = counting_imports();
+            let saver = unwatched(&document, listeners);
+            let mine = document.content();
+
+            fs::write(&path, theirs).unwrap();
+            assert_eq!(saver.check_file(), Checked::Asked, "{typed} 行目");
+
+            assert_eq!(document.content(), mine);
+            assert_eq!(document.lock().last_written(), FIVE);
+            assert!(document.lock().agent_edits().is_empty());
+            assert_eq!(saver.status(), asking());
+            assert_eq!(imports.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[test]
+    fn 帯が出ている間は重ならなくなっても取り込まない() {
+        let (_dir, path, document) = five_typed(3);
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, "一\n二\n外\n四\n五\n").unwrap();
+        saver.check_file();
+
+        fs::write(&path, "一\n二\n三\n四\n外\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
+
+        assert_eq!(document.content(), "一\n二\n三人間\n四\n五\n");
+        assert_eq!(saver.status(), asking());
+        saver.use_disk();
+        assert_eq!(document.content(), "一\n二\n三\n四\n外\n");
+    }
+
+    #[test]
+    fn シートのキャンセルは読んだ内容を監視で知ったときと同じに扱う() {
+        // 重ならなければ取り込んで知らせる。
+        let (_dir, path, document) = five_typed(1);
+        let (listeners, imports) = counting_imports();
+        let saver = unwatched(&document, listeners);
+        fs::write(&path, "一\n二\n三\n外\n五\n").unwrap();
+        assert_eq!(
+            saver.save(),
+            Ok(Saved::NeedsConfirmation),
+            "重ならなくても尋ねる"
+        );
+        assert_eq!(saver.status(), dirty());
+        assert_eq!(document.content(), "一人間\n二\n三\n四\n五\n");
+
+        saver.cancel_overwrite();
+
+        assert_eq!(document.content(), "一人間\n二\n三\n外\n五\n");
+        assert_eq!(saver.status(), dirty());
+        assert_eq!(imports.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n三\n外\n五\n");
+        // もう尋ねていないので、もう一度呼んでも何もしない。
+        saver.cancel_overwrite();
+        assert_eq!(imports.load(Ordering::SeqCst), 1);
+
+        // 重なれば帯を出す。
+        let (_dir, path, document) = five_typed(1);
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, "外\n二\n三\n四\n五\n").unwrap();
+        assert_eq!(saver.write_for_close(), Ok(Saved::NeedsConfirmation));
+        // 答えを待つ間に監視の知らせが届いても、帯は出さずに待つ。
+        assert_eq!(saver.check_file(), Checked::Asked);
+        assert_eq!(saver.status(), dirty());
+
+        saver.cancel_overwrite();
+
+        assert_eq!(saver.status(), asking());
+        assert_eq!(document.content(), "一人間\n二\n三\n四\n五\n");
+    }
+
+    #[test]
+    fn 帯が出ている間のシートのキャンセルは帯を残す() {
+        let (_dir, path, document) = five_typed(3);
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, "一\n二\n外\n四\n五\n").unwrap();
+        saver.check_file();
+        assert_eq!(saver.save(), Ok(Saved::NeedsConfirmation));
+        assert_eq!(saver.status(), asking());
+
+        saver.cancel_overwrite();
+
+        assert_eq!(saver.status(), asking());
+        assert_eq!(document.content(), "一\n二\n三人間\n四\n五\n");
+    }
+
+    #[test]
+    fn すべて保存は重ならなくても取り込まずに帯を出す() {
+        let (_dir, path, document) = five_typed(1);
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, "一\n二\n三\n外\n五\n").unwrap();
+
+        assert_eq!(saver.save_unsaved(), SavedUnsaved::ExternalChange);
+
+        assert_eq!(saver.status(), asking());
+        assert_eq!(document.content(), "一人間\n二\n三\n四\n五\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "一\n二\n三\n外\n五\n");
     }
 
     #[test]

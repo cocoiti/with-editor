@@ -2,10 +2,12 @@
 //!
 //! 最後に書いた内容（`base`）からファイルの新しい内容（`theirs`）への文字の単位の差分を取り、その位置を `base` の上で
 //! 決めてから、今の文書の内容（`ours`。人間・エージェントがまだファイルに書いていない文字を含む）の上の位置に移す。
-//! `ours` で入れた文字は消さず、`ours` で消した文字は戻さない（未保存の変更がない文書の取り込み）。
+//! `ours` で入れた文字は消さず、`ours` で消した文字は戻さない。
 //!
-//! 未保存の変更がある文書で「ディスクの内容にする」を選んだときは、今の内容からファイルの内容への差分（[`changes`]）を
-//! そのまま入れる（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
+//! 未保存の変更がある文書では、`base` から `ours` への変更と `base` から `theirs` への変更が行の単位で重なるか
+//! （[`overlaps`]）で決め、重ならなければ同じく [`rebase`] で入れる。重なるときに「ディスクの内容にする」を選んだら、
+//! 今の内容からファイルの内容への差分（[`changes`]）をそのまま入れる
+//! （`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）。
 
 use std::time::{Duration, Instant};
 
@@ -185,6 +187,34 @@ fn diff(old: &[char], new: &[char]) -> Vec<DiffOp> {
         new,
         Some(Instant::now() + DIFF_DEADLINE),
     )
+}
+
+/// `base`（最後に書いた内容）から `ours`（今の本文）への変更と、`base` から `theirs`（ファイルの内容）への変更が
+/// 重なるか（`docs/spec/files.md` の「重なりの判定」）。どちらも行の単位の差分（similar の行の Myers。時間の上限は
+/// 文字の差分と同じ）の塊を `base` の行の範囲で表し、同じ行にかかるか隣り合う（間に変わらない行がない）組が
+/// あれば重なるとする。行の間に入れただけの塊は、前と後ろの行に隣り合う。差分を時間の上限で打ち切ったら重なるとする。
+pub fn overlaps(base: &str, ours: &str, theirs: &str) -> bool {
+    let deadline = Instant::now() + DIFF_DEADLINE;
+    let base: Vec<&str> = base.split_inclusive('\n').collect();
+    let ours: Vec<&str> = ours.split_inclusive('\n').collect();
+    let theirs: Vec<&str> = theirs.split_inclusive('\n').collect();
+    let mine = changed_lines(&base, &ours, deadline);
+    let other = changed_lines(&base, &theirs, deadline);
+    if Instant::now() >= deadline {
+        // 打ち切った差分は最小でなく、塊が広くも狭くもなりうる。
+        return true;
+    }
+    mine.iter()
+        .any(|a| other.iter().any(|b| a.start <= b.end && b.start <= a.end))
+}
+
+/// `old` から `new` への行の差分の、変えた行の塊（`old` の行の範囲。入れただけの塊は空の範囲）。
+fn changed_lines(old: &[&str], new: &[&str], deadline: Instant) -> Vec<std::ops::Range<usize>> {
+    capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(deadline))
+        .into_iter()
+        .filter(|op| !matches!(op, DiffOp::Equal { .. }))
+        .map(|op| op.old_range())
+        .collect()
 }
 
 /// 1 回の取り込みのまとまりがこの数を超えたら、取り込みの全体を 1 つのまとまりにする
@@ -480,6 +510,102 @@ mod tests {
             }]
         );
         assert!(hunks("a", &[]).is_empty());
+    }
+
+    /// `一\n二\n三\n四\n五\n` の `n` 行目（1 から）を `text` に書き換えた内容。
+    fn five_with(changes: &[(usize, &str)]) -> String {
+        (1..=5)
+            .map(|i| {
+                let line = ["一", "二", "三", "四", "五"][i - 1];
+                let changed = changes.iter().find(|(n, _)| *n == i).map(|(_, t)| *t);
+                format!("{}\n", changed.unwrap_or(line))
+            })
+            .collect()
+    }
+
+    const FIVE: &str = "一\n二\n三\n四\n五\n";
+
+    #[test]
+    fn 間に変わらない行があれば重ならない() {
+        assert!(!overlaps(
+            FIVE,
+            &five_with(&[(1, "一人間")]),
+            &five_with(&[(4, "外の変更")])
+        ));
+        assert!(!overlaps(
+            FIVE,
+            &five_with(&[(2, "人間")]),
+            &five_with(&[(4, "外")])
+        ));
+        assert!(
+            !overlaps(FIVE, FIVE, &five_with(&[(3, "外")])),
+            "自分の変更がない"
+        );
+    }
+
+    #[test]
+    fn 同じ行と隣の行は重なる() {
+        assert!(overlaps(
+            FIVE,
+            &five_with(&[(3, "三人間")]),
+            &five_with(&[(3, "外の変更")])
+        ));
+        assert!(overlaps(
+            FIVE,
+            &five_with(&[(2, "人間")]),
+            &five_with(&[(3, "外")])
+        ));
+        assert!(overlaps(
+            FIVE,
+            &five_with(&[(3, "人間")]),
+            &five_with(&[(2, "外")])
+        ));
+    }
+
+    #[test]
+    fn 行の間に入れた塊は前後の行に隣り合う() {
+        let insert_after_second = |line: &str| format!("一\n二\n{line}\n三\n四\n五\n");
+        // 同じ位置への挿入どうし。
+        assert!(overlaps(
+            FIVE,
+            &insert_after_second("人間"),
+            &insert_after_second("外")
+        ));
+        // 入れた位置の前の行・後ろの行の書き換え。
+        assert!(overlaps(
+            FIVE,
+            &insert_after_second("人間"),
+            &five_with(&[(2, "外")])
+        ));
+        assert!(overlaps(
+            FIVE,
+            &insert_after_second("人間"),
+            &five_with(&[(3, "外")])
+        ));
+        // 間に変わらない行（3 行目）がある。
+        assert!(!overlaps(
+            FIVE,
+            &insert_after_second("人間"),
+            &five_with(&[(4, "外")])
+        ));
+        assert!(!overlaps(
+            FIVE,
+            &insert_after_second("人間"),
+            "一\n二\n三\n外\n四\n五\n"
+        ));
+    }
+
+    #[test]
+    fn 改行のない最後の行に両方が書き足すと重なる() {
+        assert!(overlaps("一\n二", "一\n二人間", "一\n二外"));
+        assert!(overlaps("一\n二", "一\n二\n人間", "一\n二外"));
+        assert!(overlaps("一\n二\n", "一\n二\n人間", "一\n二\n外"));
+        assert!(!overlaps("一\n二\n三", "一人間\n二\n三", "一\n二\n三外"));
+    }
+
+    #[test]
+    fn 空の文書に両方が書くと重なる() {
+        assert!(overlaps("", "人間", "外"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! 受け入れテスト: `docs/spec/files.md` の「保存」の「すべて保存」と、「未保存」のウィンドウの閉じるボタンの点の本体の側
-//! （FILE-086〜FILE-090）。
+//! （FILE-086・FILE-087・FILE-089・FILE-090・FILE-103）。
 //!
 //! 読み替えは `files.rs`・`external.rs`・`tabs.rs` と同じにする。
 //!
@@ -102,7 +102,7 @@ fn result<'a>(results: &'a [(String, SavedUnsaved)], label: &str) -> Option<&'a 
     results.iter().find(|(l, _)| l == label).map(|(_, r)| r)
 }
 
-/// タブ `a.md`・`b.md` の 1 つのウィンドウで、両方に打った状態（監視の知らせは `check_file` で届ける）。
+/// タブ `a.md`・`b.md` の 1 つのウィンドウで、両方に打った状態（`b.md` は 1 行目。監視の知らせは `check_file` で届ける）。
 struct TwoEdited {
     server: TestServer,
     a: std::path::PathBuf,
@@ -126,7 +126,7 @@ impl TwoEdited {
         tabs.place(&wb.label);
         tabs.select(&wa.label);
         wa.type_at_end(&windows, "あ")?;
-        wb.type_at_end(&windows, "い")?;
+        wb.send(&windows, &wb.type_locally(1, "い"))?;
         assert!(dirty(&windows, &wa.label) && dirty(&windows, &wb.label));
         Ok(Self {
             server,
@@ -263,9 +263,9 @@ async fn file_087_save_all_skips_an_unwritable_document_and_shows_its_banner() -
     edited.server.stop().await
 }
 
-/// 外部の変更の帯が出たあとに「すべて保存」を押す。
+/// 別のプログラムが `b.md` の 1 行目（人間が打った行）を書き換え、外部の変更の帯が出たあとに「すべて保存」を押す。
 #[tokio::test]
-async fn file_088_save_all_after_the_external_change_banner_skips_b_without_the_sheet()
+async fn file_103_save_all_after_the_external_change_banner_skips_b_without_the_sheet()
 -> anyhow::Result<()> {
     let edited = TwoEdited::start().await?;
     fs::write(&edited.b, "外の変更\n")?;
@@ -286,9 +286,9 @@ async fn file_088_save_all_after_the_external_change_banner_skips_b_without_the_
     edited.server.stop().await
 }
 
-/// 知らせを読む前（200 ms でまとめている間）に「すべて保存」を押す。
+/// 別のプログラムが `b.md` の 1 行目を書き換え、知らせを読む前（200 ms でまとめている間）に「すべて保存」を押す。
 #[tokio::test]
-async fn file_088_save_all_before_the_watch_notice_skips_b_without_the_sheet() -> anyhow::Result<()>
+async fn file_103_save_all_before_the_watch_notice_skips_b_without_the_sheet() -> anyhow::Result<()>
 {
     let edited = TwoEdited::start().await?;
     fs::write(&edited.b, "外の変更\n")?;
@@ -324,7 +324,7 @@ fn assert_b_kept_external(edited: &TwoEdited) {
     edited.wb.process(&edited.windows).unwrap();
     assert_eq!(
         edited.wb.content(),
-        "二\nい",
+        "二い\n",
         "b.md の文書は自分の内容のまま"
     );
     assert_eq!(

@@ -314,7 +314,7 @@ impl CloseFlow {
 
     /// 上書きの確かめで `answer` が押された。「上書き保存」なら確かめずに書き（書けなければ閉じられないときのダイアログに
     /// 回す）、「ディスクの内容にする」なら文書をファイルの内容にして書かずに閉じる対象に残し、「キャンセル」なら
-    /// 閉じる・終了をやめる。
+    /// 閉じる・終了をやめる（[`DocumentWindows::cancel_overwrite`]。まだ尋ねていない文書も同じ）。
     pub fn overwrite_answered(&mut self, windows: &DocumentWindows, answer: OverwriteAnswer) {
         let Some(Waiting::Overwrite(document)) = self.waiting.take() else {
             return;
@@ -325,7 +325,14 @@ impl CloseFlow {
                 self.written(&document, result);
             }
             OverwriteAnswer::UseDisk => windows.use_disk(&document),
-            OverwriteAnswer::Cancel => self.cancelled = true,
+            OverwriteAnswer::Cancel => {
+                // まだ尋ねていない文書のシートも出さないので、同じく「キャンセル」にする。
+                windows.cancel_overwrite(&document);
+                for document in self.overwrites.drain(..) {
+                    windows.cancel_overwrite(&document);
+                }
+                self.cancelled = true;
+            }
         }
     }
 
@@ -525,8 +532,14 @@ mod tests {
         assert_eq!(flow.next(&f.windows, &f.targets), Step::Cancelled);
         assert_eq!(f.read("a.md"), "外a");
         assert_eq!(f.read("c.md"), "外c");
-        let status = f.windows.save_status(&f.id(0)).unwrap();
-        assert!(status.dirty && status.external_change);
+        // 尋ねた a.md も、まだ尋ねていない c.md も、重なる（同じ行の）変更なので帯を出す。
+        for index in [0, 2] {
+            let status = f.windows.save_status(&f.id(index)).unwrap();
+            assert!(
+                status.dirty && status.external_change,
+                "{index}: {status:?}"
+            );
+        }
     }
 
     #[test]

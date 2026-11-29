@@ -504,6 +504,13 @@ impl DocumentWindows {
         }
     }
 
+    /// ウィンドウ `label` の文書の上書きの確かめのシートの「キャンセル」（[`Saver::cancel_overwrite`]）。
+    pub fn cancel_overwrite(&self, label: &str) {
+        if let Some(saver) = self.saver(label) {
+            saver.cancel_overwrite();
+        }
+    }
+
     /// ウィンドウ `label` の画面に、同期が途切れてまだ正本へ送れていない変更があるか。ある間は未保存の印を出す。
     pub fn set_unsent(&self, label: &str, unsent: bool) {
         if let Some(saver) = self.saver(label) {
