@@ -23,6 +23,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    data_dir,
     document::Registry,
     mcp::{McpOptions, McpServer},
     settings::{
@@ -92,6 +93,9 @@ pub struct ConnectionInfo {
     pub status_message: String,
     /// 設定ファイルを保存できなかったときの「設定を保存できません: {理由}」。
     pub save_error: Option<String>,
+    /// 起動のときに以前のデータのフォルダから引き継げなかったときの「以前のデータを引き継げません: {理由}」
+    /// （[`crate::data_dir::migration_error_message`]）。その起動の間は変わらない。
+    pub migration_error: Option<String>,
 }
 
 impl ConnectionInfo {
@@ -105,7 +109,14 @@ impl ConnectionInfo {
             status_message: status.message(),
             status,
             save_error,
+            migration_error: None,
         }
+    }
+
+    /// 「以前のデータを引き継げません: {理由}」を付けたもの。
+    pub fn with_migration_error(mut self, migration_error: Option<String>) -> Self {
+        self.migration_error = migration_error;
+        self
     }
 }
 
@@ -245,6 +256,7 @@ struct State {
     running: Option<Running>,
     status: ServerStatus,
     save_error: Option<String>,
+    migration_error: Option<String>,
 }
 
 impl State {
@@ -255,6 +267,7 @@ impl State {
             self.status.clone(),
             self.save_error.clone(),
         )
+        .with_migration_error(self.migration_error.clone())
     }
 }
 
@@ -324,6 +337,7 @@ impl McpServerController {
             running,
             status,
             save_error: loaded.save_error.as_ref().map(save_error_message),
+            migration_error: None,
         };
         let info = watch::Sender::new(state.info());
         let editor = watch::Sender::new(state.settings.editor());
@@ -448,6 +462,14 @@ impl McpServerController {
         }
         self.regenerate_token().await?;
         Ok(Some(self.info()))
+    }
+
+    /// 起動のときに以前のデータのフォルダから引き継げなかったことを、接続情報の下の
+    /// 「以前のデータを引き継げません: {理由}」にする（`docs/spec/app.md` の「アプリのデータのフォルダ」）。
+    pub async fn report_migration_error(&self, error: &io::Error) {
+        let mut state = self.inner.state.lock().await;
+        state.migration_error = Some(data_dir::migration_error_message(error));
+        self.publish(&state);
     }
 
     /// 待ち受けを止める（アプリの終了）。接続中のセッションは終わる。
@@ -622,5 +644,39 @@ mod tests {
         let port = blocker.local_addr().unwrap().port();
         let error = bind(port).unwrap_err();
         assert_eq!(bind_reason(port, &error), in_use_reason(port));
+    }
+
+    #[tokio::test]
+    async fn migration_error_is_published_with_the_connection_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::settings::FILE_NAME);
+        std::fs::write(&path, r#"{"port": 1024, "token": "x"}"#).unwrap();
+        let controller = McpServerController::start(Registry::new(), &path)
+            .await
+            .unwrap();
+        assert_eq!(controller.info().migration_error, None);
+        let mut receiver = controller.subscribe();
+        receiver.borrow_and_update();
+
+        controller
+            .report_migration_error(&io::Error::from(io::ErrorKind::PermissionDenied))
+            .await;
+
+        assert!(receiver.has_changed().unwrap());
+        let info = controller.info();
+        assert_eq!(
+            info.migration_error.as_deref(),
+            Some("以前のデータを引き継げません: permission denied")
+        );
+        assert_eq!(
+            serde_json::to_value(&info).unwrap()["migrationError"],
+            "以前のデータを引き継げません: permission denied"
+        );
+        controller.regenerate_token().await.unwrap();
+        assert!(
+            controller.info().migration_error.is_some(),
+            "その起動の間は出したまま"
+        );
+        controller.shutdown().await;
     }
 }

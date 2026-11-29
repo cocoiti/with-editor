@@ -32,6 +32,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use with_editor_core::{
     clock::SystemClock,
+    data_dir,
     document::Registry,
     opening::LaunchRequests,
     recovery::{Backups, RecoveryDir},
@@ -197,14 +198,23 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            // macOS では ~/Library/Application Support/local.with-editor.app（`identifier`）。
-            let data_dir = app.path().app_data_dir()?;
+            // macOS では ~/Library/Application Support/local.with-editor.desktop（`identifier`）。なければ以前のデータの
+            // フォルダ（local.with-editor.app）から写して引き継ぎ、写せなければこの起動の間は以前のデータのフォルダを使う
+            // （docs/spec/app.md の「アプリのデータのフォルダ」）。設定・記録・控えはどれもこのフォルダから読む。
+            let app_data = app.path().app_data_dir()?;
+            let resolved = data_dir::resolve(&app_data, &data_dir::legacy_dir(&app_data));
+            let data_dir = resolved.path;
             let settings_path = data_dir.join(FILE_NAME);
             let registry = Registry::new();
-            let controller = tauri::async_runtime::block_on(McpServerController::start(
-                registry.clone(),
-                settings_path,
-            ))?;
+            let controller = tauri::async_runtime::block_on(async {
+                let controller =
+                    McpServerController::start(registry.clone(), settings_path).await?;
+                if let Some(e) = &resolved.migration_error {
+                    eprintln!("{}", data_dir::migration_error_message(e));
+                    controller.report_migration_error(e).await;
+                }
+                std::io::Result::Ok(controller)
+            })?;
             commands::app::forward_connection_info(app.handle().clone(), &controller);
             commands::app::forward_editor_settings(app.handle().clone(), &controller);
             commands::agent_edits::forward_sessions(app.handle().clone(), &controller);

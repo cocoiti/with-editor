@@ -5,11 +5,11 @@ SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニ�
 ## APP-001・APP-002: 設定ファイルができ、起動し直してもトークンが変わらない
 
 準備
-- アプリを終了し、`~/Library/Application Support/local.with-editor.app/settings.json` があれば別の場所に移す（終わったら戻す）
+- アプリを終了し、`~/Library/Application Support/local.with-editor.desktop/settings.json` があれば別の場所に移す（終わったら戻す）
 
 操作
 1. `npm run tauri dev` でアプリを起動する
-2. `cat ~/Library/Application\ Support/local.with-editor.app/settings.json` と `stat -f %Lp ~/Library/Application\ Support/local.with-editor.app/settings.json` を実行する
+2. `cat ~/Library/Application\ Support/local.with-editor.desktop/settings.json` と `stat -f %Lp ~/Library/Application\ Support/local.with-editor.desktop/settings.json` を実行する
 3. メニューの「with-editor を終了」（Cmd+Q）で終わり、もう一度 `npm run tauri dev` で起動する
 
 期待する結果
@@ -161,7 +161,7 @@ WKWebView でクリップボードに書けない状態は作りにくい。`e2e
 
 期待する結果
 - 手順 1: 設定のウィンドウの上端からシートが出る（別のウィンドウにはならない）。注意のアイコンと、題名 `トークンを作り直しますか？`、本文 `接続中のエージェントはすべて切断され、イベントの流れ（SSE）の接続も切れます。エージェントには新しいトークンで登録し直す必要があります。この操作は取り消せません。` が出る。ボタンは右に「キャンセル」（強調の色の既定のボタン）、その左に「作り直す」
-- 手順 2: シートが閉じ、3 つのウィンドウのトークンは押す前のまま。`cat ~/Library/Application\ Support/local.with-editor.app/settings.json` の `token` も変わらない。ターミナルの `curl` は終わらない
+- 手順 2: シートが閉じ、3 つのウィンドウのトークンは押す前のまま。`cat ~/Library/Application\ Support/local.with-editor.desktop/settings.json` の `token` も変わらない。ターミナルの `curl` は終わらない
 - 手順 3: 成功する
 - 手順 4: 3 つのウィンドウのトークンが、どれも同じ、押す前と違う 64 文字になる。開始ウィンドウと MCP の接続情報のウィンドウのコマンドの `Bearer` の後ろも同じトークンになる。ターミナルの `curl` が終わる
 - 手順 5: 失敗する（それまでのセッションは終わり、古いトークンでは HTTP 401）。新しいコマンドで登録し直すと成功する
@@ -270,7 +270,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 準備
 - `printf '一\n' > /tmp/we-a.md && printf '二\n' > /tmp/we-b.md` を実行する
-- 記録のファイルは `~/Library/Application Support/local.with-editor.app/session.json`（以下 `session.json`）
+- 記録のファイルは `~/Library/Application Support/local.with-editor.desktop/session.json`（以下 `session.json`）
 
 操作
 1. システム設定の「デスクトップと Dock」の「アプリケーションを終了するときにウィンドウを閉じる」を切る（`defaults read -g NSQuitAlwaysKeepsWindows` が `1` になる）
@@ -295,7 +295,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 操作
 1. ウィンドウを残す設定を「残す」にし（APP-072 の手順 1）、アプリで `we-a.md` を開いて 2 秒待ち、`pkill -9 -f with-editor` でアプリのプロセスを強制終了する。起動し直す
-2. 開いたウィンドウを Cmd+Q で閉じずに、ウィンドウを残す設定を「閉じる」に戻してから、もう一度 2 秒待って強制終了する。起動し直し、`ls ~/Library/Application\ Support/local.with-editor.app/session.json` を実行する
+2. 開いたウィンドウを Cmd+Q で閉じずに、ウィンドウを残す設定を「閉じる」に戻してから、もう一度 2 秒待って強制終了する。起動し直し、`ls ~/Library/Application\ Support/local.with-editor.desktop/session.json` を実行する
 
 期待する結果
 - 手順 1: 復元のダイアログは出ず（未保存の変更はない）、`we-a.md` のタブの文書のウィンドウが開く
@@ -562,6 +562,58 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
    - 1 ずつ変わる。VoiceOver が `フォント`・`大きさ`・`大きさを大きくする`・`大きさを小さくする` と読み上げる
 
 操作と期待する結果（APP-115: 設定ファイルを書けないとき）
-1. `chmod 500 ~/Library/Application\ Support/local.with-editor.app` にして、文書のウィンドウと「with-editor」の「MCP の接続情報…」のウィンドウを開き、Cmd++ を押す
+1. `chmod 500 ~/Library/Application\ Support/local.with-editor.desktop` にして、文書のウィンドウと「with-editor」の「MCP の接続情報…」のウィンドウを開き、Cmd++ を押す
    - 本文の文字が 1px 大きくなり、MCP の接続情報のウィンドウの接続情報の下に「設定を保存できません: {理由}」が出る
 2. `chmod 700` で戻す
+
+## APP-123・APP-126: 前の版のデータを実際の Application Support から引き継ぐ
+
+アプリの ID を `local.with-editor.app` から `local.with-editor.desktop` に変えたこと（[app.md](../spec/app.md) の「アプリのデータのフォルダ」）を、実際の `~/Library/Application Support` で確かめる。引き継ぎの細部（権限・中身・一時のフォルダ・写せないとき）は `crates/with-editor-core/src/data_dir.rs` の単体テストと `crates/with-editor-core/tests/acceptance/` でも確かめる。
+
+準備
+- アプリを終了する。`S="$HOME/Library/Application Support"`、`O="$S/local.with-editor.app"`、`N="$S/local.with-editor.desktop"` とする
+- `$N` があれば別の場所に移す（終わったら戻す）
+- 前の版（`git switch --detach 338d80d` などアプリの ID が `local.with-editor.app` の版）を `npm run tauri dev` で起動し、`/tmp/we-a.md` を開いて保存しないまま文字を打ち、2 秒待ってから `pkill -9 with-editor` で強制終了する（`$O/recovery/` に控えが残る）。開始ウィンドウのトークン（以下 `T`）を控えておく
+- `(cd "$O" && find . -exec stat -f '%Lp %N' {} \; && shasum -a 256 settings.json session.json recent.json) > /tmp/we-old.txt` で、以前のデータのフォルダの権限と中身を控える
+- 新しい版（このブランチ）に戻す
+
+操作
+1. `npm run tauri dev` で新しい版を起動する
+2. `(cd "$N" && find . -exec stat -f '%Lp %N' {} \; && shasum -a 256 settings.json session.json recent.json) | diff /tmp/we-old.txt -` と、同じコマンドを `$O` で実行して `/tmp/we-old.txt` と比べる。`ls -a "$S" | grep with-editor` を実行する
+3. 開始ウィンドウ（または開き直したウィンドウ）に出ているコマンドで Claude Code に登録し直し、ツールの一覧を取る。「ファイル」の「最近使った項目を開く」を開く
+4. アプリを終了し、`rm -rf "$N"` と `chmod 500 "$S"` を実行してから起動する
+5. 「with-editor」の「MCP の接続情報…」を開き、「トークンを作り直す」で作り直してから `cat "$O/settings.json"` を実行する
+6. アプリを終了し、`chmod 755 "$S"`（元の権限に戻す）を実行してから起動する
+
+期待する結果
+- 手順 1: 復元のダイアログに `we-a.md` が出る。接続情報のトークンが `T` で、接続情報の下に「以前のデータを引き継げません」は出ない
+- 手順 2: どちらの `diff` も何も出さない（`settings.json`・`session.json`・`recent.json` は `600`、`recovery` は `700`、中の控えは `600`）。`local.with-editor.app` と `local.with-editor.desktop` だけがあり、`.local.with-editor.desktop.migrating` はない
+- 手順 3: `T` のまま一覧が取れる。最近使った項目に `we-a.md` が出る
+- 手順 4: アプリは起動し、トークンが手順 1 と同じ `T` で、接続情報の下に「以前のデータを引き継げません: {理由}」が出る。`ls -a "$S" | grep with-editor` は `local.with-editor.app` だけ。ターミナル（標準エラー出力）にも同じ文が出る
+- 手順 5: `$O/settings.json` の `token` が新しいトークンになる
+- 手順 6: `$N` ができて手順 5 のトークンで出て、「以前のデータを引き継げません」は出ない
+
+## アプリの ID（CFBundleIdentifier）を変えたことで OS の扱いが変わるか
+
+`CFBundleIdentifier` が `local.with-editor.app` から `local.with-editor.desktop` に変わったとき、macOS がアプリごとに覚えているもの（書類の種類の登録・最近使った項目・ファイルのアクセスの権限）がどうなるかを確かめ、結果をこの節の「確かめた結果」に書き足す。
+
+準備
+- 前の版で `npm run tauri build -- --debug --bundles app` を実行し、できた `with-editor.app` を `/tmp/we-old/` に写す。新しい版でも同じように作り、`/tmp/we-new/` に写す
+- 前の版の `.app` を一度起動し、デスクトップ（`~/Desktop`）と書類（`~/Documents`）の `.md` をそれぞれ「ファイル」の「開く…」と Finder の「このアプリケーションで開く」で開いておく。`.md` の既定のアプリを Finder の「情報を見る」の「このアプリケーションで開く」で前の版の with-editor にしておく
+
+操作
+1. `/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleDocumentTypes' /tmp/we-new/with-editor.app/Contents/Info.plist` を実行する
+2. 新しい版の `.app` を起動し、`/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -dump | grep -B2 -A2 'local.with-editor'` を実行する
+3. Finder で `.md` を右クリックし、「このアプリケーションで開く」のサブメニューを見る。`.md` をダブルクリックする
+4. 新しい版で「ファイル」の「最近使った項目を開く」を開く。Dock のアイコンを右クリックする
+5. 新しい版で `~/Desktop` と `~/Documents` の `.md` を「ファイル」の「開く…」で開く。Finder から `~/Desktop` の `.md` を Dock のアイコンにドロップする。`WITH_EDITOR_OPEN=~/Documents/a.md` を付けて起動し直し、開き直しで `~/Desktop` の文書が開くかを見る。システム設定の「プライバシーとセキュリティ」の「ファイルとフォルダ」を開く
+
+期待する結果
+- 手順 1: `local.with-editor.desktop` と、前の版と同じ書類の種類（Text・Folder。`LSHandlerRank` は `Alternate`）が出る。ビルドの出力に、`identifier` が `.app` で終わるという警告は出ない
+- 手順 2: `local.with-editor.desktop` の登録があり、書類の種類が前の版と同じに登録される（前の版の `local.with-editor.app` の登録は、`/tmp/we-old/` を消すまで別のアプリとして残る）
+- 手順 3: 「このアプリケーションで開く」に with-editor が出る（前の版の `.app` が残っていれば 2 つ出る）。既定のアプリを前の版にしていたときは、ダブルクリックで前の版が開く（ID が変わると別のアプリとして扱われるため、既定のアプリは新しい版に引き継がれない）。前の版を消すと、既定のアプリは新しい版か macOS の既定に戻る
+- 手順 4: 「最近使った項目を開く」は `recent.json`（引き継いだもの）の一覧が出る（with-editor は macOS のシステムの最近使った項目に登録しないため、ID の変更の影響を受けない）。Dock のメニューの最近使った項目は前の版の分は出ない
+- 手順 5: 「開く…」・ドロップ・Finder で開くのは、どれも人が選んだファイルなので尋ねられずに開く。アプリが自分から読みに行くとき（開き直し・`WITH_EDITOR_OPEN`）に `~/Desktop`・`~/Documents` へのアクセスを尋ねるダイアログが出るか、出るなら新しい ID で改めて尋ねられるかを書き留める。「ファイルとフォルダ」には新しい版が前の版とは別の項目で出る（前の版に与えた許可は引き継がれない）
+
+確かめた結果
+- （確かめた日・macOS の版と、手順 2〜5 で実際に起きたことをここに書く）

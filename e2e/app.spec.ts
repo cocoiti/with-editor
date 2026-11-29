@@ -24,6 +24,7 @@ interface ConnectionInfo {
   status: { state: "listening"; port: number } | { state: "failed"; port: number; reason: string };
   statusMessage: string;
   saveError: string | null;
+  migrationError: string | null;
 }
 
 function urlOf(port: number): string {
@@ -55,6 +56,8 @@ class FakeBackend {
   confirmations = 0;
   /** 設定ファイルを書けないときの理由（`null` なら書ける）。書けないときも作り直しはメモリの値を変える。 */
   saveError: string | null = null;
+  /** 起動のときに以前のデータのフォルダから引き継げなかったときの文（`null` なら引き継げた・引き継ぐものがない）。 */
+  migrationError: string | null = null;
 
   /** `failure` を渡すと、MCP サーバを起動できなかった状態（理由は `failure`）で始める。 */
   constructor(private failure: string | null = null) {}
@@ -76,6 +79,7 @@ class FakeBackend {
           ? `待ち受け中（127.0.0.1:${this.port}）`
           : `MCP サーバを起動できません: ${this.failure}`,
       saveError: this.saveError,
+      migrationError: this.migrationError,
     };
   }
 
@@ -318,6 +322,45 @@ test("APP-013: 設定ファイルを書けないときも 設定を保存でき�
   await expect(settingsToken(settings)).toHaveText(newToken);
   await expect(valueOf(start, "トークン")).toHaveText(newToken);
   await expect(start.getByText(/^設定を保存できません: .+/)).toBeVisible();
+});
+
+test("APP-126: 以前のデータのフォルダから引き継げなかったときは、接続情報の下に「以前のデータを引き継げません: {理由}」が出て、トークンを作り直しても出たまま", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  backend.migrationError = "以前のデータを引き継げません: Permission denied (os error 13)";
+  const start = await backend.open(context, "main");
+  const settings = await backend.open(context, "settings");
+
+  await expect(valueOf(start, "トークン")).toHaveText(INITIAL_TOKEN);
+  await expect(start.getByRole("status")).toHaveText("待ち受け中（127.0.0.1:39217）");
+  const message = start.getByText("以前のデータを引き継げません: Permission denied (os error 13)", {
+    exact: true,
+  });
+  await expect(message).toBeVisible();
+  // 接続情報の下に出る。
+  const infoBox = await start.locator("#app dl").boundingBox();
+  const messageBox = await message.boundingBox();
+  expect(infoBox).not.toBeNull();
+  expect(messageBox).not.toBeNull();
+  expect(messageBox!.y).toBeGreaterThanOrEqual(infoBox!.y + infoBox!.height);
+
+  backend.regenerateAnswer = true;
+  await settings.getByRole("button", { name: "トークンを作り直す" }).click();
+  const newToken = "01".repeat(32);
+  await expect(valueOf(start, "トークン")).toHaveText(newToken);
+  await expect(message).toBeVisible();
+});
+
+test("APP-123: 以前のデータのフォルダから引き継げたときは、接続情報の下に「以前のデータを引き継げません」が出ない", async ({
+  context,
+}) => {
+  const backend = new FakeBackend();
+  const start = await backend.open(context, "main");
+
+  await expect(valueOf(start, "トークン")).toHaveText(INITIAL_TOKEN);
+  await expect(start.getByRole("status")).toHaveText("待ち受け中（127.0.0.1:39217）");
+  await expect(start.getByText(/以前のデータを引き継げません/)).toHaveCount(0);
 });
 
 test("APP-020: 開始ウィンドウの題名が with-editor で、接続情報の 3 行が省略されずコピーのボタン付きで出て、その下に状態が出る", async ({

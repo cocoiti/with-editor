@@ -8,6 +8,7 @@ mod agent_edits;
 mod app;
 mod chat;
 mod comments;
+mod data_dir;
 mod external;
 mod files;
 mod folders;

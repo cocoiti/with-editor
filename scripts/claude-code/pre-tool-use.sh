@@ -12,7 +12,16 @@
 # フックの入力を書いている側（Claude Code）の書き込みが閉じた管（EPIPE）に当たることがあるため。
 # 問い合わせたあとは curl が --data-binary @- で標準入力を読み終えている。
 
-settings=${WITH_EDITOR_SETTINGS:-"$HOME/Library/Application Support/local.with-editor.app/settings.json"}
+# 設定ファイルの場所は、WITH_EDITOR_SETTINGS があればそれ。なければアプリのデータのフォルダ
+# （local.with-editor.desktop）の settings.json で、それがないときは以前のデータのフォルダ
+# （local.with-editor.app）の settings.json（引き継げなかった起動の間、アプリはそちらを使う。docs/spec/app.md）。
+if [ -n "${WITH_EDITOR_SETTINGS-}" ]; then
+	settings=$WITH_EDITOR_SETTINGS
+else
+	settings="$HOME/Library/Application Support/local.with-editor.desktop/settings.json"
+	legacy="$HOME/Library/Application Support/local.with-editor.app/settings.json"
+	[ -f "$settings" ] || [ ! -f "$legacy" ] || settings=$legacy
+fi
 
 # 標準入力を読み捨てて、止めずに終わる。
 pass() {

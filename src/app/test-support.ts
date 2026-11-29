@@ -17,6 +17,7 @@ export function connectionInfo(port = 39217, token = "a".repeat(64)): Connection
     status: { state: "listening", port },
     statusMessage: `待ち受け中（127.0.0.1:${port}）`,
     saveError: null,
+    migrationError: null,
   };
 }
 

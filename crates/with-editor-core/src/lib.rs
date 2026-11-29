@@ -8,6 +8,7 @@ pub mod chat;
 pub mod clock;
 pub mod closing;
 pub mod comments;
+pub mod data_dir;
 pub mod document;
 pub mod edit;
 pub mod files;
