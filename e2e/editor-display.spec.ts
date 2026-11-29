@@ -284,7 +284,7 @@ function scrollsHorizontally(page: Page): Promise<boolean> {
 
 /** Cmd++（Linux の CI では Ctrl++）。 */
 async function zoomInKey(page: Page): Promise<void> {
-  await page.keyboard.press("ControlOrMeta+Shift+Equal");
+  await page.keyboard.press("Meta+Shift+Equal");
 }
 
 /** 文書の `line` 行目（1 から）の末尾にカーソルを置く。 */
