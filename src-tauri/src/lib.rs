@@ -20,9 +20,12 @@ mod tabs;
 mod terminate;
 mod windows;
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde::Serialize;
@@ -204,7 +207,8 @@ pub fn run() {
             let document_windows = DocumentWindows::with_save_status_listener(
                 save_status_listener(app.handle().clone()),
             )
-            .with_imported_listener(imported_listener(app.handle().clone()));
+            .with_imported_listener(imported_listener(app.handle().clone()))
+            .with_followed_listener(followed_listener(app.handle().clone()));
             // 控えを書けなくても、編集と保存は続けられる（docs/spec/files.md の「消す時点」）。
             let document_windows =
                 match Backups::start(RecoveryDir::in_data_dir(&data_dir), Arc::new(SystemClock)) {
@@ -354,5 +358,37 @@ fn imported_listener<R: Runtime>(app: AppHandle<R>) -> with_editor_core::sync::I
         };
         // 送れないのはウィンドウがないときだけ。
         let _ = app.emit_to(window.as_str(), closing::DOCUMENT_IMPORTED, event);
+    })
+}
+
+/// [`closing::DOCUMENT_FOLLOWED`] の中身。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentFollowed {
+    document_id: String,
+    /// 新しいファイル名。
+    name: String,
+}
+
+/// アプリの外での名前の変更・移動を追いかけたら、最近使った項目の元のパスを同じ位置のまま新しいパスに置き換え、その
+/// 文書のタブがあるウィンドウに知らせる（選んでいるタブなら画面が右下に知らせを出す）。タブ・題名・ウィンドウの記録は
+/// 保存の状態の知らせ（[`save_status_listener`]）で出し直す（`docs/spec/files.md` の「名前の変更・移動を追いかける」）。
+fn followed_listener<R: Runtime>(app: AppHandle<R>) -> with_editor_core::sync::FollowedListener {
+    Arc::new(move |document: &str, from: &Path, to: &Path| {
+        if let Some(recent) = app.try_state::<with_editor_core::recent::RecentItems>() {
+            recent.replace(from, to);
+        }
+        let Some(window) = app.state::<TabState>().window_of(document) else {
+            return;
+        };
+        let event = DocumentFollowed {
+            document_id: document.to_owned(),
+            name: to
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        // 送れないのはウィンドウがないときだけ。
+        let _ = app.emit_to(window.as_str(), closing::DOCUMENT_FOLLOWED, event);
     })
 }

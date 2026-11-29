@@ -250,6 +250,25 @@ impl RecentItems {
         });
     }
 
+    /// 一覧の `old` の項目を、同じ位置のまま `new` に置き換える（アプリの外での名前の変更・移動を追いかけたとき。
+    /// `docs/spec/files.md` の「足す時点」）。`old` が一覧になければ何もしない。`new` がすでに一覧にあれば `old` の項目を
+    /// 消す（`new` は動かさない）。どちらもシンボリックリンクを解いたパスで比べる。
+    pub fn replace(&self, old: impl AsRef<Path>, new: impl AsRef<Path>) {
+        let old = old.as_ref().to_owned();
+        let new = crate::document::resolve(new.as_ref());
+        self.change(|paths| {
+            let Some(at) = paths.iter().position(|p| *p == old) else {
+                return false;
+            };
+            if paths.contains(&new) {
+                paths.remove(at);
+            } else {
+                paths[at] = new;
+            }
+            true
+        });
+    }
+
     /// 一覧を空にする（「メニューを消去」）。
     pub fn clear(&self) {
         self.change(|paths| {
@@ -332,6 +351,33 @@ mod tests {
                 "paths": [a.to_string_lossy(), b.to_string_lossy()]
             })
         );
+    }
+
+    #[test]
+    fn 置き換えは同じ位置のまま_新しいパスがあれば元を消し_元がなければ何もしない() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let [a, c, d, e] = ["a.md", "c.md", "d.md", "e.md"].map(|name| base.join(name));
+        for path in [&a, &c, &d, &e] {
+            fs::write(path, "").unwrap();
+        }
+        let file = record(&base.join("data"));
+        let recent = RecentItems::load(file.clone());
+        recent.add(&c);
+        recent.add(&a);
+
+        recent.replace(&c, &d);
+        assert_eq!(recent.paths(), [a.clone(), d.clone()]);
+        assert_eq!(
+            written(&file)["paths"],
+            serde_json::json!([a.to_string_lossy(), d.to_string_lossy()])
+        );
+
+        recent.replace(&d, &a);
+        assert_eq!(recent.paths(), std::slice::from_ref(&a));
+
+        recent.replace(&e, &c);
+        assert_eq!(recent.paths(), [a]);
     }
 
     #[test]

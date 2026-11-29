@@ -30,6 +30,10 @@ encoding_rs = { workspace = true }
 # macOS のサイドバーのフォルダの監視（kqueue。docs/adr/2026-11-29-folder-sidebar-watch-kqueue-on-macos.md）
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
+# アプリの外で名前・場所が変わったファイルを追いかける手がかり（NSURL のブックマーク。
+# docs/adr/2026-11-30-follow-renamed-file-by-bookmark.md）。Tauri（tao）がすでに使っている版
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL"] }
 
 [dev-dependencies]
 anyhow = { workspace = true }

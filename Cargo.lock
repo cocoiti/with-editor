@@ -5399,6 +5399,8 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "notify",
+ "objc2",
+ "objc2-foundation",
  "proptest",
  "rmcp",
  "schemars 1.2.3",

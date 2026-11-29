@@ -85,12 +85,22 @@ export const KEEP_MINE_LABEL = "自分の内容を残す";
 export const IMPORTED_MESSAGE = "アプリの外での変更を取り込みました";
 export const IMPORTED_NOTICE_MS = 3000;
 
+/**
+ * アプリの外で名前・場所が変わったファイルを追いかけたときの知らせ（docs/spec/files.md の「名前の変更・移動を追いかける」）。
+ * 同時に内容を取り込んだときも、この知らせだけを出す。
+ */
+export const followedMessage = (name: string) => `ファイルの名前または場所が変わりました: ${name}`;
+export const FOLLOWED_NOTICE_MS = 3000;
+
 /** 控えから復元した文書を開いたときの知らせ（docs/spec/files.md の「復元」）。 */
 export const RESTORED_MESSAGE = "保存されていなかった変更を復元しました";
 export const RESTORED_NOTICE_MS = 3000;
 
 /** 本体が外部の変更を取り込んだことを知らせるイベント（src-tauri/src/closing.rs）。 */
 export const DOCUMENT_IMPORTED = "document-imported";
+
+/** 本体がアプリの外での名前・場所の変更を追いかけたことを知らせるイベント（src-tauri/src/lib.rs）。中身の `name` は新しいファイル名。 */
+export const DOCUMENT_FOLLOWED = "document-followed";
 
 /** 閉じる・保存・終了の前に、本体が送り切らせるイベント（src-tauri/src/closing.rs）。 */
 export const DOCUMENT_FLUSH = "document-flush";
@@ -602,6 +612,11 @@ export async function mountDocumentTab({
     listen(DOCUMENT_SAVE_STATUS, (payload) => showStatus(payload as SaveStatus)),
     listen(DOCUMENT_IMPORTED, () => {
       if (isSelected()) notify(IMPORTED_MESSAGE, IMPORTED_NOTICE_MS);
+    }),
+    listen(DOCUMENT_FOLLOWED, (payload) => {
+      const name = (payload as { name?: unknown } | null)?.name;
+      if (isSelected() && typeof name === "string")
+        notify(followedMessage(name), FOLLOWED_NOTICE_MS);
     }),
     listen(DOCUMENT_REOPENED, (payload) => {
       const name = (payload as { displayName?: unknown } | null)?.displayName;

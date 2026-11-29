@@ -563,3 +563,24 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - 手順 5: 枠は出ず、タブは増えず、文字がドロップした位置に動く（入る）（FILE-215）。e2e は DOM のドラッグのイベントで確かめるだけで、macOS から WebView にドラッグを渡すか（`src-tauri/src/file_drop.rs`）はこの手順でしか確かめられない。Tauri・wry の版を上げたら必ず流す
 - 手順 6: どちらのウィンドウでも枠は出ず、ドロップできる印（ポインタの＋）も出ず、何も開かず、ウィンドウの中身も替わらない（FILE-214 の受けないウィンドウ）
 - 手順 7: 開始ウィンドウの中身の全体の内側に枠が出て、ドロップすると `c.md` の文書のウィンドウが開き、開始ウィンドウが閉じる（FILE-214・FILE-215）
+
+## FILE-217・FILE-219・FILE-227・FILE-228: アプリの外での名前の変更・移動の追いかけ（Finder・ゴミ箱・別のボリューム）
+
+追いかける条件・パスの変わり方・控え・最近使った項目・`list_documents`・コメントは `crates/with-editor-core/tests/acceptance/follow.rs` で、知らせの文言と 3 秒で消えることは `src/document/window.test.ts` で確かめる。ここでは、Finder での名前の変更とゴミ箱への移動（macOS のファイルのブックマークで追いかけること）、本当に別のボリュームへ動かすこと、人間の取り消しを確かめる。
+
+準備
+- `mkdir -p /tmp/we-files/fw && printf '一\n' > /tmp/we-files/fw/a.md && printf '二\n' > /tmp/we-files/fw/c.md && printf '三\n' > /tmp/we-files/fw/e.md` を実行する
+- アプリで `fw/a.md`・`fw/c.md`・`fw/e.md` を開き、Finder で `/tmp/we-files/fw` を開いておく
+
+操作
+1. `a.md` のタブを選び、Finder で `a.md` の名前を `b.md` に変える（名前を選んで Return を押し、入れ直して Return）。題名・タブ・ウィンドウの右下を見て、3 秒待つ
+2. `b.md` で `人間` と打ってから、Finder で `b.md` の名前を `d.md` に変える。題名を見て Cmd+Z を押す
+3. `c.md` のタブを選び、Finder で `c.md` を選んで Cmd+Delete（「ゴミ箱に入れる」）を押す。題名と帯を見る
+4. `hdiutil create -size 10m -fs APFS -volname we-vol2 /tmp/we-files/we-vol2.dmg && hdiutil attach /tmp/we-files/we-vol2.dmg` を実行し、`e.md` のタブを選んでから `mv /tmp/we-files/fw/e.md /Volumes/we-vol2/` を実行する。題名と帯を見て、帯の「元の場所に保存」を押し、`ls /tmp/we-files/fw` を実行する
+5. 片付けとして、`hdiutil detach /Volumes/we-vol2 && rm /tmp/we-files/we-vol2.dmg` を実行し、ゴミ箱から `c.md` を戻すか消す
+
+期待する結果
+- 手順 1: 2 秒以内にタブの名前と題名が `b.md` になり、ウィンドウの右下に `ファイルの名前または場所が変わりました: b.md` が出て 3 秒たつと消える。`ファイルが見つかりません` の帯は出ない（FILE-217）
+- 手順 2: 題名が `d.md ●` になり、`人間` は残る。Cmd+Z で `人間` が消える（FILE-222・FILE-228）
+- 手順 3: 帯の欄に `ファイルが見つかりません` の帯が出て、題名は `c.md` のまま。知らせ `ファイルの名前または場所が変わりました` は出ない（FILE-219）
+- 手順 4: `ファイルが見つかりません` の帯が出て、題名は `e.md` のまま。「元の場所に保存」で帯が消え、`/tmp/we-files/fw` に `e.md` が今の内容でできる（FILE-227）

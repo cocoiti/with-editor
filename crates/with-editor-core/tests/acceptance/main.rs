@@ -11,6 +11,7 @@ mod comments;
 mod external;
 mod files;
 mod folders;
+mod follow;
 mod mcp;
 mod opening;
 mod preview;
