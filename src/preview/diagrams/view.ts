@@ -25,12 +25,14 @@ export interface DiagramPainter {
   /**
    * 描いた中身 `content` の図の要素に `blocks` の図を `theme` の色で描く。コードとテーマが前と同じ図は前の結果を
    * そのまま出し、まだ描いていない図は描き終わるまで同じ順の前の図（`previous`）か、コードブロックを出しておく。
+   * 描き終わって図を後から差し替えるときは、差し替えを `around` に渡して呼ばせる（上端の要素を戻すため）。
    */
   paint(
     content: ParentNode,
     blocks: readonly DiagramBlock[],
     theme: DiagramTheme,
     previous: readonly (ShownDiagram | null)[],
+    around?: (replace: () => void) => void,
   ): void;
   /** 読み込めなかった描き手を、次に描くときにもう一度読み込ませる。 */
   retry(): void;
@@ -125,7 +127,7 @@ export function createDiagramPainter(renderers: readonly DiagramRenderer[]): Dia
           : null,
       );
     },
-    paint(content, blocks, theme, previous) {
+    paint(content, blocks, theme, previous, around = (replace) => replace()) {
       generation += 1;
       const current = generation;
       const elements = Array.from(content.querySelectorAll<HTMLElement>(`.${DIAGRAM_CLASS}`));
@@ -155,8 +157,10 @@ export function createDiagramPainter(renderers: readonly DiagramRenderer[]): Dia
         keep();
         void entry.promise.then((result) => {
           if (current !== generation || !el.isConnected) return;
-          fill(el, result, block.source);
-          shownKeys.set(el, key);
+          around(() => {
+            fill(el, result, block.source);
+            shownKeys.set(el, key);
+          });
         });
       });
       for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);

@@ -344,6 +344,37 @@ describe("図", () => {
     expect(diagram(preview).querySelector("svg")?.textContent).toContain("A-->C");
   });
 
+  it("上の図が描き終わって高さが変わっても、上端の段落が上端に残る（PREVIEW-013）", async () => {
+    const paragraphs = Array.from({ length: 100 }, (_, i) => `段落${i + 1}`).join("\n\n");
+    const { preview, resolveAll } = setupDiagrams(
+      `\`\`\`mermaid\ngraph TD\n  A-->B\n\`\`\`\n\n${paragraphs}\n`,
+    );
+    // 要素の上端は元の行の 20px ごとに並び、図を描き終えると図より後の要素が 300px 下がることにする。
+    let scrollTop = 0;
+    Object.defineProperty(preview.pane, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => (scrollTop = value),
+    });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === preview.pane) return { top: 0, bottom: 600 } as DOMRect;
+        const line = Number(this.getAttribute(SOURCE_LINE_ATTRIBUTE) ?? 0);
+        const grown = diagram(preview).dataset.state === DIAGRAM_READY && line > 0 ? 300 : 0;
+        const top = line * 20 + grown - scrollTop;
+        return { top, bottom: top + 20 } as DOMRect;
+      });
+    const paragraph = () =>
+      Array.from(preview.pane.querySelectorAll("p")).find((p) => p.textContent === "段落50")!;
+    scrollTop = paragraph().getBoundingClientRect().top;
+    expect(paragraph().getBoundingClientRect().top).toBe(0);
+
+    await resolveAll();
+    expect(diagram(preview).dataset.state).toBe(DIAGRAM_READY);
+    expect(paragraph().getBoundingClientRect().top).toBe(0);
+    rect.mockRestore();
+  });
+
   it("本文の反映は図を描き終わるのを待たない（PREVIEW-004）", async () => {
     const { ytext, timers, preview } = setupDiagrams("```mermaid\ngraph TD\n  A-->B\n```\n");
     ytext.insert(ytext.length, "\n## 追加\n");

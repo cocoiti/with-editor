@@ -180,6 +180,13 @@ export function createPreview({
       el.getBoundingClientRect().top - pane.getBoundingClientRect().top + anchor.delta;
   };
 
+  /** 図を後から差し替えるとき、差し替える前に上端にあった要素を、差し替えたあとも上端に戻す。 */
+  const keepAnchor = (replace: () => void) => {
+    const anchor = visible() ? captureAnchor() : null;
+    replace();
+    if (anchor) restoreAnchor(anchor);
+  };
+
   const draw = () => {
     scheduler.cancel();
     const anchor = saved;
@@ -189,7 +196,7 @@ export function createPreview({
     if (result.kind === "html") {
       const shown = painter.take(content);
       content.innerHTML = result.html;
-      painter.paint(content, result.diagrams, theme(), shown);
+      painter.paint(content, result.diagrams, theme(), shown, keepAnchor);
       content.hidden = false;
       message.hidden = true;
       message.textContent = "";
