@@ -25,4 +25,6 @@ related: [docs/spec/files.md, crates/with-editor-core/src/follow.rs, crates/with
 
 ## 影響
 - FILE-217〜FILE-232（FILE-010・FILE-041 は追いかけない側として同じ意味のまま）。`crates/with-editor-core/src/follow.rs`・`save.rs`（`Checked::Followed`・`Saver::start_following`）・`watch.rs`・`sync.rs`（`with_follow`・`with_followed_listener`）・`recent.rs`（`RecentItems::replace`）、`src-tauri/src/lib.rs`、`src/document/tab.ts`（`document-followed` の知らせ）
+- ブックマークを作る・解決する処理は `follow::Locator` のトレイトで差し替える（単体テスト・受け入れテストは偽物を使う）。macOS の API を呼ぶ実装と `objc2` の依存は `#[cfg(target_os = "macos")]` の中だけに置き、ほかの OS の `SystemLocator` は手がかりを作らず「解決できない」（`None`）を返す。`with-editor-core` は Tauri なしでビルドできるまま（`2026-11-28-ci-excludes-tauri-crate`）
+- ファイルのパスの付け替え（文書のパス・控えの書き先）は `Saver::relocate` と追いかけで同じ関数（`save.rs` の `repoint`）を使う
 - アプリを閉じている間の名前の変更は追わない（ブックマークは記録に書かない）。macOS のほかの OS では今までどおり帯になる

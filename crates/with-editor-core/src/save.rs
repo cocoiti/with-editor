@@ -1126,13 +1126,7 @@ impl Shared {
             return Ok(None);
         }
         let relocated = crate::relocate::relocate_file(&self.document.path(), to)?;
-        {
-            let document = self.document.lock();
-            self.document.set_path(to.to_owned());
-            // 控えの書き先を新しいパスにする（未保存なら待ってから新しいパスに書き、元のパスの控えを消す）。
-            let changed = document.content() != self.state().written;
-            self.backup(changed || self.state().unsent);
-        }
+        self.repoint(to.to_owned());
         self.remember();
         // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
         self.publish(true);
@@ -1240,17 +1234,22 @@ impl Shared {
         let bytes = fs::read(&to)
             .map_err(|e| eprintln!("追いかけた {} を読めない: {e}", to.display()))
             .ok()?;
-        {
-            let document = self.document.lock();
-            self.document.set_path(to.clone());
-            // 控えの書き先を新しいパスにする（未保存なら待ってから新しいパスに書き、元のパスの控えを消す）。
-            let changed = document.content() != self.state().written;
-            self.backup(changed || self.state().unsent);
-        }
+        // アプリの中の名称変更・移動（`relocate`）と同じ付け替え。
+        self.repoint(to);
         self.watch_current_path();
         self.remember();
         self.take_read(bytes);
         Some(Checked::Followed)
+    }
+
+    /// 文書のパスを `to` に付け替え、控えの書き先を新しいパスにする（未保存なら待ってから新しいパスに書き、元のパスの
+    /// 控えを消す）。書き込みのロックの中で呼ぶ。アプリの中の名称変更・移動（`relocate`）とアプリの外の名前の変更・移動の
+    /// 追いかけ（`follow`）で同じ付け替えにする。監視の先・ブックマークは呼ぶ側が張り直す。
+    fn repoint(&self, to: PathBuf) {
+        let document = self.document.lock();
+        self.document.set_path(to);
+        let changed = document.content() != self.state().written;
+        self.backup(changed || self.state().unsent);
     }
 
     /// [`Saver::reopen`] の中身。
