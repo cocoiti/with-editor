@@ -26,6 +26,10 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
 /// 終了の手順が終わった。`quit` なら終わり、そうでなければ終了をやめる（Dock の「終了」・ログアウトの要求を
 /// 待たせていれば、それに返す）。main thread で呼ぶ。
 pub fn finish<R: Runtime>(app: &AppHandle<R>, quit: bool) {
+    // 正しい終了なので、この起動で開いた文書の控えを消す（docs/spec/app.md の「起動と終了」）。
+    if quit {
+        crate::recovery::finish(app);
+    }
     if PENDING.swap(false, Ordering::SeqCst) {
         #[cfg(target_os = "macos")]
         macos::reply(quit);

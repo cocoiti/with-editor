@@ -10,6 +10,7 @@ mod chat;
 mod external;
 mod files;
 mod mcp;
+mod recovery;
 mod save_all;
 mod scaffold;
 mod support;

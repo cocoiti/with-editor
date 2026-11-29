@@ -14,7 +14,7 @@
 //! Tauri には依存しない。ウィンドウへの送り方（Tauri の Channel など）は [`Sender`] で受け取る。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt, fs,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
@@ -31,8 +31,9 @@ use yrs::{
 };
 
 use crate::{
-    document::{Document, OpenError, Opened, Registry},
+    document::{Document, OpenError, Opened, Registry, Restored},
     files::{self, CreateError, SaveAsError},
+    recovery::{Backup, Backups},
     save::{self, Checked, SaveError, SaveStatus, Saved, SavedUnsaved, Saver},
 };
 
@@ -220,6 +221,8 @@ pub struct DocumentWindows {
     imported: Option<ImportedListener>,
     /// ファイルを監視しない（テストで監視の知らせを [`DocumentWindows::check_file`] に差し替える）。
     unwatched: bool,
+    /// 未保存の変更の控え（`docs/spec/files.md` の「未保存の変更の控え」）。
+    backups: Option<Backups>,
 }
 
 impl fmt::Debug for DocumentWindows {
@@ -234,6 +237,8 @@ impl fmt::Debug for DocumentWindows {
 struct Windows {
     next: u64,
     windows: HashMap<String, Window>,
+    /// 復元の知らせをまだ出していない文書（[`DocumentWindows::mark_restored`]）。
+    restored: HashSet<String>,
 }
 
 #[derive(Debug)]
@@ -265,7 +270,19 @@ impl DocumentWindows {
             listener: Some(listener),
             imported: None,
             unwatched: false,
+            backups: None,
         }
+    }
+
+    /// これから開く文書の、未保存の間の本文の控えを `backups` に書く。
+    pub fn with_backups(mut self, backups: Backups) -> Self {
+        self.backups = Some(backups);
+        self
+    }
+
+    /// 未保存の変更の控え（[`DocumentWindows::with_backups`] で渡したもの）。
+    pub fn backups(&self) -> Option<&Backups> {
+        self.backups.as_ref()
     }
 
     /// これから開く文書のファイルを監視しない。ファイルを読んで確かめるのは [`DocumentWindows::check_file`] を呼んだ
@@ -306,11 +323,70 @@ impl DocumentWindows {
             let forward: save::ImportListener = Arc::new(move || listener(&label));
             forward
         });
-        Saver::start_with(
+        Saver::start_backed(
             Arc::clone(document),
             save::Listeners { status, imported },
             !self.unwatched,
+            self.backups.as_ref(),
         )
+    }
+
+    /// 新しく開いた文書 `document` にラベルを振り、保存を始める。
+    fn add(&self, document: Arc<Document>) -> (OpenedWindow, Arc<Saver>) {
+        let mut windows = self.lock();
+        windows.next += 1;
+        let label = format!("{DOCUMENT_ID_PREFIX}{}", windows.next);
+        let saver = Arc::new(self.start_saver(&label, &document));
+        windows.windows.insert(
+            label.clone(),
+            Window {
+                document: Arc::clone(&document),
+                connection: None,
+                saver: Arc::clone(&saver),
+            },
+        );
+        (
+            OpenedWindow {
+                label,
+                document,
+                new: true,
+            },
+            saver,
+        )
+    }
+
+    /// 控え `backup` から文書を登録簿に開き（[`Registry::restore`]）、その文書のウィンドウのラベルを返す
+    /// （`docs/spec/files.md` の「復元」）。控えの変更とファイルの変更が重なれば外部の変更の帯を、ファイルがなければ
+    /// `ファイルが見つかりません` の帯を出させる。開いた本文が最後に書いた内容と同じなら控えを消し、未保存なら同じ
+    /// 控えを書き直させる。すでに開いていれば、控えを入れずにそのウィンドウのラベルを返す。開けなかったときは控えを
+    /// 残す。
+    pub fn restore(&self, registry: &Registry, backup: &Backup) -> Result<OpenedWindow, OpenError> {
+        let (document, restored) = registry.restore(backup)?;
+        if restored == Restored::AlreadyOpen
+            && let Some(label) = self.id_of(&document)
+        {
+            return Ok(OpenedWindow {
+                label,
+                document,
+                new: false,
+            });
+        }
+        let (opened, saver) = self.add(document);
+        if matches!(restored, Restored::Overlapping | Restored::Missing) {
+            saver.check_file();
+        }
+        saver.sync_backup();
+        Ok(opened)
+    }
+
+    /// 文書 `label` を、復元の知らせ（[`crate::recovery::RESTORED_MESSAGE`]）を出す文書にする。
+    pub fn mark_restored(&self, label: &str) {
+        self.lock().restored.insert(label.to_owned());
+    }
+
+    /// 文書 `label` が復元の知らせを出す文書なら、それを取り消して `true` を返す（画面が初めてつないだとき）。
+    pub fn take_restored(&self, label: &str) -> bool {
+        self.lock().restored.remove(label)
     }
 
     /// `path` を登録簿に開き、その文書のウィンドウのラベルを返す。すでにウィンドウがあればそのラベルを返す。
@@ -320,35 +396,16 @@ impl DocumentWindows {
         path: impl AsRef<Path>,
     ) -> Result<OpenedWindow, OpenError> {
         let (document, opened) = registry.open(path)?;
-        let mut windows = self.lock();
         if opened == Opened::AlreadyOpen
-            && let Some((label, _)) = windows
-                .windows
-                .iter()
-                .find(|(_, w)| Arc::ptr_eq(&w.document, &document))
+            && let Some(label) = self.id_of(&document)
         {
             return Ok(OpenedWindow {
-                label: label.clone(),
+                label,
                 document,
                 new: false,
             });
         }
-        windows.next += 1;
-        let label = format!("{DOCUMENT_ID_PREFIX}{}", windows.next);
-        let saver = Arc::new(self.start_saver(&label, &document));
-        windows.windows.insert(
-            label.clone(),
-            Window {
-                document: Arc::clone(&document),
-                connection: None,
-                saver,
-            },
-        );
-        Ok(OpenedWindow {
-            label,
-            document,
-            new: true,
-        })
+        Ok(self.add(document).0)
     }
 
     /// 保存先を決める画面で決めた `chosen` に空のファイルを作り、その文書のウィンドウのラベルを返す
@@ -428,7 +485,11 @@ impl DocumentWindows {
     /// ウィンドウ `label` を書かずに閉じる（書くものは閉じる前の確かめで書く。`crate::closing`）。保存の状態の追跡と
     /// 監視をやめ、同期の窓口を外し、文書を登録簿から閉じる。閉じた文書を返す。
     pub fn close(&self, registry: &Registry, label: &str) -> Option<Arc<Document>> {
-        let window = self.lock().windows.remove(label)?;
+        let window = {
+            let mut windows = self.lock();
+            windows.restored.remove(label);
+            windows.windows.remove(label)?
+        };
         window.saver.stop();
         drop(window.connection);
         registry.remove(&window.document);

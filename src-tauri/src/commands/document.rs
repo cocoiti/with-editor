@@ -44,6 +44,9 @@ pub struct DocumentWindowInfo {
     pub not_utf8: bool,
     /// 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。
     pub external_change: bool,
+    /// 控えから復元した文書で、画面が初めてつないだ（知らせ `保存されていなかった変更を復元しました` を出す。
+    /// `docs/spec/files.md` の「復元」）。
+    pub restored: bool,
 }
 
 /// `path` の文書を登録簿に開き、最後に前面にあった文書のウィンドウのタブで出す（文書のウィンドウがなければ作る）。
@@ -91,7 +94,7 @@ pub fn create_document_window_at<R: Runtime>(
 
 /// 開いた文書をタブに置いて選び（`docs/spec/app.md` の「開く先」）、そのウィンドウを最小化から戻して前に出す。
 /// 文書のウィンドウがなければ作る。出したら開始ウィンドウを閉じる。
-fn present<R: Runtime>(
+pub(crate) fn present<R: Runtime>(
     app: &AppHandle<R>,
     opened: &OpenedWindow,
 ) -> tauri::Result<WebviewWindow<R>> {
@@ -163,6 +166,7 @@ pub fn document_sync_connect<R: Runtime>(
         missing: status.missing,
         not_utf8: status.not_utf8,
         external_change: status.external_change,
+        restored: document_windows.take_restored(&document_id),
     })
 }
 

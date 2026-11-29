@@ -21,6 +21,7 @@ use crate::{
     agent_edits::{AgentEdit, EditIds, EditTool, Editor},
     edit::Edit,
     merge,
+    recovery::Backup,
     table::Change,
     versions::{Conflict, VersionLog, Versions},
 };
@@ -78,6 +79,21 @@ impl std::error::Error for OpenError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opened {
     New,
+    AlreadyOpen,
+}
+
+/// [`Registry::restore`] で控えから開いた文書の状態（`docs/spec/files.md` の「復元」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restored {
+    /// ファイルを読んで開き、控えの変更をその上に入れた（ファイルが変わっていなかった・変更が重ならなかった・控えの
+    /// 本文と同じ内容だった）。読んだ内容が最後に書いた内容。
+    Merged,
+    /// 控えの変更とファイルの変更が重なるので、本文を控えの本文に、最後に書いた内容を控えの最後に書いた内容にした
+    /// （ファイルを読み直して外部の変更の帯を出す）。改行コードと BOM はファイルのもの。
+    Overlapping,
+    /// ファイルがないので、控えの本文・最後に書いた内容・改行コード・BOM で開いた（`ファイルが見つかりません` の帯を出す）。
+    Missing,
+    /// そのパスの文書はすでに開いていた。控えは入れていない。
     AlreadyOpen,
 }
 
@@ -577,6 +593,75 @@ impl Registry {
         ));
         documents.push(Arc::clone(&document));
         Ok((document, Opened::New))
+    }
+
+    /// 控え `backup` から文書を開いて登録する（`docs/spec/files.md` の「復元」）。ファイルがあれば「開く」と同じに読み
+    /// （改行コードと BOM はファイルのもの）、控えの最後に書いた内容から本文への変更を、重ならなければ（[`merge::overlaps`]）
+    /// 読んだ内容の上に位置を移して入れた本文で開く。入れた本文は開いたときの内容にするので、版の変更・エージェントの
+    /// 編集の記録・画面の取り消しの履歴には入らない。重なれば [`Restored::Overlapping`]、ファイルがなければ
+    /// [`Restored::Missing`]。UTF-8 でない・読めないときは開かない。
+    pub fn restore(&self, backup: &Backup) -> Result<(Arc<Document>, Restored), OpenError> {
+        let path = backup.document_path();
+        let io_error = |source| OpenError::Io {
+            path: path.clone(),
+            source,
+        };
+        let (resolved, bytes) = match fs::canonicalize(&path) {
+            Ok(resolved) => {
+                let bytes = fs::read(&resolved).map_err(io_error)?;
+                (resolved, Some(bytes))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (resolve(&path), None),
+            Err(e) => return Err(io_error(e)),
+        };
+        if let Some(document) = self.find_resolved(&resolved) {
+            return Ok((document, Restored::AlreadyOpen));
+        }
+        let mine = &backup.content;
+        let base = &backup.last_written;
+        let (content, last_written, line_ending, bom, restored) = match bytes {
+            None => (
+                mine.clone(),
+                base.clone(),
+                backup.line_ending.into(),
+                backup.bom,
+                Restored::Missing,
+            ),
+            Some(bytes) => {
+                let (disk, line_ending, bom) =
+                    decode(bytes).ok_or_else(|| OpenError::NotUtf8 { path: path.clone() })?;
+                if disk == *mine {
+                    (disk.clone(), disk, line_ending, bom, Restored::Merged)
+                } else if disk == *base || !merge::overlaps(base, mine, &disk) {
+                    let merged = merge::apply(&disk, &merge::rebase(base, &disk, mine));
+                    (merged, disk, line_ending, bom, Restored::Merged)
+                } else {
+                    (
+                        mine.clone(),
+                        base.clone(),
+                        line_ending,
+                        bom,
+                        Restored::Overlapping,
+                    )
+                }
+            }
+        };
+
+        let mut documents = self.documents();
+        if let Some(document) = documents.iter().find(|d| d.is_at(&resolved)) {
+            return Ok((Arc::clone(document), Restored::AlreadyOpen));
+        }
+        let document = Arc::new(Document::new(
+            resolved,
+            &content,
+            line_ending,
+            bom,
+            self.external_edit_ids.clone(),
+            self.versions.clone(),
+        ));
+        document.lock().set_last_written(last_written);
+        documents.push(Arc::clone(&document));
+        Ok((document, restored))
     }
 
     /// `path` の文書を登録簿から外す。外したら `true`。

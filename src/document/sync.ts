@@ -29,6 +29,8 @@ export interface DocumentWindowInfo {
   notUtf8?: boolean;
   /** 未保存の間にアプリの外でファイルが変わった（docs/spec/files.md の「未保存の変更があるとき」）。 */
   externalChange?: boolean;
+  /** 控えから復元した文書で、初めてつないだ（知らせを出す。docs/spec/files.md の「復元」）。 */
+  restored?: boolean;
 }
 
 /**

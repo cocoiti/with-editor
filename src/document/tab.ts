@@ -56,6 +56,10 @@ export const KEEP_MINE_LABEL = "自分の内容を残す";
 export const IMPORTED_MESSAGE = "アプリの外での変更を取り込みました";
 export const IMPORTED_NOTICE_MS = 3000;
 
+/** 控えから復元した文書を開いたときの知らせ（docs/spec/files.md の「復元」）。 */
+export const RESTORED_MESSAGE = "保存されていなかった変更を復元しました";
+export const RESTORED_NOTICE_MS = 3000;
+
 /** 本体が外部の変更を取り込んだことを知らせるイベント（src-tauri/src/closing.rs）。 */
 export const DOCUMENT_IMPORTED = "document-imported";
 
@@ -94,7 +98,7 @@ export interface DocumentTabOptions {
   agentEdits: AgentEditsBackend;
   /** 表の行の番号・列の見出しのメニューを出す。選ばれた項目はイベント `table-context-menu` で届く。 */
   contextMenu?: ShowContextMenu;
-  /** 外部の変更を取り込んだ知らせを出す（選んでいるタブのときだけ呼ぶ）。 */
+  /** 知らせを出す（外部の変更の取り込みは選んでいるタブのときだけ、復元は本体が知らせたときに呼ぶ）。 */
   notify(message: string, ms: number): void;
   /** このタブを選んでいるか。 */
   isSelected(): boolean;
@@ -229,6 +233,8 @@ export async function mountDocumentTab({
   });
 
   const info = await sync.start();
+  // 本体は、復元した文書のうち選ぶタブの文書が初めてつないだときだけ `restored` を付ける。
+  if (info.restored) notify(RESTORED_MESSAGE, RESTORED_NOTICE_MS);
   let tableView: TableView | null = null;
   let mode: ViewMode | null = null;
   const agentEditsUi = createAgentEditsUi(parts, doc, {

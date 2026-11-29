@@ -6,6 +6,7 @@ mod closing;
 mod commands;
 mod files;
 mod menu;
+mod recovery;
 mod tabs;
 mod terminate;
 mod windows;
@@ -18,7 +19,12 @@ use std::sync::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use with_editor_core::{
-    document::Registry, save::SaveStatus, server::McpServerController, settings::FILE_NAME,
+    clock::SystemClock,
+    document::Registry,
+    recovery::{Backups, RecoveryDir},
+    save::SaveStatus,
+    server::McpServerController,
+    settings::FILE_NAME,
     sync::DocumentWindows,
 };
 
@@ -127,7 +133,8 @@ pub fn run() {
         })
         .setup(|app| {
             // macOS では ~/Library/Application Support/local.with-editor.app（`identifier`）。
-            let settings_path = app.path().app_data_dir()?.join(FILE_NAME);
+            let data_dir = app.path().app_data_dir()?;
+            let settings_path = data_dir.join(FILE_NAME);
             let registry = Registry::new();
             let controller = tauri::async_runtime::block_on(McpServerController::start(
                 registry.clone(),
@@ -139,12 +146,20 @@ pub fn run() {
             app.manage(commands::agent_edits::AgentEditForwards::default());
             app.manage(registry);
             app.manage(controller);
-            app.manage(
-                DocumentWindows::with_save_status_listener(save_status_listener(
-                    app.handle().clone(),
-                ))
-                .with_imported_listener(imported_listener(app.handle().clone())),
-            );
+            let document_windows = DocumentWindows::with_save_status_listener(
+                save_status_listener(app.handle().clone()),
+            )
+            .with_imported_listener(imported_listener(app.handle().clone()));
+            // 控えを書けなくても、編集と保存は続けられる（docs/spec/files.md の「消す時点」）。
+            let document_windows =
+                match Backups::start(RecoveryDir::in_data_dir(&data_dir), Arc::new(SystemClock)) {
+                    Ok(backups) => document_windows.with_backups(backups),
+                    Err(e) => {
+                        eprintln!("未保存の変更の控えを書き始められない: {e}");
+                        document_windows
+                    }
+                };
+            app.manage(document_windows);
             app.manage(TabState::default());
             app.manage(tabs::ViewModes::default());
             app.manage(windows::ChatPlacement::default());
@@ -154,6 +169,10 @@ pub fn run() {
             app.manage(Exiting::default());
             terminate::install(app.handle());
             AppWindow::Start.show(app.handle())?;
+            // 前回正しく終わらずに控えが残っていれば、開始ウィンドウを出したあとに復元を尋ねる。
+            let handle = app.handle().clone();
+            app.handle()
+                .run_on_main_thread(move || recovery::offer(&handle))?;
             #[cfg(debug_assertions)]
             if let Some(path) = std::env::var_os(OPEN_ON_START_ENV)
                 && let Err(notice) =
@@ -179,6 +198,7 @@ pub fn run() {
             // 終了（Cmd+Q・Dock のメニューの「終了」・ログアウト）は、未保存を確かめてからここに来る
             // （closing::request_quit・terminate）。MCP サーバを止める。
             RunEvent::Exit => {
+                recovery::finish(app);
                 if let Some(controller) = app.try_state::<McpServerController>() {
                     tauri::async_runtime::block_on(controller.shutdown());
                 }
