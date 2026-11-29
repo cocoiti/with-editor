@@ -3,6 +3,7 @@ import { EditorView } from "@codemirror/view";
 import * as Y from "yjs";
 import { type AgentEditsUi, createAgentEditsUi } from "../agent-edits/agent-edits";
 import type { AgentEditsBackend } from "../agent-edits/backend";
+import type { AgentEdit } from "../agent-edits/store";
 import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../comments/backend";
 import { type CommentsUi, createCommentsUi } from "../comments/comments";
 import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
@@ -145,6 +146,8 @@ export interface DocumentTabOptions {
   notify(message: string, ms: number): void;
   /** このタブを選んでいるか。 */
   isSelected(): boolean;
+  /** この文書のエージェントの編集の記録が増えた（選んでいないタブの印。docs/spec/agent-edits.md）。 */
+  onAgentEdit?(edit: AgentEdit): void;
   /**
    * 表で表示かテキストで表示か（{@link DocumentTab.viewMode}）、またはプレビューの出し方・出せるか
    * （{@link DocumentTab.previewMode}）が変わったとき。
@@ -213,6 +216,7 @@ export async function mountDocumentTab({
   previewBackend,
   notify,
   isSelected,
+  onAgentEdit,
   onViewModeChange,
   setTimer,
 }: DocumentTabOptions): Promise<DocumentTab> {
@@ -335,6 +339,7 @@ export async function mountDocumentTab({
       return true;
     },
   });
+  const stopAgentEdits = agentEditsUi.store.onEditAdded((edit) => onAgentEdit?.(edit));
   // 接続中のエージェント（残りの幅）の右に置く。
   parts.statusBar.append(encodingStatus.element);
   const commentsUi = createCommentsUi(parts.comments, doc, ytext, {
@@ -612,6 +617,7 @@ export async function mountDocumentTab({
     destroy() {
       disconnectMenu();
       disconnectAgentEdits();
+      stopAgentEdits();
       disconnectComments();
       unlisten.forEach((stop) => stop());
       tableView?.destroy();

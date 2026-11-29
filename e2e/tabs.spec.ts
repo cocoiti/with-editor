@@ -890,3 +890,293 @@ test("AGENT-031: 保存のあとに「保存しない」で閉じて開き直す
     side(page).getByText("エージェントの編集はまだありません", { exact: true }),
   ).toBeVisible();
 });
+
+// ---- 選んでいないタブの印（docs/spec/agent-edits.md の「選んでいないタブの印」。AGENT-039〜AGENT-043 の画面の側） ----
+// エージェントの編集は本体が送る記録のイベント `agent-edit-added`（`documentId` 付き。FakeTabs.agentEdit）で、
+// アプリの外の編集は名前 アプリの外・ツール名 ファイルの変更・セッションなし・external の記録で模す。
+// 読み取りのツール・エラーになった呼び出しで本体が記録のイベントを送らないことは
+// crates/with-editor-core/tests/acceptance/agent_edits.rs（AGENT-040）で確かめる。
+// 「ウィンドウが前面にない」は、本体がウィンドウに送る `tauri://blur` と、ページの blur で模す。
+
+const GRAY = "#4b5563";
+
+/**
+ * タブ `name` の名前の左に出ている丸（目に見えていて、直径 8px で角が丸いもの）。なければ null。
+ * 位置は名前の左端と比べる。
+ */
+function tabMark(page: Page, name: string) {
+  return tab(page, name).evaluate((tabEl, tabName) => {
+    const nameEl = Array.from(tabEl.querySelectorAll("*")).find(
+      (e) => e.children.length === 0 && e.textContent === tabName,
+    ) as HTMLElement | undefined;
+    const nameLeft = nameEl ? nameEl.getBoundingClientRect().left : Infinity;
+    for (const el of Array.from(tabEl.querySelectorAll("*")) as HTMLElement[]) {
+      if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const r = el.getBoundingClientRect();
+      if (Math.abs(r.width - 8) > 0.5 || Math.abs(r.height - 8) > 0.5) continue;
+      const style = getComputedStyle(el);
+      const radius = style.borderTopLeftRadius;
+      const round = radius === "50%" || parseFloat(radius) >= 4;
+      if (!round) continue;
+      return {
+        color: style.backgroundColor,
+        title: el.getAttribute("title") ?? "",
+        leftOfName: r.right <= nameLeft + 0.5,
+        gap: nameLeft - r.right,
+      };
+    }
+    return null;
+  }, name);
+}
+
+/** タブ `name` の丸にポインタを置き、ツールチップ（title）の文を返す。 */
+async function hoverTabMark(page: Page, name: string): Promise<string> {
+  const box = await tab(page, name).evaluate((tabEl) => {
+    for (const el of Array.from(tabEl.querySelectorAll("*")) as HTMLElement[]) {
+      if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      const r = el.getBoundingClientRect();
+      if (Math.abs(r.width - 8) <= 0.5 && Math.abs(r.height - 8) <= 0.5) {
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }
+    }
+    return null;
+  });
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x, box!.y);
+  // ポインタの下の要素から、いちばん近い title（ツールチップの文）。
+  return page.evaluate(({ x, y }) => {
+    for (let e = document.elementFromPoint(x, y); e; e = e.parentElement) {
+      const t = e.getAttribute("title");
+      if (t) return t;
+    }
+    return "";
+  }, box!);
+}
+
+async function twoTabsWithB(page: Page): Promise<{ fake: FakeTabs; a: string; b: string }> {
+  const fake = await openTabs(page, [
+    { name: "a.md", content: "エー\n" },
+    { name: "b.md", content: "ビー\n" },
+  ]);
+  const [a, b] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  return { fake, a, b };
+}
+
+const editRecord = (editId: string, sessionId: string, agentName: string) => ({
+  editId,
+  sessionId,
+  agentName,
+  tool: "insert_text",
+  at: "2026-11-28T00:05:00.000Z",
+});
+
+test("AGENT-039: b.md を選んでいる間に claude-code が a.md を編集すると、a.md のタブの名前の左に claude-code の色の 8px の丸と読み上げの エージェントの編集あり が出て、丸に claude-code が編集しました と出る。a.md を押すと消える", async ({
+  page,
+}) => {
+  const { fake, a } = await twoTabsWithB(page);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  expect(await tabMark(page, "a.md")).toBeNull();
+  await expect(tab(page, "a.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+
+  await fake.agentEdit(a, 0, 0, "追加", editRecord("e1", "s1", "claude-code"));
+
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/^a\.md.*エージェントの編集あり/);
+  await expect.poll(() => tabMark(page, "a.md")).not.toBeNull();
+  const mark = (await tabMark(page, "a.md"))!;
+  // claude-code はこの文書で 1 番目に始まったセッションなので #2563eb。
+  expect(mark.color).toBe(rgb(BLUE));
+  expect(mark.leftOfName).toBe(true);
+  expect(mark.gap).toBeCloseTo(6, 0);
+  // 選んでいるタブはそのまま。
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  expect(await tabMark(page, "b.md")).toBeNull();
+
+  expect(await hoverTabMark(page, "a.md")).toBe("claude-code が編集しました");
+
+  await selectTab(page, "a.md", "追加");
+  await expect.poll(() => tabMark(page, "a.md")).toBeNull();
+  await expect(tab(page, "a.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/^a\.md/);
+});
+
+test("AGENT-040: 選んでいる b.md への編集では b.md のタブに丸が出ず、文書のウィンドウが前面にないときに選んでいる b.md を編集しても出ない", async ({
+  page,
+}) => {
+  const { fake, b } = await twoTabsWithB(page);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+
+  await fake.agentEdit(b, 0, 0, "前面の編集", editRecord("e1", "s1", "claude-code"));
+  await expect(editor(page)).toContainText("前面の編集");
+  await expect(highlight(page, "前面の編集")).toBeVisible();
+  expect(await tabMark(page, "b.md")).toBeNull();
+  await expect(tab(page, "b.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+  expect(await tabMark(page, "a.md")).toBeNull();
+
+  // ほかのウィンドウが前面に来た（このウィンドウは前面でなくなった）。
+  await emitEvent(page, "tauri://blur", null);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("blur"));
+    (document.activeElement as HTMLElement | null)?.blur();
+  });
+  await fake.agentEdit(b, 0, 0, "背面の編集", editRecord("e2", "s1", "claude-code"));
+  await expect(editor(page)).toContainText("背面の編集");
+  await expect(highlight(page, "背面の編集")).toBeVisible();
+  expect(await tabMark(page, "b.md")).toBeNull();
+  await expect(tab(page, "b.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+
+  // 前面に戻っても出ない。
+  await emitEvent(page, "tauri://focus", null);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  expect(await tabMark(page, "b.md")).toBeNull();
+  await expect(tab(page, "b.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+  expect(await tabMark(page, "a.md")).toBeNull();
+});
+
+test("AGENT-040: 本体が記録のイベントを送らない a.md への変化（読み取り・エラーの呼び出し）では a.md のタブに丸が出ない", async ({
+  page,
+}) => {
+  const { fake, a, b } = await twoTabsWithB(page);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  // 読み取り・エラーになった呼び出しでは本体は記録のイベントを送らない（agent_edits.rs の AGENT-040）。
+  // 区切りとして、そのあとに b.md への編集を入れ、画面に届いたのを待ってから a.md を見る。
+  await fake.agentEdit(b, 0, 0, "区切り", editRecord("e1", "s1", "claude-code"));
+  await expect(editor(page)).toContainText("区切り");
+  expect(await tabMark(page, "a.md")).toBeNull();
+  await expect(tab(page, "a.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+  expect(fake.content(a)).toBe("エー\n");
+});
+
+test("AGENT-041: b.md を選んでいる間にセッション A・B がこの順に a.md を編集すると、a.md のタブの丸が B の色になり、丸に B が編集しました と出る", async ({
+  page,
+}) => {
+  const { fake, a } = await twoTabsWithB(page);
+  await emitEvent(page, "agent-session-started", session("sa", "agent-a", 1));
+  await emitEvent(page, "agent-session-started", session("sb", "agent-b", 2));
+
+  await fake.agentEdit(a, 0, 0, "エーの文", editRecord("ea", "sa", "agent-a"));
+  await expect.poll(() => tabMark(page, "a.md").then((m) => m?.color)).toBe(rgb(BLUE));
+  expect(await hoverTabMark(page, "a.md")).toBe("agent-a が編集しました");
+  await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+
+  await fake.agentEdit(a, 0, 0, "ビーの文", editRecord("eb", "sb", "agent-b"));
+  // B はこの文書で 2 番目に始まったセッションなので #dc2626。
+  await expect.poll(() => tabMark(page, "a.md").then((m) => m?.color)).toBe(rgb(RED));
+  expect(await hoverTabMark(page, "a.md")).toBe("agent-b が編集しました");
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/エージェントの編集あり/);
+});
+
+test("AGENT-042: 丸が出ている状態で claude-code のセッションが終わっても丸は残り、a.md を選ぶと消える", async ({
+  page,
+}) => {
+  const { fake, a } = await twoTabsWithB(page);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 0, 0, "追加", editRecord("e1", "s1", "claude-code"));
+  await expect.poll(() => tabMark(page, "a.md")).not.toBeNull();
+
+  await emitEvent(page, "agent-session-ended", session("s1", "claude-code", 1));
+  await expect(statusBar(page).getByText("claude-code", { exact: true })).toHaveCount(0);
+  expect((await tabMark(page, "a.md"))?.color).toBe(rgb(BLUE));
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/エージェントの編集あり/);
+
+  await selectTab(page, "a.md", "追加");
+  await expect.poll(() => tabMark(page, "a.md")).toBeNull();
+  await expect(tab(page, "a.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+});
+
+test("AGENT-042: 丸が出ている状態で a.md のタブを閉じ、同じファイルを開き直したときは丸は出ない", async ({
+  page,
+}) => {
+  const { fake, a, b } = await twoTabsWithB(page);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 0, 0, "追加", editRecord("e1", "s1", "claude-code"));
+  await expect.poll(() => tabMark(page, "a.md")).not.toBeNull();
+
+  await fake.close(a);
+  await expect.poll(() => tabNames(page)).toEqual(["b.md"]);
+  const content = fake.content(a);
+  await fake.open({ name: "a.md", content });
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toContainText("追加");
+  expect(await tabMark(page, "a.md")).toBeNull();
+
+  // 開き直した a.md を選んでいない状態にしても出ない。
+  await fake.select(b);
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toContainText("ビー");
+  expect(await tabMark(page, "a.md")).toBeNull();
+  await expect(tab(page, "a.md")).not.toHaveAccessibleName(/エージェントの編集あり/);
+});
+
+const externalRecord = (editId: string) => {
+  const record = {
+    editId,
+    sessionId: null,
+    agentName: "アプリの外",
+    tool: "ファイルの変更",
+    at: "2026-11-28T00:05:00.000Z",
+    external: true,
+  };
+  return record;
+};
+
+test("AGENT-043: b.md を選んでいる間に未保存の変更がない a.md を別のプログラムが書き換えて取り込まれると、a.md のタブの名前の左に #4b5563 の丸が出て、丸に アプリの外で変更されました と出る", async ({
+  page,
+}) => {
+  const { fake, a } = await twoTabsWithB(page);
+
+  await fake.agentEdit(a, 0, 2, "外の変更", externalRecord("ext-1"));
+
+  await expect.poll(() => tabMark(page, "a.md")).not.toBeNull();
+  const mark = (await tabMark(page, "a.md"))!;
+  expect(mark.color).toBe(rgb(GRAY));
+  expect(mark.leftOfName).toBe(true);
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/エージェントの編集あり/);
+  expect(await hoverTabMark(page, "a.md")).toBe("アプリの外で変更されました");
+  // 未保存にはならない。
+  await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+  expect(await shown(tab(page, "a.md").getByText("●", { exact: true }))).toBe(false);
+});
+
+test("AGENT-043: a.md の 1 行目に打って未保存にしてから b.md を選び、別のプログラムが重ならない行を書き換えて取り込まれると、a.md のタブに名前の左の丸と右端の ● が両方出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "一\n二\n三\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  const [a] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+
+  // 人間が a.md の 1 行目に打つ（本体が未保存にする）。
+  await editor(page).locator(".cm-line").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText("人間");
+  await expect.poll(() => fake.content(a)).toBe("一人間\n二\n三\n");
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/未保存/);
+
+  await selectTab(page, "b.md", "ビー");
+
+  // 別のプログラムが 3 行目を書き換え、未保存の変更と重ならないので取り込まれる（未保存のまま）。
+  const index = fake.content(a).indexOf("三");
+  await fake.agentEdit(a, index, 1, "外の変更", externalRecord("ext-1"));
+  await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+
+  await expect.poll(() => tabMark(page, "a.md").then((m) => m?.color)).toBe(rgb(GRAY));
+  expect((await tabMark(page, "a.md"))!.leftOfName).toBe(true);
+  await expect.poll(() => shown(tab(page, "a.md").getByText("●", { exact: true }))).toBe(true);
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/未保存/);
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/エージェントの編集あり/);
+  // 丸は名前の左、● は右端（閉じるボタンの位置）で、重ならない。
+  const dot = await tab(page, "a.md").getByText("●", { exact: true }).boundingBox();
+  const tabBox = await tab(page, "a.md").boundingBox();
+  const nameBox = await tab(page, "a.md").getByText("a.md", { exact: true }).boundingBox();
+  expect(dot!.x).toBeGreaterThanOrEqual(nameBox!.x + nameBox!.width - 1);
+  expect(dot!.x + dot!.width).toBeLessThanOrEqual(tabBox!.x + tabBox!.width + 1);
+});

@@ -1694,3 +1694,57 @@ async fn file_142_shift_jis_file_back_after_missing_is_read_in_shift_jis() -> an
     client.cancel().await?;
     server.stop().await
 }
+
+// ---- 選んでいないタブの印（AGENT-043 の本体の側） ----
+// 画面は記録のイベントで印を出す（丸の色・ツールチップ・`●` との並びは `e2e/tabs.spec.ts`）。ここでは、取り込んだ
+// アプリの外の編集のイベントが届くことと、未保存の変更と重ならない取り込みで未保存のまま（`●`）であることを確かめる。
+
+#[tokio::test]
+async fn agent_043_clean_import_sends_an_external_record_event_and_stays_saved()
+-> anyhow::Result<()> {
+    let mut clean = Clean::open("一\n二\n三\n").await?;
+
+    clean.rewrite("一\n二\n変更済み\n")?;
+
+    let sent = clean.sent();
+    let [payload] = sent.as_slice() else {
+        panic!("アプリの外の編集のイベントが 1 件: {sent:?}");
+    };
+    assert_external(payload);
+    assert!(!clean.observed.status().dirty, "未保存にならない");
+    clean.server.stop().await
+}
+
+#[tokio::test]
+async fn agent_043_import_not_overlapping_unsaved_line_1_sends_an_external_record_event_and_keeps_the_dirty_mark()
+-> anyhow::Result<()> {
+    let asking = Asking::open().await?;
+    let (_, mut events) = asking
+        .windows
+        .document(asking.label())
+        .expect("文書")
+        .agent_edits_and_subscribe();
+    // 人間が 1 行目に打って未保存にする。
+    asking.type_at(1, "人間")?;
+    assert!(asking.observed.status().dirty);
+
+    // 別のプログラムが 1 行目と重ならない 4 行目を書き換える。
+    assert_eq!(
+        asking.rewrite("一\n二\n三\n外の変更\n五\n"),
+        Some(Checked::Imported)
+    );
+
+    let mut sent = Vec::new();
+    while let Ok(edit) = events.try_recv() {
+        sent.push(edit.payload());
+    }
+    let [payload] = sent.as_slice() else {
+        panic!("アプリの外の編集のイベントが 1 件: {sent:?}");
+    };
+    assert_external(payload);
+    assert_eq!(payload.inserted_text, "外の変更");
+    let status = asking.observed.status();
+    assert!(status.dirty, "● は残る: {status:?}");
+    assert!(!status.external_change, "帯は出ない: {status:?}");
+    asking.server.stop().await
+}

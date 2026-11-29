@@ -43,7 +43,7 @@ import {
   mountDocumentTab,
   type ViewMode,
 } from "./tab";
-import { createTabBar, type TabBar } from "./tab-bar";
+import { agentEditMark, createTabBar, type TabBar } from "./tab-bar";
 import { createToast } from "./toast";
 
 export {
@@ -337,6 +337,11 @@ export async function mountDocumentWindow(
       previewBackend: previewBackend(documentId),
       notify: (message, ms) => toast.show(message, ms),
       isSelected: () => shown?.documentId === documentId,
+      // 選んでいないタブの文書に記録が増えたら、そのタブに印を出す（docs/spec/agent-edits.md の「選んでいないタブの印」）。
+      // ウィンドウが前面にあるかに依らず、本体が選んでいるタブには出さない。
+      onAgentEdit: (edit) => {
+        if (wanted !== documentId) tabBar.setMark(documentId, agentEditMark(edit));
+      },
       onViewModeChange: () => {
         if (shown?.documentId === documentId) {
           reportViewMode(shown);
@@ -378,6 +383,8 @@ export async function mountDocumentWindow(
     revision = state.revision;
     order = state.tabs;
     wanted = state.selected;
+    // タブを選んだら、そのタブの印を消す。
+    tabBar.setMark(state.selected, null);
     tabBar.render(order, state.selected);
     const ids = new Set(order.map((tab) => tab.documentId));
     for (const [documentId, entry] of entries) {

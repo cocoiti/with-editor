@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTabBar, folderSuffixes } from "./tab-bar";
+import { agentEditMark, createTabBar, folderSuffixes } from "./tab-bar";
 import { tabInfo } from "./test-support";
 
 afterEach(() => {
@@ -58,6 +58,39 @@ describe("createTabBar", () => {
     bar.render([tabInfo("doc-1", "a.md"), tabInfo("doc-2", "b.md")], "doc-1");
     expect(a.hasAttribute("data-dirty")).toBe(false);
     expect(bar.element.firstElementChild).toBe(a);
+  });
+
+  it("選んでいないタブの印は名前の左に丸で出し、読み上げの名前に足す。タブがなくなったら忘れる（AGENT-039・AGENT-043）", () => {
+    const { bar } = setup();
+    const tabs = [tabInfo("doc-1", "a.md"), { ...tabInfo("doc-2", "b.md"), dirty: true }];
+    bar.render(tabs, "doc-1");
+    const b = bar.tab("doc-2")!;
+    const dot = b.querySelector<HTMLElement>(".tab-agent-mark")!;
+    expect(b.firstElementChild).toBe(dot);
+    expect(dot.hidden).toBe(true);
+    expect(dot.getAttribute("aria-hidden")).toBe("true");
+
+    bar.setMark(
+      "doc-2",
+      agentEditMark({ agentName: "アプリの外", external: true, color: "#4b5563" }),
+    );
+    expect(dot.hidden).toBe(false);
+    expect(dot.style.backgroundColor).toBe("rgb(75, 85, 99)");
+    expect(dot.title).toBe("アプリの外で変更されました");
+    expect(b.getAttribute("aria-label")).toBe("b.md 未保存 エージェントの編集あり");
+    // 出し直しても印は残る。
+    bar.render(tabs, "doc-1");
+    expect(dot.hidden).toBe(false);
+
+    bar.setMark("doc-2", null);
+    expect(dot.hidden).toBe(true);
+    expect(b.getAttribute("aria-label")).toBe("b.md 未保存");
+
+    bar.setMark("doc-2", agentEditMark({ agentName: "A", external: false, color: "#2563eb" }));
+    expect(dot.title).toBe("A が編集しました");
+    bar.render([tabInfo("doc-1", "a.md")], "doc-1");
+    bar.render(tabs, "doc-1");
+    expect(bar.tab("doc-2")!.querySelector<HTMLElement>(".tab-agent-mark")!.hidden).toBe(true);
   });
 
   it("同じ名前のタブにはフォルダの名前を足し、閉じるボタンの名前にも入れる（APP-043）", () => {

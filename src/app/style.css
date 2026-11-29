@@ -285,6 +285,22 @@ html:has(#app[data-kind="document"]) body,
   background: var(--bg);
 }
 
+/*
+ * 選んでいないタブの印（docs/spec/agent-edits.md の「選んでいないタブの印」）。名前の左の直径 8px の丸で、名前との間は
+ * 6px（タブの gap 4px に 2px を足す）。色は画面が最後に編集したエージェントの色を入れる。
+ */
+.tab-agent-mark {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  margin-right: 2px;
+  border-radius: 50%;
+}
+
+.tab-agent-mark[hidden] {
+  display: none;
+}
+
 .tab-label {
   flex: 1 1 auto;
   min-width: 0;
