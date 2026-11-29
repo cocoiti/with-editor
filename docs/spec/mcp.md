@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す。読み取りのツールは文書の版（`version`）を返し、テキストの編集のツールに任意の `baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なる書き込みを `CONFLICT` で断る（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す。読み取りのツールは文書の版（`version`）を返し、テキストの編集のツールに任意の `baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なる書き込みを `CONFLICT` で断る（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）、本文の範囲に付けるコメントのスレッドの読み取り・作成・返信・解決（[comments.md](comments.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -68,6 +68,10 @@
 | `delete_columns` | `path`・`columns`（`[{"column", "firstRowValue"}]`、1〜100 個）、任意で `baseVersion` | `{"editId", "deletedCount", "version"}`。`deletedCount` は消した列の数 |
 | `read_chat_messages` | 任意で `includeReceived`（真偽、既定 `false`） | `{"messages", "hasMore"}`。人がアプリから送ったメッセージ。細部は [chat.md](chat.md) の「MCP のツール」 |
 | `post_chat_message` | `text` | `{"messageId", "sentAt"}`。チャットに返事を書く。細部は [chat.md](chat.md) の「MCP のツール」 |
+| `list_comments` | 任意で `path`、任意で `includeResolved`（真偽、既定 `false`） | `{"threads": [スレッド]}`。コメントのスレッド。細部は [comments.md](comments.md) の「MCP のツール」（以下の 3 つも同じ） |
+| `add_comment` | `path`・`anchorText`・`text` | `{"threadId", "commentId", "startLine", "endLine"}`。本文を変えずに、`anchorText` に一致した範囲にスレッドを作る |
+| `reply_comment` | `threadId`・`text` | `{"commentId", "state"}`。スレッドに返信する |
+| `resolve_comment` | `threadId` | `{"threadId", "state": "resolved"}`。スレッドを解決する |
 
 - `read_document` の範囲: `startLine`・`endLine` は 1 以上の整数。`startLine` だけなら末尾まで、`endLine` だけなら 1 行目から。`startLine` が `endLine` より大きい・1 未満・整数でないときは `INVALID_ARGUMENT`。`startLine` が `lineCount` より大きいときは `INVALID_ARGUMENT` で、説明に今の `lineCount` を入れる。`endLine` が `lineCount` より大きいときは `lineCount` までに切り詰めて返す
 - 空の文書の `read_document` の `content` は `1\t`
@@ -84,7 +88,7 @@
 - `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が空でなく改行で終わらず、置き換えた後ろに見出しが続くときは、改行を 1 つ足す
 - `sectionEnd` の見出しの指定は `replace_section` の `heading` と同じ規則
 - 入力のテキストの CRLF は LF にしてから扱う
-- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツール・チャットのツール（`read_chat_messages`・`post_chat_message`）とエラーになった呼び出しは記録しない
+- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツール・チャットのツール（`read_chat_messages`・`post_chat_message`）・コメントのツール（`list_comments`・`add_comment`・`reply_comment`・`resolve_comment`）とエラーになった呼び出しは記録しない
 
 ### 編集のツールの細部
 - 入力のテキスト（`oldText`・`newText`・`text`・`before`・`after`・`content`・`heading`・`sectionEnd`）は、`\r\n` を `\n` にしてから一致を探し、文書に入れる
@@ -232,6 +236,7 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 | `UNSUPPORTED_DOCUMENT` | 文書の種類に合わないツール・入力を使った（表の文書に見出しを扱うツール、表の文書でない文書に `read_table`・表のツール） | 代わりに使うツール |
 | `OUT_OF_RANGE` | 表のツールで、行の番号が `rowCount` より大きい・列の番号が `columnCount` より大きい・0 行の表で列を指した | 今の `rowCount`・`columnCount` と、行・列を足すツール（`insert_rows`・`insert_columns`） |
 | `VALUE_MISMATCH` | 表のツールで、指した場所の今の値が照合に使った値と違う | 最初に外れた場所の番号・今の値・照合に使った値と、`read_table` で読み直すこと |
+| `THREAD_NOT_FOUND` | `threadId` のコメントのスレッドがない（閉じた文書のスレッドを含む。[comments.md](comments.md)） | `list_comments` で今のスレッドを確かめること |
 | `CONFLICT` | `baseVersion` を渡し、その版のあとにほかの人が書く範囲に重なる変更をした（または確かめられない） | 書く範囲・最初に重なった変更の誰・文書の今の version と、読み直して新しい version で呼び直すこと |
 
 エラーの文の例:
@@ -245,6 +250,7 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - `HEADING_AMBIGUOUS: 見出し「まとめ」が 2 つに当たります（A > まとめ、B > まとめ）。親の見出しを " > " でつないで足してください。`（当たった見出しのパスを文書の中の順に「、」でつなぐ）
 - `INVALID_ARGUMENT: before と at を同時に指定できません。位置はちょうど 1 つにしてください。`
 - `INVALID_ARGUMENT: oldText は空にできません。`
+- `THREAD_NOT_FOUND: {threadId} はありません。list_comments で今のスレッドを確かめてください。`
 - `UNSUPPORTED_DOCUMENT: {path} は表の文書ではありません（.csv・.tsv だけ）。read_document を使ってください。`（表の文書でない文書に `read_table`・表のツールを呼んだとき）
 - `OUT_OF_RANGE: 行 12 はありません（今の rowCount は 10）。行を足すときは insert_rows を使ってください。`（列は `OUT_OF_RANGE: 列 5 はありません（今の columnCount は 3）。列を足すときは insert_columns を使ってください。`）
 - `VALUE_MISMATCH: 2 行 3 列の今の値は「みかん」で、oldValue「りんご」と違います。read_table で読み直してください。`（行の照合は `VALUE_MISMATCH: 3 行の今の値は「みかん」「5」で、values「りんご」「3」と違います。read_table で読み直してください。`、列の照合は `VALUE_MISMATCH: 2 列の 1 行目の今の値は「数」で、firstRowValue「色」と違います。read_table で読み直してください。`）
@@ -309,7 +315,6 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-056**: 中身が `一\n二\n三\n` の保存済みの文書 `a.md` で、エージェントが `replace_text` を `oldText: "三"`・`newText: "参"` で呼んだ直後に `read_document` を `startLine: 1`・`endLine: 1` で呼んだとき、`content` が `1\t一`、`unsaved` が `true` になる。人間がそのエージェントの編集を取り消して本文が `一\n二\n三\n` に戻ったあとは、`read_document` の `unsaved` が `false` になる
 - **MCP-057**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に、`read_document` の `outputSchema` の最上位に、`unsaved`（`boolean`、必須）があり、2 つのツールの `description` に `unsaved` と、保存は人間が行うことの説明がある
 - **MCP-058**: `/events` に正しいトークンなしで GET したとき HTTP 401・ヘッダ `WWW-Authenticate: Bearer`・本文 `Unauthorized` になる。正しいトークンでも `Origin: https://example.com` を付けたとき HTTP 403・本文 `Forbidden: Origin`、`Host: example.com:{ポート}` を付けたとき HTTP 403・本文 `Forbidden: Host` になる。正しいトークンでの POST は HTTP 405・ヘッダ `Allow: GET`・本文 `Method Not Allowed` になる
-- **MCP-059**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`read_chat_messages`・`post_chat_message` の 14 個が出て、どれにも説明と `outputSchema` が付く。`read_chat_messages` の説明に、そのとき待ち受けているポートの `http://127.0.0.1:{ポート}/events` が入る
 - **MCP-060**: `/Users/u/a.md` を開いているとき、正しいトークンで `POST /hooks/claude-code/pre-tool-use` に `{"tool_name": "Edit", "tool_input": {"file_path": "/Users/u/a.md"}}` を送ると、HTTP 200 で `hookSpecificOutput.hookEventName` が `PreToolUse`、`hookSpecificOutput.permissionDecision` が `deny`、`hookSpecificOutput.permissionDecisionReason` が `/Users/u/a.md は with-editor で開いている文書で` で始まり `replace_text` を含む本文が返る。`tool_name` が `Write`・`MultiEdit` でも同じになり、`NotebookEdit` は `tool_input.notebook_path` で同じになる。開いていない `/Users/u/b.md` を指したとき、`tool_name` が `Read` のときは、本文が `{}` になる
 - **MCP-061**: MCP-060 で、人間が `a.md` に文字を打って保存していないとき、`permissionDecisionReason` が `ディスクのファイルはアプリの内容より古いです。` で終わる。人間が `a.md` で Cmd+S を押して保存を書き終えたあとは、`permissionDecisionReason` に `ディスクのファイルはアプリの内容より古いです。` を含まない
 - **MCP-062**: `/Users/u/link.md` が開いている `/Users/u/a.md` へのシンボリックリンクのとき、`tool_input.file_path` が `/Users/u/link.md` の `Edit` の問い合わせは止められ、`permissionDecisionReason` が `/Users/u/a.md は` で始まる。`cwd` が `/Users/u` で `tool_input.file_path` が `a.md` のときも止められる。`cwd` がなく `file_path` が `a.md` のときは本文が `{}` になる
@@ -330,3 +335,5 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-077**: MCP-045 の `a.csv` で v を読んだあと、人間が 2 行 2 列を `4` に書き換えたとき、`insert_rows` を `after: {row: 2, values: ["りんご", "4"]}`・`rows: [["ぶどう", "7"]]`・`baseVersion: v` で呼ぶと、`CONFLICT: 2 行を` で始まるエラーになり、文書は変わらない。`at: "end"`・`rows: [["ぶどう", "7"]]`・`baseVersion: v` で呼ぶと成功し、文書の末尾に `ぶどう,7\n` が入る
 - **MCP-078**: MCP-045 の `a.csv` で v を読んだあと、人間が 2 行 2 列を `4` に書き換えたとき、`delete_columns` を `columns: [{column: 2, firstRowValue: "数"}]`・`baseVersion: v` で呼ぶと、`CONFLICT: 2 列を` で始まるエラーになり、文書は変わらない。`insert_columns` を `before: {column: 1, firstRowValue: "名前"}`・`columns: [["番号", "1", "2"]]`・`baseVersion: v` で呼ぶと成功し、文書が `番号,名前,数\n1,りんご,4\n2,みかん,5\n` になる
 - **MCP-079**: MCP-045 の `a.csv` に `set_cells`（`cells: [{row: 2, column: 2, oldValue: "3", value: "4"}]`）を `baseVersion: 0`・`baseVersion: "3"` で呼んだときは、どれも `INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。` のエラーになる。今の `read_table` の `version` より 1000 大きい値を渡したときは、説明に今の `version` を含む `INVALID_ARGUMENT` のエラーになる。`a.csv` を閉じて開き直したあとに、閉じる前の `read_table` の `version` を渡したときは、text が `CONFLICT: version {v} のあとの変更を確かめられません` で始まり `read_table` を含むエラーになる。どれも文書は変わらない
+- **MCP-080**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`read_chat_messages`・`post_chat_message`・`list_comments`・`add_comment`・`reply_comment`・`resolve_comment` の 18 個が出て、どれにも説明と `outputSchema` が付く。`read_chat_messages` と `list_comments` の説明に、そのとき待ち受けているポートの `http://127.0.0.1:{ポート}/events` が入り、`list_comments` の説明に `comment.added`、`add_comment` の説明に本文を変えないことが入る
+- **MCP-081**: `add_comment` の `anchorText` が文書にないとき `NOT_FOUND: anchorText に一致する箇所がありません。` で始まるエラー、3 か所にあるとき説明に `3` と `anchorText` を含む `AMBIGUOUS` のエラー、`anchorText: ""` のとき `INVALID_ARGUMENT` のエラーになり、どれも `list_comments` のスレッドは増えず、文書は変わらない
