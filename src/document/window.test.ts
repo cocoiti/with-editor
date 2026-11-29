@@ -2033,4 +2033,18 @@ describe("エージェントの編集のキーボードと読み上げ", () => {
     press({ key: "F6", shiftKey: true });
     expect(name()).toMatch(/^tab:a\.md/);
   });
+
+  it("名称未設定の文書でも、F6 でタブ → エディタ → 押せない文字コードの要素の順に移る（APP-098）", async () => {
+    const { win, view } = await setup("", { name: "名称未設定", path: null });
+    const element = win.layout.statusBar.querySelector<HTMLElement>(".encoding-status");
+    expect(element?.getAttribute("aria-disabled")).toBe("true");
+    view.focus();
+    press({ key: "F6" });
+    expect(document.activeElement).toBe(element);
+    press({ key: "F6" });
+    expect(document.activeElement?.getAttribute("role")).toBe("tab");
+    expect(document.activeElement?.textContent).toMatch(/^名称未設定/);
+    press({ key: "F6" });
+    expect(view.hasFocus).toBe(true);
+  });
 });
