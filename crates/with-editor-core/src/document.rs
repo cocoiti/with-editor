@@ -23,6 +23,7 @@ use crate::{
     edit::Edit,
     merge,
     recovery::Backup,
+    save::Copied,
     table::Change,
     text::{self, Charset, Decoded, NotText},
     versions::{Conflict, VersionLog, Versions},
@@ -114,7 +115,8 @@ pub enum Restored {
     AlreadyOpen,
 }
 
-/// 開いている 1 つの文書。パスは「別の場所に保存」（`docs/spec/files.md` の「ファイルがなくなったとき」）で変わる。
+/// 開いている 1 つの文書。パスは「別名で保存…」（帯の「別の場所に保存」を含む。`docs/spec/files.md` の
+/// 「別名で保存と複製」）で変わる。
 pub struct Document {
     location: RwLock<Location>,
     /// 文書の ID（`doc-{番号}`）。登録簿が開いたときに振り、パスが変わっても変えない（`docs/spec/mcp.md` の
@@ -657,6 +659,26 @@ impl Registry {
         ));
         documents.push(Arc::clone(&document));
         Ok((document, Opened::New))
+    }
+
+    /// 「複製…」で書いた `copied` のファイル `resolved`（解決したパス）を、読み直さずにその内容・改行コード・文字コード・
+    /// BOM の新しい文書として登録する（`docs/spec/files.md` の「複製」。推測し直すと短い本文で文字コードが変わるため）。
+    /// 書いた内容を最後に書いた内容にする。同じパスがすでに開いていれば、その文書を返す。
+    pub fn open_copy(&self, resolved: PathBuf, copied: &Copied) -> (Arc<Document>, Opened) {
+        let mut documents = self.documents();
+        if let Some(document) = documents.iter().find(|d| d.is_at(&resolved)) {
+            return (Arc::clone(document), Opened::AlreadyOpen);
+        }
+        let document = Arc::new(Document::new(
+            self,
+            resolved,
+            &copied.content,
+            copied.line_ending,
+            copied.charset,
+            copied.bom,
+        ));
+        documents.push(Arc::clone(&document));
+        (document, Opened::New)
     }
 
     /// 控え `backup` から文書を開いて登録する（`docs/spec/files.md` の「復元」）。ファイルがあれば読み（文字コードは、

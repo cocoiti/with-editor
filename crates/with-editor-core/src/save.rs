@@ -2,9 +2,10 @@
 //! 「ファイルがなくなったとき」）。
 //!
 //! ファイルに書くのは人間が保存したとき（メニューの「保存」「すべて保存」・閉じる・終了の確かめの「保存」「すべて保存」・
-//! 帯の「元の場所に保存」「別の場所に保存」）だけで、呼んだスレッドで書く（[`Saver::save`]・[`Saver::save_unsaved`]・
-//! [`Saver::write_for_close`]・[`Saver::save_as`]）。人間の編集・エージェントの編集・外部の変更の取り込み・時間の経過では書かない
-//! （`docs/adr/2026-11-29-explicit-save-only.md`）。
+//! 帯の「元の場所に保存」「別の場所に保存」・メニューの「別名で保存…」「複製…」）だけで、呼んだスレッドで書く
+//! （[`Saver::save`]・[`Saver::save_unsaved`]・[`Saver::write_for_close`]・[`Saver::save_as`]・[`Saver::write_copy`]）。
+//! 人間の編集・エージェントの編集・外部の変更の取り込み・時間の経過では書かない
+//! （`docs/adr/2026-11-29-explicit-save-with-save-as-and-duplicate.md`）。
 //!
 //! 未保存は、文書の本文（LF）と「最後に書いた内容」を比べて決める。正本が変わるたびに比べ直し、取り消しなどで
 //! 同じに戻れば未保存でなくなる。同期が途切れて画面にまだ送れていない変更がある間（[`Saver::set_unsent`]）も
@@ -56,7 +57,7 @@ use serde::Serialize;
 use yrs::{GetString, TextRef};
 
 use crate::{
-    document::{CONTENT, Document},
+    document::{CONTENT, Document, LineEnding},
     merge,
     recovery::{Backups, DocumentBackup},
     reopen::ReopenError,
@@ -179,7 +180,7 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     write(path, bytes, false)
 }
 
-/// [`write_file`] と同じに書く。ただしファイルがなければ作る（「元の場所に保存」「別の場所に保存」）。
+/// [`write_file`] と同じに書く。ただしファイルがなければ作る（「元の場所に保存」「別名で保存…」「複製…」）。
 pub fn create_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     write(path, bytes, true)
 }
@@ -370,6 +371,16 @@ pub enum Checked {
     Missing,
     /// 読めなかった（権限がない、など）。何も変えない。
     Unreadable,
+}
+
+/// 「複製…」で書いた内容（[`Saver::write_copy`]）。新しい文書はこれで始める。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    /// 書いた本文（改行は LF）。
+    pub content: String,
+    pub line_ending: LineEnding,
+    pub charset: Charset,
+    pub bom: bool,
 }
 
 /// 1 つの文書の保存。捨てると（[`Saver::stop`]）、それ以後は書かず、監視もやめる。
@@ -623,14 +634,22 @@ impl Saver {
         self.shared.cancel_overwrite();
     }
 
-    /// 今の内容を `path`（シンボリックリンクを解決したパス）に書き、文書をそのパスの文書にする（帯の「別の場所に保存」）。
-    /// ウィンドウの題名・監視の先が変わり、帯を消す。書けなかったときはパスを変えない。
+    /// 今の内容を `path`（シンボリックリンクを解決したパス）に書き、文書をそのパスの文書にする（メニューの「別名で保存…」と
+    /// 帯の「別の場所に保存」）。上書きの確かめはしない。ウィンドウの題名・監視の先が変わり、帯をすべて消す。
+    /// 書けなかったときはパスを変えない（`保存できません: {理由}` の帯を出す）。
     pub fn save_as(&self, path: &Path) -> Result<(), SaveError> {
         self.shared.save_as(path)?;
         if let Some(watcher) = &*self.watcher.lock().unwrap_or_else(|e| e.into_inner()) {
             watcher.set_path(&self.shared.document.path());
         }
         Ok(())
+    }
+
+    /// 今の内容を `path`（シンボリックリンクを解決したパス）に、文書の改行コード・文字コード・BOM で書く（メニューの
+    /// 「複製…」）。文書は変えない（パス・最後に書いた内容・帯・未保存の印はそのまま）。上書きの確かめはしない。書いた
+    /// 内容を返す。やめたあとは書かずに `None`。
+    pub fn write_copy(&self, path: &Path) -> Result<Option<Copied>, SaveError> {
+        self.shared.write_copy(path)
     }
 
     /// 文字コードを指定して開き直す（`docs/spec/files.md` の「文字コード」の「開き直す」）。ファイルを `charset` で読み
@@ -1000,6 +1019,32 @@ impl Shared {
         // 題名（ファイル名）が変わるので、状態が同じでも知らせる。
         self.publish(result.is_ok());
         result
+    }
+
+    /// 今の内容を `path` に書き、文書は変えない。
+    fn write_copy(&self, path: &Path) -> Result<Option<Copied>, SaveError> {
+        let _writing = self.writing();
+        if self.state().stopped {
+            return Ok(None);
+        }
+        let (copied, bytes) = {
+            let document = self.document.lock();
+            let copied = Copied {
+                content: document.content(),
+                line_ending: document.line_ending(),
+                charset: document.charset(),
+                bom: document.bom(),
+            };
+            let bytes = text::encode(
+                &copied.content,
+                copied.line_ending,
+                copied.charset,
+                copied.bom,
+            )?;
+            (copied, bytes)
+        };
+        create_file(path, &bytes)?;
+        Ok(Some(copied))
     }
 
     /// ファイルを読んで確かめる。
@@ -2440,6 +2485,43 @@ mod tests {
 
         assert_eq!(saver.status().error, Some(error.message()));
         assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+    }
+
+    #[test]
+    fn 複製は今の内容を元の改行コードと_bom_で書き_文書は変えない() {
+        let (dir, path, document) = open(b"\xEF\xBB\xBFa\r\n");
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        append(&document, "b");
+        let copy = dir.path().join("c.md");
+
+        let copied = saver.write_copy(&copy).unwrap().unwrap();
+
+        assert_eq!(fs::read(&copy).unwrap(), b"\xEF\xBB\xBFa\r\nb");
+        assert_eq!(
+            copied,
+            Copied {
+                content: "a\nb".into(),
+                line_ending: LineEnding::CrLf,
+                charset: Charset::UTF_8,
+                bom: true,
+            }
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFa\r\n");
+        assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+        assert!(saver.status().dirty);
+        assert_eq!(saver.status().error, None);
+    }
+
+    #[test]
+    fn 複製で書けなければ文書の帯を出さない() {
+        let (dir, _path, document) = open(b"a");
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+
+        let error = saver.write_copy(&dir.path().join("none/b.md")).unwrap_err();
+
+        assert!(error.message().starts_with("保存できません: "), "{error}");
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert!(!dir.path().join("none").exists());
     }
 
     /// Shift_JIS で `日本語\n` と書いた 7 バイト（推測では `windows-1250` になる）。

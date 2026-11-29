@@ -200,7 +200,7 @@ pub fn save_all<R: Runtime>(app: &AppHandle<R>) {
 
 /// 文書 `document` のタブを選んでウィンドウを前に出し、上書きの確かめのシートを出す。「上書き保存」なら確かめずに書き、
 /// 「ディスクの内容にする」なら文書をファイルの内容にする。
-fn ask_overwrite<R: Runtime>(app: &AppHandle<R>, document: String) {
+pub(crate) fn ask_overwrite<R: Runtime>(app: &AppHandle<R>, document: String) {
     let Some(name) = app
         .state::<DocumentWindows>()
         .document(&document)

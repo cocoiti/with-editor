@@ -1,8 +1,8 @@
-//! ファイルを開く・新しく作る・別の場所に保存する（`docs/spec/files.md` の「開く」「新しく作る」「知らせのダイアログ」
-//! 「ファイルがなくなったとき」）の OS の画面。
+//! ファイルを開く・新しく作る・別名で保存する・複製する（`docs/spec/files.md` の「開く」「新しく作る」
+//! 「知らせのダイアログ」「別名で保存と複製」）の OS の画面。
 //!
-//! メニューの「開く…」「新規作成」と、開始ウィンドウのボタン（`commands::files`）、帯の「別の場所に保存」
-//! （`commands::document`）から呼ぶ。OS のファイルを選ぶ画面・
+//! メニューの「開く…」「新規作成」「別名で保存…」「複製…」と、開始ウィンドウのボタン（`commands::files`）、帯の
+//! 「別の場所に保存」（`commands::document`）から呼ぶ。OS のファイルを選ぶ画面・
 //! 保存先を決める画面・警告のダイアログは、本体（Rust）から dialog のプラグインで出す。画面（WebView）には
 //! dialog のプラグインの権限を与えない（`docs/adr/2026-11-28-file-dialogs-from-rust.md`）。
 //! どの画面にも絞り込みを置かない（どの拡張子も選べる。`docs/adr/2026-11-29-open-any-text-file.md`）。
@@ -11,15 +11,18 @@
 use std::path::PathBuf;
 
 use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, FileDialogBuilder, FilePath, MessageDialogButtons, MessageDialogKind,
+};
 use with_editor_core::{
     document::Registry,
-    files::{DEFAULT_NEW_FILE_NAME, Notice},
+    files::{CANNOT_CREATE_TITLE, DEFAULT_NEW_FILE_NAME, Notice, copy_name},
+    save::Saved,
     sync::DocumentWindows,
 };
 
 use crate::{
-    commands::document::{create_document_window_at, open_document_window_at},
+    commands::document::{create_document_window_at, open_document_window_at, present_in},
     tabs::TabState,
 };
 
@@ -54,26 +57,46 @@ pub fn new_file<R: Runtime>(app: &AppHandle<R>) {
         });
 }
 
-/// 文書 `label`（文書の ID）を、保存先を決める画面で決めたパスに書き、文書をそのパスの文書にする（帯の
-/// 「別の場所に保存」）。名前の欄の既定は元のファイル名で、元のフォルダがあればそこから選ぶ。取り消したら何もしない。
-/// 使えない名前・ほかのタブで開いている文書を決めたときはダイアログで知らせる。書けなかったことは帯で知らせる。
-pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
-    let Some(document) = app.state::<DocumentWindows>().document(&label) else {
-        return;
-    };
+/// 文書 `label`（文書の ID）の保存先を決める画面を、その文書のウィンドウのシートで出す。名前の欄の既定は `name`。
+/// 今のファイルのフォルダがあればそこから選ぶ（なければ OS の既定の場所）。新しいフォルダを作れ、絞り込みは置かない。
+fn save_dialog<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    name: String,
+) -> Option<FileDialogBuilder<R>> {
+    let document = app.state::<DocumentWindows>().document(label)?;
     let path = document.path();
     let mut dialog = app
         .dialog()
         .file()
-        .set_file_name(document.name())
+        .set_file_name(name)
         .set_can_create_directories(true);
     if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
-    let owner = app.state::<TabState>().window_of(&label);
+    let owner = app.state::<TabState>().window_of(label);
     if let Some(window) = owner.and_then(|owner| app.get_webview_window(&owner)) {
         dialog = dialog.set_parent(&window);
     }
+    Some(dialog)
+}
+
+/// 文書 `label`（文書の ID）を、保存先を決める画面で決めたパスに書き、文書をそのパスの文書にする（メニューの
+/// 「別名で保存…」と帯の「別の場所に保存」。`docs/spec/files.md` の「別名で保存と複製」）。名前の欄の既定は今の
+/// ファイル名。取り消したら何もしない。使えない名前・ほかのタブで開いている文書を決めたときはダイアログで知らせる。
+/// 書けなかったことは帯で知らせる。今のパスを決めたときはメニューの「保存」と同じに上書きを確かめる。
+/// 呼ぶ前に、画面の変更を送り切らせておく（`crate::closing::flush_then`）。
+pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
+    let Some(name) = app
+        .state::<DocumentWindows>()
+        .document(&label)
+        .map(|d| d.name())
+    else {
+        return;
+    };
+    let Some(dialog) = save_dialog(app, &label, name) else {
+        return;
+    };
     let handle = app.clone();
     dialog.save_file(move |chosen| {
         let Some(path) = chosen.and_then(local_path) else {
@@ -83,11 +106,72 @@ pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
             handle
                 .state::<DocumentWindows>()
                 .save_as(&handle.state::<Registry>(), &label, &path);
-        if let Err(e) = saved {
-            match e.notice() {
+        match saved {
+            Ok(Saved::Written) => {}
+            Ok(Saved::NeedsConfirmation) => {
+                let app = handle.clone();
+                if let Err(e) =
+                    handle.run_on_main_thread(move || crate::closing::ask_overwrite(&app, label))
+                {
+                    eprintln!("上書きの確かめを出せない: {e}");
+                }
+            }
+            Err(e) => match e.notice() {
                 Some(notice) => show_notice(&handle, &notice),
                 None => eprintln!("{label} を {} に保存できない: {e}", path.display()),
+            },
+        }
+    });
+}
+
+/// 文書 `label`（文書の ID）の今の内容を、保存先を決める画面で決めたパスに書き、新しい文書として元の文書のタブの
+/// すぐ右に開いて選ぶ（メニューの「複製…」。`docs/spec/files.md` の「複製」）。名前の欄の既定は
+/// `{拡張子を除いた名前} のコピー.{拡張子}`。取り消したら何もしない。作れなかったときはダイアログで知らせ、元の文書は
+/// 変えない。呼ぶ前に、画面の変更を送り切らせておく（`crate::closing::flush_then`）。
+pub fn duplicate<R: Runtime>(app: &AppHandle<R>, label: String) {
+    let Some(name) = app
+        .state::<DocumentWindows>()
+        .document(&label)
+        .map(|d| copy_name(&d.name()))
+    else {
+        return;
+    };
+    let Some(dialog) = save_dialog(app, &label, name) else {
+        return;
+    };
+    let handle = app.clone();
+    dialog.save_file(move |chosen| {
+        let Some(path) = chosen.and_then(local_path) else {
+            return;
+        };
+        let duplicated =
+            handle
+                .state::<DocumentWindows>()
+                .duplicate(&handle.state::<Registry>(), &label, &path);
+        let opened = match duplicated {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return,
+            Err(e) => {
+                show_notice(&handle, &e.notice());
+                return;
             }
+        };
+        let app = handle.clone();
+        let presented = handle.run_on_main_thread(move || {
+            // 元の文書のタブを選び、そのすぐ右に置く（docs/spec/app.md の「開く先」）。
+            let window = app.state::<TabState>().lock().select(&label);
+            if let Err(e) = present_in(&app, window.as_deref(), &opened) {
+                show_notice(
+                    &app,
+                    &Notice {
+                        title: CANNOT_CREATE_TITLE,
+                        body: format!("作れません: {e}"),
+                    },
+                );
+            }
+        });
+        if let Err(e) = presented {
+            eprintln!("複製した文書を出せない: {e}");
         }
     });
 }

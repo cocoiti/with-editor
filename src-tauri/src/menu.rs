@@ -11,6 +11,8 @@
 //! タブに効く。チャットのウィンドウが前にあるときの「タブを閉じる」「ウィンドウを閉じる」は、チャットのウィンドウを
 //! 閉じる。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
+//! 「ファイル」の「別名で保存…」「複製…」は、送り切らせてから `crate::files::save_as`・`crate::files::duplicate` に
+//! 渡し、文書のウィンドウが 1 つもないときは押せない（[`set_save_as_items_enabled`]）。
 //! 「ファイル」の最後の「文字コードを指定して開き直す」は、前にある文書のウィンドウの選んでいるタブの文書の文字コードに
 //! ✓ を付け、その文書がないとき・`ファイルが見つかりません` の帯が出ているときは押せない（[`set_reopen_items`]）。
 //! 選ばれたら `crate::reopen::request` に渡す（`docs/spec/files.md` の「開き直す」）。
@@ -44,6 +46,8 @@ pub mod id {
     pub const CLOSE_WINDOW: &str = "close-window";
     pub const SAVE: &str = "save";
     pub const SAVE_ALL: &str = "save-all";
+    pub const SAVE_AS: &str = "save-as";
+    pub const DUPLICATE: &str = "duplicate";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
     pub const QUIT: &str = "quit";
@@ -252,6 +256,14 @@ pub const DOCUMENT_ITEMS: [(&str, &str, &str); 4] = [
     ("すべて保存", id::SAVE_ALL, "CmdOrCtrl+Alt+S"),
 ];
 
+/// 「ファイル」の、「すべて保存」のすぐ後の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md の
+/// 「別名で保存と複製」）。前にある文書のウィンドウの選んでいるタブの文書に効き、文書のウィンドウが 1 つもないときは
+/// 押せない（[`set_save_as_items_enabled`]）。「複製…」にはキーを当てない。
+pub const SAVE_AS_ITEMS: [(&str, &str, Option<&str>); 2] = [
+    ("別名で保存…", id::SAVE_AS, Some("CmdOrCtrl+Shift+S")),
+    ("複製…", id::DUPLICATE, None),
+];
+
 /// 「ファイル」の最後の、文字コードを指定して開き直すサブメニューの名前。
 pub const REOPEN_MENU_LABEL: &str = "文字コードを指定して開き直す";
 
@@ -275,8 +287,9 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
     ("前のタブを表示", id::PREVIOUS_TAB, "Ctrl+Shift+Tab"),
 ];
 
-/// 「新規作成」「開く…」「フォルダを開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」・区切り・
-/// 「文字コードを指定して開き直す」の順に置く（docs/spec/files.md）。開き直すサブメニューは、開いたときは押せない。
+/// 「新規作成」「開く…」「フォルダを開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」
+/// 「別名で保存…」「複製…」・区切り・「文字コードを指定して開き直す」の順に置く（docs/spec/files.md）。「別名で保存…」
+/// 「複製…」と開き直すサブメニューは、開いたときは押せない。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -290,6 +303,13 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
     menu = menu.separator();
     for entry in DOCUMENT_ITEMS {
         menu = menu.item(&item(entry)?);
+    }
+    for (text, item_id, accelerator) in SAVE_AS_ITEMS {
+        let mut entry = MenuItemBuilder::with_id(item_id, text).enabled(false);
+        if let Some(accelerator) = accelerator {
+            entry = entry.accelerator(accelerator);
+        }
+        menu = menu.item(&entry.build(app)?);
     }
     let mut reopen_menu =
         SubmenuBuilder::with_id(app, REOPEN_PREFIX, REOPEN_MENU_LABEL).enabled(false);
@@ -467,6 +487,20 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             }
         }
         id::SAVE_ALL => crate::closing::save_all(app),
+        id::SAVE_AS => {
+            if let Some(document) = front_document(app) {
+                crate::closing::flush_then(app, vec![document.clone()], move |app, _| {
+                    crate::files::save_as(app, document);
+                });
+            }
+        }
+        id::DUPLICATE => {
+            if let Some(document) = front_document(app) {
+                crate::closing::flush_then(app, vec![document.clone()], move |app, _| {
+                    crate::files::duplicate(app, document);
+                });
+            }
+        }
         // macOS はチェックの項目を押すとチェックを変えるので、今の文字コードに戻してから開き直す。
         other if other.starts_with(REOPEN_PREFIX) => {
             tabs::update_menu(app, front_document_label(app).as_deref());
@@ -562,6 +596,26 @@ pub fn set_document_view_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: 
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
         for (_, item_id, _) in VIEW_ITEMS {
+            if let Some(item) = submenu.get(item_id)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+    }
+}
+
+/// 「別名で保存…」「複製…」を押せるようにする・押せなくする（文書のウィンドウが 1 つもないときは押せない）。
+pub fn set_save_as_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        for (_, item_id, _) in SAVE_AS_ITEMS {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -752,6 +806,19 @@ mod tests {
     }
 
     #[test]
+    fn すべて保存のすぐ後に別名で保存と複製が並ぶ() {
+        let items: Vec<_> = SAVE_AS_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(
+            items,
+            [("別名で保存…", Some("CmdOrCtrl+Shift+S")), ("複製…", None)]
+        );
+        assert_eq!(
+            DOCUMENT_ITEMS.last().map(|(t, _, _)| *t),
+            Some("すべて保存")
+        );
+    }
+
+    #[test]
     fn 開き直す項目の_id_は文字コードの名前を付けて戻せる() {
         for charset in Charset::REOPEN_CHOICES {
             let item = reopen_item_id(charset);
@@ -897,6 +964,8 @@ mod tests {
             id::CLOSE_WINDOW,
             id::SAVE,
             id::SAVE_ALL,
+            id::SAVE_AS,
+            id::DUPLICATE,
             id::SETTINGS,
             id::CONNECTION,
             id::QUIT,

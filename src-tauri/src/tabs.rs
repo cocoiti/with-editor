@@ -233,7 +233,8 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// 「文字コードを指定して開き直す」は `front` の選んでいるタブの文書の文字コードに ✓ を付ける。
 /// 「表で表示」「テキストで表示」「プレビューを横に表示」「プレビューだけを表示」は `front` の選んでいるタブの
 /// 出し方に合わせる。「コメントを追加」は `front` の
-/// 選んでいるタブで文字を選んでいるときだけ押せる。
+/// 選んでいるタブで文字を選んでいるときだけ押せる。「別名で保存…」「複製…」は文書のウィンドウが 1 つでもあり、`front` がタブ 0 個の
+/// フォルダのウィンドウでないときに押せる。
 pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     let enabled = front.is_some_and(|label| app.state::<TabState>().lock().can_step(label));
     menu::set_tab_items_enabled(app, enabled);
@@ -256,6 +257,9 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
         .filter(|label| app.state::<TabState>().folder(label).is_some())
         .map(|label| app.state::<crate::folders::SidebarHidden>().visible(label));
     menu::set_sidebar_item(app, sidebar);
+    // 文書のウィンドウが 1 つもないとき・タブが 0 個のフォルダのウィンドウが前にあるときは、「別名で保存…」「複製…」を
+    // 押せない（docs/spec/files.md）。
+    menu::set_save_as_items_enabled(app, !app.state::<DocumentWindows>().is_empty() && !empty);
 }
 
 /// ウィンドウ `label` の選んでいるタブの文書を開き直せるなら、その文書の文字コード（`ファイルが見つかりません` の帯が

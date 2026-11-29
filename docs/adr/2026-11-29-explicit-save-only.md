@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-explicit-save-with-save-as-and-duplicate
 domain: files
 summary: ファイルを内容の正本のままにし、ファイルに書くのは人間の保存（Cmd+S・閉じる・終了の確かめの「保存」「すべて保存」・帯の「元の場所に保存」「別の場所に保存」）のときだけにし、未保存は本文と最後に書いた内容の比較で決め、閉じる・終了（Dock の「終了」・ログアウトを含む）で未保存があれば確かめる
 related: [docs/spec/files.md, docs/spec/app.md, docs/spec/sync.md, docs/spec/agent-edits.md, crates/with-editor-core/src/save.rs, crates/with-editor-core/src/closing.rs, crates/with-editor-core/src/document.rs, src-tauri/src/closing.rs, src-tauri/src/alert.rs, src-tauri/src/terminate.rs, src-tauri/src/lib.rs, src-tauri/src/menu.rs]
