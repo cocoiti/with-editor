@@ -4,6 +4,7 @@
 pub mod agent_edits;
 pub mod app;
 pub mod chat;
+pub mod comments;
 pub mod document;
 pub mod files;
 pub mod table;

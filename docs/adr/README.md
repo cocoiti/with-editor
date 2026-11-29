@@ -62,7 +62,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 |---------|-----------|------|
 | agent-edits | 4 | [index/agent-edits.md](index/agent-edits.md) |
 | app | 3 | [index/app.md](index/app.md) |
-| comments | 1 | [index/comments.md](index/comments.md) |
+| comments | 2 | [index/comments.md](index/comments.md) |
 | cross | 6 | [index/cross.md](index/cross.md) |
 | files | 5 | [index/files.md](index/files.md) |
 | mcp | 7 | [index/mcp.md](index/mcp.md) |

@@ -11,6 +11,9 @@
 //! タブに効く。チャットのウィンドウが前にあるときの「タブを閉じる」「ウィンドウを閉じる」は、チャットのウィンドウを
 //! 閉じる。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
+//! 「編集」の最後の「コメントを追加」は、前にある文書のウィンドウの選んでいるタブで文字を選んでいる（表で表示して
+//! いない）ときだけ押せる（`commands::comments::comment_target`）。エディタのコンテキストメニューの
+//! 「コメントを追加」（[`EDITOR_ADD_COMMENT`]）と同じく、前にある文書のウィンドウに [`MENU_ADD_COMMENT`] を送る。
 
 use tauri::{
     AppHandle, Emitter, Manager, Runtime,
@@ -40,6 +43,8 @@ pub mod id {
     pub const UNDO: &str = "undo";
     pub const REDO: &str = "redo";
     pub const AGENT_EDITS: &str = "agent-edits";
+    pub const COMMENTS: &str = "comments";
+    pub const ADD_COMMENT: &str = "add-comment";
     pub const VIEW_TABLE: &str = "view-table";
     pub const VIEW_TEXT: &str = "view-text";
     pub const NEXT_TAB: &str = "next-tab";
@@ -54,6 +59,20 @@ pub const MENU_REDO: &str = "menu-redo";
 
 /// 前にある文書のウィンドウに送る、「エージェントの編集」が選ばれたことのイベント（右の欄の一覧を出す・隠す）。
 pub const MENU_AGENT_EDITS: &str = "menu-agent-edits";
+
+/// 前にある文書のウィンドウに送る、「コメント」が選ばれたことのイベント（右の欄の「コメント」を出す・隠す）。
+pub const MENU_COMMENTS: &str = "menu-comments";
+
+/// 前にある文書のウィンドウに送る、「コメントを追加」（「編集」とエディタのコンテキストメニュー）が選ばれたことの
+/// イベント（選んでいるタブの選んでいる範囲に、新しいスレッドの入力欄を出す）。
+pub const MENU_ADD_COMMENT: &str = "menu-add-comment";
+
+/// 「コメントを追加」の名前とショートカット（docs/spec/comments.md の「付ける」）。
+pub const ADD_COMMENT_LABEL: &str = "コメントを追加";
+pub const ADD_COMMENT_ACCELERATOR: &str = "CmdOrCtrl+Shift+K";
+
+/// エディタのコンテキストメニュー（`commands::comments::editor_context_menu`）の「コメントを追加」の ID。
+pub const EDITOR_ADD_COMMENT: &str = "editor-context:add-comment";
 
 /// 前にある文書のウィンドウに送る、「表で表示」「テキストで表示」が選ばれたことのイベント（選んでいるタブに効く）。
 pub const MENU_VIEW_TABLE: &str = "menu-view-table";
@@ -108,8 +127,11 @@ struct TableContextChoice<'a> {
 }
 
 /// 「表示」のほかの項目（名前, ID, ショートカット）。前にある文書のウィンドウに効く（docs/spec/agent-edits.md の「編集の一覧」）。
-pub const VIEW_ITEMS: [(&str, &str, &str); 1] =
-    [("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E")];
+/// 右の欄の「エージェントの編集」「コメント」（docs/spec/comments.md の「右の欄のコメント」）の順。
+pub const VIEW_ITEMS: [(&str, &str, &str); 2] = [
+    ("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E"),
+    ("コメント", id::COMMENTS, "CmdOrCtrl+Alt+Shift+A"),
+];
 
 /// 「表示」の最後の、チャットのウィンドウを開く項目（名前, ID, ショートカット）。前にどのウィンドウがあっても押せる
 /// （docs/spec/chat.md の「チャットのウィンドウ」）。
@@ -210,6 +232,13 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         .item(&PredefinedMenuItem::copy(app, Some("コピー"))?)
         .item(&PredefinedMenuItem::paste(app, Some("ペースト"))?)
         .item(&PredefinedMenuItem::select_all(app, Some("すべてを選択"))?)
+        .separator()
+        .item(
+            &MenuItemBuilder::with_id(id::ADD_COMMENT, ADD_COMMENT_LABEL)
+                .accelerator(ADD_COMMENT_ACCELERATOR)
+                .enabled(false)
+                .build(app)?,
+        )
         .build()
 }
 
@@ -280,6 +309,9 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::UNDO => send_to_front_editable(app, MENU_UNDO),
         id::REDO => send_to_front_editable(app, MENU_REDO),
         id::AGENT_EDITS => send_to_front_document(app, MENU_AGENT_EDITS),
+        id::COMMENTS => send_to_front_document(app, MENU_COMMENTS),
+        // エディタのコンテキストメニューは右クリックしたウィンドウ（前にある文書のウィンドウ）に出している。
+        id::ADD_COMMENT | EDITOR_ADD_COMMENT => send_to_front_document(app, MENU_ADD_COMMENT),
         // macOS はチェックの項目を押すとチェックを変えるので、画面の今の出し方に戻してから送る（画面は切り替えたら
         // 知らせ直す）。
         id::VIEW_TABLE | id::VIEW_TEXT => {
@@ -360,6 +392,24 @@ pub fn set_tab_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
             {
                 eprintln!("{item_id} を切り替えられない: {e}");
             }
+        }
+    }
+}
+
+/// 「編集」の「コメントを追加」を押せるようにする・押せなくする。
+pub fn set_add_comment_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if let Some(item) = submenu.get(id::ADD_COMMENT)
+            && let Some(item) = item.as_menuitem()
+            && let Err(e) = item.set_enabled(enabled)
+        {
+            eprintln!("{} を切り替えられない: {e}", id::ADD_COMMENT);
         }
     }
 }
@@ -469,9 +519,25 @@ mod tests {
     }
 
     #[test]
-    fn 表示にはエージェントの編集がある() {
+    fn 表示にはエージェントの編集とコメントがこの順で並ぶ() {
         let items: Vec<_> = VIEW_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
-        assert_eq!(items, [("エージェントの編集", "CmdOrCtrl+Shift+E")]);
+        assert_eq!(
+            items,
+            [
+                ("エージェントの編集", "CmdOrCtrl+Shift+E"),
+                ("コメント", "CmdOrCtrl+Alt+Shift+A")
+            ]
+        );
+    }
+
+    #[test]
+    fn 編集の最後はコメントを追加で_cmd_shift_k() {
+        assert_eq!(
+            (ADD_COMMENT_LABEL, ADD_COMMENT_ACCELERATOR),
+            ("コメントを追加", "CmdOrCtrl+Shift+K")
+        );
+        assert_ne!(EDITOR_ADD_COMMENT, id::ADD_COMMENT);
+        assert_eq!(table_context_choice(EDITOR_ADD_COMMENT), None);
     }
 
     #[test]
@@ -536,6 +602,9 @@ mod tests {
             id::UNDO,
             id::REDO,
             id::AGENT_EDITS,
+            id::COMMENTS,
+            id::ADD_COMMENT,
+            EDITOR_ADD_COMMENT,
             id::VIEW_TABLE,
             id::VIEW_TEXT,
             id::NEXT_TAB,

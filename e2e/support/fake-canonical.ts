@@ -74,6 +74,11 @@ export class FakeCanonical {
     return this.text.toString();
   }
 
+  /** これまでにページへ送ると決めたメッセージを送り終えるまで待つ（本体のイベントをそのあとに送るため）。 */
+  sent(): Promise<void> {
+    return this.outgoing;
+  }
+
   /** 次の `count` 回の送信を失敗させる。 */
   failNext(count: number): void {
     this.failuresLeft = count;
@@ -228,6 +233,10 @@ export class FakeCanonical {
         // 表の行の番号・列の見出しのメニュー。項目は window.__IPC_CALLS__ に残り、選んだことはイベント
         // `table-context-menu` で送る。
         table_context_menu: () => null,
+        // コメント（docs/spec/comments.md の「画面」）。スレッドはないものとし、呼んだことは window.__IPC_CALLS__ に残る。
+        comments_connect: () => [],
+        comment_target: () => null,
+        editor_context_menu: () => null,
         ...extra,
         document_flushed: () => {
           const w = window as unknown as Record<string, unknown>;

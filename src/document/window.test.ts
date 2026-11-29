@@ -8,6 +8,8 @@ import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
 import { type ContextMenuItem, TABLE_CONTEXT_MENU } from "../table/context-menu";
 import { MENU_VIEW_TABLE, MENU_VIEW_TEXT } from "./tab";
 import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
+import { MENU_ADD_COMMENT, MENU_COMMENTS } from "../comments/backend";
+import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
 import {
   DOCUMENT_FLUSH,
   DOCUMENT_IMPORTED,
@@ -75,6 +77,9 @@ async function setup(
     flushed,
     fileActions: () => fileActions,
     agentEdits: () => agentEdits,
+    comments: () => fakeCommentsBackend(() => win.doc.getText("content")).backend,
+    commentTarget: async () => {},
+    editorMenu: async () => {},
     tabs: tabs.backend,
     viewMenu: async () => {},
     setTimer: timers.setTimer,
@@ -342,9 +347,21 @@ async function setupTabs(
   const tabs = fakeTabsBackend(ids.map((id, i) => tabInfo(id, names[i])));
   const viewMenu = vi.fn(async (_mode: string | null) => {});
   const contextMenu = vi.fn(async (_items: readonly ContextMenuItem[]) => {});
+  const commentTarget = vi.fn(async (_enabled: boolean) => {});
+  const editorMenu = vi.fn(async (_canComment: boolean) => {});
+  const comments = new Map<string, ReturnType<typeof fakeCommentsBackend>>();
   const root = document.createElement("div");
   document.body.append(root);
   const win = await mountDocumentWindow(root, {
+    comments: (id) => {
+      const fake = fakeCommentsBackend(() =>
+        win.tabs.find((t) => t.documentId === id)!.doc.getText("content"),
+      );
+      comments.set(id, fake);
+      return fake.backend;
+    },
+    commentTarget,
+    editorMenu,
     transport: (id) => backends.get(id)!.transport,
     listen: menu.listen,
     flushed,
@@ -370,14 +387,29 @@ async function setupTabs(
     await flush();
   };
   const tab = (documentId: string) => win.tabs.find((t) => t.documentId === documentId)!;
-  return { backends, timers, menu, flushed, tabs, viewMenu, contextMenu, root, win, select, tab };
+  return {
+    backends,
+    timers,
+    menu,
+    flushed,
+    tabs,
+    viewMenu,
+    contextMenu,
+    commentTarget,
+    editorMenu,
+    comments,
+    root,
+    win,
+    select,
+    tab,
+  };
 }
 
 describe("タブ", () => {
   it("タブの列に並べ、選んでいるタブの文書だけをエディタに出す（APP-037・APP-049）", async () => {
     const { root, win, select } = await setupTabs();
 
-    const tabs = Array.from(root.querySelectorAll<HTMLElement>('[role="tablist"] [role="tab"]'));
+    const tabs = Array.from(root.querySelectorAll<HTMLElement>('.document-tab-bar [role="tab"]'));
     expect(tabs.map((t) => t.getAttribute("aria-label"))).toEqual(["a.md", "b.md"]);
     expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false"]);
     expect(root.querySelectorAll(".cm-content")).toHaveLength(1);
@@ -390,13 +422,15 @@ describe("タブ", () => {
     expect(root.querySelector(".cm-content")!.textContent).toBe("二");
     expect(win.info.name).toBe("b.md");
     expect(
-      Array.from(root.querySelectorAll('[role="tab"]'), (t) => t.getAttribute("aria-selected")),
+      Array.from(root.querySelectorAll('.document-tab-bar [role="tab"]'), (t) =>
+        t.getAttribute("aria-selected"),
+      ),
     ).toEqual(["false", "true"]);
   });
 
   it("タブを押すと本体に選ぶよう頼み、閉じるボタンと中ボタンでは閉じるよう頼む", async () => {
     const { root, tabs } = await setupTabs();
-    const [a, b] = Array.from(root.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const [a, b] = Array.from(root.querySelectorAll<HTMLElement>('.document-tab-bar [role="tab"]'));
 
     b.click();
     a.querySelector<HTMLButtonElement>(".tab-close")!.click();
@@ -484,7 +518,9 @@ describe("タブ", () => {
     await select("doc-2");
 
     expect(win.layout.side.hidden).toBe(false);
-    expect(win.layout.side.firstElementChild).toBe(tab("doc-2").parts.side);
+    expect(win.layout.side.querySelector(".document-side-body")!.firstElementChild).toBe(
+      tab("doc-2").parts.side,
+    );
     expect(win.layout.statusBar.firstElementChild).toBe(tab("doc-2").parts.statusBar);
   });
 
@@ -516,7 +552,7 @@ describe("タブ", () => {
 
     expect(destroy).toHaveBeenCalled();
     expect(win.tabs.map((t) => t.documentId)).toEqual(["doc-2"]);
-    expect(root.querySelectorAll('[role="tab"]')).toHaveLength(1);
+    expect(root.querySelectorAll('.document-tab-bar [role="tab"]')).toHaveLength(1);
     expect(root.querySelector(".cm-content")!.textContent).toBe("二");
   });
 
@@ -744,5 +780,149 @@ describe("tabShortcut", () => {
     expect(tabShortcut(key({ metaKey: true, altKey: true, key: "1" }))).toBeNull();
     expect(tabShortcut(key({ metaKey: true, key: "]" }))).toBeNull();
     expect(tabShortcut(key({ metaKey: true, key: "a" }))).toBeNull();
+  });
+});
+
+describe("右の欄の切り替えとコメント", () => {
+  const switcherTab = (win: DocumentWindow, name: string) =>
+    Array.from(win.layout.switcher.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+      (el) => el.textContent === name,
+    )!;
+  const visiblePanel = (win: DocumentWindow) =>
+    Array.from(
+      win.layout.side.querySelectorAll<HTMLElement>('.document-side-body > [role="tabpanel"]'),
+    ).find((el) => !el.hidden)!;
+
+  it("「コメント」で右の欄を出し、もう一度で隠し、「エージェントの編集」を出しているときは切り替える（APP-068）", async () => {
+    const { menu, win } = await setupTabs();
+
+    menu.send(MENU_COMMENTS);
+    expect(win.layout.side.hidden).toBe(false);
+    expect(switcherTab(win, "コメント").getAttribute("aria-selected")).toBe("true");
+    expect(visiblePanel(win).getAttribute("aria-label")).toBe("コメント");
+    menu.send(MENU_COMMENTS);
+    expect(win.layout.side.hidden).toBe(true);
+
+    menu.send(MENU_AGENT_EDITS);
+    menu.send(MENU_COMMENTS);
+    expect(win.layout.side.hidden).toBe(false);
+    expect(win.layout.sideMode).toBe("comments");
+  });
+
+  it("「コメント」を出しているときの「エージェントの編集」は隠さずに切り替え、もう一度で隠す（AGENT-038）", async () => {
+    const { menu, win } = await setupTabs();
+
+    menu.send(MENU_COMMENTS);
+    menu.send(MENU_AGENT_EDITS);
+    expect(win.layout.side.hidden).toBe(false);
+    expect(switcherTab(win, "エージェントの編集").getAttribute("aria-selected")).toBe("true");
+    expect(visiblePanel(win).textContent).toContain("エージェントの編集はまだありません");
+    menu.send(MENU_AGENT_EDITS);
+    expect(win.layout.side.hidden).toBe(true);
+  });
+
+  it("切り替えは tablist で、押すと中身を切り替え、隠して出し直すと前に出していた方を出す", async () => {
+    const { menu, win } = await setupTabs();
+    expect(win.layout.switcher.getAttribute("role")).toBe("tablist");
+    expect(
+      Array.from(win.layout.switcher.querySelectorAll('[role="tab"]'), (el) => el.textContent),
+    ).toEqual(["エージェントの編集", "コメント"]);
+
+    menu.send(MENU_AGENT_EDITS);
+    switcherTab(win, "コメント").click();
+    expect(win.layout.sideMode).toBe("comments");
+    win.layout.setSideVisible(false);
+    win.layout.setSideVisible(true);
+    expect(visiblePanel(win).getAttribute("aria-label")).toBe("コメント");
+  });
+
+  it("「コメント」を選んだままタブを切り替えると、選んだタブのスレッドを出す（APP-067）", async () => {
+    const { menu, win, select, tab } = await setupTabs({ "doc-1": "エー\n", "doc-2": "ビー\n" });
+    tab("doc-1").comments.store.upsert(threadPayload(tab("doc-1").doc.getText("content"), 1, 0, 2));
+    tab("doc-2").comments.store.upsert(threadPayload(tab("doc-2").doc.getText("content"), 2, 0, 2));
+
+    menu.send(MENU_AGENT_EDITS);
+    switcherTab(win, "コメント").click();
+    await select("doc-2");
+
+    expect(win.layout.side.hidden).toBe(false);
+    expect(win.layout.sideMode).toBe("comments");
+    expect(visiblePanel(win).querySelector(".comment-card .comment-quote")!.textContent).toBe(
+      "ビー",
+    );
+    await select("doc-1");
+    expect(visiblePanel(win).querySelector(".comment-card .comment-quote")!.textContent).toBe(
+      "エー",
+    );
+  });
+
+  it("2 つ目のウィンドウの右の欄は隠れていて、出すと「エージェントの編集」（APP-067）", async () => {
+    await setupTabs();
+    const { win } = await setupTabs();
+    expect(win.layout.side.hidden).toBe(true);
+    expect(win.layout.sideMode).toBe("agent-edits");
+  });
+
+  it("選んでいるタブで文字を選んだら「コメントを追加」を押せると本体に知らせ、メニューで入力欄を出す（COMMENT-019）", async () => {
+    const { menu, win, commentTarget, tab } = await setupTabs({
+      "doc-1": "古い文\n",
+      "doc-2": "二\n",
+    });
+    expect(commentTarget).toHaveBeenLastCalledWith(false);
+    const view = win.editor.view;
+
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+    expect(commentTarget).toHaveBeenLastCalledWith(true);
+    menu.send(MENU_ADD_COMMENT);
+
+    expect(win.layout.side.hidden).toBe(false);
+    expect(win.layout.sideMode).toBe("comments");
+    expect(tab("doc-1").comments.panel.composerOpen).toBe(true);
+    expect(tab("doc-2").comments.panel.composerOpen).toBe(false);
+
+    view.dispatch({ selection: { anchor: 1 } });
+    expect(commentTarget).toHaveBeenLastCalledWith(false);
+  });
+
+  it("選択が空のときの「コメントを追加」では入力欄を出さない（COMMENT-019）", async () => {
+    const { menu, win, tab } = await setupTabs();
+    menu.send(MENU_ADD_COMMENT);
+    expect(win.layout.side.hidden).toBe(true);
+    expect(tab("doc-1").comments.panel.composerOpen).toBe(false);
+  });
+
+  it("エディタを右クリックすると、選択を変えずにコンテキストメニューを出す（COMMENT-019）", async () => {
+    const { win, editorMenu } = await setupTabs({ "doc-1": "古い文\n", "doc-2": "二\n" });
+    const view = win.editor.view;
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 });
+    view.contentDOM.dispatchEvent(down);
+    view.contentDOM.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+    );
+
+    expect(down.defaultPrevented).toBe(true);
+    expect(editorMenu).toHaveBeenLastCalledWith(true);
+    expect(view.state.selection.main.from).toBe(0);
+    expect(view.state.selection.main.to).toBe(3);
+    view.dispatch({ selection: { anchor: 1 } });
+    view.contentDOM.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+    expect(editorMenu).toHaveBeenLastCalledWith(false);
+  });
+
+  it("表で表示しているタブでは「コメントを追加」を押せない", async () => {
+    const { win, commentTarget, select } = await setupTabs({ "doc-1": "一\n", "doc-2": "a,b\n" }, [
+      "a.md",
+      "b.csv",
+    ]);
+    win.editor.view.dispatch({ selection: { anchor: 0, head: 1 } });
+    expect(commentTarget).toHaveBeenLastCalledWith(true);
+    await select("doc-2");
+    expect(win.selected.viewMode).toBe("table");
+    expect(win.selected.canAddComment()).toBe(false);
+    expect(commentTarget).toHaveBeenLastCalledWith(false);
   });
 });

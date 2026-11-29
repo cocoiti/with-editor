@@ -923,7 +923,7 @@ test.describe("エージェントの編集の見え方（表）", () => {
     await cell(page, "B1").click();
     await expectSelected(page, "B1");
     await emitEvent(page, "menu-agent-edits", null);
-    const side = page.getByLabel("エージェントの編集");
+    const side = page.getByRole("region", { name: "エージェントの編集" });
     const row = side
       .getByRole("button")
       .filter({ hasText: "みかん" })

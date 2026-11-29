@@ -91,7 +91,7 @@ async function openWindow(
 
 const editor = (page: Page): Locator => page.getByRole("textbox");
 const statusBar = (page: Page): Locator => page.locator(".document-status");
-const side = (page: Page): Locator => page.getByLabel("エージェントの編集");
+const side = (page: Page): Locator => page.getByRole("region", { name: "エージェントの編集" });
 
 /** 下端の欄の、`name` の名前の組の `●`。 */
 function presenceMark(page: Page, name: string): Locator {

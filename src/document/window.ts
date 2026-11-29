@@ -10,6 +10,15 @@ import {
   type WindowListen,
 } from "../editor/edit-menu";
 import {
+  type CommentsBackend,
+  MENU_ADD_COMMENT,
+  MENU_COMMENTS,
+  type ShowEditorMenu,
+  tauriCommentsBackend,
+  tauriCommentTarget,
+  tauriEditorContextMenu,
+} from "../comments/backend";
+import {
   type FileActions,
   notifyFlushed,
   notifyUnsent,
@@ -22,7 +31,7 @@ import {
   tauriViewMenu,
 } from "./backend";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU, tauriContextMenu } from "../table/context-menu";
-import { createDocumentLayout, type DocumentLayout, type TabParts } from "./layout";
+import { createDocumentLayout, type DocumentLayout, type SideMode, type TabParts } from "./layout";
 import type { SyncTransport } from "./sync";
 import {
   type DocumentTab,
@@ -74,6 +83,7 @@ const TO_SELECTED_TAB = new Set([
   MENU_VIEW_TABLE,
   MENU_VIEW_TEXT,
   TABLE_CONTEXT_MENU,
+  MENU_ADD_COMMENT,
 ]);
 
 export interface DocumentWindowOptions {
@@ -89,6 +99,15 @@ export interface DocumentWindowOptions {
   fileActions?: (documentId: string) => FileActions;
   /** エージェントの編集の見え方のために本体とやりとりする。単体テストでは模したものを渡す。 */
   agentEdits?: (documentId: string) => AgentEditsBackend;
+  /** コメントのスレッドについて本体とやりとりする。単体テストでは模したものを渡す。 */
+  comments?: (documentId: string) => CommentsBackend;
+  /**
+   * 選んでいるタブで「コメントを追加」を押せるかを本体に知らせ、メニューの「編集」の「コメントを追加」を合わせて
+   * もらう。単体テストでは模したものを渡す。
+   */
+  commentTarget?: (enabled: boolean) => Promise<void>;
+  /** エディタのコンテキストメニューを出す。単体テストでは模したものを渡す。 */
+  editorMenu?: ShowEditorMenu;
   /** タブの操作を本体に頼む。単体テストでは模したものを渡す。 */
   tabs?: TabsBackend;
   /**
@@ -106,12 +125,15 @@ export interface DocumentWindowOptions {
  * 選んでいるタブの部品を通して見た、文書のウィンドウの枠。`banners`・`editor`・`showBanner`・`hideBanner` は
  * 選んでいるタブのもの、ほかはウィンドウのもの。
  */
-export interface DocumentWindowLayout extends Omit<TabParts, "side" | "statusBar"> {
+export interface DocumentWindowLayout extends Omit<TabParts, "side" | "comments" | "statusBar"> {
   readonly element: HTMLElement;
   readonly tabBar: HTMLElement;
   readonly side: HTMLElement;
+  readonly switcher: HTMLElement;
   readonly statusBar: HTMLElement;
+  readonly sideMode: SideMode;
   setSideVisible(visible: boolean): void;
+  setSideMode(mode: SideMode): void;
 }
 
 export interface DocumentWindow {
@@ -215,7 +237,7 @@ export function tabShortcut(
  * 文書のウィンドウを root の中に作る（docs/spec/app.md の「ウィンドウ」「タブ」）。上端にタブの列を出し、
  * タブの文書ごとに本体の正本と同期する（docs/spec/sync.md）。タブの並びと選んでいるタブは本体が持ち、イベント
  * `document-tabs` で届いたら、増えたタブの文書を作り、なくなったタブの文書を捨て、選んでいるタブの文書を枠に入れる。
- * 右の欄の出す・隠すはウィンドウごとに保つ。
+ * 右の欄の出す・隠すと、「エージェントの編集」「コメント」のどちらを出すかはウィンドウごとに保つ。
  */
 export async function mountDocumentWindow(
   root: HTMLElement,
@@ -226,6 +248,9 @@ export async function mountDocumentWindow(
     unsent = notifyUnsent,
     fileActions = tauriFileActions,
     agentEdits = tauriAgentEditsBackend,
+    comments = tauriCommentsBackend,
+    commentTarget = tauriCommentTarget,
+    editorMenu = tauriEditorContextMenu,
     tabs: tabsBackend = tauriTabsBackend,
     viewMenu = tauriViewMenu,
     contextMenu = tauriContextMenu,
@@ -260,6 +285,16 @@ export async function mountDocumentWindow(
       console.error("表示の切り替えを本体に知らせられません", error),
     );
   };
+  /** 本体に知らせた「コメントを追加」を押せるか。 */
+  let reportedTarget: boolean | null = null;
+  const reportCommentTarget = () => {
+    const enabled = shown?.canAddComment() ?? false;
+    if (enabled === reportedTarget) return;
+    reportedTarget = enabled;
+    commentTarget(enabled).catch((error: unknown) =>
+      console.error("コメントを追加できるかを本体に知らせられません", error),
+    );
+  };
 
   const createTab = (documentId: string) => {
     const promise = mountDocumentTab({
@@ -270,11 +305,20 @@ export async function mountDocumentWindow(
       unsent: (pending) => unsent(documentId, pending),
       fileActions: fileActions(documentId),
       agentEdits: agentEdits(documentId),
+      comments: comments(documentId),
+      editorMenu,
+      revealComments: () => layout.showSide("comments"),
+      onCommentTargetChange: () => {
+        if (shown?.documentId === documentId) reportCommentTarget();
+      },
       contextMenu,
       notify: (message, ms) => toast.show(message, ms),
       isSelected: () => shown?.documentId === documentId,
       onViewModeChange: () => {
-        if (shown?.documentId === documentId) reportViewMode(shown);
+        if (shown?.documentId === documentId) {
+          reportViewMode(shown);
+          reportCommentTarget();
+        }
       },
       setTimer,
     });
@@ -303,6 +347,7 @@ export async function mountDocumentWindow(
     shown = tab;
     tab.activate();
     reportViewMode(tab);
+    reportCommentTarget();
   };
 
   const apply = async (state: TabsState) => {
@@ -357,7 +402,8 @@ export async function mountDocumentWindow(
 
   const unlisten = await Promise.all([
     listen(DOCUMENT_TABS, (payload) => void enqueue(payload as TabsState)),
-    listen(MENU_AGENT_EDITS, () => layout.setSideVisible(layout.side.hidden !== false)),
+    listen(MENU_AGENT_EDITS, () => layout.toggleSide("agent-edits")),
+    listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
   ]);
   const initial = await tabsBackend.current();
   await enqueue(initial);
@@ -372,7 +418,11 @@ export async function mountDocumentWindow(
     element: layout.element,
     tabBar: layout.tabBar,
     side: layout.side,
+    switcher: layout.switcher,
     statusBar: layout.statusBar,
+    get sideMode() {
+      return layout.sideMode;
+    },
     get banners() {
       return selected().parts.banners;
     },
@@ -382,6 +432,7 @@ export async function mountDocumentWindow(
     showBanner: (id, content, kind) => selected().parts.showBanner(id, content, kind),
     hideBanner: (id) => selected().parts.hideBanner(id),
     setSideVisible: (visible) => layout.setSideVisible(visible),
+    setSideMode: (mode) => layout.setSideMode(mode),
   };
 
   return {

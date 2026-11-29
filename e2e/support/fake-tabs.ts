@@ -5,7 +5,7 @@ import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import type { AgentEditRecord } from "./fake-canonical";
-import { emitEvent, mockIpc } from "./mock-ipc";
+import { emitEvent, type IpcHandlers, mockIpc } from "./mock-ipc";
 
 /** 本体が文書のウィンドウに送るタブの並び（イベント `document-tabs` と `document_window_tabs` の戻り値）。 */
 export interface TabsPayload {
@@ -111,8 +111,16 @@ export class FakeTabs {
     };
   }
 
-  /** `page` を、この本体の文書のウィンドウ（ラベル `window-1`）としてつなぐ（`page.goto` の前に呼ぶ）。 */
-  async attach(page: Page): Promise<void> {
+  /** これまでにページへ送ると決めたメッセージを送り終えるまで待つ（本体のイベントをそのあとに送るため）。 */
+  sent(): Promise<void> {
+    return this.outgoing;
+  }
+
+  /**
+   * `page` を、この本体の文書のウィンドウ（ラベル `window-1`）としてつなぐ（`page.goto` の前に呼ぶ）。
+   * `extra` のコマンドも模す（e2e/support/fake-comments.ts のコメントのコマンドなど）。
+   */
+  async attach(page: Page, extra: IpcHandlers = {}): Promise<void> {
     this.page = page;
     await page.exposeFunction("__fakeTabs", (cmd: string, args: unknown) => this.handle(cmd, args));
     await page.addInitScript(() => {
@@ -152,6 +160,11 @@ export class FakeTabs {
         // 表の行の番号・列の見出しのメニュー。項目は window.__IPC_CALLS__ に残り、選んだことはイベント
         // `table-context-menu` で送る。
         table_context_menu: () => null,
+        // コメント（docs/spec/comments.md の「画面」）。スレッドはないものとし、呼んだことは window.__IPC_CALLS__ に残る。
+        comments_connect: () => [],
+        comment_target: () => null,
+        editor_context_menu: () => null,
+        ...extra,
         document_sync_connect: (args) => {
           const w = window as unknown as Record<string, unknown>;
           const { documentId, channel } = args as { documentId: string; channel: unknown };

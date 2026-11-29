@@ -15,7 +15,8 @@ describe("createDocumentLayout", () => {
       layout.side,
       layout.statusBar,
     ]);
-    expect(layout.side.firstElementChild).toBe(parts.side);
+    expect(Array.from(layout.side.children)).toEqual([layout.switcher, layout.sideContent]);
+    expect(Array.from(layout.sideContent.children)).toEqual([parts.side, parts.comments]);
     expect(layout.statusBar.firstElementChild).toBe(parts.statusBar);
     expect(parts.banners.childElementCount).toBe(0);
     expect(layout.side.hidden).toBe(true);
@@ -44,10 +45,43 @@ describe("createDocumentLayout", () => {
       layout.statusBar,
     ]);
     expect(layout.side.hidden).toBe(false);
-    expect(layout.side.firstElementChild).toBe(b.side);
+    expect(Array.from(layout.sideContent.children)).toEqual([b.side, b.comments]);
     // 外したタブの帯は、そのタブに残る。
     layout.showTab(a);
     expect(a.banners.textContent).toBe("保存できません");
+  });
+});
+
+describe("右の欄の切り替え", () => {
+  it("隠れていれば出し、ほかの方なら切り替え、同じ方なら隠す。キーの左右でも選び直す", () => {
+    const layout = createDocumentLayout();
+    const parts = createTabParts();
+    layout.showTab(parts);
+    const [agent, comments] = Array.from(
+      layout.switcher.querySelectorAll<HTMLElement>("[role=tab]"),
+    );
+    expect(layout.sideMode).toBe("agent-edits");
+    expect(agent.getAttribute("aria-selected")).toBe("true");
+    expect(parts.comments.hidden).toBe(true);
+
+    layout.toggleSide("comments");
+    expect(layout.side.hidden).toBe(false);
+    expect(comments.getAttribute("aria-selected")).toBe("true");
+    expect(parts.side.hidden).toBe(true);
+    expect(parts.comments.hidden).toBe(false);
+    layout.toggleSide("agent-edits");
+    expect(layout.side.hidden).toBe(false);
+    expect(layout.sideMode).toBe("agent-edits");
+    layout.toggleSide("agent-edits");
+    expect(layout.side.hidden).toBe(true);
+
+    layout.showSide("agent-edits");
+    agent.focus();
+    agent.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(layout.sideMode).toBe("comments");
+    expect(document.activeElement === comments || !comments.isConnected).toBe(true);
+    expect(parts.comments.getAttribute("role")).toBe("tabpanel");
+    expect(parts.comments.getAttribute("aria-label")).toBe("コメント");
   });
 });
 
