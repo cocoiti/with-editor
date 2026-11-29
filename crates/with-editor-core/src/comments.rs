@@ -233,6 +233,11 @@ impl CommentStore {
     pub fn observe(&self, text: &TextRef) {
         let store = self.clone();
         text.observe(OBSERVER, move |txn, _event| {
+            // 範囲が空になるのは文字が消えたときだけ。挿入だけのトランザクション（ふつうの入力）では、
+            // スレッドごとに位置を辿り直さない（ロックを持ったまま打鍵ごとに走るため）。
+            if txn.delete_set().is_empty() {
+                return;
+            }
             for thread in store.lock().iter_mut().filter(|t| !t.range_deleted) {
                 if current_range(&thread.anchor, txn).is_none() {
                     thread.range_deleted = true;
@@ -902,6 +907,44 @@ mod tests {
         assert_eq!(thread.current_text, "古いとても文");
         assert_eq!(thread.quoted_text, "古い文");
         assert_eq!((thread.start_line, thread.end_line), (4, 4));
+    }
+
+    #[test]
+    fn observer_rechecks_ranges_only_when_the_transaction_deletes() {
+        let doc = yrs::Doc::new();
+        let text = doc.get_or_insert_text(CONTENT);
+        text.insert(&mut doc.transact_mut(), 0, "abcdef");
+        let store = CommentStore::default();
+        store.observe(&text);
+        // 始まりと終わりが同じ位置を指す（範囲がもう空の）スレッド。確かめれば range_deleted になる。
+        let anchor = {
+            let txn = doc.transact();
+            Anchor {
+                start: text.sticky_index(&txn, 3, Assoc::After).unwrap(),
+                end: text.sticky_index(&txn, 3, Assoc::Before).unwrap(),
+                quoted_text: String::new(),
+                start_line: 1,
+                end_line: 1,
+            }
+        };
+        store.restore(vec![StoredThread {
+            thread_id: "thread-1".into(),
+            anchor,
+            state: ThreadState::Open,
+            range_deleted: false,
+            comments: Vec::new(),
+            created_at: START.into(),
+            resolved_at: None,
+        }]);
+
+        // 挿入だけのトランザクションでは確かめない。
+        text.insert(&mut doc.transact_mut(), 6, "gh");
+        text.insert(&mut doc.transact_mut(), 0, "z");
+        assert!(!store.threads()[0].range_deleted);
+
+        // 文字を消すトランザクションでは確かめる（範囲の外を消しても）。
+        text.remove_range(&mut doc.transact_mut(), 0, 1);
+        assert!(store.threads()[0].range_deleted);
     }
 
     #[test]
