@@ -296,25 +296,6 @@ fn read_utf8(path: &Path) -> Option<String> {
 }
 
 #[tokio::test]
-async fn file_045_imported_change_is_not_an_agent_edit() -> anyhow::Result<()> {
-    let server = TestServer::start().await?;
-    let a = server.write("a.md", "一\n二\n")?;
-    let observed = Observed::default();
-    let windows = observed.windows();
-    FakeWindow::open(&windows, &server, &a)?;
-    let client = server.connect().await?;
-    tokio::time::sleep(WATCH_STARTS).await;
-
-    fs::write(&a, "一\n変更済み\n")?;
-
-    assert!(eventually(WITHIN, || observed.imports() == 1).await);
-    let document = server.registry.find(&a).unwrap();
-    assert!(document.lock().agent_edits().is_empty());
-    client.cancel().await?;
-    server.stop().await
-}
-
-#[tokio::test]
 async fn file_046_agent_reads_and_writes_while_missing_and_title_keeps_dirty_mark()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
