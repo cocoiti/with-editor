@@ -16,6 +16,13 @@ function setup() {
 }
 
 describe("createSettingsView", () => {
+  it("「保存」は既定のボタン（強調の色）にする", () => {
+    const { view } = setup();
+    const save = view.element.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(save.textContent).toBe("保存");
+    expect(save.classList.contains("default-button")).toBe(true);
+  });
+
   it("開いたときは今のポートとトークンを出す", () => {
     const { input, error, token, fake } = setup();
     expect(input.value).toBe("39217");

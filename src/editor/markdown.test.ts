@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMarkdownDocument, isMarkdownFileName } from "./markdown";
+import { LINK_COLOR, LIST_MARK_COLOR, isMarkdownDocument, isMarkdownFileName } from "./markdown";
 
 describe("isMarkdownFileName", () => {
   it.each(["a.md", "A.MD", "b.markdown", "x.Markdown", "dir.name/c.md"])(
@@ -27,5 +27,12 @@ describe("isMarkdownDocument", () => {
     expect(isMarkdownDocument("n.md")).toBe(true);
     expect(isMarkdownDocument("n.txt")).toBe(false);
     expect(isMarkdownDocument("名称未設定", false)).toBe(false);
+  });
+});
+
+describe("Markdown の色（docs/spec/editor.md の「色」）", () => {
+  it("リンクとリストの印は画面の色の変数を使う", () => {
+    expect(LINK_COLOR).toBe("var(--link)");
+    expect(LIST_MARK_COLOR).toBe("var(--secondary-label)");
   });
 });

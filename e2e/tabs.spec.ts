@@ -264,9 +264,10 @@ test("APP-043: x/a.md と y/a.md のタブは「a.md — x」「a.md — y」と
   const folder = tabs(page)
     .nth(0)
     .getByText(/^\s*—\s*x$/);
-  expect(Number(await folder.evaluate((el) => getComputedStyle(el).opacity))).toBeCloseTo(0.6);
+  // 薄い文字の色（docs/spec/editor.md の「色」。システムの色を使えない Chromium のライトの外観では rgba(60, 60, 67, 0.6)）。
+  await expect(folder).toHaveCSS("color", "rgba(60, 60, 67, 0.6)");
   const name = tabs(page).nth(0).getByText("a.md", { exact: true });
-  expect(Number(await name.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
+  await expect(name).not.toHaveCSS("color", "rgba(60, 60, 67, 0.6)");
 });
 
 test("APP-061: a.md に打つと a.md のタブの × の位置に ● が出て、3 秒たっても消えず、Cmd+S で本体が書けたと知らせると消える。選んでいない b.md のタブにはポインタを置いたときだけ × が出る", async ({

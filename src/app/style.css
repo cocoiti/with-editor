@@ -1,19 +1,35 @@
 /* 開始・設定・MCP の接続情報・文書のウィンドウ（docs/spec/app.md の「ウィンドウ」）。 */
+/*
+ * 画面の色（docs/spec/editor.md の「色」）。色はここの変数にまとめ、ほかの規則と src/editor/theme.ts・
+ * src/editor/markdown.ts は変数だけを使う。既定の値はシステムの色を使えない画面（Chromium など）の色で、
+ * macOS の WebView のように CSS のシステムの色を受け付けるときは、下の @supports の中でシステムの色に差し替える
+ * （docs/adr/2026-11-30-system-colors-via-css-supports.md）。
+ */
 :root {
   color-scheme: light dark;
   --fg: #1f2328;
-  --muted: #59636e;
   --bg: #ffffff;
   --panel: #f6f8fa;
   --border: #d0d7de;
-  --error: #cf222e;
   --ok: #1a7f37;
-  /* macOS の system yellow・system red（docs/spec/comments.md の「範囲の強調」「右の欄のコメント」）。 */
+  /* 薄い文字（行番号・リストの印・タブの名前の後ろの親フォルダの名前・下端の欄の文字など）。 */
+  --secondary-label: rgba(60, 60, 67, 0.6);
+  /* リンク（エディタ・プレビュー）。 */
+  --link: #2563eb;
+  /* 強調の色（既定のボタン・フォーカスの輪・選んでいるものの印）と、その薄い背景。 */
+  --accent: #2563eb;
+  --accent-highlight: rgba(37, 99, 235, 0.15);
+  /* キーボードでフォーカスを移した要素の輪（docs/spec/app.md の「欄を移る（F6）」）。強調の色と同じ。 */
+  --focus-ring: var(--accent);
+  /* 既定のボタンの文字。 */
+  --on-accent: #ffffff;
+  /* macOS の system yellow・system red（docs/spec/comments.md の「範囲の強調」「右の欄のコメント」・失敗の理由の文）。 */
   --system-yellow-rgb: 255, 204, 0;
   --system-red: #ff3b30;
-  --secondary-label: rgba(60, 60, 67, 0.6);
-  /* キーボードでフォーカスを移した要素の輪（docs/spec/app.md の「欄を移る（F6）」）。 */
-  --focus-ring: #2563eb;
+  /*
+   * エディタの選択の背景（--selection・--selection-unemphasized）は、システムの色を使えないときは定めず、
+   * エディタの既定の選択の色にする（src/editor/theme.ts）。
+   */
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
   font-size: 14px;
 }
@@ -21,15 +37,40 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --fg: #e6edf3;
-    --muted: #9198a1;
     --bg: #0d1117;
     --panel: #161b22;
     --border: #30363d;
-    --error: #ff7b72;
     --ok: #3fb950;
+    --secondary-label: rgba(235, 235, 245, 0.6);
     --system-yellow-rgb: 255, 214, 10;
     --system-red: #ff453a;
-    --secondary-label: rgba(235, 235, 245, 0.6);
+  }
+}
+
+/*
+ * CSS のシステムの色を受け付ける画面（macOS の WKWebView）。システムの色は外観・アクセントカラー・強調表示色に合わせて
+ * WebKit が変えるので、ここでは外観で分けない。
+ */
+@supports (color: -apple-system-label) {
+  :root {
+    --fg: -apple-system-label;
+    --bg: -apple-system-text-background;
+    --panel: color-mix(in srgb, -apple-system-text-background 96%, -apple-system-label);
+    --border: -apple-system-separator;
+    --ok: -apple-system-green;
+    --secondary-label: -apple-system-secondary-label;
+    --link: -apple-system-blue;
+    --accent: -apple-system-control-accent;
+    --accent-highlight: color-mix(in srgb, -apple-system-control-accent 15%, transparent);
+    --on-accent: -apple-system-alternate-selected-text;
+    --system-red: -apple-system-red;
+    --selection: -apple-system-selected-text-background;
+    --selection-unemphasized: -apple-system-unemphasized-selected-text-background;
+  }
+
+  /* ウィンドウが前面にないとき（src/app/window-active.ts）は、前面にないときの選択の色にする。 */
+  :root[data-window-inactive] {
+    --selection: -apple-system-unemphasized-selected-text-background;
   }
 }
 
@@ -86,6 +127,29 @@ body {
   min-width: 7.5em;
 }
 
+/*
+ * 既定のボタン（設定のウィンドウの「保存」・名称変更の枠の「名前を変更」など）。macOS の既定のボタンと同じく、
+ * 背景を強調の色（システム設定のアクセントカラー）にする。
+ */
+.default-button {
+  padding: 3px 12px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  cursor: default;
+}
+
+.default-button:active {
+  filter: brightness(0.9);
+}
+
+.default-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 .server-status {
   margin: 16px 0 0;
   color: var(--ok);
@@ -95,7 +159,7 @@ body {
 .save-error,
 .port-error,
 .token-error {
-  color: var(--error);
+  color: var(--system-red);
 }
 
 .save-error {
@@ -239,7 +303,7 @@ html:has(#app[data-kind="document"]) body,
   align-items: center;
   border-top: 1px solid var(--border);
   background: var(--panel);
-  color: var(--muted);
+  color: var(--secondary-label);
   font-size: 12px;
   overflow: hidden;
   white-space: nowrap;
@@ -278,8 +342,7 @@ html:has(#app[data-kind="document"]) body,
   grid-row: 2 / 4;
   z-index: 10;
   box-sizing: border-box;
-  border: 2px solid AccentColor;
-  border-color: -apple-system-control-accent;
+  border: 2px solid var(--accent);
   pointer-events: none;
 }
 
@@ -297,8 +360,7 @@ html:has(#app[data-kind="document"]) body,
   inset: 0;
   z-index: 10;
   box-sizing: border-box;
-  border: 2px solid AccentColor;
-  border-color: -apple-system-control-accent;
+  border: 2px solid var(--accent);
   pointer-events: none;
 }
 
@@ -382,12 +444,11 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .folder-row[data-current] {
-  background: rgba(37, 99, 235, 0.15);
+  background: var(--accent-highlight);
 }
 
 .folder-tree:focus .folder-row[data-focused] {
-  outline: 2px solid Highlight;
-  outline: 2px solid -webkit-focus-ring-color;
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -395,7 +456,7 @@ html:has(#app[data-kind="document"]) body,
   flex: none;
   width: 16px;
   text-align: center;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 .folder-row-name {
@@ -405,12 +466,12 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .folder-row-error {
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 .folder-sidebar-message {
   padding: 8px;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 /* 境目は 1px の線で、つかめる幅は線の左右 2.5px ずつの 6px。 */
@@ -433,7 +494,7 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .folder-sidebar-separator:focus-visible {
-  background: #2563eb;
+  background: var(--accent);
 }
 
 .document-status-content {
@@ -507,7 +568,7 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .tab-folder {
-  opacity: 0.6;
+  color: var(--secondary-label);
 }
 
 /* 閉じるボタン（16px）。選んでいるタブとポインタを置いているタブに × を出す。未保存なら、ポインタを置くまで ● を出す。 */
@@ -552,7 +613,7 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .banner[data-kind="error"] {
-  color: var(--error);
+  color: var(--system-red);
 }
 
 .banner button {
@@ -585,8 +646,8 @@ html:has(#app[data-kind="document"]) body,
 .table-view {
   --table-border: rgba(127, 127, 127, 0.25);
   --table-header: rgba(127, 127, 127, 0.08);
-  --table-selected: #2563eb;
-  --table-selected-header: rgba(37, 99, 235, 0.15);
+  --table-selected: var(--accent);
+  --table-selected-header: var(--accent-highlight);
   position: absolute;
   inset: 0;
   font-family: -apple-system, BlinkMacSystemFont, sans-serif;
@@ -636,7 +697,7 @@ html:has(#app[data-kind="document"]) body,
   border-right: 1px solid var(--table-border);
   border-bottom: 1px solid var(--table-border);
   background: linear-gradient(var(--table-header), var(--table-header)), var(--bg);
-  color: var(--muted);
+  color: var(--secondary-label);
   user-select: none;
 }
 
@@ -832,7 +893,7 @@ html:has(#app[data-kind="document"]) body,
   border: none;
   border-radius: 4px;
   background: none;
-  color: var(--muted);
+  color: var(--secondary-label);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
@@ -874,8 +935,8 @@ html:has(#app[data-kind="document"]) body,
 
 .encoding-menu-item:hover,
 .encoding-menu-item:focus {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .encoding-menu-check {
@@ -938,7 +999,7 @@ html:has(#app[data-kind="document"]) body,
 
 .agent-edit-note {
   margin: 4px 0 0;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 /* 右の欄の編集の一覧（幅は .document-side の 320px）。 */
@@ -994,12 +1055,12 @@ html:has(#app[data-kind="document"]) body,
 
 .agent-edits-tool {
   grid-column: 2;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 .agent-edits-time,
 .agent-edits-status {
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 .agent-edits-text {
@@ -1012,7 +1073,7 @@ html:has(#app[data-kind="document"]) body,
 
 .agent-edits-empty {
   margin: 0;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 /* チャットのウィンドウ（docs/spec/chat.md の「チャットのウィンドウ」）: 上から帯・履歴・送る欄。履歴が残りの高さを使う。 */
@@ -1061,9 +1122,7 @@ html:has(#app[data-kind="chat"]) body,
   height: fit-content;
   padding: 0 24px;
   text-align: center;
-  /* macOS の secondary label の色（WebKit）。使えないときは前の行の色。 */
-  color: var(--muted);
-  color: -apple-system-secondary-label;
+  color: var(--secondary-label);
   pointer-events: none;
 }
 
@@ -1089,9 +1148,7 @@ html:has(#app[data-kind="chat"]) body,
 }
 
 .chat-time {
-  /* macOS の secondary label の色（WebKit）。使えないときは前の行の色。 */
-  color: var(--muted);
-  color: -apple-system-secondary-label;
+  color: var(--secondary-label);
   font-size: 12px;
 }
 
@@ -1108,9 +1165,7 @@ html:has(#app[data-kind="chat"]) body,
 .chat-context {
   margin-top: 2px;
   font-size: 12px;
-  /* macOS の secondary label の色（WebKit）。使えないときは前の行の色。 */
-  color: var(--muted);
-  color: -apple-system-secondary-label;
+  color: var(--secondary-label);
 }
 
 .chat-new-messages {
@@ -1162,23 +1217,17 @@ html:has(#app[data-kind="chat"]) body,
   right: 8px;
   bottom: 2px;
   font-size: 11px;
-  /* macOS の secondary label の色（WebKit）。使えないときは前の行の色。 */
-  color: var(--muted);
-  color: -apple-system-secondary-label;
+  color: var(--secondary-label);
   pointer-events: none;
 }
 
 .chat-counter.over {
-  /* macOS の system red（WebKit）。使えないときは前の行の色。 */
-  color: var(--error);
-  color: -apple-system-red;
+  color: var(--system-red);
 }
 
 .chat-send-error {
   margin: 6px 0 0;
-  /* macOS の system red（WebKit）。使えないときは前の行の色。 */
-  color: var(--error);
-  color: -apple-system-red;
+  color: var(--system-red);
 }
 
 /* コメントの範囲の強調（docs/spec/comments.md の「範囲の強調」）: system yellow の背景と 2px の下線。 */
@@ -1221,7 +1270,7 @@ html:has(#app[data-kind="chat"]) body,
 
 .comments-empty {
   margin: 0;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 .comment-composer,
@@ -1243,7 +1292,7 @@ html:has(#app[data-kind="chat"]) body,
 }
 
 .comment-card:focus-visible {
-  outline: 2px solid -webkit-focus-ring-color;
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -1258,7 +1307,7 @@ html:has(#app[data-kind="chat"]) body,
   min-width: 0;
   padding-left: 6px;
   border-left: 3px solid rgb(var(--system-yellow-rgb));
-  color: var(--muted);
+  color: var(--secondary-label);
   overflow-wrap: anywhere;
 }
 
@@ -1293,7 +1342,7 @@ html:has(#app[data-kind="chat"]) body,
 
 .comment-time {
   margin-left: 6px;
-  color: var(--muted);
+  color: var(--secondary-label);
 }
 
 .comment-text {
@@ -1324,7 +1373,7 @@ html:has(#app[data-kind="chat"]) body,
 .comment-counter {
   display: block;
   margin-top: 2px;
-  color: var(--muted);
+  color: var(--secondary-label);
   text-align: right;
 }
 
@@ -1399,7 +1448,7 @@ html:has(#app[data-kind="chat"]) body,
 }
 
 .preview-separator:focus-visible {
-  background: #2563eb;
+  background: var(--accent);
 }
 
 .preview-separator[hidden],
@@ -1494,7 +1543,7 @@ html:has(#app[data-kind="chat"]) body,
 }
 
 .preview-content a {
-  color: #2563eb;
+  color: var(--link);
   text-decoration: underline;
 }
 
@@ -1656,7 +1705,7 @@ html:has(#app[data-kind="chat"]) body,
 
 .rename-dialog-error {
   margin: 6px 0 0;
-  color: var(--error);
+  color: var(--system-red);
 }
 
 .rename-dialog-error[hidden] {
