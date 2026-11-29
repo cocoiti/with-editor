@@ -122,7 +122,7 @@ async fn connect(port: u16, token: &str, name: &str) -> anyhow::Result<Client> {
 #[tokio::test]
 async fn app_001_missing_settings_creates_default_port_and_token() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("local.with-editor.app").join(FILE_NAME);
+    let path = dir.path().join("local.with-editor.desktop").join(FILE_NAME);
 
     let loaded = Settings::load(&path)?;
 

@@ -37,6 +37,7 @@ describe("createConnectionInfoView", () => {
     expect(status.textContent).toBe("待ち受け中（127.0.0.1:39217）");
     expect(rows[3].compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(view.element.querySelector<HTMLElement>(".save-error")!.hidden).toBe(true);
+    expect(view.element.querySelector<HTMLElement>(".migration-error")!.hidden).toBe(true);
   });
 
   it("コピーのボタンは、その行の今の値を書く", async () => {
@@ -80,5 +81,27 @@ describe("createConnectionInfoView", () => {
     const saveError = view.element.querySelector<HTMLElement>(".save-error")!;
     expect(saveError.hidden).toBe(false);
     expect(saveError.textContent).toBe("設定を保存できません: Permission denied");
+  });
+
+  it("以前のデータを引き継げなかった文を、設定を保存できない文の下に出す", () => {
+    const view = createConnectionInfoView();
+    view.update({
+      ...connectionInfo(),
+      saveError: "設定を保存できません: Permission denied",
+      migrationError: "以前のデータを引き継げません: Permission denied (os error 13)",
+    });
+
+    const saveError = view.element.querySelector<HTMLElement>(".save-error")!;
+    const migrationError = view.element.querySelector<HTMLElement>(".migration-error")!;
+    expect(migrationError.hidden).toBe(false);
+    expect(migrationError.textContent).toBe(
+      "以前のデータを引き継げません: Permission denied (os error 13)",
+    );
+    expect(
+      saveError.compareDocumentPosition(migrationError) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    view.update({ ...connectionInfo(), migrationError: null });
+    expect(migrationError.hidden).toBe(true);
   });
 });

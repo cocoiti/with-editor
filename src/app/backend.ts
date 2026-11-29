@@ -19,6 +19,8 @@ export interface ConnectionInfo {
   statusMessage: string;
   /** 「設定を保存できません: {理由}」。保存できているときは null。 */
   saveError: string | null;
+  /** 起動のときに以前のデータのフォルダから引き継げなかったときの「以前のデータを引き継げません: {理由}」。ほかは null。 */
+  migrationError: string | null;
 }
 
 /** 接続情報が変わったときに本体が送るイベント（src-tauri/src/commands/app.rs）。 */

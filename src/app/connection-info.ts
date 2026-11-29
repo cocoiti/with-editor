@@ -18,7 +18,7 @@ const ROWS: { field: Field; heading: string }[] = [
 
 /**
  * 接続情報（docs/spec/app.md の「接続情報」）: URL・トークン・Claude Code に登録するコマンド・イベントの流れ（SSE）を
- * 受けるコマンドの 4 行と、その下の MCP サーバの状態と設定を保存できないときの文。値は省略せず、選べる文字で出す。
+ * 受けるコマンドの 4 行と、その下の MCP サーバの状態と、設定を保存できないときの文と以前のデータを引き継げなかったときの文。値は省略せず、選べる文字で出す。
  */
 export function createConnectionInfoView(writeText?: ClipboardWriter): ConnectionInfoView {
   const element = document.createElement("section");
@@ -52,8 +52,11 @@ export function createConnectionInfoView(writeText?: ClipboardWriter): Connectio
   const saveError = document.createElement("p");
   saveError.className = "save-error";
   saveError.hidden = true;
+  const migrationError = document.createElement("p");
+  migrationError.className = "migration-error";
+  migrationError.hidden = true;
 
-  element.append(rows, status, saveError);
+  element.append(rows, status, saveError, migrationError);
 
   return {
     element,
@@ -66,6 +69,8 @@ export function createConnectionInfoView(writeText?: ClipboardWriter): Connectio
       status.dataset.state = info.status.state;
       saveError.textContent = info.saveError ?? "";
       saveError.hidden = info.saveError == null;
+      migrationError.textContent = info.migrationError ?? "";
+      migrationError.hidden = info.migrationError == null;
     },
   };
 }

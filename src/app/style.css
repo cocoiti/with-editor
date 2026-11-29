@@ -160,13 +160,15 @@ body {
 
 .server-status[data-state="failed"],
 .save-error,
+.migration-error,
 .port-error,
 .font-size-error,
 .token-error {
   color: var(--system-red);
 }
 
-.save-error {
+.save-error,
+.migration-error {
   margin: 8px 0 0;
 }
 

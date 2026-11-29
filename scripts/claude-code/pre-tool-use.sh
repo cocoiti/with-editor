@@ -12,7 +12,7 @@
 # フックの入力を書いている側（Claude Code）の書き込みが閉じた管（EPIPE）に当たることがあるため。
 # 問い合わせたあとは curl が --data-binary @- で標準入力を読み終えている。
 
-settings=${WITH_EDITOR_SETTINGS:-"$HOME/Library/Application Support/local.with-editor.app/settings.json"}
+settings=${WITH_EDITOR_SETTINGS:-"$HOME/Library/Application Support/local.with-editor.desktop/settings.json"}
 
 # 標準入力を読み捨てて、止めずに終わる。
 pass() {

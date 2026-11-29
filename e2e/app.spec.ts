@@ -24,6 +24,7 @@ interface ConnectionInfo {
   status: { state: "listening"; port: number } | { state: "failed"; port: number; reason: string };
   statusMessage: string;
   saveError: string | null;
+  migrationError: string | null;
 }
 
 function urlOf(port: number): string {
@@ -55,6 +56,8 @@ class FakeBackend {
   confirmations = 0;
   /** 設定ファイルを書けないときの理由（`null` なら書ける）。書けないときも作り直しはメモリの値を変える。 */
   saveError: string | null = null;
+  /** 起動のときに以前のデータのフォルダから引き継げなかったときの文（`null` なら引き継げた・引き継ぐものがない）。 */
+  migrationError: string | null = null;
 
   /** `failure` を渡すと、MCP サーバを起動できなかった状態（理由は `failure`）で始める。 */
   constructor(private failure: string | null = null) {}
@@ -76,6 +79,7 @@ class FakeBackend {
           ? `待ち受け中（127.0.0.1:${this.port}）`
           : `MCP サーバを起動できません: ${this.failure}`,
       saveError: this.saveError,
+      migrationError: this.migrationError,
     };
   }
 
