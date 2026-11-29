@@ -28,8 +28,8 @@ use with_editor_core::{
 };
 
 use crate::support::{
-    Client, Closer, FakeWindow, TestServer, borrow, call, client_info, connect_url, free_port,
-    initialize, structured,
+    Client, Closer, FakeWindow, SharedTabs, TestServer, borrow, call, client_info, connect_url,
+    free_port, initialize, structured, watch_selection,
 };
 
 /// 正しい 64 文字の 16 進数のトークン。
@@ -796,20 +796,28 @@ async fn app_036_session_keeps_working_after_closing_every_document_window() -> 
     let a = server.write("a.md", "一\n")?;
     let b = server.write("b.md", "二\n")?;
     let windows = DocumentWindows::new();
+    let tabs = SharedTabs::default();
+    watch_selection(&server, &tabs, &windows);
     let first = FakeWindow::open(&windows, &server, &a)?;
     let second = FakeWindow::open(&windows, &server, &b)?;
+    let window = {
+        let mut tabs = tabs.lock().unwrap();
+        tabs.place(&first.label);
+        tabs.place(&second.label).window().to_owned()
+    };
     let client = server.connect().await?;
     let listed = structured(&call(&client, "list_documents", json!({})).await?);
     assert_eq!(listed["documents"].as_array().unwrap().len(), 2);
 
-    for label in [&first.label, &second.label] {
-        assert_eq!(
-            Closer::new(&windows, &server.registry, &[label]).next(),
-            Step::Close
-        );
-    }
+    // 文書のウィンドウの閉じるボタン: すべてのタブの文書を閉じてから、ウィンドウをなくす。
+    assert_eq!(
+        Closer::new(&windows, &server.registry, &[&first.label, &second.label]).next(),
+        Step::Close
+    );
+    tabs.lock().unwrap().remove_window(&window);
 
     assert!(windows.is_empty());
+    assert!(tabs.lock().unwrap().is_empty());
     let listed = structured(&call(&client, "list_documents", json!({})).await?);
     assert_eq!(listed["documents"], json!([]));
     client.cancel().await?;

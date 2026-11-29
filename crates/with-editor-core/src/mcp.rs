@@ -62,7 +62,9 @@ use crate::{
     edit::{self, Edit, EditError, HeadingQuery, Position},
     lines, outline,
     session::{Session, Sessions},
+    sync::DocumentWindows,
     table::{self, Delimiter, Table},
+    tabs::SelectedDocuments,
     versions::Conflict,
 };
 use access::Access;
@@ -258,10 +260,15 @@ pub struct DocumentSummary {
     pub unsaved: bool,
     /// 文書の版。編集のツールの baseVersion に渡せる。
     pub version: u64,
+    /// その文書のタブが、そのタブのある文書のウィンドウで選んでいるタブか。文書のウィンドウごとにちょうど 1 つが `true`。
+    pub active: bool,
+    /// 人間が最後に見ていた文書（最後に前面にあった文書のウィンドウの、選んでいるタブの文書）か。開いている文書が
+    /// あれば、ちょうど 1 つが `true`。
+    pub focused: bool,
 }
 
-/// `list_documents` の 1 つの文書の今の状態。
-pub fn document_summary(document: &Document) -> DocumentSummary {
+/// `list_documents` の 1 つの文書の今の状態。`active`・`focused` は `selection` で決める。
+pub fn document_summary(document: &Arc<Document>, selection: &HumanSelection) -> DocumentSummary {
     let (content, unsaved, version) = {
         let state = document.lock();
         (state.content(), state.unsaved(), state.version())
@@ -273,6 +280,69 @@ pub fn document_summary(document: &Document) -> DocumentSummary {
         kind: DocumentKind::of(&document.path()),
         unsaved,
         version,
+        active: selection.is_active(document),
+        focused: selection.is_focused(document),
+    }
+}
+
+/// 人間が選んでいる文書（`docs/spec/mcp.md` の「`active` と `focused`」）。呼ばれた時点のタブとウィンドウの状態の写し。
+#[derive(Debug, Clone, Default)]
+pub struct HumanSelection {
+    /// 文書のウィンドウごとの、選んでいるタブの文書。
+    pub active: Vec<Arc<Document>>,
+    /// 最後に前面にあった文書のウィンドウの、選んでいるタブの文書。
+    pub focused: Option<Arc<Document>>,
+}
+
+impl HumanSelection {
+    /// タブの選び（文書の ID）を、文書のウィンドウの文書に引き当てる。引き当てられない ID は捨てる。
+    pub fn resolve(selected: &SelectedDocuments, windows: &DocumentWindows) -> Self {
+        Self {
+            active: selected
+                .active
+                .iter()
+                .filter_map(|id| windows.document(id))
+                .collect(),
+            focused: selected
+                .focused
+                .as_deref()
+                .and_then(|id| windows.document(id)),
+        }
+    }
+
+    fn is_active(&self, document: &Arc<Document>) -> bool {
+        self.active.iter().any(|d| Arc::ptr_eq(d, document))
+    }
+
+    fn is_focused(&self, document: &Arc<Document>) -> bool {
+        self.focused
+            .as_ref()
+            .is_some_and(|d| Arc::ptr_eq(d, document))
+    }
+}
+
+/// 呼ばれた時点の [`HumanSelection`] を返す関数。アプリはタブの状態から作る。
+pub type SelectionSource = Arc<dyn Fn() -> HumanSelection + Send + Sync>;
+
+/// [`SelectionSource`] の置き場。MCP サーバを作ったあと（タブの状態を作ったあと）に入れる。複製しても同じものを指す。
+#[derive(Clone, Default)]
+struct Selection(Arc<RwLock<Option<SelectionSource>>>);
+
+impl Selection {
+    fn set(&self, source: SelectionSource) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    /// 今の選び。置き場が空なら、どの文書も選んでいない。
+    fn current(&self) -> HumanSelection {
+        let source = self.0.read().unwrap_or_else(|e| e.into_inner()).clone();
+        source.map(|source| source()).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for Selection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Selection").finish_non_exhaustive()
     }
 }
 
@@ -786,6 +856,7 @@ pub struct WithEditorServer {
     sessions: Sessions,
     chat: Chat,
     comments: Comments,
+    selection: Selection,
     tool_router: ToolRouter<Self>,
 }
 
@@ -812,8 +883,15 @@ impl WithEditorServer {
             sessions,
             chat,
             comments,
+            selection: Selection::default(),
             tool_router,
         }
+    }
+
+    /// `list_documents` の `active`・`focused` を `selection` で決めるハンドラにする。
+    fn with_selection(mut self, selection: Selection) -> Self {
+        self.selection = selection;
+        self
     }
 
     /// ツールを呼び出したセッション（ID とエージェントの名前）。`extensions` はツールの呼び出しの
@@ -838,15 +916,16 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "アプリで開いている文書の一覧を開いた順に返し、各文書のパス・ファイル名・行の数、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）、未保存かどうか（unsaved）と文書の版（version。編集のツールの baseVersion に渡せる）がわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
+        description = "アプリで開いている文書の一覧を開いた順に返し、各文書のパス・ファイル名・行の数、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）、未保存かどうか（unsaved）、文書の版（version。編集のツールの baseVersion に渡せる）と、人間が選んでいるかどうか（active はその文書のウィンドウで選んでいるタブの文書なら true、focused が true の 1 つの文書は人間が最後に見ていた文書）がわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
         annotations(read_only_hint = true)
     )]
     fn list_documents(&self) -> Result<Json<ListDocumentsOutput>, ToolError> {
+        let selection = self.selection.current();
         let documents = self
             .registry
             .list()
             .iter()
-            .map(|document| document_summary(document))
+            .map(|document| document_summary(document, &selection))
             .collect();
         Ok(Json(ListDocumentsOutput { documents }))
     }
@@ -1466,6 +1545,7 @@ pub struct McpServer {
     session_manager: Arc<TrackedSessionManager>,
     chat: Chat,
     comments: Comments,
+    selection: Selection,
 }
 
 impl McpServer {
@@ -1504,7 +1584,14 @@ impl McpServer {
             sessions,
             chat,
             comments,
+            selection: Selection::default(),
         }
+    }
+
+    /// `list_documents` の `active`・`focused` を、呼ばれるたびに `source` で決める（すでにあるセッションにも効く）。
+    /// 入れるまでは、どの文書も `active`・`focused` が `false`。
+    pub fn set_selection_source(&self, source: SelectionSource) {
+        self.selection.set(source);
     }
 
     /// 接続中のセッション。
@@ -1546,6 +1633,7 @@ impl McpServer {
         let sessions = self.sessions.clone();
         let chat = self.chat.clone();
         let comments = self.comments.clone();
+        let selection = self.selection.clone();
         let events_chat = self.chat.clone();
         let events_shutdown = cancellation_token.clone();
         let service: StreamableHttpService<WithEditorServer, TrackedSessionManager> =
@@ -1557,7 +1645,8 @@ impl McpServer {
                         chat.clone(),
                         comments.clone(),
                         port,
-                    ))
+                    )
+                    .with_selection(selection.clone()))
                 },
                 self.session_manager.clone(),
                 // Host・Origin は access で検査する（rmcp の検査はポートと大文字・小文字の扱いが SPEC と違う）。
@@ -1777,8 +1866,16 @@ mod tests {
                 .unwrap()
                 .contains(&json!("unsaved"))
         );
-        // chat.md: read_chat_messages の openDocuments の要素は list_documents の要素から version を除き、
-        // documentId を足したもの。
+        // MCP-084: active・focused は boolean で必須。
+        for field in ["active", "focused"] {
+            assert_eq!(item["properties"][field]["type"], "boolean", "{field}");
+            assert!(
+                item["required"].as_array().unwrap().contains(&json!(field)),
+                "{field} は必須"
+            );
+        }
+        // chat.md: read_chat_messages の openDocuments の要素は list_documents の要素から version・active・focused
+        // を除き、documentId を足したもの。
         let chat = tools
             .iter()
             .find(|t| t.name == "read_chat_messages")
@@ -2075,6 +2172,60 @@ mod tests {
         let registry = Registry::new();
         let (document, _) = registry.open(&path).unwrap();
         (dir, registry, document.path().display().to_string())
+    }
+
+    #[test]
+    fn list_documents_marks_active_and_focused_from_the_selection_source() {
+        let (dir, registry, _) = open_named("a.md", "a\n");
+        let b = dir.path().join("b.md");
+        std::fs::write(&b, "b\n").unwrap();
+        registry.open(&b).unwrap();
+        let documents = registry.list();
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
+        let flags = |server: &WithEditorServer| {
+            let Json(output) = server.list_documents().unwrap();
+            output
+                .documents
+                .into_iter()
+                .map(|d| (d.name, d.active, d.focused))
+                .collect::<Vec<_>>()
+        };
+        // 選びを入れるまでは、どれも選んでいない。
+        assert_eq!(
+            flags(&server),
+            [
+                ("a.md".to_owned(), false, false),
+                ("b.md".to_owned(), false, false)
+            ]
+        );
+
+        let selection = Selection::default();
+        let (first, second) = (documents[0].clone(), documents[1].clone());
+        selection.set(Arc::new(move || HumanSelection {
+            active: vec![first.clone(), second.clone()],
+            focused: Some(second.clone()),
+        }));
+        let server = server.with_selection(selection);
+        assert_eq!(
+            flags(&server),
+            [
+                ("a.md".to_owned(), true, false),
+                ("b.md".to_owned(), true, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn list_documents_description_says_focused_is_the_last_seen_document() {
+        let server = test_server(Registry::new(), Sessions::new(), test_chat());
+        let tools = server.tool_router.list_all();
+        let list = tools.iter().find(|t| t.name == "list_documents").unwrap();
+        let description = list.description.as_deref().unwrap();
+        assert!(description.contains("active"), "{description}");
+        assert!(
+            description.contains("focused が true の 1 つの文書は人間が最後に見ていた文書"),
+            "{description}"
+        );
     }
 
     #[test]

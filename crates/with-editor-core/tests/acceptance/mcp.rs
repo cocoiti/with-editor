@@ -8,13 +8,14 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::sync::broadcast;
 use with_editor_core::{
-    document::Registry, server::McpServerController, session::SessionEvent, settings::FILE_NAME,
-    sync::DocumentWindows,
+    closing::Step, document::Registry, server::McpServerController, session::SessionEvent,
+    settings::FILE_NAME, sync::DocumentWindows,
 };
 
 use crate::support::{
-    Client, FakeWindow, TOKEN, TestServer, borrow, call, client_info, connect_url, error_text,
-    eventually, free_port, path_str, structured, without_versions,
+    Client, Closer, FakeWindow, SharedTabs, TOKEN, TestServer, borrow, call, client_info,
+    connect_url, error_text, eventually, free_port, path_str, structured, watch_selection,
+    without_versions_and_selection,
 };
 
 /// 正しい `Host`・トークンに `extra` を足したヘッダ。
@@ -357,7 +358,7 @@ async fn mcp_004_list_documents_returns_documents_in_opened_order() -> anyhow::R
     let result = call(&client, "list_documents", json!({})).await?;
 
     assert_eq!(
-        without_versions(structured(&result)),
+        without_versions_and_selection(structured(&result)),
         json!({"documents": [
             {"path": path_str(&a), "name": "a.md", "lineCount": 3, "kind": "text", "unsaved": false},
             {"path": path_str(&b), "name": "b.md", "lineCount": 1, "kind": "text", "unsaved": false},
@@ -405,7 +406,7 @@ async fn mcp_006_get_outline_returns_headings_outside_code() -> anyhow::Result<(
     let result = call(&client, "get_outline", json!({"path": path_str(&a)})).await?;
 
     assert_eq!(
-        without_versions(structured(&result)),
+        without_versions_and_selection(structured(&result)),
         json!({"headings": [
             {"level": 1, "text": "企画", "line": 1, "path": "企画"},
             {"level": 2, "text": "目的", "line": 2, "path": "企画 > 目的"},
@@ -575,7 +576,7 @@ async fn mcp_023_get_outline_skips_non_headings() -> anyhow::Result<()> {
     let result = call(&client, "get_outline", json!({"path": path_str(&a)})).await?;
 
     assert_eq!(
-        without_versions(structured(&result)),
+        without_versions_and_selection(structured(&result)),
         json!({"headings": [
             {"level": 1, "text": "A", "line": 1, "path": "A"},
             {"level": 3, "text": "C", "line": 2, "path": "A > C"},
@@ -2561,6 +2562,163 @@ async fn mcp_079_bad_too_large_or_unverifiable_base_version_on_table_tools() -> 
     );
     assert!(message.contains("read_table"), "{message}");
     assert_eq!(content(&server, &a), FRUITS);
+    client.cancel().await?;
+    server.stop().await
+}
+
+// ---- active と focused（MCP-082〜MCP-084） ----
+//
+// 「タブを選ぶ」「ウィンドウを前面にする」「設定のウィンドウを前面にする」: アプリの IPC のコマンド（`tab_select`）・
+// ウィンドウの `Focused(true)` がすることを、共有したタブの状態（`SharedTabs`）に行う。`list_documents` はアプリと同じく
+// 呼ばれるたびにタブの状態から `active`・`focused` を決める（`watch_selection`）。「2 つ目の文書のウィンドウ」は
+// `Tabs::place_in_new_window` で作る。「0.5 秒以内」は、選んだあと待たずに呼ぶ。
+
+/// `list_documents` の各文書の (`name`, `active`, `focused`)。開いた順。
+async fn selection_of(client: &Client) -> anyhow::Result<Vec<(String, bool, bool)>> {
+    let listed = structured(&call(client, "list_documents", json!({})).await?);
+    Ok(listed["documents"]
+        .as_array()
+        .expect("documents は配列")
+        .iter()
+        .map(|d| {
+            (
+                d["name"].as_str().unwrap().to_owned(),
+                d["active"].as_bool().expect("active は真偽値"),
+                d["focused"].as_bool().expect("focused は真偽値"),
+            )
+        })
+        .collect())
+}
+
+fn row(name: &str, active: bool, focused: bool) -> (String, bool, bool) {
+    (name.to_owned(), active, focused)
+}
+
+#[tokio::test]
+async fn mcp_082_active_and_focused_follow_the_selected_tab() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let tabs = SharedTabs::default();
+    watch_selection(&server, &tabs, &windows);
+    let a = FakeWindow::open(&windows, &server, &server.write("a.md", "a\n")?)?;
+    tabs.lock().unwrap().place(&a.label);
+    let b = FakeWindow::open(&windows, &server, &server.write("b.md", "b\n")?)?;
+    tabs.lock().unwrap().place(&b.label);
+    let client = server.connect().await?;
+
+    assert_eq!(
+        selection_of(&client).await?,
+        [row("a.md", false, false), row("b.md", true, true)]
+    );
+
+    tabs.lock().unwrap().select(&a.label);
+    assert_eq!(
+        selection_of(&client).await?,
+        [row("a.md", true, true), row("b.md", false, false)]
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_083_focused_is_the_selected_tab_of_the_last_focused_document_window()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let tabs = SharedTabs::default();
+    watch_selection(&server, &tabs, &windows);
+    let a = FakeWindow::open(&windows, &server, &server.write("a.md", "a\n")?)?;
+    let b = FakeWindow::open(&windows, &server, &server.write("b.md", "b\n")?)?;
+    let c = FakeWindow::open(&windows, &server, &server.write("c.md", "c\n")?)?;
+    let second = {
+        let mut tabs = tabs.lock().unwrap();
+        let first = tabs.place(&a.label).window().to_owned();
+        tabs.place(&b.label);
+        tabs.select(&a.label);
+        let second = tabs.place_in_new_window(&c.label).window().to_owned();
+        assert_ne!(first, second);
+        tabs.focused(&first);
+        second
+    };
+    let client = server.connect().await?;
+
+    tabs.lock().unwrap().focused(&second);
+    assert_eq!(
+        selection_of(&client).await?,
+        [
+            row("a.md", true, false),
+            row("b.md", false, false),
+            row("c.md", true, true),
+        ]
+    );
+
+    // 設定のウィンドウが前面になっても、最後に前面にあった文書のウィンドウは変わらない。
+    tabs.lock().unwrap().focused("settings");
+    assert_eq!(
+        selection_of(&client).await?,
+        [
+            row("a.md", true, false),
+            row("b.md", false, false),
+            row("c.md", true, true),
+        ]
+    );
+
+    // ウィンドウ 2 を閉じる（閉じるボタン。c.md は変更がないので確かめずに閉じる）。
+    assert_eq!(
+        Closer::new(&windows, &server.registry, &[&c.label]).next(),
+        Step::Close
+    );
+    assert_eq!(
+        tabs.lock().unwrap().remove_window(&second),
+        std::slice::from_ref(&c.label)
+    );
+    assert_eq!(
+        selection_of(&client).await?,
+        [row("a.md", true, true), row("b.md", false, false)]
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_084_output_schema_and_description_have_active_and_focused() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let tabs = SharedTabs::default();
+    watch_selection(&server, &tabs, &windows);
+    let client = server.connect().await?;
+
+    let tools = client.list_all_tools().await?;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "list_documents")
+        .expect("list_documents");
+    let schema = serde_json::Value::Object(tool.output_schema.as_deref().unwrap().clone());
+    let item = &schema["properties"]["documents"]["items"];
+    let item = match item["$ref"].as_str() {
+        Some(reference) => schema
+            .pointer(reference.trim_start_matches('#'))
+            .expect("documents の要素の定義"),
+        None => item,
+    };
+    for field in ["active", "focused"] {
+        assert_eq!(item["properties"][field]["type"], "boolean", "{field}");
+        assert!(
+            item["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!(field))),
+            "{field} は必須"
+        );
+    }
+    let description = tool.description.as_deref().unwrap_or_default();
+    assert!(description.contains("focused"), "{description}");
+    assert!(
+        description.contains("人間が最後に見ていた文書"),
+        "{description}"
+    );
+
+    let listed = structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(listed["documents"], json!([]));
     client.cancel().await?;
     server.stop().await
 }

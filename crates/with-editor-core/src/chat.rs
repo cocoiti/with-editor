@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     clock::{Clock, rfc3339},
     document::Registry,
-    mcp::{DocumentKind, DocumentSummary, document_summary},
+    mcp::{DocumentKind, DocumentSummary, HumanSelection, document_summary},
     sync::DocumentWindows,
     tabs::Tabs,
 };
@@ -65,9 +65,9 @@ pub enum Author {
     },
 }
 
-/// メッセージに付ける、開いている 1 つの文書。`list_documents` の要素から `version` を除き、文書の ID を
-/// 足したもの。送った時点の写しなので、今の版と取り違えて `baseVersion` に渡されないよう版は持たない
-/// （`docs/spec/chat.md` の「メッセージ」）。
+/// メッセージに付ける、開いている 1 つの文書。`list_documents` の要素から `version`・`active`・`focused` を除き、
+/// 文書の ID を足したもの。送った時点の写しなので、今の版と取り違えて `baseVersion` に渡されないよう版は持たない。
+/// 送った時点に人が選んでいた文書は [`ChatContext::focused_document_id`] が示す（`docs/spec/chat.md` の「メッセージ」）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDocument {
@@ -86,7 +86,7 @@ pub struct OpenDocument {
 }
 
 impl OpenDocument {
-    /// 文書の ID と `list_documents` の要素から作る。`version` は捨てる。
+    /// 文書の ID と `list_documents` の要素から作る。`version`・`active`・`focused` は捨てる。
     pub fn new(document_id: String, summary: DocumentSummary) -> Self {
         let DocumentSummary {
             path,
@@ -95,6 +95,8 @@ impl OpenDocument {
             kind,
             unsaved,
             version: _,
+            active: _,
+            focused: _,
         } = summary;
         Self {
             document_id,
@@ -130,7 +132,8 @@ impl ChatContext {
             .filter_map(|document| {
                 Some(OpenDocument::new(
                     windows.id_of(document)?,
-                    document_summary(document),
+                    // active・focused は捨てるので、選びは見ない。
+                    document_summary(document, &HumanSelection::default()),
                 ))
             })
             .collect();
@@ -144,9 +147,9 @@ impl ChatContext {
 }
 
 /// 人が選んでいる文書の ID: 最後に前面にあった文書のウィンドウの、選んでいるタブの文書。
+/// `list_documents` の `focused` と同じ文書を指す。
 pub fn focused_document(tabs: &Tabs) -> Option<String> {
-    let label = tabs.last_focused()?;
-    tabs.window(label).map(|w| w.selected().to_owned())
+    tabs.selected_documents().focused
 }
 
 /// チャットの 1 件のメッセージ（`docs/spec/chat.md` の「メッセージ」）。
