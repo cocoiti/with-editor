@@ -838,6 +838,47 @@ async fn file_117_save_as_removes_the_old_backup_and_backs_up_the_new_path() -> 
 }
 
 #[tokio::test]
+async fn file_167_save_as_removes_the_old_backup_and_duplicate_keeps_it() -> anyhow::Result<()> {
+    let data = Data::new()?;
+    let app = App::launch(&data).await?;
+    let a = data.write("a.md", "一\n")?;
+    let window = FakeWindow::open(&app.windows, &app.server, &a)?;
+    window.type_at_end(&app.windows, "二")?;
+    app.wait(TWO_SECONDS);
+    assert!(eventually(WITHIN, || data.backup_of(&a).is_some()).await);
+
+    // メニューの「別名で保存…」で b.md を決める。
+    let b = data.files().join("b.md");
+    app.windows
+        .save_as(&app.server.registry, &window.label, &b)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    assert!(eventually(WITHIN, || data.backup_of(&a).is_none()).await);
+    tokio::time::sleep(SETTLE).await;
+    assert!(data.backup_of(&b).is_none(), "書いたので未保存でない");
+
+    let c = data.write("c.md", "一\n")?;
+    let c_window = FakeWindow::open(&app.windows, &app.server, &c)?;
+    c_window.type_at_end(&app.windows, "二")?;
+    app.wait(TWO_SECONDS);
+    assert!(eventually(WITHIN, || data.backup_of(&c).is_some()).await);
+
+    // メニューの「複製…」で c のコピー.md を決める。
+    let copy = data.files().join("c のコピー.md");
+    app.windows
+        .duplicate(&app.server.registry, &c_window.label, &copy)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .expect("複製した文書");
+    app.wait(TWO_SECONDS);
+    tokio::time::sleep(SETTLE).await;
+    assert!(data.backup_of(&c).is_some(), "元の文書の控えは残る");
+    assert!(
+        data.backup_of(&copy).is_none(),
+        "複製した文書は未保存でない"
+    );
+    app.quit(Answer::DontSave).await
+}
+
+#[tokio::test]
 async fn file_118_backup_failure_shows_nothing_and_editing_and_saving_continue()
 -> anyhow::Result<()> {
     let data = Data::new()?;

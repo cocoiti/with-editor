@@ -15,6 +15,7 @@ mod mcp;
 mod preview;
 mod recovery;
 mod save_all;
+mod save_as;
 mod scaffold;
 mod support;
 mod sync;

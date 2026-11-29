@@ -32,7 +32,7 @@ use yrs::{
 
 use crate::{
     document::{Document, OpenError, Opened, Registry, Restored},
-    files::{self, CreateError, SaveAsError},
+    files::{self, CreateError, DuplicateError, SaveAsError},
     recovery::{Backup, Backups},
     reopen::ReopenError,
     save::{self, Checked, SaveError, SaveStatus, Saved, SavedUnsaved, Saver},
@@ -310,7 +310,7 @@ impl DocumentWindows {
     fn start_saver(&self, label: &str, document: &Arc<Document>) -> Saver {
         let status = self.listener.clone().map(|listener| {
             let label = label.to_owned();
-            // ファイル名は「別の場所に保存」で変わるので、知らせるときに読む。
+            // ファイル名は「別名で保存…」で変わるので、知らせるときに読む。
             let document = Arc::downgrade(document);
             let forward: save::StatusListener = Arc::new(move |status: &SaveStatus| {
                 if let Some(document) = document.upgrade() {
@@ -588,25 +588,27 @@ impl DocumentWindows {
         }
     }
 
-    /// ウィンドウ `label` の文書を、決めた `chosen` に書き、文書をそのパスの文書にする（帯の「別の場所に保存」。
-    /// `docs/spec/files.md` の「ファイルがなくなったとき」）。拡張子のない名前・対象でない拡張子・既にあるファイルの扱いは
-    /// [`DocumentWindows::create`] と同じ。そのパスをほかのウィンドウで開いていれば、書かずに
-    /// [`SaveAsError::AlreadyOpen`]。そのパスが文書の今のパスなら「元の場所に保存」と同じにする。
-    /// 書けなかったときは文書のパスを変えない（理由は保存の状態の帯に出る）。そのウィンドウがなければ何もしない。
+    /// ウィンドウ `label` の文書を、保存先の画面で決めた `chosen` に書き、文書をそのパスの文書にする（メニューの
+    /// 「別名で保存…」と帯の「別の場所に保存」。`docs/spec/files.md` の「別名で保存と複製」）。拡張子のない名前は
+    /// [`files::save_as_path`] で決め、`.md` を足した名前のファイルが既にあれば書かずに [`CreateError::Exists`]。
+    /// そのパス（シンボリックリンクは解決した先）をほかのウィンドウで開いていれば、書かずに [`SaveAsError::AlreadyOpen`]。
+    /// そのパスが文書の今のパスならメニューの「保存」と同じにする（上書きの確かめが要れば書かずに
+    /// [`Saved::NeedsConfirmation`]）。ほかのパスには上書きの確かめをせずに書く。書けなかったときは文書のパスを
+    /// 変えない（理由は保存の状態の帯に出る）。そのウィンドウがなければ何もしない。
     pub fn save_as(
         &self,
         registry: &Registry,
         label: &str,
         chosen: impl AsRef<Path>,
-    ) -> Result<(), SaveAsError> {
+    ) -> Result<Saved, SaveAsError> {
         let Some(saver) = self.saver(label) else {
-            return Ok(());
+            return Ok(Saved::Written);
         };
         let chosen = chosen.as_ref();
-        let path = files::new_file_path(chosen);
+        let path = files::save_as_path(chosen, &saver.document().path());
         if let Some(open) = registry.find(&path) {
             if Arc::ptr_eq(&open, saver.document()) {
-                return saver.overwrite().map_err(SaveAsError::Save);
+                return saver.save().map_err(SaveAsError::Save);
             }
             return Err(SaveAsError::AlreadyOpen { path });
         }
@@ -615,7 +617,45 @@ impl DocumentWindows {
         }
         // シンボリックリンクを決めたら、リンクを普通のファイルで置き換えず、たどった先に書く。
         let resolved = crate::document::resolve(&path);
-        saver.save_as(&resolved).map_err(SaveAsError::Save)
+        saver
+            .save_as(&resolved)
+            .map(|()| Saved::Written)
+            .map_err(SaveAsError::Save)
+    }
+
+    /// ウィンドウ `label` の文書の今の内容を、保存先の画面で決めた `chosen` に元の文書の改行コード・文字コード・BOM で
+    /// 書き、そのファイルを新しい文書（新しい文書の ID）として開いてラベルを返す（メニューの「複製…」。
+    /// `docs/spec/files.md` の「複製」）。元の文書は変えない。名前の決め方は [`DocumentWindows::save_as`] と同じ。
+    /// そのパスをアプリで開いていれば（元の文書のパスを含む）書かずに [`DuplicateError::AlreadyOpen`]。書けなかった
+    /// ときは [`DuplicateError::Save`]（元の文書の帯は出さない）。そのウィンドウがなければ何もせずに `None`。
+    pub fn duplicate(
+        &self,
+        registry: &Registry,
+        label: &str,
+        chosen: impl AsRef<Path>,
+    ) -> Result<Option<OpenedWindow>, DuplicateError> {
+        let Some(saver) = self.saver(label) else {
+            return Ok(None);
+        };
+        let chosen = chosen.as_ref();
+        let path = files::save_as_path(chosen, &saver.document().path());
+        if registry.find(&path).is_some() {
+            return Err(DuplicateError::AlreadyOpen { path });
+        }
+        if path != chosen && fs::symlink_metadata(&path).is_ok() {
+            return Err(DuplicateError::Create(CreateError::Exists { path }));
+        }
+        let resolved = crate::document::resolve(&path);
+        let Some(copied) = saver.write_copy(&resolved).map_err(DuplicateError::Save)? else {
+            return Ok(None);
+        };
+        // 書く前にはなかったファイルは、書いたあとに解決し直す（フォルダのシンボリックリンクもたどる）。
+        let (document, opened) = registry.open_copy(crate::document::resolve(&resolved), &copied);
+        if opened == Opened::AlreadyOpen {
+            // 書いている間にほかから同じパスが開かれた。
+            return Err(DuplicateError::AlreadyOpen { path });
+        }
+        Ok(Some(self.add(document).0))
     }
 
     /// ウィンドウ `label` のファイルを読んで確かめ、外部の変更があれば取り込むか帯を出す（ファイルの監視と同じ処理を、
@@ -1235,6 +1275,125 @@ mod tests {
         windows.save_as(&registry, "doc-1", &path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "a\n");
         assert!(!windows.save_status("doc-1").unwrap().missing);
+    }
+
+    #[test]
+    fn save_as_the_current_path_checks_for_overwriting_like_save() {
+        let (_dir, registry, path) = open("a\n");
+        let windows = DocumentWindows::new().without_watching();
+        windows.open(&registry, &path).unwrap();
+        let document = windows.document("doc-1").unwrap();
+        {
+            let state = document.lock();
+            let text = state.doc().get_or_insert_text(CONTENT);
+            text.insert(&mut state.doc().transact_mut(), 2, "mine\n");
+        }
+        fs::write(&path, "theirs\n").unwrap();
+
+        let saved = windows.save_as(&registry, "doc-1", &path).unwrap();
+
+        assert_eq!(saved, Saved::NeedsConfirmation);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs\n");
+    }
+
+    #[test]
+    fn save_as_without_an_extension_adds_md_only_when_the_current_name_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Makefile");
+        fs::write(&path, "all:\n").unwrap();
+        let registry = Registry::new();
+        let windows = DocumentWindows::new().without_watching();
+        windows.open(&registry, &path).unwrap();
+
+        windows
+            .save_as(&registry, "doc-1", dir.path().join("Makefile2"))
+            .unwrap();
+
+        let saved = fs::canonicalize(dir.path().join("Makefile2")).unwrap();
+        assert_eq!(windows.document("doc-1").unwrap().path(), saved);
+        assert!(!dir.path().join("Makefile2.md").exists());
+    }
+
+    #[test]
+    fn duplicate_writes_a_new_document_and_leaves_the_original_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        // Shift_JIS ではなく、BOM 付き・CRLF で書いた文書。
+        fs::write(&path, b"\xEF\xBB\xBF\xE4\xB8\x80\r\n").unwrap();
+        let registry = Registry::new();
+        let windows = DocumentWindows::new().without_watching();
+        windows.open(&registry, &path).unwrap();
+        let document = windows.document("doc-1").unwrap();
+        {
+            let state = document.lock();
+            let text = state.doc().get_or_insert_text(CONTENT);
+            let end = text.len(&state.doc().transact());
+            text.insert(&mut state.doc().transact_mut(), end, "追記");
+        }
+
+        let copy = dir.path().join("a のコピー.md");
+        let opened = windows
+            .duplicate(&registry, "doc-1", &copy)
+            .unwrap()
+            .unwrap();
+
+        assert_ne!(opened.label, "doc-1");
+        assert!(opened.new);
+        assert_eq!(fs::read(&copy).unwrap(), "\u{FEFF}一\r\n追記".as_bytes());
+        assert_eq!(opened.document.content(), "一\n追記");
+        assert_eq!(opened.document.path(), fs::canonicalize(&copy).unwrap());
+        let status = windows.save_status(&opened.label).unwrap();
+        assert!(!status.dirty);
+        assert!(status.bom);
+        // 元の文書は変わらない。
+        assert!(windows.save_status("doc-1").unwrap().dirty);
+        assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBF\xE4\xB8\x80\r\n");
+        assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+        assert_eq!(registry.list().len(), 2);
+    }
+
+    #[test]
+    fn duplicate_to_an_open_document_or_an_existing_md_does_nothing() {
+        let (dir, registry, path) = open("a\n");
+        let other = dir.path().join("b.md");
+        fs::write(&other, "b\n").unwrap();
+        fs::write(dir.path().join("memo.md"), "memo\n").unwrap();
+        let windows = DocumentWindows::new().without_watching();
+        windows.open(&registry, &path).unwrap();
+        windows.open(&registry, &other).unwrap();
+
+        for chosen in [other.clone(), path.clone()] {
+            let error = windows.duplicate(&registry, "doc-1", &chosen).unwrap_err();
+            assert!(matches!(error, DuplicateError::AlreadyOpen { .. }));
+        }
+        let exists = windows
+            .duplicate(&registry, "doc-1", dir.path().join("memo"))
+            .unwrap_err();
+        assert!(matches!(
+            exists,
+            DuplicateError::Create(CreateError::Exists { .. })
+        ));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "b\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("memo.md")).unwrap(),
+            "memo\n"
+        );
+        assert_eq!(registry.list().len(), 2);
+    }
+
+    #[test]
+    fn duplicate_that_cannot_be_written_opens_nothing() {
+        let (dir, registry, path) = open("a\n");
+        let windows = DocumentWindows::new().without_watching();
+        windows.open(&registry, &path).unwrap();
+
+        let error = windows
+            .duplicate(&registry, "doc-1", dir.path().join("none/b.md"))
+            .unwrap_err();
+
+        assert!(matches!(error, DuplicateError::Save(_)));
+        assert_eq!(registry.list().len(), 1);
+        assert_eq!(windows.save_status("doc-1").unwrap().error, None);
     }
 
     #[test]
