@@ -70,5 +70,5 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | preview | 2 | [index/preview.md](index/preview.md) |
 | sync | 1 | [index/sync.md](index/sync.md) |
 | table | 3 | [index/table.md](index/table.md) |
-| （置き換え済み・廃止・取り下げ） | 12 | [index/inactive.md](index/inactive.md) |
+| （置き換え済み・廃止・取り下げ） | 13 | [index/inactive.md](index/inactive.md) |
 <!-- adr-index:end -->

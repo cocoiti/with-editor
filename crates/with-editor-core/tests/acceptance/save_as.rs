@@ -264,7 +264,7 @@ async fn file_157_duplicate_opens_the_current_text_right_of_the_original_tab() -
         tab_window.tabs(),
         [window.label.clone(), opened.label.clone(), z.label.clone()]
     );
-    assert_eq!(tab_window.selected(), opened.label);
+    assert_eq!(tab_window.selected(), Some(opened.label.as_str()));
     assert!(!windows.save_status(&opened.label).unwrap().dirty);
     assert!(windows.save_status(&window.label).unwrap().dirty);
     assert_eq!(observed.title(&window.label).as_deref(), Some("a.md ●"));
