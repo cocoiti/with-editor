@@ -2,6 +2,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import type { TabInfo, TabsBackend, TabsState } from "./backend";
 import type { DocumentWindowInfo, SyncTransport } from "./sync";
 
 /** 模した本体で、ウィンドウから届いた更新を正本に入れるときの出どころ。 */
@@ -97,4 +98,52 @@ export function fakeTimers() {
 /** 約束（Promise）の続きを流し切る。 */
 export async function flush(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+/** 単体テスト用の、1 つのタブの情報。 */
+export function tabInfo(documentId: string, name = "a.md", path = `/tmp/${name}`): TabInfo {
+  return { documentId, name, path, dirty: false };
+}
+
+/**
+ * 単体テスト用に、本体のタブの操作（src-tauri/src/commands/tabs.rs）を模したもの。並びと選んでいるタブを持ち、
+ * 操作を `calls` に残す。変えたら `onChange` に新しい状態を渡す（本体の `document-tabs` の代わり）。
+ */
+export function fakeTabsBackend(
+  tabs: TabInfo[] = [tabInfo("doc-1")],
+  selected = tabs[0].documentId,
+) {
+  let state: TabsState = { revision: 1, tabs, selected };
+  const calls: unknown[][] = [];
+  let onChange: (state: TabsState) => void = () => {};
+  const change = (next: Partial<TabsState>) => {
+    state = { ...state, ...next, revision: state.revision + 1 };
+    onChange(state);
+  };
+  const backend: TabsBackend = {
+    current: async () => state,
+    async select(documentId) {
+      calls.push(["select", documentId]);
+      change({ selected: documentId });
+    },
+    async selectNumber(number) {
+      calls.push(["selectNumber", number]);
+    },
+    async step(forward) {
+      calls.push(["step", forward]);
+    },
+    async close(documentId) {
+      calls.push(["close", documentId]);
+    },
+  };
+  return {
+    backend,
+    calls,
+    state: () => state,
+    change,
+    /** 変えたことを受け取る（`document-tabs` を送る代わり）。 */
+    onChange(handler: (state: TabsState) => void) {
+      onChange = handler;
+    },
+  };
 }

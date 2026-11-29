@@ -4,12 +4,7 @@ import * as Y from "yjs";
 import { flush } from "../document/test-support";
 import { type EditorHandle, mountEditor } from "../editor/editor";
 import { createAgentEditsUi } from "./agent-edits";
-import {
-  AGENT_EDIT_ADDED,
-  AGENT_SESSION_ENDED,
-  AGENT_SESSION_STARTED,
-  MENU_AGENT_EDITS,
-} from "./backend";
+import { AGENT_EDIT_ADDED, AGENT_SESSION_ENDED, AGENT_SESSION_STARTED } from "./backend";
 import { REVERT_BLOCKED_MESSAGE } from "./actions";
 import { createTooltipContent } from "./decorations";
 import type { AgentEditsSnapshot } from "./store";
@@ -43,7 +38,7 @@ async function setup(
   const side = document.createElement("div");
   side.hidden = true;
   const statusBar = document.createElement("div");
-  const host = { side, statusBar, setSideVisible: (v: boolean) => (side.hidden = !v) };
+  const host = { side, statusBar };
   const ui = createAgentEditsUi(host, doc, { listen, backend: { connect } });
   const root = document.createElement("div");
   document.body.append(root, statusBar, side);
@@ -202,7 +197,6 @@ describe("createAgentEditsUi", () => {
     await send(AGENT_SESSION_STARTED, session("s1"));
     await send(AGENT_EDIT_ADDED, agentEdit(text, 0, 0, "追加"));
     await send(AGENT_EDIT_ADDED, agentEdit(text, 4, 3, "", { tool: "replace_text" }));
-    await send(MENU_AGENT_EDITS);
     const rows = Array.from(side.querySelectorAll<HTMLElement>(".agent-edits-row"));
 
     rows[1].click();

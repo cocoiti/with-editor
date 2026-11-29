@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-tabs-address-documents-by-id
 domain: agent-edits
 summary: エージェントの編集の記録とセッションの変化は、同期の Channel とは別の Tauri のイベントで文書のウィンドウに送り、範囲は Yjs の RelativePosition の符号化（base64）で渡して画面が絶対位置に直し、エージェントの色は画面（ウィンドウ）で割り当てる
 related: [docs/spec/agent-edits.md, crates/with-editor-core/src/agent_edits.rs, crates/with-editor-core/src/document.rs, src-tauri/src/commands/agent_edits.rs, src/agent-edits/store.ts, src/agent-edits/agent-edits.ts]

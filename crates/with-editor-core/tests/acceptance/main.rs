@@ -13,3 +13,4 @@ mod scaffold;
 mod support;
 mod sync;
 mod table;
+mod tabs;

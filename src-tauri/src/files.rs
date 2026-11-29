@@ -17,9 +17,12 @@ use with_editor_core::{
     sync::DocumentWindows,
 };
 
-use crate::commands::document::{create_document_window_at, open_document_window_at};
+use crate::{
+    commands::document::{create_document_window_at, open_document_window_at},
+    tabs::TabState,
+};
 
-/// ファイルを選ぶ画面を出し、選んだファイル（1 つだけ）を文書のウィンドウで開く。取り消したら何もしない。
+/// ファイルを選ぶ画面を出し、選んだファイル（1 つだけ）を新しいタブで開く。取り消したら何もしない。
 pub fn open_file<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     app.dialog()
@@ -35,7 +38,7 @@ pub fn open_file<R: Runtime>(app: &AppHandle<R>) {
         });
 }
 
-/// 保存先を決める画面を出し、決めたパスに空のファイルを作って文書のウィンドウで開く。取り消したら何も作らない。
+/// 保存先を決める画面を出し、決めたパスに空のファイルを作って新しいタブで開く。取り消したら何も作らない。
 /// すでにあるファイルを選んだときの置き換えの確かめは OS の画面が出す。
 pub fn new_file<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
@@ -54,9 +57,9 @@ pub fn new_file<R: Runtime>(app: &AppHandle<R>) {
         });
 }
 
-/// 文書のウィンドウ `label` の文書を、保存先を決める画面で決めたパスに書き、文書をそのパスの文書にする（帯の
+/// 文書 `label`（文書の ID）を、保存先を決める画面で決めたパスに書き、文書をそのパスの文書にする（帯の
 /// 「別の場所に保存」）。名前の欄の既定は元のファイル名で、元のフォルダがあればそこから選ぶ。取り消したら何もしない。
-/// 使えない名前・ほかのウィンドウで開いている文書を決めたときはダイアログで知らせる。書けなかったことは帯で知らせる。
+/// 使えない名前・ほかのタブで開いている文書を決めたときはダイアログで知らせる。書けなかったことは帯で知らせる。
 pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
     let Some(document) = app.state::<DocumentWindows>().document(&label) else {
         return;
@@ -71,7 +74,8 @@ pub fn save_as<R: Runtime>(app: &AppHandle<R>, label: String) {
     if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
         dialog = dialog.set_directory(dir);
     }
-    if let Some(window) = app.get_webview_window(&label) {
+    let owner = app.state::<TabState>().window_of(&label);
+    if let Some(window) = owner.and_then(|owner| app.get_webview_window(&owner)) {
         dialog = dialog.set_parent(&window);
     }
     let handle = app.clone();

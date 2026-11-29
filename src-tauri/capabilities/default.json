@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "開始・設定・MCP の接続情報・文書（doc-{連番}）のウィンドウに与える権限",
-  "windows": ["main", "settings", "connection", "doc-*"],
+  "description": "開始・設定・MCP の接続情報・文書（window-{連番}）のウィンドウに与える権限",
+  "windows": ["main", "settings", "connection", "window-*"],
   "permissions": ["core:default"]
 }

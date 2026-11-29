@@ -1,9 +1,10 @@
-//! 文書のウィンドウ（`docs/spec/app.md` の「ウィンドウ」・`docs/spec/sync.md`）のコマンド。
+//! 文書のウィンドウのタブの文書（`docs/spec/app.md` の「ウィンドウ」「タブ」・`docs/spec/sync.md`）のコマンド。
 //!
 //! 同期のロジックは `with_editor_core::sync` に置き、ここは IPC への橋渡しだけをする
 //! （`docs/adr/2026-11-28-window-sync-over-ipc.md`）。画面→本体は [`document_sync`] の本文にバイト列を
 //! そのまま入れ、本体→画面は [`document_sync_connect`] で受け取った Channel でバイト列のまま送る。
-//! どの文書かは、コマンドを呼んだウィンドウのラベルで決める。
+//! どの文書かは文書の ID（引数 `documentId`、[`document_sync`] はヘッダ [`DOCUMENT_ID_HEADER`]）で決め、
+//! 呼んだウィンドウのタブの文書でなければ断る（`docs/adr/2026-11-29-tabs-address-documents-by-id.md`）。
 
 use std::{path::Path, sync::Arc};
 
@@ -18,7 +19,14 @@ use with_editor_core::{
     sync::{DocumentWindows, OpenedWindow, SyncError},
 };
 
-use crate::{closing::Flushes, windows};
+use crate::{
+    closing::Flushes,
+    tabs::{self, TabState},
+    windows,
+};
+
+/// [`document_sync`] で、どの文書のメッセージかを渡すヘッダ（本文は生のバイト列なので引数を付けられない）。
+pub const DOCUMENT_ID_HEADER: &str = "document-id";
 
 /// 画面に返す、ウィンドウの文書。
 #[derive(Debug, Clone, Serialize)]
@@ -36,7 +44,8 @@ pub struct DocumentWindowInfo {
     pub not_utf8: bool,
 }
 
-/// `path` の文書を登録簿に開き、文書のウィンドウを出す。すでにウィンドウがあれば前に出す。
+/// `path` の文書を登録簿に開き、最後に前面にあった文書のウィンドウのタブで出す（文書のウィンドウがなければ作る）。
+/// すでに開いていれば、そのタブを選んでウィンドウを前に出す。
 /// 開けなかったときは、知らせのダイアログの本文を返す。
 #[tauri::command]
 pub fn open_document_window<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
@@ -78,22 +87,27 @@ pub fn create_document_window_at<R: Runtime>(
     })
 }
 
-/// 開いた文書のウィンドウを出す。すでにあれば最小化から戻して前に出す。出したら開始ウィンドウを閉じる。
+/// 開いた文書をタブに置いて選び（`docs/spec/app.md` の「開く先」）、そのウィンドウを最小化から戻して前に出す。
+/// 文書のウィンドウがなければ作る。出したら開始ウィンドウを閉じる。
 fn present<R: Runtime>(
     app: &AppHandle<R>,
     opened: &OpenedWindow,
 ) -> tauri::Result<WebviewWindow<R>> {
-    let window = match app.get_webview_window(&opened.label) {
+    let placement = app.state::<TabState>().lock().place(&opened.label);
+    let label = placement.window().to_owned();
+    let window = match app.get_webview_window(&label) {
         Some(window) => {
+            tabs::refresh(app, &label);
             window.unminimize()?;
             window.show()?;
             window.set_focus()?;
             window
         }
-        None => match windows::build_document_window(app, &opened.label, &opened.document.name()) {
+        None => match windows::build_document_window(app, &label, &opened.document.name()) {
             Ok(window) => window,
             Err(e) => {
                 // ウィンドウを出せなかった文書は開いたままにしない。
+                app.state::<TabState>().lock().close(&opened.label);
                 app.state::<DocumentWindows>()
                     .close(&app.state::<Registry>(), &opened.label);
                 return Err(e);
@@ -104,26 +118,41 @@ fn present<R: Runtime>(
     Ok(window)
 }
 
-/// 呼んだ文書のウィンドウを正本の同期の窓口につなぐ（つなぎ直すときも呼ぶ）。正本の更新と同期の返事は
-/// `channel` にバイト列で届く。ウィンドウの文書を返す。
+/// 文書 `document` が、呼んだウィンドウ `window` のタブの文書か。そうでなければ断る理由を返す。
+fn check_tab<R: Runtime>(window: &WebviewWindow<R>, document: &str) -> Result<(), String> {
+    let owner = window.state::<TabState>().window_of(document);
+    if owner.as_deref() == Some(window.label()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} に文書 {document} のタブはありません",
+            window.label()
+        ))
+    }
+}
+
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` を正本の同期の窓口につなぐ（つなぎ直すときも呼ぶ）。正本の
+/// 更新と同期の返事は `channel` にバイト列で届く。その文書を返す。
 #[tauri::command]
 pub fn document_sync_connect<R: Runtime>(
     window: WebviewWindow<R>,
     document_windows: State<'_, DocumentWindows>,
+    document_id: String,
     channel: Channel<InvokeResponseBody>,
 ) -> Result<DocumentWindowInfo, String> {
-    let label = window.label().to_owned();
+    check_tab(&window, &document_id)?;
+    let target = document_id.clone();
     let send = Arc::new(move |bytes: Vec<u8>| {
         // 送れないのはウィンドウが閉じたときだけで、閉じたら窓口も外す。
         if let Err(e) = channel.send(InvokeResponseBody::Raw(bytes)) {
-            eprintln!("{label} に同期のデータを送れない: {e}");
+            eprintln!("{target} に同期のデータを送れない: {e}");
         }
     });
     let document = document_windows
-        .connect(window.label(), send)
+        .connect(&document_id, send)
         .map_err(|e| e.to_string())?;
     let status = document_windows
-        .save_status(window.label())
+        .save_status(&document_id)
         .unwrap_or_default();
     Ok(DocumentWindowInfo {
         name: document.name(),
@@ -134,8 +163,9 @@ pub fn document_sync_connect<R: Runtime>(
     })
 }
 
-/// 呼んだ文書のウィンドウから、y-sync のメッセージ 1 つ（本文のバイト列）を受け取る。
-/// 読めないメッセージや正本に入れられない更新は記録に残し、ウィンドウに SyncStep1 を送ってやり直させる（失敗にはしない）。
+/// 呼んだ文書のウィンドウから、タブの文書（ヘッダ [`DOCUMENT_ID_HEADER`]）への y-sync のメッセージ 1 つ（本文の
+/// バイト列）を受け取る。読めないメッセージや正本に入れられない更新は記録に残し、画面に SyncStep1 を送って
+/// やり直させる（失敗にはしない）。
 #[tauri::command]
 pub fn document_sync<R: Runtime>(
     window: WebviewWindow<R>,
@@ -145,35 +175,59 @@ pub fn document_sync<R: Runtime>(
     let InvokeBody::Raw(message) = request.body() else {
         return Err("同期のデータはバイト列で送ってください".into());
     };
-    match document_windows.receive(window.label(), message) {
+    let document_id = request
+        .headers()
+        .get(DOCUMENT_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| format!("ヘッダ {DOCUMENT_ID_HEADER} で文書を指してください"))?;
+    check_tab(&window, document_id)?;
+    match document_windows.receive(document_id, message) {
         Ok(()) => Ok(()),
         Err(e @ SyncError::Malformed(_)) => {
-            eprintln!("{}: {e}", window.label());
+            eprintln!("{document_id}: {e}");
             Ok(())
         }
         Err(e) => Err(e.to_string()),
     }
 }
 
-/// 呼んだ文書のウィンドウの文書を、元の場所に保存する（帯の「元の場所に保存」。メニューの「保存」と同じ）。
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` を、元の場所に保存する（帯の「元の場所に保存」。メニューの
+/// 「保存」と同じ）。
 #[tauri::command]
-pub fn document_save_in_place<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>) {
-    crate::closing::save(&app, window.label().to_owned());
+pub fn document_save_in_place<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    document_id: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    crate::closing::save(&app, document_id);
+    Ok(())
 }
 
-/// 呼んだ文書のウィンドウの文書を、送り切らせてから、保存先を決める画面で決めた場所に保存する（帯の「別の場所に保存」）。
-/// 画面を出したらすぐに戻る。
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` を、送り切らせてから、保存先を決める画面で決めた場所に保存する
+/// （帯の「別の場所に保存」）。画面を出したらすぐに戻る。
 #[tauri::command]
-pub fn document_save_as<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>) {
-    let label = window.label().to_owned();
-    crate::closing::flush_then(&app, vec![label.clone()], move |app| {
-        crate::files::save_as(app, label);
+pub fn document_save_as<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    document_id: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    crate::closing::flush_then(&app, vec![document_id.clone()], move |app| {
+        crate::files::save_as(app, document_id);
     });
+    Ok(())
 }
 
-/// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、まだ本体に送っていない変更を送り切った
-/// （`crate::closing::DOCUMENT_FLUSH` への返事）。
+/// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、タブの文書 `document_id` のまだ本体に送っていない変更を
+/// 送り切った（`crate::closing::DOCUMENT_FLUSH` への返事）。
 #[tauri::command]
-pub fn document_flushed<R: Runtime>(window: WebviewWindow<R>, flushes: State<'_, Flushes>) {
-    flushes.done(window.label());
+pub fn document_flushed<R: Runtime>(
+    window: WebviewWindow<R>,
+    flushes: State<'_, Flushes>,
+    document_id: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    flushes.done(&document_id);
+    Ok(())
 }

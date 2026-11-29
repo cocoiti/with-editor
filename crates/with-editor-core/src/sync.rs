@@ -1,8 +1,13 @@
-//! 文書のウィンドウ（画面の Yjs の複製）と正本（yrs）の同期の窓口（`docs/spec/sync.md`）。
+//! 文書のウィンドウのタブの文書（画面の Yjs の複製）と正本（yrs）の同期の窓口（`docs/spec/sync.md`）。
+//!
+//! 開いている文書には ID（`doc-{連番}`）を振り、画面とのやりとりは文書の ID で指す。1 つの文書のウィンドウは
+//! 複数の文書（タブ）につながる。どの文書がどのウィンドウのタブかは [`crate::tabs`] が持つ
+//! （`docs/adr/2026-11-29-tabs-address-documents-by-id.md`）。以下で「ウィンドウ」「ラベル」と書くのは、
+//! その文書のタブの文書と、文書の ID のこと。
 //!
 //! やりとりは y-sync（y-protocols の sync）のメッセージ（SyncStep1・SyncStep2・Update）を 1 つずつ送る
 //! （`docs/adr/2026-11-28-window-sync-over-ipc.md`）。画面が SyncStep1 を送ると、本体は SyncStep2 と
-//! 自分の SyncStep1 を返す。画面から届いた更新は出どころ `human:{ウィンドウのラベル}` で正本に入れ、
+//! 自分の SyncStep1 を返す。画面から届いた更新は出どころ `human:{文書の ID}` で正本に入れ、
 //! 正本のほかの更新（エージェントの編集など）はトランザクションが終わったらすぐにウィンドウに送る。
 //! 画面から届いた更新をその画面には送り返さない。
 //!
@@ -31,8 +36,8 @@ use crate::{
     files::{self, CreateError, SaveAsError},
 };
 
-/// 文書のウィンドウのラベルの頭（`src-tauri/src/windows.rs` と同じ）。
-pub const WINDOW_LABEL_PREFIX: &str = "doc-";
+/// 文書の ID の頭（ID は `doc-{連番}`。画面の `src/document/window.ts` も同じ形で受け取る）。
+pub const DOCUMENT_ID_PREFIX: &str = "doc-";
 
 /// ウィンドウに y-sync のメッセージ（1 つ分のバイト列）を送る。
 pub type Sender = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -206,7 +211,7 @@ pub type SaveStatusListener = Arc<dyn Fn(&str, &str, &SaveStatus) + Send + Sync>
 /// 文書のウィンドウの文書に、外部の変更を取り込んだことを受け取る。引数はウィンドウのラベル。
 pub type ImportedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// 開いている文書のウィンドウ（ラベル `doc-{連番}`）と、その同期の窓口・自動保存（`docs/spec/files.md`）。
+/// 開いている文書（ID `doc-{連番}`）と、その同期の窓口・自動保存（`docs/spec/files.md`）。
 /// `clone` しても同じものを指す。
 #[derive(Clone, Default)]
 pub struct DocumentWindows {
@@ -321,7 +326,7 @@ impl DocumentWindows {
             });
         }
         windows.next += 1;
-        let label = format!("{WINDOW_LABEL_PREFIX}{}", windows.next);
+        let label = format!("{DOCUMENT_ID_PREFIX}{}", windows.next);
         let autosave = Arc::new(self.start_autosave(&label, &document));
         windows.windows.insert(
             label.clone(),
@@ -498,7 +503,7 @@ impl DocumentWindows {
             .keys()
             .map(|label| {
                 let number = label
-                    .strip_prefix(WINDOW_LABEL_PREFIX)
+                    .strip_prefix(DOCUMENT_ID_PREFIX)
                     .and_then(|n| n.parse().ok())
                     .unwrap_or(u64::MAX);
                 (number, label.clone())

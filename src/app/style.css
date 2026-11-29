@@ -128,7 +128,7 @@ body {
   margin-bottom: 8px;
 }
 
-/* 文書のウィンドウの枠: 上から帯の欄・エディタ（右に右の欄）、最下段に下端の欄（24px）。 */
+/* 文書のウィンドウの枠: 上からタブの列（36px）・帯の欄・エディタ（右に右の欄）、最下段に下端の欄（24px）。 */
 html:has(#app[data-kind="document"]),
 html:has(#app[data-kind="document"]) body,
 #app[data-kind="document"] {
@@ -139,19 +139,28 @@ html:has(#app[data-kind="document"]) body,
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto minmax(0, 1fr) 24px;
+  grid-template-rows: 36px auto minmax(0, 1fr) 24px;
   height: 100%;
+}
+
+.document-tab-bar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
 }
 
 .document-banners {
   grid-column: 1 / -1;
+  grid-row: 2;
   display: flex;
   flex-direction: column;
 }
 
 .document-editor {
   grid-column: 1;
-  grid-row: 2;
+  grid-row: 3;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -159,7 +168,7 @@ html:has(#app[data-kind="document"]) body,
 
 .document-side {
   grid-column: 2;
-  grid-row: 2;
+  grid-row: 3;
   width: 320px;
   min-height: 0;
   overflow: auto;
@@ -173,19 +182,111 @@ html:has(#app[data-kind="document"]) body,
 
 .document-status {
   grid-column: 1 / -1;
-  grid-row: 3;
+  grid-row: 4;
   box-sizing: border-box;
   height: 24px;
   padding: 0 8px;
   display: flex;
   align-items: center;
-  gap: 12px;
   border-top: 1px solid var(--border);
   background: var(--panel);
   color: var(--muted);
   font-size: 12px;
   overflow: hidden;
   white-space: nowrap;
+}
+
+.document-status-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow: hidden;
+}
+
+/*
+ * タブの列（docs/spec/app.md の「タブの列」）。入りきらないときは横にスクロールする。タブの幅は名前に合わせて
+ * 120〜240px にし、入らない名前は末尾を … で切る。選んでいるタブの背景はエディタと同じ色にする。
+ */
+.tab-bar {
+  display: flex;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tab {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: max-content;
+  min-width: 120px;
+  max-width: 240px;
+  height: 100%;
+  padding: 0 6px 0 12px;
+  border-right: 1px solid var(--border);
+  background: rgba(127, 127, 127, 0.08);
+  cursor: default;
+  user-select: none;
+}
+
+.tab[aria-selected="true"] {
+  background: var(--bg);
+}
+
+.tab-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab:not([aria-selected="true"]) .tab-label {
+  opacity: 0.7;
+}
+
+.tab-folder {
+  opacity: 0.6;
+}
+
+/* 閉じるボタン（16px）。選んでいるタブとポインタを置いているタブに × を出す。未保存なら、ポインタを置くまで ● を出す。 */
+.tab-close {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  visibility: hidden;
+}
+
+.tab-close:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
+
+.tab[aria-selected="true"] .tab-close,
+.tab:hover .tab-close,
+.tab[data-dirty] .tab-close {
+  visibility: visible;
+}
+
+.tab-dirty-mark,
+.tab[data-dirty]:not(:hover) .tab-close-mark,
+.tab[data-dirty]:hover .tab-dirty-mark {
+  display: none;
+}
+
+.tab[data-dirty]:not(:hover) .tab-dirty-mark {
+  display: inline;
 }
 
 .banner {

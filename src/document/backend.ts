@@ -1,27 +1,97 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { DocumentWindowInfo, SyncTransport } from "./sync";
 
-/** 本体のコマンドの名前（src-tauri/src/commands/document.rs）。 */
+/** 本体のコマンドの名前（src-tauri/src/commands/document.rs・src-tauri/src/commands/tabs.rs）。 */
 export const DOCUMENT_SYNC_CONNECT = "document_sync_connect";
 export const DOCUMENT_SYNC = "document_sync";
 export const DOCUMENT_FLUSHED = "document_flushed";
 export const DOCUMENT_SAVE_IN_PLACE = "document_save_in_place";
 export const DOCUMENT_SAVE_AS = "document_save_as";
+export const DOCUMENT_WINDOW_TABS = "document_window_tabs";
+export const TAB_SELECT = "tab_select";
+export const TAB_SELECT_NUMBER = "tab_select_number";
+export const TAB_STEP = "tab_step";
+export const TAB_CLOSE = "tab_close";
 
-/** 閉じる・保存・終了の前に、まだ送っていない変更を送り切ったことを本体に知らせる（src-tauri/src/closing.rs）。 */
-export async function notifyFlushed(): Promise<void> {
-  await invoke(DOCUMENT_FLUSHED);
+/**
+ * `document_sync` で、どの文書のメッセージかを渡すヘッダ（src-tauri/src/commands/document.rs の
+ * `DOCUMENT_ID_HEADER`）。本文は生のバイト列なので、文書の ID は引数ではなくヘッダで渡す。
+ */
+export const DOCUMENT_ID_HEADER = "document-id";
+
+/** 画面に出す 1 つのタブ（本体の `TabInfo`）。 */
+export interface TabInfo {
+  documentId: string;
+  /** ファイル名。 */
+  name: string;
+  /** 絶対パス。 */
+  path: string;
+  /** 未保存の印。 */
+  dirty: boolean;
 }
 
-/** 帯の「元の場所に保存」「別の場所に保存」を本体に頼む（docs/spec/files.md の「ファイルがなくなったとき」）。 */
-export const tauriFileActions = {
-  async saveInPlace(): Promise<void> {
-    await invoke(DOCUMENT_SAVE_IN_PLACE);
+/** 文書のウィンドウのタブ（本体の `TabsPayload`。イベント `document-tabs` の中身）。 */
+export interface TabsState {
+  /** 本体が変えるたびに増やす番号。古い知らせを捨てるのに使う。 */
+  revision: number;
+  /** タブ。左から順。 */
+  tabs: TabInfo[];
+  /** 選んでいるタブの文書の ID。 */
+  selected: string;
+}
+
+/** タブの操作を本体に頼む。並びと選んでいるタブは本体が持ち、変えたらイベント `document-tabs` で届く。 */
+export interface TabsBackend {
+  /** 今のウィンドウのタブ。 */
+  current(): Promise<TabsState>;
+  /** そのタブを選ぶ。 */
+  select(documentId: string): Promise<void>;
+  /** 左から `number` 番目（1〜8。9 はいちばん右）のタブを選ぶ。 */
+  selectNumber(number: number): Promise<void>;
+  /** 右（`forward`）・左のタブを選ぶ。端からは反対の端へ回る。 */
+  step(forward: boolean): Promise<void>;
+  /** そのタブを閉じる（「タブを閉じる」と同じ手順。書けなければ本体がダイアログを出す）。 */
+  close(documentId: string): Promise<void>;
+}
+
+export const tauriTabsBackend: TabsBackend = {
+  current: () => invoke<TabsState>(DOCUMENT_WINDOW_TABS),
+  async select(documentId) {
+    await invoke(TAB_SELECT, { documentId });
   },
-  async saveAs(): Promise<void> {
-    await invoke(DOCUMENT_SAVE_AS);
+  async selectNumber(number) {
+    await invoke(TAB_SELECT_NUMBER, { number });
+  },
+  async step(forward) {
+    await invoke(TAB_STEP, { forward });
+  },
+  async close(documentId) {
+    await invoke(TAB_CLOSE, { documentId });
   },
 };
+
+/** 閉じる・保存・終了の前に、文書のまだ送っていない変更を送り切ったことを本体に知らせる（src-tauri/src/closing.rs）。 */
+export async function notifyFlushed(documentId: string): Promise<void> {
+  await invoke(DOCUMENT_FLUSHED, { documentId });
+}
+
+/** 帯の「元の場所に保存」「別の場所に保存」で本体に頼むこと。 */
+export interface FileActions {
+  saveInPlace(): Promise<void>;
+  saveAs(): Promise<void>;
+}
+
+/** 文書の帯の「元の場所に保存」「別の場所に保存」を本体に頼む（docs/spec/files.md の「ファイルがなくなったとき」）。 */
+export function tauriFileActions(documentId: string): FileActions {
+  return {
+    async saveInPlace() {
+      await invoke(DOCUMENT_SAVE_IN_PLACE, { documentId });
+    },
+    async saveAs() {
+      await invoke(DOCUMENT_SAVE_AS, { documentId });
+    },
+  };
+}
 
 /** 本体から Channel で届いたもの（生のバイト列は ArrayBuffer、模したものは配列のこともある）をバイト列にする。 */
 export function toBytes(message: ArrayBuffer | ArrayLike<number>): Uint8Array {
@@ -29,16 +99,18 @@ export function toBytes(message: ArrayBuffer | ArrayLike<number>): Uint8Array {
 }
 
 /**
- * Tauri の IPC で本体の同期の窓口とやりとりする。画面→本体はコマンドの本文にバイト列をそのまま入れ、
- * 本体→画面は Tauri の Channel でバイト列のまま受け取る（docs/adr/2026-11-28-window-sync-over-ipc.md）。
- * どの文書かは、本体がコマンドを呼んだウィンドウのラベルで決める。
+ * Tauri の IPC で本体の同期の窓口と、文書 `documentId` についてやりとりする。画面→本体はコマンドの本文にバイト列を
+ * そのまま入れ、本体→画面は Tauri の Channel でバイト列のまま受け取る（docs/adr/2026-11-28-window-sync-over-ipc.md）。
+ * どの文書かは文書の ID で指す（docs/adr/2026-11-29-tabs-address-documents-by-id.md）。
  */
-export const tauriSyncTransport: SyncTransport = {
-  connect(onMessage) {
-    const channel = new Channel<ArrayBuffer | number[]>((message) => onMessage(toBytes(message)));
-    return invoke<DocumentWindowInfo>(DOCUMENT_SYNC_CONNECT, { channel });
-  },
-  async send(message) {
-    await invoke(DOCUMENT_SYNC, message);
-  },
-};
+export function tauriSyncTransport(documentId: string): SyncTransport {
+  return {
+    connect(onMessage) {
+      const channel = new Channel<ArrayBuffer | number[]>((message) => onMessage(toBytes(message)));
+      return invoke<DocumentWindowInfo>(DOCUMENT_SYNC_CONNECT, { documentId, channel });
+    },
+    async send(message) {
+      await invoke(DOCUMENT_SYNC, message, { headers: { [DOCUMENT_ID_HEADER]: documentId } });
+    },
+  };
+}

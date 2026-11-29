@@ -1,10 +1,11 @@
+import { openSearchPanel } from "@codemirror/search";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_SESSION_STARTED, MENU_AGENT_EDITS } from "../agent-edits/backend";
 import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
 import { session } from "../agent-edits/test-support";
 import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
 import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
-import { fakeSyncBackend, fakeTimers, flush } from "./test-support";
+import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
 import {
   DOCUMENT_FLUSH,
   DOCUMENT_IMPORTED,
@@ -21,6 +22,7 @@ import {
   SAVE_IN_PLACE_LABEL,
   SYNC_TROUBLE_MESSAGE,
   mountDocumentWindow,
+  tabShortcut,
 } from "./window";
 
 const windows: DocumentWindow[] = [];
@@ -45,17 +47,19 @@ async function setup(
   const backend = fakeSyncBackend(content, info);
   const timers = fakeTimers();
   const menu = fakeListen();
-  const flushed = vi.fn(async () => {});
+  const flushed = vi.fn(async (_documentId: string) => {});
   const fileActions = { saveInPlace: vi.fn(async () => {}), saveAs: vi.fn(async () => {}) };
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
+  const tabs = fakeTabsBackend([tabInfo("doc-1", info.name, info.path)]);
   const root = document.createElement("div");
   document.body.append(root);
   const win = await mountDocumentWindow(root, {
-    transport: backend.transport,
+    transport: () => backend.transport,
     listen: menu.listen,
     flushed,
-    fileActions,
-    agentEdits,
+    fileActions: () => fileActions,
+    agentEdits: () => agentEdits,
+    tabs: tabs.backend,
     setTimer: timers.setTimer,
   });
   windows.push(win);
@@ -140,6 +144,7 @@ describe("mountDocumentWindow", () => {
     await flush();
 
     expect(flushed).toHaveBeenCalledTimes(1);
+    expect(flushed).toHaveBeenCalledWith("doc-1");
     expect(backend.text()).toBe("打った本文\n");
   });
 
@@ -247,5 +252,257 @@ describe("mountDocumentWindow", () => {
     expect(menu.has(DOCUMENT_SAVE_STATUS)).toBe(false);
     expect(menu.has(DOCUMENT_IMPORTED)).toBe(false);
     expect(menu.has(MENU_AGENT_EDITS)).toBe(false);
+  });
+});
+
+/** タブ `a.md`（doc-1）・`b.md`（doc-2）のウィンドウ。`a.md` を選んでいる。 */
+async function setupTabs(contents: Record<string, string> = { "doc-1": "一\n", "doc-2": "二\n" }) {
+  const ids = Object.keys(contents);
+  const names = ["a.md", "b.md", "c.md"];
+  const backends = new Map(
+    ids.map((id, i) => [
+      id,
+      fakeSyncBackend(contents[id], { name: names[i], path: `/tmp/${names[i]}` }),
+    ]),
+  );
+  const timers = fakeTimers();
+  const menu = fakeListen();
+  const flushed = vi.fn(async (_documentId: string) => {});
+  const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
+  const tabs = fakeTabsBackend(ids.map((id, i) => tabInfo(id, names[i])));
+  const root = document.createElement("div");
+  document.body.append(root);
+  const win = await mountDocumentWindow(root, {
+    transport: (id) => backends.get(id)!.transport,
+    listen: menu.listen,
+    flushed,
+    fileActions: () => ({ saveInPlace: async () => {}, saveAs: async () => {} }),
+    agentEdits: () => agentEdits,
+    tabs: tabs.backend,
+    setTimer: timers.setTimer,
+  });
+  windows.push(win);
+  tabs.onChange((state) => void win.applyTabs(state));
+  await win.synced;
+  // 選んでいないタブの文書も作り終える。
+  await flush();
+  const select = async (documentId: string) => {
+    tabs.change({ selected: documentId });
+    await flush();
+  };
+  const tab = (documentId: string) => win.tabs.find((t) => t.documentId === documentId)!;
+  return { backends, timers, menu, flushed, tabs, root, win, select, tab };
+}
+
+describe("タブ", () => {
+  it("タブの列に並べ、選んでいるタブの文書だけをエディタに出す（APP-037・APP-049）", async () => {
+    const { root, win, select } = await setupTabs();
+
+    const tabs = Array.from(root.querySelectorAll<HTMLElement>('[role="tablist"] [role="tab"]'));
+    expect(tabs.map((t) => t.getAttribute("aria-label"))).toEqual(["a.md", "b.md"]);
+    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+    expect(root.querySelectorAll(".cm-content")).toHaveLength(1);
+    expect(root.querySelector(".cm-content")!.textContent).toBe("一");
+    expect(win.layout.element.firstElementChild).toBe(win.layout.tabBar);
+
+    await select("doc-2");
+
+    expect(root.querySelectorAll(".cm-content")).toHaveLength(1);
+    expect(root.querySelector(".cm-content")!.textContent).toBe("二");
+    expect(win.info.name).toBe("b.md");
+    expect(
+      Array.from(root.querySelectorAll('[role="tab"]'), (t) => t.getAttribute("aria-selected")),
+    ).toEqual(["false", "true"]);
+  });
+
+  it("タブを押すと本体に選ぶよう頼み、閉じるボタンと中ボタンでは閉じるよう頼む", async () => {
+    const { root, tabs } = await setupTabs();
+    const [a, b] = Array.from(root.querySelectorAll<HTMLElement>('[role="tab"]'));
+
+    b.click();
+    a.querySelector<HTMLButtonElement>(".tab-close")!.click();
+    b.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
+
+    expect(tabs.calls).toEqual([
+      ["select", "doc-2"],
+      ["close", "doc-1"],
+      ["close", "doc-2"],
+    ]);
+  });
+
+  it("タブを切り替えて戻ると、カーソルと検索の欄が元のとおりに出る（APP-038・APP-053）", async () => {
+    const { win, select, tab } = await setupTabs({ "doc-1": "一\n二\n三\n四\n五\n", "doc-2": "" });
+    const view = tab("doc-1").editor.view;
+    view.dispatch({ selection: { anchor: 8 } });
+    openSearchPanel(view);
+    const input = view.dom.querySelector<HTMLInputElement>(".cm-search input[name=search]")!;
+    input.value = "りんご";
+
+    await select("doc-2");
+    expect(win.layout.element.querySelector(".cm-search")).toBeNull();
+    await select("doc-1");
+
+    expect(win.editor.view).toBe(view);
+    expect(view.state.selection.main.head).toBe(8);
+    expect(
+      win.layout.element.querySelector<HTMLInputElement>(".cm-search input[name=search]")?.value,
+    ).toBe("りんご");
+  });
+
+  it("「取り消す」は選んでいるタブの文書で人間が打ったものだけを戻す（APP-046・EDIT-013）", async () => {
+    const { menu, select, tab, backends } = await setupTabs({ "doc-1": "", "doc-2": "" });
+    for (const [id, text] of [
+      ["doc-1", "あいう"],
+      ["doc-2", "かき"],
+    ] as const) {
+      tab(id).editor.view.dispatch({ changes: { from: 0, insert: text }, userEvent: "input.type" });
+    }
+    await flush();
+
+    await select("doc-2");
+    menu.send(MENU_UNDO);
+    await flush();
+    expect(backends.get("doc-2")!.text()).toBe("");
+    expect(backends.get("doc-1")!.text()).toBe("あいう");
+
+    await select("doc-1");
+    menu.send(MENU_UNDO);
+    await flush();
+    expect(backends.get("doc-1")!.text()).toBe("");
+  });
+
+  it("文書あてのイベントはその文書のタブだけに届け、帯はそのタブを選んでいるときだけ出す（SYNC-013）", async () => {
+    const { menu, win, select, flushed, tab } = await setupTabs();
+    const message = "保存できません: 書き込みの権限がありません";
+
+    menu.send(DOCUMENT_SAVE_STATUS, { documentId: "doc-1", dirty: true, error: message });
+    menu.send(DOCUMENT_FLUSH, { documentId: "doc-2" });
+    await flush();
+
+    expect(saveBanner(win)?.textContent).toBe(message);
+    expect(flushed.mock.calls).toEqual([["doc-2"]]);
+    await select("doc-2");
+    expect(saveBanner(win)).toBeNull();
+    expect(win.layout.element.textContent).not.toContain(message);
+    await select("doc-1");
+    expect(saveBanner(win)?.textContent).toBe(message);
+    expect(tab("doc-2").parts.banners.childElementCount).toBe(0);
+  });
+
+  it("選んでいないタブの文書に外部の変更を取り込んでも知らせは出さない", async () => {
+    const { menu, win } = await setupTabs();
+
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-2" });
+    expect(toast(win)?.hidden).toBe(true);
+    menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
+    expect(toast(win)?.hidden).toBe(false);
+  });
+
+  it("右の欄の出す・隠すはタブを切り替えても変えず、中身は選んでいるタブのものにする（APP-050）", async () => {
+    const { menu, win, select, tab } = await setupTabs();
+
+    menu.send(MENU_AGENT_EDITS);
+    await select("doc-2");
+
+    expect(win.layout.side.hidden).toBe(false);
+    expect(win.layout.side.firstElementChild).toBe(tab("doc-2").parts.side);
+    expect(win.layout.statusBar.firstElementChild).toBe(tab("doc-2").parts.statusBar);
+  });
+
+  it("セッションの変化はすべてのタブの文書に届く（AGENT-029）", async () => {
+    const { menu, tab } = await setupTabs();
+
+    menu.send(AGENT_SESSION_STARTED, session("s1", "A"));
+    menu.send(AGENT_SESSION_STARTED, session("s2", "B"));
+
+    for (const id of ["doc-1", "doc-2"]) {
+      expect(
+        tab(id)
+          .agentEdits.store.connected()
+          .map((s) => [s.name, s.color]),
+      ).toEqual([
+        ["A", "#2563eb"],
+        ["B", "#dc2626"],
+      ]);
+    }
+  });
+
+  it("なくなったタブの文書は捨て、選んでいるタブを出し直す（APP-039）", async () => {
+    const { root, tabs, win, tab } = await setupTabs();
+    const closed = tab("doc-1");
+    const destroy = vi.spyOn(closed.doc, "destroy");
+
+    tabs.change({ tabs: [tabInfo("doc-2", "b.md")], selected: "doc-2" });
+    await flush();
+
+    expect(destroy).toHaveBeenCalled();
+    expect(win.tabs.map((t) => t.documentId)).toEqual(["doc-2"]);
+    expect(root.querySelectorAll('[role="tab"]')).toHaveLength(1);
+    expect(root.querySelector(".cm-content")!.textContent).toBe("二");
+  });
+
+  it("新しく増えたタブの文書を作って選ぶ。古い知らせは捨てる", async () => {
+    const { tabs, win } = await setupTabs({ "doc-1": "一\n", "doc-2": "二\n", "doc-3": "三\n" });
+    const state = tabs.state();
+    tabs.change({ tabs: state.tabs.slice(0, 2), selected: "doc-1" });
+    await flush();
+    expect(win.tabs).toHaveLength(2);
+
+    tabs.change({ tabs: state.tabs, selected: "doc-3" });
+    await flush();
+    await win.applyTabs({ ...state, revision: 0, selected: "doc-1" });
+
+    expect(win.tabs.map((t) => t.documentId)).toEqual(["doc-1", "doc-2", "doc-3"]);
+    expect(win.info.name).toBe("c.md");
+  });
+
+  it("Cmd+1〜Cmd+9・Cmd+Shift+]・Cmd+Shift+[ を本体への頼みにする（APP-042）", async () => {
+    const { tabs } = await setupTabs();
+
+    for (const init of [
+      { key: "2", code: "Digit2", metaKey: true },
+      { key: "}", code: "BracketRight", metaKey: true, shiftKey: true },
+      { key: "{", code: "BracketLeft", metaKey: true, shiftKey: true },
+      { key: "2", code: "Digit2", ctrlKey: true },
+    ]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true }));
+    }
+
+    expect(tabs.calls).toEqual([
+      ["selectNumber", 2],
+      ["step", true],
+      ["step", false],
+    ]);
+  });
+});
+
+describe("tabShortcut", () => {
+  const key = (init: Partial<KeyboardEvent>) => ({
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    key: "",
+    code: "",
+    ...init,
+  });
+
+  it("Cmd+数字は番号、Cmd+Shift+] と Cmd+Shift+[ は右と左（配列によらず）", () => {
+    expect(tabShortcut(key({ metaKey: true, key: "1", code: "Digit1" }))).toEqual({ number: 1 });
+    expect(tabShortcut(key({ metaKey: true, key: "9", code: "Digit9" }))).toEqual({ number: 9 });
+    expect(tabShortcut(key({ metaKey: true, shiftKey: true, key: "]" }))).toEqual({
+      forward: true,
+    });
+    expect(tabShortcut(key({ metaKey: true, shiftKey: true, code: "BracketLeft" }))).toEqual({
+      forward: false,
+    });
+  });
+
+  it("ほかのキーと組み合わせは扱わない", () => {
+    expect(tabShortcut(key({ metaKey: true, key: "0", code: "Digit0" }))).toBeNull();
+    expect(tabShortcut(key({ ctrlKey: true, key: "1", code: "Digit1" }))).toBeNull();
+    expect(tabShortcut(key({ metaKey: true, altKey: true, key: "1" }))).toBeNull();
+    expect(tabShortcut(key({ metaKey: true, key: "]" }))).toBeNull();
+    expect(tabShortcut(key({ metaKey: true, key: "a" }))).toBeNull();
   });
 });

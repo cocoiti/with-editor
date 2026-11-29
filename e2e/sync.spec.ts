@@ -3,7 +3,7 @@ import { FakeCanonical } from "./support/fake-canonical";
 
 // 同時の変更の収束（docs/spec/sync.md）と人間の取り消し（docs/spec/editor.md の EDIT-004）の、文書のウィンドウの側の受け入れテスト。
 // エージェントの編集は、模した正本に入れた変更（FakeCanonical の agentInsert）がウィンドウに届くことで模す。
-// 画面を Vite で起動し（入口は本番と同じ `/`、ウィンドウのラベルは `doc-1`）、本体の正本と同期の窓口は
+// 画面を Vite で起動し（入口は本番と同じ `/`、ウィンドウのラベルは `window-1`）、本体の正本と同期の窓口は
 // e2e/support/fake-canonical.ts で模す。正本（MCP の `read_document` が読むもの）は FakeCanonical の content() で読む。
 // 正本の側が読めないデータを受け取ったとき（SYNC-011）は、本体の側を
 // crates/with-editor-core/tests/acceptance/sync.rs で確かめる。
@@ -14,7 +14,7 @@ const SYNC_TROUBLE = "本体と同期できません。つなぎ直していま�
 
 async function openDocumentWindow(page: Page, canonical: FakeCanonical): Promise<void> {
   await page.clock.install();
-  await canonical.attach(page, "doc-1");
+  await canonical.attach(page, "window-1");
   await page.goto("/");
   // 正本の内容がウィンドウに届くまで待つ。
   await expect(page.locator(".cm-content")).toContainText("既存の行");
@@ -85,7 +85,7 @@ async function openWithRealClock(
   canonical: FakeCanonical,
   first: string,
 ): Promise<void> {
-  await canonical.attach(page, "doc-1");
+  await canonical.attach(page, "window-1");
   await page.goto("/");
   await expect(page.locator(".cm-content")).toContainText(first);
 }

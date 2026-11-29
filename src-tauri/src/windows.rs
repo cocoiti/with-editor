@@ -1,7 +1,8 @@
 //! アプリのウィンドウ（`docs/spec/app.md` の「ウィンドウ」）。
 //!
 //! 開始・設定・MCP の接続情報のウィンドウは 1 つだけ開く。開いているときにもう一度開こうとしたら、
-//! 新しく開かずに今のウィンドウを前に出す。文書のウィンドウは文書ごとに 1 つ（`commands::document`）。
+//! 新しく開かずに今のウィンドウを前に出す。文書のウィンドウは文書をタブで開き（`crate::tabs`）、文書のウィンドウが
+//! ないときに文書を開いたら作る（`commands::document`）。
 //! 画面（`src/main.ts`）はウィンドウのラベルで出すものを決める。
 
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -62,8 +63,8 @@ impl AppWindow {
     }
 }
 
-/// 文書のウィンドウのラベルの頭（ラベルは `doc-{連番}`。番号は `with_editor_core::sync::DocumentWindows` が振る）。
-pub const DOCUMENT_LABEL_PREFIX: &str = with_editor_core::sync::WINDOW_LABEL_PREFIX;
+/// 文書のウィンドウのラベルの頭（ラベルは `window-{連番}`。番号は `with_editor_core::tabs::Tabs` が振る）。
+pub const DOCUMENT_LABEL_PREFIX: &str = with_editor_core::tabs::WINDOW_LABEL_PREFIX;
 
 /// 文書のウィンドウの大きさ（幅, 高さ）の初め。
 pub const DOCUMENT_WINDOW_SIZE: (f64, f64) = (960.0, 720.0);
@@ -127,7 +128,7 @@ fn previous_document_position<R: Runtime>(
     Some(((position.x, position.y), area))
 }
 
-/// 番号（`doc-{連番}`）のいちばん大きい文書のウィンドウのラベル。
+/// 番号（`window-{連番}`）のいちばん大きい文書のウィンドウのラベル。
 pub fn latest_document_label<'a>(labels: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     labels
         .filter_map(|label| {
@@ -218,9 +219,10 @@ mod tests {
 
     #[test]
     fn 文書のウィンドウのラベルを見分ける() {
-        assert!(is_document_label("doc-1"));
+        assert!(is_document_label("window-1"));
         assert!(!is_document_label("main"));
-        assert!(!is_document_label("document"));
+        assert!(!is_document_label("doc-1"));
+        assert!(!is_document_label("windows"));
     }
 
     #[test]
@@ -231,14 +233,14 @@ mod tests {
     #[test]
     fn 前に開いた文書のウィンドウは番号のいちばん大きいもの() {
         assert_eq!(
-            latest_document_label(["main", "doc-2", "doc-10", "doc-9"].into_iter()),
-            Some("doc-10")
+            latest_document_label(["main", "window-2", "window-10", "window-9"].into_iter()),
+            Some("window-10")
         );
         assert_eq!(
             latest_document_label(["main", "settings"].into_iter()),
             None
         );
-        assert_eq!(latest_document_label(["doc-x"].into_iter()), None);
+        assert_eq!(latest_document_label(["window-x"].into_iter()), None);
     }
 
     const SCREEN: Area = Area {
@@ -282,7 +284,7 @@ mod tests {
         assert!(should_reopen_start(["connection", "settings"].into_iter()));
         assert!(!should_reopen_start(["main"].into_iter()));
         assert!(!should_reopen_start(["settings", "main"].into_iter()));
-        assert!(!should_reopen_start(["doc-1"].into_iter()));
-        assert!(!should_reopen_start(["connection", "doc-2"].into_iter()));
+        assert!(!should_reopen_start(["window-1"].into_iter()));
+        assert!(!should_reopen_start(["connection", "window-2"].into_iter()));
     }
 }

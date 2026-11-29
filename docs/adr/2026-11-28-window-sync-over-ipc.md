@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-tabs-address-documents-by-id
 domain: sync
 summary: ウィンドウと正本は y-protocols の sync のメッセージを 1 つずつ、画面→本体は IPC のコマンドの生のバイト列、本体→画面は Tauri の Channel で運び、送れなかったら SyncStep1 からつなぎ直す（送り直しの列は持たない）
 related: [docs/spec/sync.md, crates/with-editor-core/src/sync.rs, src-tauri/src/commands/document.rs, src/document/sync.ts, src/document/backend.ts, package.json]

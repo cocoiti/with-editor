@@ -1,0 +1,229 @@
+import type { StateEffect } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import * as Y from "yjs";
+import { type AgentEditsUi, createAgentEditsUi } from "../agent-edits/agent-edits";
+import type { AgentEditsBackend } from "../agent-edits/backend";
+import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
+import { type EditorHandle, mountEditor } from "../editor/editor";
+import type { FileActions } from "./backend";
+import { createTabParts, type TabParts } from "./layout";
+import { createDocumentSync, type DocumentWindowInfo, type SyncTransport } from "./sync";
+
+/** 文書の内容を入れる `Y.Text` の名前（本体の `with_editor_core::document::CONTENT`）。 */
+export const CONTENT = "content";
+
+/** 同期できないときの帯（docs/spec/sync.md）。 */
+export const SYNC_BANNER_ID = "sync";
+export const SYNC_TROUBLE_MESSAGE = "本体と同期できません。つなぎ直しています";
+
+/** 保存できないときの帯（docs/spec/files.md の「自動保存」）。文言は本体が作る（`保存できません: {理由}`）。 */
+export const SAVE_BANNER_ID = "save";
+
+/** ファイルがなくなったときの帯（docs/spec/files.md の「ファイルがなくなったとき」）。 */
+export const MISSING_BANNER_ID = "missing";
+export const MISSING_MESSAGE = "ファイルが見つかりません";
+export const SAVE_IN_PLACE_LABEL = "元の場所に保存";
+export const SAVE_AS_LABEL = "別の場所に保存";
+
+/** アプリの外で UTF-8 でない内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
+export const NOT_UTF8_BANNER_ID = "not-utf8";
+export const NOT_UTF8_MESSAGE = "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
+
+/** 外部の変更を取り込んだときの知らせ（docs/spec/files.md の「外部の変更」）。 */
+export const IMPORTED_MESSAGE = "アプリの外での変更を取り込みました";
+export const IMPORTED_NOTICE_MS = 3000;
+
+/** 本体が外部の変更を取り込んだことを知らせるイベント（src-tauri/src/closing.rs）。 */
+export const DOCUMENT_IMPORTED = "document-imported";
+
+/** 閉じる・保存・終了の前に、本体が送り切らせるイベント（src-tauri/src/closing.rs）。 */
+export const DOCUMENT_FLUSH = "document-flush";
+
+/** 本体が保存の状態を送るイベント（src-tauri/src/closing.rs）。 */
+export const DOCUMENT_SAVE_STATUS = "document-save-status";
+
+/** 本体の保存の状態（`with_editor_core::autosave::SaveStatus`）。題名の未保存の印は本体が付ける。 */
+export interface SaveStatus {
+  dirty: boolean;
+  /** 帯の文言（`保存できません: {理由}`）。書けていれば `null`。 */
+  error: string | null;
+  /** ファイルがなくなっている。 */
+  missing?: boolean;
+  /** アプリの外で UTF-8 でない内容に変わった。 */
+  notUtf8?: boolean;
+}
+
+export interface DocumentTabOptions {
+  /** 本体の文書の ID。 */
+  documentId: string;
+  transport: SyncTransport;
+  /** このタブの文書あてのイベント（src/document/window.ts が振り分けたもの）を受け取る。 */
+  listen: WindowListen;
+  /** 送り切ったことを本体に知らせる。 */
+  flushed: () => Promise<void>;
+  /** 帯のボタンで本体に頼む。 */
+  fileActions: FileActions;
+  /** エージェントの編集の見え方のために本体とやりとりする。 */
+  agentEdits: AgentEditsBackend;
+  /** 外部の変更を取り込んだ知らせを出す（選んでいるタブのときだけ呼ぶ）。 */
+  notify(message: string, ms: number): void;
+  /** このタブを選んでいるか。 */
+  isSelected(): boolean;
+  /** 単体テストで時計を差し替える。 */
+  setTimer?: (callback: () => void, ms: number) => unknown;
+}
+
+/** 文書のウィンドウの 1 つのタブの文書。 */
+export interface DocumentTab {
+  readonly documentId: string;
+  readonly doc: Y.Doc;
+  /** 文書のウィンドウの枠に入れる部品。 */
+  readonly parts: TabParts;
+  readonly info: DocumentWindowInfo;
+  readonly editor: EditorHandle;
+  readonly agentEdits: AgentEditsUi;
+  /** 本体から正本の内容が初めて届いたら解決する。 */
+  readonly synced: Promise<void>;
+  /** 枠から外す前に呼ぶ。スクロールの位置を覚え、外している間に入った変更に合わせて位置をずらし続ける。 */
+  deactivate(): void;
+  /** 枠に入れたあとに呼ぶ。覚えたスクロールの位置に戻し、エディタにフォーカスを置く。 */
+  activate(): void;
+  destroy(): void;
+}
+
+/**
+ * 1 つのタブの文書を作る。本体の正本と同期を始め（docs/spec/sync.md）、エディタ（docs/spec/editor.md）と
+ * メニューの「取り消す」「やり直す」をつなぎ、右の欄・下端の欄・エディタにエージェントの編集の見え方
+ * （docs/spec/agent-edits.md）を入れる。取り消しの履歴・検索の欄・カーソル・帯はこのタブが持つ。
+ * 画面の `Y.Doc` の client ID は Yjs の既定の乱数にする（本体とは別）。
+ */
+export async function mountDocumentTab({
+  documentId,
+  transport,
+  listen,
+  flushed,
+  fileActions,
+  agentEdits,
+  notify,
+  isSelected,
+  setTimer,
+}: DocumentTabOptions): Promise<DocumentTab> {
+  const parts = createTabParts();
+  const doc = new Y.Doc();
+  const ytext = doc.getText(CONTENT);
+  let markSynced: () => void = () => {};
+  const synced = new Promise<void>((resolve) => {
+    markSynced = resolve;
+  });
+  const ask = (action: () => Promise<void>) => () => {
+    action().catch((error: unknown) => console.error("保存を本体に頼めません", error));
+  };
+  const missingBanner = () => {
+    const content = document.createDocumentFragment();
+    const text = document.createElement("span");
+    text.textContent = MISSING_MESSAGE;
+    content.append(text);
+    for (const [label, action] of [
+      [SAVE_IN_PLACE_LABEL, fileActions.saveInPlace],
+      [SAVE_AS_LABEL, fileActions.saveAs],
+    ] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", ask(action));
+      content.append(button);
+    }
+    return content;
+  };
+  const showStatus = ({
+    error,
+    missing,
+    notUtf8,
+  }: {
+    error?: string | null;
+    missing?: boolean;
+    notUtf8?: boolean;
+  }) => {
+    if (error) parts.showBanner(SAVE_BANNER_ID, error, "error");
+    else parts.hideBanner(SAVE_BANNER_ID);
+    // ボタンを押している間に作り直さないよう、出ていないときだけ作る。
+    if (!missing) parts.hideBanner(MISSING_BANNER_ID);
+    else if (!parts.banners.querySelector(`[data-banner="${MISSING_BANNER_ID}"]`))
+      parts.showBanner(MISSING_BANNER_ID, missingBanner(), "warning");
+    if (notUtf8) parts.showBanner(NOT_UTF8_BANNER_ID, NOT_UTF8_MESSAGE, "warning");
+    else parts.hideBanner(NOT_UTF8_BANNER_ID);
+  };
+  const sync = createDocumentSync(doc, transport, {
+    setTimer,
+    onSynced: () => markSynced(),
+    // つなぎ直したときも、本体の今の状態に合わせる。
+    onConnected: (connected) => showStatus({ ...connected, error: connected.saveError }),
+    onTrouble: (troubled) => {
+      if (troubled) parts.showBanner(SYNC_BANNER_ID, SYNC_TROUBLE_MESSAGE, "error");
+      else parts.hideBanner(SYNC_BANNER_ID);
+    },
+  });
+
+  const info = await sync.start();
+  const agentEditsUi = createAgentEditsUi(parts, doc, { listen, backend: agentEdits });
+  // 選んでいない間のスクロールの位置。変更が入るたびに位置をずらす（docs/spec/sync.md の SYNC-012）。
+  let scroll: StateEffect<unknown> | null = null;
+  const editor = mountEditor(parts.editor, {
+    ytext,
+    fileName: info.name,
+    extensions: [
+      agentEditsUi.extension,
+      EditorView.updateListener.of((update) => {
+        if (scroll && update.docChanged) scroll = scroll.map(update.changes) ?? null;
+      }),
+    ],
+  });
+  const disconnectMenu = await connectEditMenu(editor, listen);
+  const disconnectAgentEdits = await agentEditsUi.connect(editor.view, {
+    ytext,
+    undoManager: editor.undoManager,
+  });
+  const unlisten = await Promise.all([
+    listen(DOCUMENT_FLUSH, () => {
+      void sync
+        .flush()
+        .then(flushed)
+        .catch((error: unknown) => console.error("送り切ったことを本体に知らせられません", error));
+    }),
+    listen(DOCUMENT_SAVE_STATUS, (payload) => showStatus(payload as SaveStatus)),
+    listen(DOCUMENT_IMPORTED, () => {
+      if (isSelected()) notify(IMPORTED_MESSAGE, IMPORTED_NOTICE_MS);
+    }),
+  ]);
+
+  return {
+    documentId,
+    doc,
+    parts,
+    info,
+    editor,
+    agentEdits: agentEditsUi,
+    synced,
+    deactivate() {
+      scroll = editor.view.scrollSnapshot();
+    },
+    activate() {
+      const view = editor.view;
+      view.requestMeasure();
+      if (scroll) {
+        const effect = scroll;
+        scroll = null;
+        view.dispatch({ effects: effect });
+      }
+      view.focus();
+    },
+    destroy() {
+      disconnectMenu();
+      disconnectAgentEdits();
+      unlisten.forEach((stop) => stop());
+      sync.destroy();
+      editor.destroy();
+      doc.destroy();
+    },
+  };
+}

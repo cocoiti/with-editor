@@ -166,8 +166,9 @@ export class FakeCanonical {
   }
 
   /**
-   * `page` を、ラベル `label` の文書のウィンドウとしてこの正本につなぐ（`page.goto` の前に呼ぶ）。
-   * `extra` のコマンドも模す（呼ばれたことは window.__IPC_CALLS__ に残る）。
+   * `page` を、ラベル `label` の文書のウィンドウとしてこの正本につなぐ（`page.goto` の前に呼ぶ）。ウィンドウの
+   * タブは、この正本の文書（ID `doc-1`、`a.md`）の 1 つだけにする（`document_window_tabs`）。タブの操作の
+   * コマンドは何もしない。`extra` のコマンドも模す（呼ばれたことは window.__IPC_CALLS__ に残る）。
    */
   async attach(page: Page, label: string, extra: IpcHandlers = {}): Promise<void> {
     this.page = page;
@@ -210,6 +211,16 @@ export class FakeCanonical {
         },
         // エージェントの編集の見え方（e2e/agent-edits.spec.ts などは extra で差し替える）。
         agent_edits_connect: () => ({ sessions: [], edits: [] }),
+        // タブ（docs/spec/app.md の「タブ」）。e2e/app.spec.ts などは extra で差し替える。
+        document_window_tabs: () => ({
+          revision: 1,
+          tabs: [{ documentId: "doc-1", name: "a.md", path: "/Users/u/a.md", dirty: false }],
+          selected: "doc-1",
+        }),
+        tab_select: () => null,
+        tab_select_number: () => null,
+        tab_step: () => null,
+        tab_close: () => null,
         ...extra,
         document_flushed: () => {
           const w = window as unknown as Record<string, unknown>;

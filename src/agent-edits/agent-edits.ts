@@ -8,7 +8,6 @@ import {
   AGENT_SESSION_ENDED,
   AGENT_SESSION_STARTED,
   type AgentEditsBackend,
-  MENU_AGENT_EDITS,
 } from "./backend";
 import { agentEditsExtension } from "./decorations";
 import { createAgentEditsPanel } from "./panel";
@@ -22,11 +21,13 @@ import {
   createAgentEditsStore,
 } from "./store";
 
-/** 部品を入れる文書のウィンドウの枠（src/document/layout.ts）。 */
+/**
+ * 部品を入れる、タブの文書の右の欄と下端の欄の中身（src/document/layout.ts の `TabParts`）。右の欄の出す・隠す
+ * （メニューの「エージェントの編集」）はウィンドウごとなので、文書のウィンドウ（src/document/window.ts）が受け持つ。
+ */
 export interface AgentEditsHost {
   readonly side: HTMLElement;
   readonly statusBar: HTMLElement;
-  setSideVisible(visible: boolean): void;
 }
 
 export interface AgentEditsUi {
@@ -44,8 +45,8 @@ export interface AgentEditsUi {
 }
 
 /**
- * 文書のウィンドウの、エージェントの編集の見え方（docs/spec/agent-edits.md）。下端の欄に接続中のエージェントを、
- * 右の欄に編集の一覧（メニューの「エージェントの編集」で出す・隠す）を入れ、エディタに強調とカーソルを出す。
+ * タブの文書の、エージェントの編集の見え方（docs/spec/agent-edits.md）。下端の欄に接続中のエージェントを、
+ * 右の欄に編集の一覧を入れ、エディタに強調とカーソルを出す。色はこの文書の記録（store）ごとに割り当てる。
  */
 export function createAgentEditsUi(
   host: AgentEditsHost,
@@ -91,7 +92,6 @@ export function createAgentEditsUi(
         listen(AGENT_SESSION_STARTED, (p) => store.sessionStarted(p as AgentSessionPayload)),
         listen(AGENT_SESSION_ENDED, (p) => store.sessionEnded(p as AgentSessionPayload)),
         listen(AGENT_EDIT_ADDED, (p) => store.editAdded(p as AgentEditPayload)),
-        listen(MENU_AGENT_EDITS, () => host.setSideVisible(host.side.hidden !== false)),
       ]);
       try {
         store.load(await backend.connect());

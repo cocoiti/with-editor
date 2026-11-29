@@ -1,14 +1,14 @@
 //! 受け入れテスト: `docs/spec/files.md` の「開く」「新しく作る」の本体の側。
 //!
-//! OS のファイルを選ぶ画面・保存先を決める画面で「選んだ」「決めた」は、そのパスを文書のウィンドウの登録
-//! （`with_editor_core::sync::DocumentWindows`）の `open`・`create` に渡すことに読み替える。「ウィンドウが開く」は
-//! 新しいラベルが振られること、「ウィンドウは増えず、既存のウィンドウが前に出る」は同じラベルが返ることに読み替える
-//! （ラベルのウィンドウを出す・前に出すのは `src-tauri/src/commands/document.rs`）。ダイアログの題名と本文は
-//! 本体が作る [`Notice`] の値で確かめる。
+//! OS のファイルを選ぶ画面・保存先を決める画面で「選んだ」「決めた」は、そのパスを文書の登録
+//! （`with_editor_core::sync::DocumentWindows`）の `open`・`create` に渡すことに読み替える。「ウィンドウ（タブ）が開く」は
+//! 新しい文書の ID（`label`）が振られること、「増えず、既存のウィンドウが前に出る」は同じ ID が返ることに読み替える
+//! （文書の ID をタブに置いてウィンドウを出す・前に出すのは `src-tauri/src/commands/document.rs`。タブの並びは
+//! `with_editor_core::tabs::Tabs`）。ダイアログの題名と本文は本体が作る [`Notice`] の値で確かめる。
 //!
 //! FILE-024 は名前の欄に入れる既定の名前（`files::DEFAULT_NEW_FILE_NAME`）で、FILE-056 は選ぶ画面に渡す絞り込み
 //! （`files::FILTER_NAME`・`files::is_target_extension`）で確かめる。FILE-016 の画面の側は `e2e/files.spec.ts` で、
-//! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024・FILE-056 の OS の画面・APP-032 と、ダイアログが OS の画面に出ること）は
+//! 画面の側（FILE-014〜FILE-018・FILE-019 の画面・FILE-022・FILE-024・FILE-056 の OS の画面・APP-047 と、ダイアログが OS の画面に出ること）は
 //! `docs/manual-tests/files.md` の手順で確かめる。
 //!
 //! 「改行コード」「自動保存」「閉じる」（FILE-004〜FILE-006・FILE-011・FILE-013・FILE-030 の保存・FILE-032〜FILE-039・
@@ -19,7 +19,7 @@
 //! ウィンドウの題名は、本体が知らせる保存の状態（`DocumentWindows::with_save_status_listener`）から
 //! `autosave::window_title` で作ったものとし、ダイアログの題名・ボタンは本体の値で確かめる。
 //! 画面の側（帯の文言・送り切ってから閉じる）は `e2e/files.spec.ts` で、OS のダイアログ・ウィンドウの題名・
-//! メニュー（FILE-040）は `docs/manual-tests/files.md` の手順で確かめる。
+//! メニュー（FILE-059）は `docs/manual-tests/files.md` の手順で確かめる。
 
 use std::{
     fs,
@@ -38,6 +38,7 @@ use with_editor_core::{
         CreateError, DEFAULT_NEW_FILE_NAME, EXTENSIONS, FILTER_NAME, Notice, is_target_extension,
     },
     sync::DocumentWindows,
+    tabs::Tabs,
 };
 
 use crate::support::{Client, FakeWindow, TestServer, call, eventually, path_str, structured};
@@ -126,8 +127,10 @@ async fn file_012_new_md_is_created_empty_and_opened() -> anyhow::Result<()> {
     server.stop().await
 }
 
+/// タブの区別のフォルダの名前（`a.md — x`）は画面が出す（`src/document/tab-bar.ts`・`e2e/`）。ここでは 1 つの
+/// ウィンドウのタブになることと、題名の元になるファイル名が `a.md` のままであることを確かめる。
 #[tokio::test]
-async fn file_020_same_name_in_different_folders_opens_two_windows_titled_a_md()
+async fn app_043_same_name_in_different_folders_opens_two_tabs_in_one_window_titled_a_md()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     fs::create_dir(server.dir().join("x"))?;
@@ -135,15 +138,23 @@ async fn file_020_same_name_in_different_folders_opens_two_windows_titled_a_md()
     let x = server.write("x/a.md", "x")?;
     let y = server.write("y/a.md", "y")?;
     let windows = DocumentWindows::new();
+    let mut tabs = Tabs::new();
     let client = server.connect().await?;
 
     let first = windows.open(&server.registry, &x)?;
+    let first_window = tabs.place(&first.label);
     let second = windows.open(&server.registry, &y)?;
+    let second_window = tabs.place(&second.label);
 
     assert!(first.new && second.new);
     assert_ne!(first.label, second.label);
+    assert_eq!(first_window.window(), second_window.window());
+    let window = tabs.window(first_window.window()).unwrap();
+    assert_eq!(window.tabs(), [first.label.clone(), second.label.clone()]);
+    assert_eq!(window.selected(), second.label);
     assert_eq!(first.document.name(), "a.md");
     assert_eq!(second.document.name(), "a.md");
+    assert_eq!(window_title(&second.document.name(), false), "a.md");
     assert_eq!(list_documents(&client).await?.as_array().unwrap().len(), 2);
     client.cancel().await?;
     server.stop().await
