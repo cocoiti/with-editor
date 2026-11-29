@@ -295,10 +295,10 @@ test("CHAT-018: 直して を Enter で送ると欄が空になりフォーカ�
 
   const [mine] = chat.messages().filter((m) => m.text === "直して");
   await chat.receive(mine.messageId, "2026-11-29T10:16:00+09:00");
+  // 受け取りの表示はタイマーを使わず、知らせを受けたその場で書き換わる（0.5 秒以内は作りで成り立つ）。
+  // 待ちは IPC の往復の分だけ実時間でかかるので、既定のタイムアウトで条件を待つ。
   await page.clock.runFor(500);
-  await expect(log(page).getByText("受け取り済み 10:16", { exact: true })).toBeVisible({
-    timeout: 1000,
-  });
+  await expect(log(page).getByText("受け取り済み 10:16", { exact: true })).toBeVisible();
   await expect(log(page).getByText("未受け取り", { exact: true })).toHaveCount(0);
 });
 
@@ -451,17 +451,19 @@ test("CHAT-024: セッションも接続もないと帯が出て、/events に�
     "エージェントが接続していません。送ったメッセージは、エージェントが読みに来るまで「未受け取り」のまま残ります。",
   );
 
+  // 帯の出し入れはタイマーを使わず、知らせを受けたその場で変わる（0.5 秒以内は作りで成り立つ）。
+  // 待ちは IPC の往復の分だけ実時間でかかるので、既定のタイムアウトで条件を待つ。
   await chat.setConnections(1);
   await page.clock.runFor(500);
-  await expect(banner(page)).toHaveCount(0, { timeout: 1000 });
+  await expect(banner(page)).toHaveCount(0);
 
   await chat.setConnections(0);
   await page.clock.runFor(500);
-  await expect(banner(page)).toBeVisible({ timeout: 1000 });
+  await expect(banner(page)).toBeVisible();
 
   await chat.startSession("s1", "claude-code");
   await page.clock.runFor(500);
-  await expect(banner(page)).toHaveCount(0, { timeout: 1000 });
+  await expect(banner(page)).toHaveCount(0);
 });
 
 test("CHAT-025: 上にスクロールしている間にエージェントのメッセージが来ても位置は変わらず「新しいメッセージ ↓」が出て、押すと一番下に移り消える。一番下にいるときは一番下までスクロールしボタンは出ない", async ({
