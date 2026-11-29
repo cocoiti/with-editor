@@ -13,8 +13,8 @@
 //!
 //! メニューの「保存」と確かめの「保存」「すべて保存」は、書く前に上書きの確かめをし、ファイルがアプリの外で
 //! 変わっていれば、その文書のタブを選んでシートで尋ねる（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
-//! メニューの「すべて保存」は尋ねずに、その文書を飛ばして外部の変更の帯を出す
-//! （`docs/adr/2026-11-29-save-all-skips-without-asking.md`）。
+//! メニューの「すべて保存」は尋ねずに、その文書を飛ばして外部の変更の帯を出す（`docs/spec/files.md` の
+//! 「すべて保存」）。
 
 use std::{
     collections::{HashMap, HashSet},
