@@ -2,7 +2,7 @@
 status: accepted
 domain: files
 summary: 外部の変更は、未保存でなければ最後に書いた内容からの文字の差分を今の内容の上に移して出どころ external で入れ、未保存でも行の単位で自分の変更と重ならなければ（同じ行・隣り合う行にかからなければ）同じく入れてアプリの外の編集として記録し、重なるときだけ帯で「ディスクの内容にする／自分の内容を残す」を選ばせ、保存の書き込みの前に同じロックの中でディスクを読んで違えば上書きを確かめる
-related: [docs/spec/files.md, docs/spec/sync.md, docs/spec/editor.md, docs/spec/agent-edits.md, crates/with-editor-core/src/merge.rs, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/save.rs, crates/with-editor-core/src/watch.rs, crates/with-editor-core/src/agent_edits.rs, src-tauri/src/alert.rs]
+related: [docs/spec/files.md, docs/spec/sync.md, docs/spec/editor.md, docs/spec/agent-edits.md, crates/with-editor-core/src/merge.rs, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/save.rs, crates/with-editor-core/src/watch.rs, crates/with-editor-core/src/agent_edits.rs, crates/with-editor-core/src/closing.rs, src-tauri/src/alert.rs, src-tauri/src/closing.rs]
 ---
 
 # 外部の変更は、未保存でも自分の変更と重ならなければ取り込み、重なるときだけ尋ねる
@@ -32,5 +32,7 @@ related: [docs/spec/files.md, docs/spec/sync.md, docs/spec/editor.md, docs/spec/
 
 ## 影響
 - `FILE-093`〜`FILE-103`・`FILE-079`・`FILE-081`・`FILE-084`・`AGENT-032`〜`AGENT-037`。`FILE-075`〜`FILE-078`・`FILE-080`・`FILE-082`・`FILE-083`・`FILE-088` は欠番
-- `DocumentState::import_external` は未保存の文書でも重なりの判定のあとに取り込む。控えからの復元（`merge::rebase`）も重なりの判定の関数を使える
+- 重なりの判定は `merge::overlaps`（もと・自分・ディスクの 3 つを受け取る）。`Saver` は監視の読み込みで、書き込みのロックと文書のロックを持ったまま判定し、重ならなければ同じロックの中で `DocumentState::import_external` で取り込む。控えからの復元（`merge::rebase`）も `merge::overlaps` を使える
+- 重ならずに取り込んだ変更は、出どころ `external` のトランザクションなので、版の記録（`versions.rs`）に誰 `アプリの外` の変更として入る。読んだあとの `baseVersion` を持つエージェントの編集がその範囲に重なれば `CONFLICT` になる
 - 重ならずに取り込んだあとの保存は、最後に書いた内容がディスクと同じなので確かめを出さない
+- 保存の前の確かめで読んだ内容は、重ならなくても取り込まない。帯が出ていなかったときは、シートの答えを待つ間は帯を出さず、「キャンセル」・書けなかった「上書き保存」のあとに、読んだ内容を監視で知ったときと同じに扱う（重なれば帯、重ならなければ取り込む。`Saver::cancel_overwrite`）。閉じる・終了の確かめで「キャンセル」したら、まだ尋ねていない文書も同じにする。メニューの「すべて保存」は尋ねずに帯にする
