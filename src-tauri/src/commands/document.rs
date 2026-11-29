@@ -222,6 +222,12 @@ pub fn document_save_as<R: Runtime>(
 /// 呼んだ文書のウィンドウが、閉じる・保存・終了の前に、タブの文書 `document_id` のまだ本体に送っていない変更を
 /// 送り切った（`crate::closing::DOCUMENT_FLUSH` への返事）。
 #[tauri::command]
-pub fn document_flushed(flushes: State<'_, Flushes>, document_id: String) {
+pub fn document_flushed<R: Runtime>(
+    window: WebviewWindow<R>,
+    flushes: State<'_, Flushes>,
+    document_id: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
     flushes.done(&document_id);
+    Ok(())
 }
