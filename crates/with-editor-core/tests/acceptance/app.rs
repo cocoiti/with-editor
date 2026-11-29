@@ -8,8 +8,9 @@
 //! yrs の `Doc`（[`FakeWindow`]）を同期の窓口につないだもの、「Cmd+Q」はすべての文書を対象にした閉じる確かめ
 //! （`closing::CloseFlow`。`src-tauri/src/closing.rs` が進める）を [`Closer`] で進め、閉じてよいと決まったら
 //! `McpServerController::shutdown` で止めること、ダイアログのボタンを押すのは `Closer::confirm`・
-//! `Closer::cannot_close` に読み替える。Cmd+Q・Dock のメニューの「終了」・ログアウトから本体の手順を呼ぶこと
-//! （APP-059）と OS のダイアログは `docs/manual-tests/app.md` の手順で確かめる。
+//! `Closer::cannot_close` に読み替える。Dock のメニューの「終了」（APP-059）も同じ手順を通るとする。Cmd+Q・
+//! Dock のメニューの「終了」・ログアウトから本体の手順を呼ぶことと OS のダイアログは `docs/manual-tests/app.md` の
+//! 手順で確かめる。
 
 use std::{
     fs,
@@ -574,7 +575,7 @@ async fn app_025_changed_port_is_sent_to_every_window() -> anyhow::Result<()> {
     Ok(())
 }
 
-// ---- 終了・すべて閉じる（APP-036・APP-056〜APP-058） ----
+// ---- 終了・すべて閉じる（APP-036・APP-056〜APP-059） ----
 
 /// `dir` に `name` のファイルを `content` で書く。
 fn write_file(dir: &tempfile::TempDir, name: &str, content: &str) -> anyhow::Result<PathBuf> {
@@ -745,6 +746,46 @@ async fn app_058_cmd_q_save_with_unwritable_file_asks_cannot_close_and_cancel_ke
     fs::set_permissions(&a, fs::Permissions::from_mode(0o644))?;
 
     assert_eq!(bytes, "一\n".as_bytes());
+    assert_eq!(initialize_status(port, TOKEN).await, None);
+    Ok(())
+}
+
+/// APP-059 の本体の側: Dock の「終了」は Cmd+Q と同じ終了の手順（すべての文書を対象にした確かめ）を通る。
+/// Dock のメニューからこの手順を呼ぶことは `docs/manual-tests/app.md` の手順で確かめる。
+#[tokio::test]
+async fn app_059_dock_quit_asks_like_cmd_q_and_quits_without_asking_when_nothing_is_unsaved()
+-> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let files = tempfile::tempdir()?;
+    let a = write_file(&files, "a.md", "一\n")?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open_in(&windows, &app.registry, &a)?;
+    window.type_at_end(&windows, "追記")?;
+
+    // a.md を編集して「終了」: Cmd+Q と同じ確かめのダイアログ。「キャンセル」で終わらない。
+    let mut closer = quit(&windows, &app.registry);
+    let Step::Confirm { dialog, .. } = closer.next() else {
+        panic!("確かめのダイアログが出る");
+    };
+    assert_eq!(dialog.title, "“a.md” への変更を保存しますか？");
+    assert_eq!(
+        [dialog.save, dialog.dont_save, dialog.cancel],
+        ["保存", "保存しない", "キャンセル"]
+    );
+    closer.confirm(Answer::Cancel);
+    assert_eq!(closer.next(), Step::Cancelled);
+    assert!(windows.document(&window.label).is_some());
+    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+
+    // 未保存の文書がないとき（Cmd+S で書いたあと）: 確かめを出さずに終わる。
+    windows.save(&window.label)?;
+    let mut closer = quit(&windows, &app.registry);
+    assert_eq!(closer.next(), Step::Close, "確かめを出さない");
+    app.stop().await;
+
+    assert_eq!(fs::read_to_string(&a)?, "一\n追記");
     assert_eq!(initialize_status(port, TOKEN).await, None);
     Ok(())
 }

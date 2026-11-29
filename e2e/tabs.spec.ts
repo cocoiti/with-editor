@@ -286,6 +286,8 @@ test("APP-043: x/a.md と y/a.md のタブは「a.md — x」「a.md — y」と
 test("APP-061: a.md に打つと a.md のタブの × の位置に ● が出て、3 秒たっても消えず、Cmd+S で本体が書けたと知らせると消える。選んでいない b.md のタブにはポインタを置いたときだけ × が出る", async ({
   page,
 }) => {
+  // 「3 秒たっても」は時計を進めて確かめる（実時間で待たない）。
+  await page.clock.install();
   const fake = await openTabs(
     page,
     [
@@ -309,7 +311,7 @@ test("APP-061: a.md に打つと a.md のタブの × の位置に ● が出て
   expect(dot!.x).toBeGreaterThanOrEqual(button!.x - 1);
   expect(dot!.x + dot!.width).toBeLessThanOrEqual(button!.x + button!.width + 1);
   // 3 秒たっても消えない（画面は時間で印を消さない。印を消すのは本体が書けたと知らせたとき）。
-  await page.waitForTimeout(3000);
+  await page.clock.runFor(3000);
   expect(await shown(mark("a.md", "●"))).toBe(true);
 
   // Cmd+S で書けた。
