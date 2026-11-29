@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AgentEditMenuState } from "./keyboard";
 import type { AgentEditsSnapshot } from "./store";
 
 /** 本体のコマンドの名前（src-tauri/src/commands/agent_edits.rs）。 */
 export const AGENT_EDITS_CONNECT = "agent_edits_connect";
+export const AGENT_EDIT_TARGET = "agent_edit_target";
 
 /** 本体が送るイベント（src-tauri/src/commands/agent_edits.rs）。 */
 export const AGENT_SESSION_STARTED = "agent-session-started";
@@ -21,4 +23,12 @@ export interface AgentEditsBackend {
 /** 文書 `documentId` について本体とやりとりする（記録のイベントにはその文書の ID が付いて届く）。 */
 export function tauriAgentEditsBackend(documentId: string): AgentEditsBackend {
   return { connect: () => invoke<AgentEditsSnapshot>(AGENT_EDITS_CONNECT, { documentId }) };
+}
+
+/**
+ * 呼んだウィンドウの選んでいるタブで、メニューの「編集」の「エージェントの編集」の項目を押せるかを本体に知らせる。
+ * 本体は前にある文書のウィンドウのものでメニューを合わせる。
+ */
+export async function tauriAgentEditTarget(target: AgentEditMenuState): Promise<void> {
+  await invoke(AGENT_EDIT_TARGET, { target });
 }

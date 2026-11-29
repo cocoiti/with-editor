@@ -32,6 +32,10 @@
 //! 「編集」の最後の「コメントを追加」は、前にある文書のウィンドウの選んでいるタブで文字を選んでいる（表で表示して
 //! いない）ときだけ押せる（`commands::comments::comment_target`）。エディタのコンテキストメニューの
 //! 「コメントを追加」（[`EDITOR_ADD_COMMENT`]）と同じく、前にある文書のウィンドウに [`MENU_ADD_COMMENT`] を送る。
+//! その後の区切りのあとのサブメニュー「エージェントの編集」の項目（[`AGENT_EDIT_ITEMS`]）は、前にある文書のウィンドウに
+//! 項目ごとのイベントを送り、画面が選んでいるタブのエディタのカーソルに効かせる。押せるかは前にある文書のウィンドウが
+//! 知らせたもの（`commands::agent_edits::agent_edit_target`）に合わせる（[`set_agent_edit_items`]。
+//! `docs/spec/agent-edits.md` の「メニューとキー」）。
 
 use tauri::{
     AppHandle, Emitter, Manager, Runtime,
@@ -45,6 +49,7 @@ use with_editor_core::{relaunch, reopen, revert, text::Charset};
 
 use crate::{
     closing::{front_document, front_document_label},
+    commands::agent_edits::AgentEditTarget,
     tabs::{self, TabState},
     windows::AppWindow,
 };
@@ -87,6 +92,11 @@ pub mod id {
     pub const FIND_NEXT: &str = "find-next";
     pub const FIND_PREVIOUS: &str = "find-previous";
     pub const USE_SELECTION_FOR_FIND: &str = "use-selection-for-find";
+    pub const AGENT_EDIT_MENU: &str = "agent-edit-menu";
+    pub const AGENT_EDIT_NEXT: &str = "agent-edit-next";
+    pub const AGENT_EDIT_PREVIOUS: &str = "agent-edit-previous";
+    pub const AGENT_EDIT_CONFIRM: &str = "agent-edit-confirm";
+    pub const AGENT_EDIT_REVERT: &str = "agent-edit-revert";
 }
 
 /// 前にある文書のウィンドウかチャットのウィンドウに送る、「取り消す」が選ばれたことのイベント。
@@ -138,6 +148,57 @@ pub fn find_event(item_id: &str) -> Option<&'static str> {
         .iter()
         .find(|(_, id, _, _)| *id == item_id)
         .map(|(_, _, _, event)| *event)
+}
+
+/// 「編集」の「エージェントの編集」のサブメニューの名前。
+pub const AGENT_EDIT_MENU_LABEL: &str = "エージェントの編集";
+
+/// 「エージェントの編集」のサブメニューの項目（名前, ID, ショートカット, 前にある文書のウィンドウに送るイベント）。この順に
+/// 並べ、2 つ目の後ろに区切りを置く（docs/spec/app.md の「メニュー」・docs/spec/agent-edits.md の「メニューとキー」）。
+/// キーは macOS の標準の編集のキー（Option+Delete・Cmd+Delete など）と重ならない。
+pub const AGENT_EDIT_ITEMS: [(&str, &str, &str, &str); 4] = [
+    (
+        "次のエージェントの編集",
+        id::AGENT_EDIT_NEXT,
+        "CmdOrCtrl+Alt+]",
+        "menu-agent-edit-next",
+    ),
+    (
+        "前のエージェントの編集",
+        id::AGENT_EDIT_PREVIOUS,
+        "CmdOrCtrl+Alt+[",
+        "menu-agent-edit-previous",
+    ),
+    (
+        "確認済みにする",
+        id::AGENT_EDIT_CONFIRM,
+        "CmdOrCtrl+Alt+Enter",
+        "menu-agent-edit-confirm",
+    ),
+    (
+        "取り消す",
+        id::AGENT_EDIT_REVERT,
+        "CmdOrCtrl+Alt+Backspace",
+        "menu-agent-edit-revert",
+    ),
+];
+
+/// [`AGENT_EDIT_ITEMS`] のうち、区切りの前に置く項目の数。
+const AGENT_EDIT_ITEMS_BEFORE_SEPARATOR: usize = 2;
+
+/// メニューの項目の ID が「エージェントの編集」の項目のものなら、前にある文書のウィンドウに送るイベント。
+pub fn agent_edit_event(item_id: &str) -> Option<&'static str> {
+    AGENT_EDIT_ITEMS
+        .iter()
+        .find(|(_, id, _, _)| *id == item_id)
+        .map(|(_, _, _, event)| *event)
+}
+
+/// 前にある文書のウィンドウが知らせた `target`（前に文書のウィンドウがなければ `None`）での、[`AGENT_EDIT_ITEMS`] の順の
+/// 押せるか。
+pub fn agent_edit_item_states(target: Option<AgentEditTarget>) -> [bool; 4] {
+    let target = target.unwrap_or_default();
+    [target.next, target.next, target.confirm, target.revert]
 }
 
 /// 「コメントを追加」の名前とショートカット（docs/spec/comments.md の「付ける」）。
@@ -520,7 +581,26 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .enabled(false)
                 .build(app)?,
         )
+        .separator()
+        .item(&agent_edit_menu(app)?)
         .build()
+}
+
+/// 「編集」の「エージェントの編集」のサブメニュー。開いたときは項目を押せない（[`set_agent_edit_items`]）。
+fn agent_edit_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
+    let mut menu = SubmenuBuilder::with_id(app, id::AGENT_EDIT_MENU, AGENT_EDIT_MENU_LABEL);
+    for (index, (text, item_id, accelerator, _)) in AGENT_EDIT_ITEMS.into_iter().enumerate() {
+        if index == AGENT_EDIT_ITEMS_BEFORE_SEPARATOR {
+            menu = menu.separator();
+        }
+        menu = menu.item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .enabled(false)
+                .build(app)?,
+        );
+    }
+    menu.build()
 }
 
 /// 「編集」の「検索」のサブメニュー。開いたときは項目を押せない（[`set_find_items_enabled`]）。
@@ -735,6 +815,11 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 send_to_front_document(app, event);
             }
         }
+        other if agent_edit_event(other).is_some() => {
+            if let Some(event) = agent_edit_event(other) {
+                send_to_front_document(app, event);
+            }
+        }
         other => {
             // 表のメニューは右クリックしたウィンドウ（前にある文書のウィンドウ）に出している。
             if let Some(choice) = table_context_choice(other)
@@ -924,6 +1009,32 @@ pub fn set_find_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
         };
         for (_, item_id, _, _) in FIND_ITEMS {
             if let Some(item) = find.get(item_id)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+    }
+}
+
+/// 「編集」の「エージェントの編集」の項目を、[`AGENT_EDIT_ITEMS`] の順の押せるか `states` に合わせる。
+pub fn set_agent_edit_items<R: Runtime>(app: &AppHandle<R>, states: [bool; 4]) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        let Some(agent_edits) = submenu.get(id::AGENT_EDIT_MENU) else {
+            continue;
+        };
+        let Some(agent_edits) = agent_edits.as_submenu() else {
+            continue;
+        };
+        for ((_, item_id, _, _), enabled) in AGENT_EDIT_ITEMS.into_iter().zip(states) {
+            if let Some(item) = agent_edits.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
             {
@@ -1193,6 +1304,64 @@ mod tests {
     }
 
     #[test]
+    fn 編集のエージェントの編集には_4_つの項目がこの順で並ぶ() {
+        // APP-096: 「次のエージェントの編集」・「前のエージェントの編集」・区切り・「確認済みにする」・「取り消す」。
+        assert_eq!(AGENT_EDIT_MENU_LABEL, "エージェントの編集");
+        let items: Vec<_> = AGENT_EDIT_ITEMS
+            .iter()
+            .map(|(t, _, a, _)| (*t, *a))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("次のエージェントの編集", "CmdOrCtrl+Alt+]"),
+                ("前のエージェントの編集", "CmdOrCtrl+Alt+["),
+                ("確認済みにする", "CmdOrCtrl+Alt+Enter"),
+                ("取り消す", "CmdOrCtrl+Alt+Backspace"),
+            ]
+        );
+        assert_eq!(AGENT_EDIT_ITEMS_BEFORE_SEPARATOR, 2);
+    }
+
+    #[test]
+    fn エージェントの編集の項目は画面のイベントに対応する() {
+        // 画面（src/agent-edits/keyboard.ts）の MENU_AGENT_EDIT_NEXT などと同じ名前。
+        assert_eq!(
+            agent_edit_event(id::AGENT_EDIT_NEXT),
+            Some("menu-agent-edit-next")
+        );
+        assert_eq!(
+            agent_edit_event(id::AGENT_EDIT_PREVIOUS),
+            Some("menu-agent-edit-previous")
+        );
+        assert_eq!(
+            agent_edit_event(id::AGENT_EDIT_CONFIRM),
+            Some("menu-agent-edit-confirm")
+        );
+        assert_eq!(
+            agent_edit_event(id::AGENT_EDIT_REVERT),
+            Some("menu-agent-edit-revert")
+        );
+        assert_eq!(agent_edit_event(id::AGENT_EDIT_MENU), None);
+        assert_eq!(agent_edit_event(id::UNDO), None);
+    }
+
+    #[test]
+    fn エージェントの編集の項目は前の文書のウィンドウが知らせたとおりに押せる() {
+        // 前に文書のウィンドウがない（開始ウィンドウだけ・チャットのウィンドウが前）ときは押せない（APP-096）。
+        assert_eq!(agent_edit_item_states(None), [false; 4]);
+        let target = AgentEditTarget {
+            next: true,
+            confirm: false,
+            revert: true,
+        };
+        assert_eq!(
+            agent_edit_item_states(Some(target)),
+            [true, true, false, true]
+        );
+    }
+
+    #[test]
     fn 編集の最後はコメントを追加で_cmd_shift_k() {
         assert_eq!(
             (ADD_COMMENT_LABEL, ADD_COMMENT_ACCELERATOR),
@@ -1358,6 +1527,11 @@ mod tests {
             id::FIND_NEXT,
             id::FIND_PREVIOUS,
             id::USE_SELECTION_FOR_FIND,
+            id::AGENT_EDIT_MENU,
+            id::AGENT_EDIT_NEXT,
+            id::AGENT_EDIT_PREVIOUS,
+            id::AGENT_EDIT_CONFIRM,
+            id::AGENT_EDIT_REVERT,
             crate::recent::MENU_ID,
             crate::recent::CLEAR_ID,
         ];

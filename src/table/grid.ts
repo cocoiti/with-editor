@@ -66,7 +66,12 @@ export interface TableViewOptions {
    */
   showContextMenu?: ShowContextMenu;
   /** エージェントの編集の強調・カーソル・浮かぶ枠を出す（docs/spec/table.md の「エージェントの編集の見え方（表）」）。 */
-  agentEdits?: { store: AgentEditsStore; revert(editId: string): void };
+  agentEdits?: {
+    store: AgentEditsStore;
+    revert(editId: string): void;
+    /** 確認済みにする（読み上げも出す）。省略したら記録だけを変える。 */
+    confirm?(editId: string): void;
+  };
 }
 
 export interface TableView {
@@ -680,7 +685,8 @@ export function createTableView({
     const { revert } = agentEdits;
     const content = createTooltipContent(edit, {
       onConfirm: () => {
-        agentEdits.store.confirm(edit.editId);
+        if (agentEdits.confirm) agentEdits.confirm(edit.editId);
+        else agentEdits.store.confirm(edit.editId);
         hideTooltip();
       },
       onRevert: () => {

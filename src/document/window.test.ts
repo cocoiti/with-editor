@@ -7,6 +7,12 @@ import {
   AGENT_SESSION_STARTED,
   MENU_AGENT_EDITS,
 } from "../agent-edits/backend";
+import { EDIT_ANNOUNCE_DELAY_MS } from "../agent-edits/announcer";
+import {
+  type AgentEditMenuState,
+  MENU_AGENT_EDIT_CONFIRM,
+  MENU_AGENT_EDIT_NEXT,
+} from "../agent-edits/keyboard";
 import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
 import { agentEdit, session } from "../agent-edits/test-support";
 import {
@@ -112,6 +118,7 @@ async function setup(
     agentEdits: () => agentEdits,
     comments: () => fakeCommentsBackend(() => win.doc.getText("content")).backend,
     commentTarget: async () => {},
+    agentEditTarget: async () => {},
     editorMenu: async () => {},
     tabs: tabs.backend,
     viewMenu: async () => {},
@@ -561,6 +568,7 @@ async function setupTabs(
   const previewMenu = vi.fn(async (_mode: string | null) => {});
   const contextMenu = vi.fn(async (_items: readonly ContextMenuItem[]) => {});
   const commentTarget = vi.fn(async (_enabled: boolean) => {});
+  const agentEditTarget = vi.fn(async (_target: AgentEditMenuState) => {});
   const editorMenu = vi.fn(async (_canComment: boolean) => {});
   const comments = new Map<string, ReturnType<typeof fakeCommentsBackend>>();
   const root = document.createElement("div");
@@ -574,6 +582,7 @@ async function setupTabs(
       return fake.backend;
     },
     commentTarget,
+    agentEditTarget,
     editorMenu,
     transport: (id) => backends.get(id)!.transport,
     listen: menu.listen,
@@ -614,6 +623,7 @@ async function setupTabs(
     previewMenu,
     contextMenu,
     commentTarget,
+    agentEditTarget,
     editorMenu,
     comments,
     root,
@@ -1700,6 +1710,7 @@ describe("フォルダのウィンドウ", () => {
       agentEdits: () => ({ connect: vi.fn(async () => ({ sessions: [], edits: [] })) }),
       comments: () => fakeCommentsBackend(() => win.doc.getText("content")).backend,
       commentTarget,
+      agentEditTarget: async () => {},
       tabs: tabs.backend,
       viewMenu,
       previewMenu,
@@ -1857,5 +1868,169 @@ describe("ウィンドウの復元", () => {
         sidebarWidth: null,
       },
     ]);
+  });
+});
+
+describe("エージェントの編集のキーボードと読み上げ", () => {
+  const press = (init: KeyboardEventInit) =>
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+    );
+  const live = (win: DocumentWindow) => win.liveRegion.textContent;
+
+  /** doc-1 の 1 行目の後ろと 2 行目の後ろに `claude-code` の編集を入れた、タブ 2 つのウィンドウ。 */
+  async function withEdits() {
+    const ctx = await setupTabs({ "doc-1": "一\n二\n", "doc-2": "三\n" });
+    ctx.menu.send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
+    const text = ctx.backends.get("doc-1")!.doc.getText("content");
+    const add = async (index: number, insert: string) => {
+      const edit = agentEdit(text, index, 0, insert);
+      await flush();
+      ctx.menu.send(AGENT_EDIT_ADDED, { ...edit, documentId: "doc-1" });
+      await flush();
+    };
+    return { ...ctx, add, view: ctx.tab("doc-1").editor.view };
+  }
+
+  it("読み上げの要素は見えない aria-live=polite で、ウィンドウに 1 つ（AGENT-049）", async () => {
+    const { win, root } = await setupTabs();
+    expect(root.querySelectorAll('[aria-live="polite"][role="status"]')).toHaveLength(1);
+    expect(win.liveRegion.getAttribute("aria-live")).toBe("polite");
+    expect(live(win)).toBe("");
+  });
+
+  it("選んでいるタブの文書への編集は 2 秒待って 1 回だけ読ませ、選んでいないタブへの編集は読ませない（AGENT-049・AGENT-050）", async () => {
+    const { win, timers, add, select, menu, backends } = await withEdits();
+
+    await add(2, "甲");
+    await timers.advance(EDIT_ANNOUNCE_DELAY_MS - 100);
+    expect(live(win)).toBe("");
+    await timers.advance(100);
+    expect(live(win)).toBe("claude-code が 2 行目を編集しました");
+
+    await add(0, "乙");
+    await add(0, "丙");
+    await timers.advance(EDIT_ANNOUNCE_DELAY_MS);
+    expect(live(win)).toBe("エージェントの編集が 2 件入りました");
+
+    await select("doc-2");
+    win.liveRegion.replaceChildren();
+    await add(0, "丁");
+    await timers.advance(EDIT_ANNOUNCE_DELAY_MS);
+    expect(live(win)).toBe("");
+
+    // 待っている間にほかのタブを選んだら、待っていた分は捨てる。
+    const other = agentEdit(backends.get("doc-2")!.doc.getText("content"), 0, 0, "戊");
+    await flush();
+    menu.send(AGENT_EDIT_ADDED, { ...other, documentId: "doc-2" });
+    await timers.advance(1000);
+    await select("doc-1");
+    await timers.advance(EDIT_ANNOUNCE_DELAY_MS);
+    expect(live(win)).toBe("");
+  });
+
+  it("メニューの項目でカーソルの編集を確認済みにして読ませ、押せるかを本体に知らせる（AGENT-044）", async () => {
+    const { win, menu, add, view, agentEditTarget } = await withEdits();
+    await add(2, "追加の文");
+    view.dispatch({ selection: { anchor: 3 } });
+    await flush();
+    expect(agentEditTarget).toHaveBeenLastCalledWith({ next: true, confirm: true, revert: true });
+
+    menu.send(MENU_AGENT_EDIT_CONFIRM);
+    await flush();
+
+    expect(win.selected.agentEdits.store.edits()[0].status).toBe("確認済み");
+    expect(live(win)).toBe("確認済みにしました");
+    expect(agentEditTarget).toHaveBeenLastCalledWith({ next: false, confirm: false, revert: true });
+  });
+
+  it("Cmd+Option+Delete で変更済みの編集は取り消さずに理由を読ませる（AGENT-047）", async () => {
+    const { win, add, view } = await withEdits();
+    await add(2, "新しい文");
+    view.dispatch({ changes: { from: 4, insert: "とても" } });
+    await flush();
+    view.dispatch({ selection: { anchor: 4 } });
+    view.focus();
+
+    press({ key: "Backspace", code: "Backspace", metaKey: true, altKey: true });
+    await flush();
+
+    expect(view.state.doc.toString()).toBe("一\n新しとてもい文二\n");
+    expect(live(win)).toBe("この編集のあとに範囲が変わったため取り消せません");
+  });
+
+  it("表で表示しているときは、どの項目も押せない", async () => {
+    const { agentEditTarget, menu, win } = await setupTabs({ "doc-1": "a,b\n", "doc-2": "" }, [
+      "a.csv",
+      "b.md",
+    ]);
+    menu.send(MENU_AGENT_EDIT_NEXT);
+    expect(win.selected.viewMode).toBe("table");
+    expect(agentEditTarget).toHaveBeenLastCalledWith({
+      next: false,
+      confirm: false,
+      revert: false,
+    });
+  });
+
+  it("Cmd+Shift+E で一覧を出すと最初の行に、隠すとエディタにフォーカスを移す。行がなければ動かさない（AGENT-052）", async () => {
+    const { win, menu, add, view, select, tab } = await withEdits();
+    await add(0, "古い方");
+    await add(2, "新しい方");
+    view.focus();
+
+    menu.send(MENU_AGENT_EDITS);
+    const items = () =>
+      Array.from(win.layout.side.querySelectorAll<HTMLElement>(".agent-edits-item"));
+    expect(win.layout.side.hidden).toBe(false);
+    expect(document.activeElement).toBe(items()[0]);
+    expect(items()[0].textContent).toContain("新しい方");
+
+    items()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(view.hasFocus).toBe(true);
+    expect(win.layout.side.hidden).toBe(false);
+
+    menu.send(MENU_AGENT_EDITS);
+    expect(win.layout.side.hidden).toBe(true);
+    expect(view.hasFocus).toBe(true);
+
+    await select("doc-2");
+    const other = tab("doc-2").editor.view;
+    other.focus();
+    menu.send(MENU_AGENT_EDITS);
+    expect(win.layout.side.hidden).toBe(false);
+    expect(other.hasFocus).toBe(true);
+  });
+
+  it("F6・Shift+F6 で欄を配置の順に移り、Tab はエディタに残る（APP-097）", async () => {
+    const { win, menu, view } = await setup("ab\n");
+    const bannerButton = document.createElement("button");
+    bannerButton.textContent = "帯のボタン";
+    win.layout.showBanner("test", bannerButton, "warning");
+    menu.send(MENU_AGENT_EDITS);
+    view.focus();
+    const sequence: (string | null)[] = [];
+    const name = () => {
+      const at = document.activeElement as HTMLElement;
+      if (view.dom.contains(at)) return "editor";
+      return at.getAttribute("role") === "tab"
+        ? `tab:${at.textContent}`
+        : at.className || at.textContent;
+    };
+    for (let i = 0; i < 5; i += 1) {
+      press({ key: "F6" });
+      sequence.push(name());
+    }
+    expect(sequence).toEqual([
+      "tab:エージェントの編集",
+      "encoding-status",
+      expect.stringMatching(/^tab:a\.md/),
+      "帯のボタン",
+      "editor",
+    ]);
+    press({ key: "F6", shiftKey: true });
+    expect(name()).toBe("帯のボタン");
+    press({ key: "F6", shiftKey: true });
+    expect(name()).toMatch(/^tab:a\.md/);
   });
 });

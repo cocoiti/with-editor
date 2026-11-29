@@ -31,3 +31,15 @@ export function rowText(edit: { insertedText: string; deletedText: string }): st
 export function tooltipTitle(edit: { agentName: string; at: Date; tool: string }): string {
   return `${edit.agentName} · ${formatTime(edit.at)} · ${edit.tool}`;
 }
+
+/**
+ * 一覧の行と浮かぶ枠の読み上げの名前（`{名前}、{HH:MM}、{ツール名}、{状態}`。docs/spec/agent-edits.md の「編集の一覧」）。
+ */
+export function rowLabel(edit: {
+  agentName: string;
+  at: Date;
+  tool: string;
+  status: string;
+}): string {
+  return [edit.agentName, formatTime(edit.at), edit.tool, edit.status].join("、");
+}
