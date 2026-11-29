@@ -1197,6 +1197,7 @@ test("PREVIEW-032: ftp: のリンクは この種類のリンクは開けませ�
   expect(await ipcArgs(page, OPEN_URL)).toEqual([]);
   expect(await ipcArgs(page, PREVIEW_OPEN_LINK)).toEqual([]);
   expect(page.url()).toBe(url);
+});
 
 // ---- エディタとプレビューのスクロールの連動（PREVIEW-033〜036） ----
 
