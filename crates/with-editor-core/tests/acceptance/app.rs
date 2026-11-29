@@ -596,8 +596,10 @@ fn app_120_confirmation_has_the_title_body_and_buttons() {
     assert_eq!(confirmation.reopen, "作り直す");
 }
 
-/// APP-120・APP-121 の「キャンセル」（Return・Esc も既定の「キャンセル」）: 本体の作り直しを呼ばないので、トークン・
-/// 設定ファイル・それまでのセッション・`/events` の接続はそのまま。`/events` が切れていなかったことは、そのあと
+/// APP-120・APP-121 の「キャンセル」（Return・Esc も既定の「キャンセル」）と、シートを出せずに答えが来ないとき: 答えを
+/// 待ってから「作り直す」のときだけ作り直す本体の処理（`regenerate_token_if_confirmed`。Tauri のコマンドが呼ぶ）に
+/// 答えを渡し、トークン・設定ファイル・それまでのセッション・`/events` の接続がそのままなことを確かめる。答えを返す前
+/// （シートが出ている間）にも何も変わっていないことを確かめる。`/events` が切れていなかったことは、そのあと
 /// 「作り直す」を選んだときに切れることで確かめる（実時間で待たない）。
 #[tokio::test]
 async fn app_120_121_cancelled_confirmation_keeps_token_sessions_and_events() -> anyhow::Result<()>
@@ -610,16 +612,36 @@ async fn app_120_121_cancelled_confirmation_keeps_token_sessions_and_events() ->
     let mut events = EventStream::open_at(addr(port), TOKEN, &[]).await?;
     assert_eq!(events.status, 200);
 
-    // 「キャンセル」（Return・Esc）を選んだ: 作り直さない。
-    assert_eq!(app.info().token, TOKEN);
-    assert_eq!(app.settings_json()["token"], TOKEN);
-    structured(&call(&client, "list_documents", json!({})).await?);
-    assert_eq!(app.controller.mcp().sessions().list().len(), 1);
-    assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+    // 「キャンセル」（Some(false)）と、答えが来ない（None）。古いトークンでの initialize もセッションを 1 つ足す。
+    for (sessions, answer) in (1..).zip([Some(false), None]) {
+        let result = app
+            .controller
+            .regenerate_token_if_confirmed(async {
+                assert_eq!(app.info().token, TOKEN, "答える前には作り直さない");
+                assert_eq!(app.settings_json()["token"], TOKEN);
+                answer
+            })
+            .await?;
+        assert_eq!(result, None, "{answer:?}: 作り直さない");
+        assert_eq!(app.info().token, TOKEN);
+        assert_eq!(app.settings_json()["token"], TOKEN);
+        structured(&call(&client, "list_documents", json!({})).await?);
+        assert_eq!(app.controller.mcp().sessions().list().len(), sessions);
+        assert_eq!(initialize_status(port, TOKEN).await, Some(200));
+    }
 
-    // もう一度押して「作り直す」を選ぶと、ここまで続いていた /events の接続が切れる。
-    let new = app.controller.regenerate_token().await?;
-    assert_ne!(new, TOKEN);
+    // もう一度押して「作り直す」（Some(true)）を選ぶと、ここまで続いていた /events の接続が切れる。
+    let info = app
+        .controller
+        .regenerate_token_if_confirmed(async {
+            assert_eq!(app.info().token, TOKEN, "答える前には作り直さない");
+            Some(true)
+        })
+        .await?
+        .expect("作り直す");
+    assert_ne!(info.token, TOKEN);
+    assert_eq!(app.info().token, info.token);
+    assert_eq!(app.settings_json()["token"], info.token);
     assert!(
         events
             .closed_within(std::time::Duration::from_secs(5))

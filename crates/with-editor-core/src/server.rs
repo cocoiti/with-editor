@@ -436,6 +436,20 @@ impl McpServerController {
         Ok(token)
     }
 
+    /// 確かめ（`docs/spec/app.md` の「トークンの作り直し」）の答え `confirmed` を待ち、「作り直す」（`Some(true)`）の
+    /// ときだけトークンを作り直して、作り直したあとの接続情報を返す。「キャンセル」（`Some(false)`。Return・Esc も）と、
+    /// シートを出せずに答えが来ない（`None`）ときは何もせず `None` を返す。答えが来るまでは何も変えない。
+    pub async fn regenerate_token_if_confirmed(
+        &self,
+        confirmed: impl Future<Output = Option<bool>>,
+    ) -> io::Result<Option<ConnectionInfo>> {
+        if !confirmed.await.unwrap_or(false) {
+            return Ok(None);
+        }
+        self.regenerate_token().await?;
+        Ok(Some(self.info()))
+    }
+
     /// 待ち受けを止める（アプリの終了）。接続中のセッションは終わる。
     pub async fn shutdown(&self) {
         let mut state = self.inner.state.lock().await;

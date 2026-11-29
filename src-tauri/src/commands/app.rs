@@ -62,15 +62,11 @@ pub async fn regenerate_token<R: Runtime>(
         }
     })
     .map_err(|e| e.to_string())?;
-    // シートを出せずに答えが来ないときは、作り直さない。
-    if !confirmed.await.unwrap_or(false) {
-        return Ok(None);
-    }
+    // シートを出せずに答えが来ない（送り手が捨てられた）ときは `None` で、作り直さない。
     controller
-        .regenerate_token()
+        .regenerate_token_if_confirmed(async { confirmed.await.ok() })
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(Some(controller.info()))
+        .map_err(|e| e.to_string())
 }
 
 /// 今のエディタの表示の設定。
