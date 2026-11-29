@@ -374,7 +374,7 @@ async fn file_072_save_as_moves_the_document_and_later_edits_wait_for_cmd_s() ->
     assert_eq!(observed.title().as_deref(), Some("b.md"));
     assert_eq!(
         list_documents(&client).await?,
-        json!([{"path": path_str(&b), "name": "b.md", "lineCount": 2, "kind": "text", "unsaved": false}])
+        json!([{"documentId": "doc-1", "path": path_str(&b), "name": "b.md", "lineCount": 2, "kind": "text", "unsaved": false}])
     );
     assert_eq!(observed.status(), SaveStatus::default());
     let old = call(&client, "read_document", json!({"path": path_str(&a)})).await?;

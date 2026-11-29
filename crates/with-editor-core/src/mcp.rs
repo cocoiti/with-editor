@@ -248,6 +248,8 @@ impl DocumentKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSummary {
+    /// 文書の ID（`doc-{番号}`）。文書のパスが変わっても変わらず、どのツールでも path の代わりに documentId に渡せる。
+    pub document_id: String,
     /// 開いている文書のパス（解決した先）。
     pub path: String,
     /// ファイル名。
@@ -274,6 +276,7 @@ pub fn document_summary(document: &Arc<Document>, selection: &HumanSelection) ->
         (state.content(), state.unsaved(), state.version())
     };
     DocumentSummary {
+        document_id: document.id().to_owned(),
         path: document.path().display().to_string(),
         name: document.name(),
         line_count: lines::count(&content),
@@ -353,12 +356,23 @@ pub struct ListDocumentsOutput {
     pub documents: Vec<DocumentSummary>,
 }
 
+/// 文書を受けるツールの入力の、文書の指し方（`inputSchema` を示すためのもの。検査は [`document_arg`] で行う）。
+#[derive(Debug, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentInput {
+    /// 文書のファイルの絶対パス。path か documentId のどちらか 1 つを指定する。
+    pub path: Option<String>,
+    /// list_documents が返した文書の ID（例 doc-1。文書のパスが変わっても変わらない）。path か documentId のどちらか 1 つを指定する。
+    pub document_id: Option<String>,
+}
+
 /// `read_document` の入力（`inputSchema` を示すためのもの。検査は [`ReadDocumentArgs`] で行う）。
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadDocumentInput {
-    /// 文書のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 読み始める行（1 から。含む）。省略すると 1 行目から。
     #[schemars(range(min = 1))]
     pub start_line: Option<u64>,
@@ -371,6 +385,8 @@ pub struct ReadDocumentInput {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadDocumentOutput {
+    /// 文書の ID（`doc-{番号}`）。
+    pub document_id: String,
     /// 開いている文書のパス（解決した先）。
     pub path: String,
     /// 文書全体の行の数。
@@ -387,8 +403,9 @@ pub struct ReadDocumentOutput {
 /// `get_outline` の入力。
 #[derive(Debug, JsonSchema)]
 pub struct GetOutlineInput {
-    /// 文書のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
 }
 
 /// `get_outline` の 1 つの見出し。
@@ -417,8 +434,9 @@ pub struct GetOutlineOutput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadTableInput {
-    /// 表の文書（.csv・.tsv）のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 読み始める行（1 から。含む）。省略すると 1 行目から。
     #[schemars(range(min = 1))]
     pub start_row: Option<u64>,
@@ -455,8 +473,9 @@ pub struct ReadTableOutput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaceTextInput {
-    /// 文書のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 置き換える元のテキスト。今の本文のちょうど 1 か所に完全に一致しなければならない。空にできない。
     pub old_text: String,
     /// 置き換えた後のテキスト。空なら消すだけ。
@@ -480,8 +499,9 @@ pub enum AtInput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InsertTextInput {
-    /// 文書のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 入れるテキスト。空にできない。
     pub text: String,
     /// このテキスト（ちょうど 1 か所に一致するもの）の直前に入れる。
@@ -501,8 +521,9 @@ pub struct InsertTextInput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaceSectionInput {
-    /// 文書のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 見出しのパス（末尾の部分だけでもよい。例 `企画 > リスク`・`リスク`）。
     pub heading: String,
     /// 節の本文の新しい内容。見出しの行は残る。空なら本文を消す。
@@ -548,7 +569,7 @@ impl Planned {
 /// 検査した `replace_text` の入力。
 #[derive(Debug, PartialEq, Eq)]
 struct ReplaceTextArgs {
-    path: String,
+    document: DocumentRef,
     old_text: String,
     new_text: String,
     base_version: Option<u64>,
@@ -557,7 +578,7 @@ struct ReplaceTextArgs {
 impl ReplaceTextArgs {
     fn parse(args: &JsonObject) -> Result<Self, ToolError> {
         Ok(Self {
-            path: path_arg(args)?,
+            document: document_arg(args)?,
             old_text: non_empty(text_arg(args, "oldText")?, "oldText")?,
             new_text: text_arg(args, "newText")?,
             base_version: base_version_arg(args)?,
@@ -580,7 +601,7 @@ fn base_version_arg(args: &JsonObject) -> Result<Option<u64>, ToolError> {
 /// 検査した `insert_text` の入力。
 #[derive(Debug, PartialEq, Eq)]
 struct InsertTextArgs {
-    path: String,
+    document: DocumentRef,
     text: String,
     position: Position,
     /// `sectionEnd` の指定のまま（エラーの文に出す）。ほかの位置なら空。
@@ -593,7 +614,7 @@ const POSITION_NAMES: [&str; 4] = ["before", "after", "at", "sectionEnd"];
 
 impl InsertTextArgs {
     fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let text = non_empty(text_arg(args, "text")?, "text")?;
         let given: Vec<&str> = POSITION_NAMES
             .into_iter()
@@ -634,7 +655,7 @@ impl InsertTextArgs {
             }
         };
         Ok(Self {
-            path,
+            document,
             text,
             position,
             heading,
@@ -646,7 +667,7 @@ impl InsertTextArgs {
 /// 検査した `replace_section` の入力。
 #[derive(Debug, PartialEq, Eq)]
 struct ReplaceSectionArgs {
-    path: String,
+    document: DocumentRef,
     /// 見出しの指定のまま（エラーの文に出す）。
     heading: String,
     query: HeadingQuery,
@@ -656,11 +677,11 @@ struct ReplaceSectionArgs {
 
 impl ReplaceSectionArgs {
     fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let heading = text_arg(args, "heading")?;
         let query = heading_query(&heading, "heading")?;
         Ok(Self {
-            path,
+            document,
             heading,
             query,
             content: text_arg(args, "content")?,
@@ -701,17 +722,17 @@ fn heading_query(query: &str, name: &str) -> Result<HeadingQuery, ToolError> {
 /// 検査した `read_document` の入力。
 #[derive(Debug, PartialEq, Eq)]
 struct ReadDocumentArgs {
-    path: String,
+    document: DocumentRef,
     start_line: Option<usize>,
     end_line: Option<usize>,
 }
 
 impl ReadDocumentArgs {
     fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let (start_line, end_line) = range_args(args, "startLine", "endLine")?;
         Ok(Self {
-            path,
+            document,
             start_line,
             end_line,
         })
@@ -721,17 +742,17 @@ impl ReadDocumentArgs {
 /// 検査した `read_table` の入力。
 #[derive(Debug, PartialEq, Eq)]
 struct ReadTableArgs {
-    path: String,
+    document: DocumentRef,
     start_row: Option<usize>,
     end_row: Option<usize>,
 }
 
 impl ReadTableArgs {
     fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let (start_row, end_row) = range_args(args, "startRow", "endRow")?;
         Ok(Self {
-            path,
+            document,
             start_row,
             end_row,
         })
@@ -756,17 +777,59 @@ fn range_args(
     Ok((start, end))
 }
 
-/// `path` の入力を取り出す。絶対パスでなければエラー。
-fn path_arg(args: &JsonObject) -> Result<String, ToolError> {
-    match args.get("path") {
-        None | Some(Value::Null) => Err(invalid_argument(
-            "path がありません。文書のファイルの絶対パスを指定してください。",
+/// ツールの入力で指した文書（`docs/spec/mcp.md` の「文書の指し方」）。入力の形は検査済みで、開いているかは
+/// [`WithEditorServer::find`] で調べる。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DocumentRef {
+    /// ファイルの絶対パス（`path`）。
+    Path(String),
+    /// 文書の ID（`documentId`）。
+    Id(String),
+}
+
+impl DocumentRef {
+    /// エラーの文に入れる、文書の言い方。`path` で指したときはそのパス、`documentId` で指したときは見つけた文書の
+    /// パス（解決した先）。
+    fn shown(&self, document: &Document) -> String {
+        match self {
+            Self::Path(path) => path.clone(),
+            Self::Id(_) => document.path().display().to_string(),
+        }
+    }
+}
+
+/// `path` か `documentId` のちょうど 1 つを取り出す。両方ある・どちらもない・形が違うときはエラー。
+pub(crate) fn document_arg(args: &JsonObject) -> Result<DocumentRef, ToolError> {
+    optional_document_arg(args)?
+        .ok_or_else(|| invalid_argument("path か documentId のどちらかを指定してください。"))
+}
+
+/// `path` か `documentId` のどちらか 1 つを取り出す。どちらもなければ `None`。両方ある・形が違うときはエラー。
+pub(crate) fn optional_document_arg(args: &JsonObject) -> Result<Option<DocumentRef>, ToolError> {
+    let given = |name: &str| !matches!(args.get(name), None | Some(Value::Null));
+    match (given("path"), given("documentId")) {
+        (true, true) => Err(invalid_argument(
+            "path と documentId を同時に指定できません。どちらか 1 つにしてください。",
         )),
-        Some(Value::String(path)) if Path::new(path).is_absolute() => Ok(path.clone()),
-        Some(Value::String(path)) => Err(invalid_argument(format!(
+        (true, false) => path_arg(&args["path"]).map(|path| Some(DocumentRef::Path(path))),
+        (false, true) => match &args["documentId"] {
+            Value::String(id) if !id.is_empty() => Ok(Some(DocumentRef::Id(id.clone()))),
+            _ => Err(invalid_argument(
+                "documentId は list_documents が返した文字列で指定してください。",
+            )),
+        },
+        (false, false) => Ok(None),
+    }
+}
+
+/// `path` の入力の値を取り出す。絶対パスの文字列でなければエラー。
+fn path_arg(value: &Value) -> Result<String, ToolError> {
+    match value {
+        Value::String(path) if Path::new(path).is_absolute() => Ok(path.clone()),
+        Value::String(path) => Err(invalid_argument(format!(
             "path は絶対パスで指定してください: {path}"
         ))),
-        Some(other) => Err(invalid_argument(format!(
+        other => Err(invalid_argument(format!(
             "path は文字列で指定してください: {other}"
         ))),
     }
@@ -903,20 +966,25 @@ impl WithEditorServer {
         self.sessions.get(id)
     }
 
-    /// `path` の文書を登録簿から探す。開いていなければ `NOT_OPEN`。
-    fn find(&self, path: &str) -> Result<Arc<Document>, ToolError> {
-        self.registry.find(path).ok_or_else(|| {
+    /// 入力で指した文書を登録簿から探す。テキスト・表・コメントのツールはすべてここで文書を決める。`documentId` は
+    /// 登録簿が振った文書の ID（画面と本体のやりとりの ID と同じ値）と比べる。開いていなければ `NOT_OPEN`。
+    fn find(&self, target: &DocumentRef) -> Result<Arc<Document>, ToolError> {
+        let (found, given) = match target {
+            DocumentRef::Path(path) => (self.registry.find(path), path),
+            DocumentRef::Id(id) => (self.registry.find_by_id(id), id),
+        };
+        found.ok_or_else(|| {
             tool_error(
                 ErrorCode::NotOpen,
                 format!(
-                    "{path} はアプリで開いていません。list_documents で開いている文書を確かめてください。"
+                    "{given} はアプリで開いていません。list_documents で開いている文書を確かめてください。"
                 ),
             )
         })
     }
 
     #[tool(
-        description = "アプリで開いている文書の一覧を開いた順に返し、各文書のパス・ファイル名・行の数、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）、未保存かどうか（unsaved）、文書の版（version。編集のツールの baseVersion に渡せる）と、人間が選んでいるかどうか（active はその文書のウィンドウで選んでいるタブの文書なら true、focused が true の 1 つの文書は人間が最後に見ていた文書）がわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
+        description = "アプリで開いている文書の一覧を開いた順に返し、各文書の ID（documentId。文書のパスが変わっても変わらず、どのツールでも path の代わりに使える）・パス・ファイル名・行の数、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）、未保存かどうか（unsaved）、文書の版（version。編集のツールの baseVersion に渡せる）と、人間が選んでいるかどうか（active はその文書のウィンドウで選んでいるタブの文書なら true、focused が true の 1 つの文書は人間が最後に見ていた文書）がわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
         annotations(read_only_hint = true)
     )]
     fn list_documents(&self) -> Result<Json<ListDocumentsOutput>, ToolError> {
@@ -937,7 +1005,7 @@ impl WithEditorServer {
     )]
     fn read_document(&self, args: JsonObject) -> Result<Json<ReadDocumentOutput>, ToolError> {
         let args = ReadDocumentArgs::parse(&args)?;
-        let document = self.find(&args.path)?;
+        let document = self.find(&args.document)?;
         let (content, unsaved, version) = {
             let state = document.lock();
             (state.content(), state.unsaved(), state.version())
@@ -958,6 +1026,7 @@ impl WithEditorServer {
             .collect::<Vec<_>>()
             .join("\n");
         Ok(Json(ReadDocumentOutput {
+            document_id: document.id().to_owned(),
             path: document.path().display().to_string(),
             line_count,
             content,
@@ -972,10 +1041,10 @@ impl WithEditorServer {
         annotations(read_only_hint = true)
     )]
     fn get_outline(&self, args: JsonObject) -> Result<Json<GetOutlineOutput>, ToolError> {
-        let path = path_arg(&args)?;
-        let document = self.find(&path)?;
+        let target = document_arg(&args)?;
+        let document = self.find(&target)?;
         if DocumentKind::of(&document.path()) == DocumentKind::Table {
-            return Err(table_has_no_headings(&path));
+            return Err(table_has_no_headings(&target.shown(&document)));
         }
         let (content, version) = {
             let state = document.lock();
@@ -1000,10 +1069,10 @@ impl WithEditorServer {
     )]
     fn read_table(&self, args: JsonObject) -> Result<Json<ReadTableOutput>, ToolError> {
         let args = ReadTableArgs::parse(&args)?;
-        let document = self.find(&args.path)?;
+        let document = self.find(&args.document)?;
         let path = document.path();
         let Some(delimiter) = Delimiter::for_path(&path) else {
-            return Err(not_a_table(&args.path));
+            return Err(not_a_table(&args.document.shown(&document)));
         };
         let (content, version) = {
             let state = document.lock();
@@ -1042,22 +1111,22 @@ impl WithEditorServer {
         Ok(Json(output))
     }
 
-    /// `path` の文書のロックを取ったまま、今の内容から `plan` で編集を決めて正本に入れ、記録する。
+    /// `target` の文書のロックを取ったまま、今の内容から `plan` で編集を決めて正本に入れ、記録する。
     /// `base_version` があれば、その版のあとのほかの人の変更が書く範囲に重ならないかを確かめてから入れる
     /// （`docs/spec/mcp.md` の「版と重なりの確かめ」）。`plan` がエラー・重なるときは、文書も記録も変えない。
     /// `uses_headings` の編集は表の文書には使えない。
     fn edit(
         &self,
         extensions: &Extensions,
-        path: &str,
+        target: &DocumentRef,
         tool: EditTool,
         uses_headings: bool,
         base_version: Option<u64>,
         plan: impl FnOnce(&str) -> Result<Planned, ToolError>,
     ) -> Result<Json<EditOutput>, ToolError> {
-        let document = self.find(path)?;
+        let document = self.find(target)?;
         if uses_headings && DocumentKind::of(&document.path()) == DocumentKind::Table {
-            return Err(table_has_no_headings(path));
+            return Err(table_has_no_headings(&target.shown(&document)));
         }
         let editor = self.editor(extensions);
         let mut state = document.lock();
@@ -1108,21 +1177,21 @@ impl WithEditorServer {
         }
     }
 
-    /// 表のツール: `path` の表の文書のロックを取ったまま、今の表から `plan` で照合して変更を決め、正本に
+    /// 表のツール: `target` の表の文書のロックを取ったまま、今の表から `plan` で照合して変更を決め、正本に
     /// 1 回の変更として入れ、1 つのエージェントの編集として記録する（`docs/spec/mcp.md` の「表のツールの細部」）。
     /// `base_version` があれば、照合のあとに、その版のあとのほかの人の変更が書く範囲に重ならないかを確かめる。
     /// `plan` がエラー・重なるときは、文書も記録も変えない。`editId` と `plan` の結果と、編集を入れたあとの版を返す。
     fn table_edit<T>(
         &self,
         extensions: &Extensions,
-        path: &str,
+        target: &DocumentRef,
         tool: EditTool,
         base_version: Option<u64>,
         plan: impl FnOnce(&Table) -> Result<Plan<T>, ToolError>,
     ) -> Result<(String, T, u64), ToolError> {
-        let document = self.find(path)?;
+        let document = self.find(target)?;
         let Some(delimiter) = Delimiter::for_path(&document.path()) else {
-            return Err(not_a_table(path));
+            return Err(not_a_table(&target.shown(&document)));
         };
         let editor = self.editor(extensions);
         let mut state = document.lock();
@@ -1172,7 +1241,7 @@ impl WithEditorServer {
         let args = ReplaceTextArgs::parse(&args)?;
         self.edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::ReplaceText,
             false,
             args.base_version,
@@ -1199,7 +1268,7 @@ impl WithEditorServer {
         let uses_headings = matches!(args.position, Position::SectionEnd(_));
         self.edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::InsertText,
             uses_headings,
             args.base_version,
@@ -1239,7 +1308,7 @@ impl WithEditorServer {
         let args = ReplaceSectionArgs::parse(&args)?;
         self.edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::ReplaceSection,
             true,
             args.base_version,
@@ -1267,7 +1336,7 @@ impl WithEditorServer {
         let args = SetCellsArgs::parse(&args)?;
         let (edit_id, (start_row, end_row), version) = self.table_edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::SetCells,
             args.base_version,
             |t| args.plan(t),
@@ -1293,7 +1362,7 @@ impl WithEditorServer {
         let args = InsertRowsArgs::parse(&args)?;
         let (edit_id, (start_row, end_row), version) = self.table_edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::InsertRows,
             args.base_version,
             |t| args.plan(t),
@@ -1319,7 +1388,7 @@ impl WithEditorServer {
         let args = DeleteRowsArgs::parse(&args)?;
         let (edit_id, deleted_count, version) = self.table_edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::DeleteRows,
             args.base_version,
             |t| args.plan(t),
@@ -1344,7 +1413,7 @@ impl WithEditorServer {
         let args = InsertColumnsArgs::parse(&args)?;
         let (edit_id, (start_column, end_column), version) = self.table_edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::InsertColumns,
             args.base_version,
             |t| args.plan(t),
@@ -1370,7 +1439,7 @@ impl WithEditorServer {
         let args = DeleteColumnsArgs::parse(&args)?;
         let (edit_id, deleted_count, version) = self.table_edit(
             &extensions,
-            &args.path,
+            &args.document,
             EditTool::DeleteColumns,
             args.base_version,
             |t| args.plan(t),
@@ -1431,9 +1500,9 @@ impl WithEditorServer {
     fn list_comments(&self, args: JsonObject) -> Result<Json<ListCommentsOutput>, ToolError> {
         let args = ListCommentsArgs::parse(&args)?;
         let document = args
-            .path
-            .as_deref()
-            .map(|path| self.find(path))
+            .document
+            .as_ref()
+            .map(|target| self.find(target))
             .transpose()?;
         Ok(Json(ListCommentsOutput {
             threads: self.comments.list(document.as_ref(), args.include_resolved),
@@ -1451,7 +1520,7 @@ impl WithEditorServer {
         args: JsonObject,
     ) -> Result<Json<AddCommentOutput>, ToolError> {
         let args = AddCommentArgs::parse(&args)?;
-        let document = self.find(&args.path)?;
+        let document = self.find(&args.document)?;
         let name = self.editor(&extensions).name;
         let added = self
             .comments
@@ -1815,24 +1884,59 @@ mod tests {
             );
         }
         let read = tools.iter().find(|t| t.name == "read_document").unwrap();
-        assert_eq!(read.input_schema["required"], json!(["path"]));
         assert!(read.input_schema["properties"]["startLine"].is_object());
         let required = |name: &str| {
             let tool = tools.iter().find(|t| t.name == name).unwrap();
-            let mut required: Vec<String> =
-                serde_json::from_value(tool.input_schema["required"].clone()).unwrap();
+            let mut required: Vec<String> = match tool.input_schema.get("required") {
+                Some(value) => serde_json::from_value(value.clone()).unwrap(),
+                None => Vec::new(),
+            };
             required.sort();
             required
         };
-        assert_eq!(required("replace_text"), ["newText", "oldText", "path"]);
-        assert_eq!(required("insert_text"), ["path", "text"]);
-        assert_eq!(required("replace_section"), ["content", "heading", "path"]);
+        assert!(required("read_document").is_empty());
+        assert_eq!(required("replace_text"), ["newText", "oldText"]);
+        assert_eq!(required("insert_text"), ["text"]);
+        assert_eq!(required("replace_section"), ["content", "heading"]);
         assert_eq!(required("post_chat_message"), ["text"]);
-        assert_eq!(required("add_comment"), ["anchorText", "path", "text"]);
+        assert_eq!(required("add_comment"), ["anchorText", "text"]);
         assert_eq!(required("reply_comment"), ["text", "threadId"]);
         assert_eq!(required("resolve_comment"), ["threadId"]);
+        // MCP-090: 文書を受けるツールは、必須でない path・documentId（string）を受け、説明に「どちらか 1 つ」を書く。
+        for name in [
+            "read_document",
+            "get_outline",
+            "replace_text",
+            "insert_text",
+            "replace_section",
+            "read_table",
+            "set_cells",
+            "insert_rows",
+            "delete_rows",
+            "insert_columns",
+            "delete_columns",
+            "list_comments",
+            "add_comment",
+        ] {
+            let tool = tools.iter().find(|t| t.name == name).unwrap();
+            for field in ["path", "documentId"] {
+                let property = &tool.input_schema["properties"][field];
+                assert!(
+                    property["type"]
+                        .as_array()
+                        .is_some_and(|types| types.contains(&json!("string"))),
+                    "{name} の {field}: {property}"
+                );
+                assert!(
+                    property["description"]
+                        .as_str()
+                        .is_some_and(|d| d.contains("path か documentId のどちらか 1 つ")),
+                    "{name} の {field} の説明"
+                );
+                assert!(!required(name).contains(&field.to_owned()), "{name}");
+            }
+        }
         let table = tools.iter().find(|t| t.name == "read_table").unwrap();
-        assert_eq!(table.input_schema["required"], json!(["path"]));
         assert!(table.input_schema["properties"]["startRow"].is_object());
         assert!(table.input_schema["properties"]["endRow"].is_object());
         assert!(
@@ -1866,6 +1970,25 @@ mod tests {
                 .unwrap()
                 .contains(&json!("unsaved"))
         );
+        // MCP-090: documentId は string で必須（list_documents の各要素と read_document の最上位）。
+        assert_eq!(item["properties"]["documentId"]["type"], "string");
+        assert!(
+            item["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("documentId"))
+        );
+        let read_output = serde_json::Value::Object(read.output_schema.as_deref().unwrap().clone());
+        assert_eq!(read_output["properties"]["documentId"]["type"], "string");
+        assert!(
+            read_output["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("documentId"))
+        );
+        assert!(list.description.as_deref().unwrap().contains(
+            "documentId。文書のパスが変わっても変わらず、どのツールでも path の代わりに使える"
+        ));
         // MCP-084: active・focused は boolean で必須。
         for field in ["active", "focused"] {
             assert_eq!(item["properties"][field]["type"], "boolean", "{field}");
@@ -1905,11 +2028,11 @@ mod tests {
                 .unwrap()
                 .contains(&json!("unsaved"))
         );
-        assert_eq!(required("set_cells"), ["cells", "path"]);
-        assert_eq!(required("insert_rows"), ["path", "rows"]);
-        assert_eq!(required("delete_rows"), ["path", "rows"]);
-        assert_eq!(required("insert_columns"), ["columns", "path"]);
-        assert_eq!(required("delete_columns"), ["columns", "path"]);
+        assert_eq!(required("set_cells"), ["cells"]);
+        assert_eq!(required("insert_rows"), ["rows"]);
+        assert_eq!(required("delete_rows"), ["rows"]);
+        assert_eq!(required("insert_columns"), ["columns"]);
+        assert_eq!(required("delete_columns"), ["columns"]);
         let description = |name: &str| {
             tools
                 .iter()
@@ -2029,7 +2152,7 @@ mod tests {
         assert_eq!(
             args,
             ReplaceTextArgs {
-                path: "/a.md".into(),
+                document: DocumentRef::Path("/a.md".into()),
                 old_text: "x\ny".into(),
                 new_text: "a\nb".into(),
                 base_version: None,
@@ -2231,6 +2354,7 @@ mod tests {
     #[test]
     fn edit_records_only_successful_calls_and_numbers_them() {
         let (_dir, registry, path) = open("古い文\n");
+        let target = DocumentRef::Path(path.clone());
         let server = test_server(registry.clone(), Sessions::new(), test_chat());
         let extensions = Extensions::new();
         let plan = |old: &'static str| {
@@ -2245,7 +2369,7 @@ mod tests {
         let first = server
             .edit(
                 &extensions,
-                &path,
+                &target,
                 EditTool::ReplaceText,
                 false,
                 None,
@@ -2254,7 +2378,7 @@ mod tests {
             .unwrap();
         let failed = server.edit(
             &extensions,
-            &path,
+            &target,
             EditTool::ReplaceText,
             false,
             None,
@@ -2263,7 +2387,7 @@ mod tests {
         let second = server
             .edit(
                 &extensions,
-                &path,
+                &target,
                 EditTool::ReplaceText,
                 false,
                 None,
@@ -2292,7 +2416,7 @@ mod tests {
         assert_eq!(
             args,
             ReadDocumentArgs {
-                path: "/u/a.md".into(),
+                document: DocumentRef::Path("/u/a.md".into()),
                 start_line: Some(2),
                 end_line: Some(3),
             }
@@ -2321,7 +2445,10 @@ mod tests {
         assert!(
             error(json!({"path": "/a.md", "endLine": 0})).starts_with("INVALID_ARGUMENT: endLine ")
         );
-        assert!(error(json!({})).starts_with("INVALID_ARGUMENT: path "));
+        assert_eq!(
+            error(json!({})),
+            "INVALID_ARGUMENT: path か documentId のどちらかを指定してください。"
+        );
         assert!(error(json!({"path": 1})).starts_with("INVALID_ARGUMENT: path "));
     }
 
@@ -2331,7 +2458,7 @@ mod tests {
         assert_eq!(
             args,
             ReadTableArgs {
-                path: "/u/a.csv".into(),
+                document: DocumentRef::Path("/u/a.csv".into()),
                 start_row: None,
                 end_row: Some(1),
             }
@@ -2942,6 +3069,216 @@ mod tests {
                 .err()
                 .unwrap(),
             "THREAD_NOT_FOUND: thread-9 はありません。list_comments で今のスレッドを確かめてください。"
+        );
+    }
+
+    #[test]
+    fn document_arg_takes_exactly_one_of_path_and_document_id() {
+        let parse = |value| document_arg(&object(value));
+        assert_eq!(
+            parse(json!({"path": "/a.md"})),
+            Ok(DocumentRef::Path("/a.md".into()))
+        );
+        assert_eq!(
+            parse(json!({"documentId": "doc-1", "path": null})),
+            Ok(DocumentRef::Id("doc-1".into()))
+        );
+        assert_eq!(
+            parse(json!({"path": "/a.md", "documentId": "doc-1"})),
+            Err(
+                "INVALID_ARGUMENT: path と documentId を同時に指定できません。どちらか 1 つにしてください。"
+                    .into()
+            )
+        );
+        for none in [json!({}), json!({"path": null, "documentId": null})] {
+            assert_eq!(
+                parse(none),
+                Err("INVALID_ARGUMENT: path か documentId のどちらかを指定してください。".into())
+            );
+        }
+        for bad in [json!(""), json!(1), json!(["doc-1"])] {
+            assert_eq!(
+                parse(json!({"documentId": bad})),
+                Err(
+                    "INVALID_ARGUMENT: documentId は list_documents が返した文字列で指定してください。"
+                        .into()
+                )
+            );
+        }
+        // 形の違う ID も、入力の形としては受ける（開いていないので NOT_OPEN になる）。
+        assert_eq!(
+            parse(json!({"documentId": "x-1"})),
+            Ok(DocumentRef::Id("x-1".into()))
+        );
+        assert_eq!(optional_document_arg(&object(json!({}))), Ok(None));
+        assert!(
+            optional_document_arg(&object(json!({"path": "/a.md", "documentId": "doc-1"})))
+                .unwrap_err()
+                .starts_with("INVALID_ARGUMENT: path と documentId を同時に")
+        );
+    }
+
+    #[test]
+    fn tools_find_documents_by_the_registry_document_id() {
+        let (dir, registry, a) = open_named("a.md", "一\n二\n三\n");
+        let b = dir.path().join("b.csv");
+        std::fs::write(&b, "x,y\n").unwrap();
+        let (b_document, _) = registry.open(&b).unwrap();
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
+
+        let listed = server.list_documents().unwrap().0.documents;
+        let ids: Vec<&str> = listed.iter().map(|d| d.document_id.as_str()).collect();
+        assert_eq!(ids, ["doc-1", "doc-2"]);
+        // 文書の ID は登録簿の文書が持つ 1 つの値（画面と本体のやりとりのラベルも同じ値を使う）。
+        assert_eq!(b_document.id(), "doc-2");
+
+        let by_id = server
+            .read_document(object(json!({"documentId": "doc-1"})))
+            .unwrap()
+            .0;
+        let by_path = server.read_document(object(json!({"path": a}))).unwrap().0;
+        assert_eq!(by_id.document_id, "doc-1");
+        assert_eq!(by_path.document_id, "doc-1");
+        assert_eq!(by_id.path, a);
+        assert_eq!(by_id.content, by_path.content);
+        assert_eq!(by_id.line_count, 3);
+
+        server
+            .insert_text(
+                Extensions::new(),
+                object(json!({"documentId": "doc-1", "at": "end", "text": "四\n"})),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.find(&a).unwrap().lock().content(),
+            "一\n二\n三\n四\n"
+        );
+        let table = server
+            .read_table(object(json!({"documentId": "doc-2"})))
+            .unwrap()
+            .0;
+        assert_eq!(table.rows, [["x", "y"]]);
+
+        // documentId で指したときも、UNSUPPORTED_DOCUMENT の文は文書のパスで言う。
+        let b_path = b_document.path().display().to_string();
+        assert_eq!(
+            server
+                .get_outline(object(json!({"documentId": "doc-2"})))
+                .err()
+                .unwrap(),
+            format!(
+                "UNSUPPORTED_DOCUMENT: {b_path} は表の文書のため見出しがありません。read_table を使ってください。"
+            )
+        );
+        assert!(
+            server
+                .read_table(object(json!({"documentId": "doc-1"})))
+                .err()
+                .unwrap()
+                .starts_with(&format!(
+                    "UNSUPPORTED_DOCUMENT: {a} は表の文書ではありません"
+                ))
+        );
+    }
+
+    #[test]
+    fn closed_and_unknown_document_ids_are_not_open_and_change_nothing() {
+        let (dir, registry, a) = open_named("a.md", "一\n");
+        let b = dir.path().join("b.md");
+        std::fs::write(&b, "一\n").unwrap();
+        let (b_document, _) = registry.open(&b).unwrap();
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
+        assert!(registry.remove(&b_document));
+
+        for id in ["doc-2", "x-1", "doc-02"] {
+            let error = server
+                .replace_text(
+                    Extensions::new(),
+                    object(json!({"documentId": id, "oldText": "一", "newText": "壱"})),
+                )
+                .err()
+                .unwrap();
+            assert_eq!(
+                error,
+                format!(
+                    "NOT_OPEN: {id} はアプリで開いていません。list_documents で開いている文書を確かめてください。"
+                )
+            );
+        }
+        let a_document = registry.find(&a).unwrap();
+        assert_eq!(a_document.lock().content(), "一\n");
+        assert!(a_document.lock().agent_edits().is_empty());
+
+        // 同じファイルを開き直すと新しい番号になり、閉じた番号は使い直さない。
+        let (reopened, _) = registry.open(&b).unwrap();
+        assert_eq!(reopened.id(), "doc-3");
+    }
+
+    #[test]
+    fn comment_tools_take_a_document_id() {
+        let (dir, registry, a) = open_named("a.md", "一\n古い文\n三\n");
+        let b = dir.path().join("b.md");
+        std::fs::write(&b, "古い文\n").unwrap();
+        registry.open(&b).unwrap();
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
+        server
+            .add_comment(
+                Extensions::new(),
+                object(
+                    json!({"path": b.display().to_string(), "anchorText": "古い文", "text": "b"}),
+                ),
+            )
+            .unwrap();
+
+        server
+            .add_comment(
+                Extensions::new(),
+                object(
+                    json!({"documentId": "doc-1", "anchorText": "古い文", "text": "言い換えたい"}),
+                ),
+            )
+            .unwrap();
+        let threads = server
+            .list_comments(object(json!({"documentId": "doc-1"})))
+            .unwrap()
+            .0
+            .threads;
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].document_id, "doc-1");
+        assert_eq!(threads[0].path, a);
+
+        assert!(
+            server
+                .list_comments(object(json!({"path": a, "documentId": "doc-1"})))
+                .err()
+                .unwrap()
+                .starts_with("INVALID_ARGUMENT: path と documentId を同時に指定できません。")
+        );
+        assert_eq!(
+            server
+                .add_comment(
+                    Extensions::new(),
+                    object(json!({"anchorText": "古い文", "text": "x"}))
+                )
+                .err()
+                .unwrap(),
+            "INVALID_ARGUMENT: path か documentId のどちらかを指定してください。"
+        );
+        assert!(
+            server
+                .list_comments(object(json!({"documentId": "doc-9"})))
+                .err()
+                .unwrap()
+                .starts_with("NOT_OPEN: doc-9 ")
+        );
+        assert_eq!(
+            server
+                .list_comments(object(json!({})))
+                .unwrap()
+                .0
+                .threads
+                .len(),
+            2
         );
     }
 }

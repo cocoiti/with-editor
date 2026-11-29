@@ -360,8 +360,8 @@ async fn mcp_004_list_documents_returns_documents_in_opened_order() -> anyhow::R
     assert_eq!(
         without_versions_and_selection(structured(&result)),
         json!({"documents": [
-            {"path": path_str(&a), "name": "a.md", "lineCount": 3, "kind": "text", "unsaved": false},
-            {"path": path_str(&b), "name": "b.md", "lineCount": 1, "kind": "text", "unsaved": false},
+            {"documentId": "doc-1", "path": path_str(&a), "name": "a.md", "lineCount": 3, "kind": "text", "unsaved": false},
+            {"documentId": "doc-2", "path": path_str(&b), "name": "b.md", "lineCount": 1, "kind": "text", "unsaved": false},
         ]})
     );
     client.cancel().await?;

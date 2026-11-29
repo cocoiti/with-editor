@@ -348,7 +348,7 @@ fn views(
     state: &DocumentState,
     include: impl Fn(&StoredThread) -> bool,
 ) -> Vec<ThreadPayload> {
-    let document_id = document.id().unwrap_or_default().to_owned();
+    let document_id = document.id().to_owned();
     let path = document.path().display().to_string();
     let doc = state.doc();
     let text = doc.get_or_insert_text(CONTENT);
@@ -852,7 +852,6 @@ mod tests {
             let path = self._dir.path().join(name);
             std::fs::write(&path, content).unwrap();
             let (document, _) = self.registry.open(&path).unwrap();
-            document.set_id(&format!("doc-{}", self.registry.list().len()));
             document
         }
     }

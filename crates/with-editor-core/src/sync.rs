@@ -1,6 +1,6 @@
 //! 文書のウィンドウのタブの文書（画面の Yjs の複製）と正本（yrs）の同期の窓口（`docs/spec/sync.md`）。
 //!
-//! 開いている文書には ID（`doc-{連番}`）を振り、画面とのやりとりは文書の ID で指す。1 つの文書のウィンドウは
+//! 画面とのやりとりは、登録簿が開いた文書に振る ID（`doc-{連番}`。MCP の `documentId` と同じ値）で指す。1 つの文書のウィンドウは
 //! 複数の文書（タブ）につながる。どの文書がどのウィンドウのタブかは [`crate::tabs`] が持つ
 //! （`docs/adr/2026-11-29-tabs-address-documents-by-id.md`）。以下で「ウィンドウ」「ラベル」と書くのは、
 //! その文書のタブの文書と、文書の ID のこと。
@@ -235,7 +235,6 @@ impl fmt::Debug for DocumentWindows {
 
 #[derive(Debug, Default)]
 struct Windows {
-    next: u64,
     windows: HashMap<String, Window>,
     /// 復元の知らせをまだ出していない文書（[`DocumentWindows::mark_restored`]）。
     restored: HashSet<String>,
@@ -331,12 +330,10 @@ impl DocumentWindows {
         )
     }
 
-    /// 新しく開いた文書 `document` にラベルを振り、保存を始める。
+    /// 新しく開いた文書 `document` を、その文書の ID（登録簿が振ったもの）をラベルにして加え、保存を始める。
     fn add(&self, document: Arc<Document>) -> (OpenedWindow, Arc<Saver>) {
         let mut windows = self.lock();
-        windows.next += 1;
-        let label = format!("{DOCUMENT_ID_PREFIX}{}", windows.next);
-        document.set_id(&label);
+        let label = document.id().to_owned();
         let saver = Arc::new(self.start_saver(&label, &document));
         windows.windows.insert(
             label.clone(),
@@ -1145,6 +1142,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&b).unwrap(), "本文\n");
         assert_eq!(registry.list()[0].path(), b);
         assert!(registry.find(&path).is_none());
+        // パスが変わっても文書の ID（ラベル）は変わらない。
+        assert_eq!(registry.list()[0].id(), "doc-1");
+        assert_eq!(registry.find_by_id("doc-1").unwrap().path(), b);
         assert_eq!(got.lock().unwrap().last().map(String::as_str), Some("b.md"));
         assert!(!windows.save_status("doc-1").unwrap().missing);
         // 閉じたら、新しいパスの文書が登録簿から外れる。

@@ -14,7 +14,10 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{ErrorCode, ToolError, base_version_arg, invalid_argument, path_arg, tool_error};
+use super::{
+    DocumentInput, DocumentRef, ErrorCode, ToolError, base_version_arg, document_arg,
+    invalid_argument, tool_error,
+};
 use crate::table::{Change, Table, TableError};
 
 /// `set_cells`・`insert_rows`・`delete_rows` で 1 回に渡せる最大の数（セル・行）。
@@ -53,8 +56,9 @@ pub struct CellInput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SetCellsInput {
-    /// 表の文書（.csv・.tsv）のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 書き換えるセル（1〜1000 個）。同じセルを 2 回指せない。
     #[schemars(length(min = 1, max = 1000))]
     pub cells: Vec<CellInput>,
@@ -77,8 +81,9 @@ pub struct RowRefInput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InsertRowsInput {
-    /// 表の文書（.csv・.tsv）のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 入れる行（行ごとのセルの値の配列。1〜1000 行）。上から順に入れ、各行は columnCount まで空のセルで埋める。
     #[schemars(length(min = 1, max = 1000))]
     pub rows: Vec<Vec<String>>,
@@ -97,8 +102,9 @@ pub struct InsertRowsInput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteRowsInput {
-    /// 表の文書（.csv・.tsv）のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 消す行（1〜1000 個）。番号はどれも呼び出しの前の表での番号で、同じ行を 2 回指せない。
     #[schemars(length(min = 1, max = 1000))]
     pub rows: Vec<RowRefInput>,
@@ -122,8 +128,9 @@ pub struct ColumnRefInput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InsertColumnsInput {
-    /// 表の文書（.csv・.tsv）のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 入れる列（列ごとの、1 行目から下への値の配列。1〜100 列）。左から順に入れ、値の足りない行は空にする。
     #[schemars(length(min = 1, max = 100))]
     pub columns: Vec<Vec<String>>,
@@ -142,8 +149,9 @@ pub struct InsertColumnsInput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteColumnsInput {
-    /// 表の文書（.csv・.tsv）のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// 消す列（1〜100 個）。番号はどれも呼び出しの前の表での番号で、同じ列を 2 回指せない。
     #[schemars(length(min = 1, max = 100))]
     pub columns: Vec<ColumnRefInput>,
@@ -236,14 +244,14 @@ pub(super) struct CellEdit {
 /// 検査した `set_cells` の入力。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SetCellsArgs {
-    pub path: String,
+    pub document: DocumentRef,
     pub cells: Vec<CellEdit>,
     pub base_version: Option<u64>,
 }
 
 impl SetCellsArgs {
     pub fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let items = array_arg(args, "cells", MAX_TABLE_ROWS_PER_CALL)?;
         let mut cells = Vec::with_capacity(items.len());
         let mut seen = HashSet::new();
@@ -265,7 +273,7 @@ impl SetCellsArgs {
             cells.push(cell);
         }
         Ok(Self {
-            path,
+            document,
             cells,
             base_version: base_version_arg(args)?,
         })
@@ -320,7 +328,7 @@ impl SetCellsArgs {
 /// 検査した `insert_rows` の入力。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct InsertRowsArgs {
-    pub path: String,
+    pub document: DocumentRef,
     pub rows: Vec<Vec<String>>,
     pub position: TablePosition<RowRef>,
     pub base_version: Option<u64>,
@@ -328,7 +336,7 @@ pub(super) struct InsertRowsArgs {
 
 impl InsertRowsArgs {
     pub fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let items = array_arg(args, "rows", MAX_TABLE_ROWS_PER_CALL)?;
         let rows = items
             .iter()
@@ -337,7 +345,7 @@ impl InsertRowsArgs {
             .collect::<Result<_, _>>()?;
         let position = position_arg(args, row_ref)?;
         Ok(Self {
-            path,
+            document,
             rows,
             position,
             base_version: base_version_arg(args)?,
@@ -397,14 +405,14 @@ impl InsertRowsArgs {
 /// 検査した `delete_rows` の入力。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct DeleteRowsArgs {
-    pub path: String,
+    pub document: DocumentRef,
     pub rows: Vec<RowRef>,
     pub base_version: Option<u64>,
 }
 
 impl DeleteRowsArgs {
     pub fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let items = array_arg(args, "rows", MAX_TABLE_ROWS_PER_CALL)?;
         let mut rows = Vec::with_capacity(items.len());
         let mut seen = HashSet::new();
@@ -419,7 +427,7 @@ impl DeleteRowsArgs {
             rows.push(row);
         }
         Ok(Self {
-            path,
+            document,
             rows,
             base_version: base_version_arg(args)?,
         })
@@ -464,7 +472,7 @@ impl DeleteRowsArgs {
 /// 検査した `insert_columns` の入力。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct InsertColumnsArgs {
-    pub path: String,
+    pub document: DocumentRef,
     pub columns: Vec<Vec<String>>,
     pub position: TablePosition<ColumnRef>,
     pub base_version: Option<u64>,
@@ -472,7 +480,7 @@ pub(super) struct InsertColumnsArgs {
 
 impl InsertColumnsArgs {
     pub fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let items = array_arg(args, "columns", MAX_TABLE_COLUMNS_PER_CALL)?;
         let columns = items
             .iter()
@@ -481,7 +489,7 @@ impl InsertColumnsArgs {
             .collect::<Result<_, _>>()?;
         let position = position_arg(args, column_ref)?;
         Ok(Self {
-            path,
+            document,
             columns,
             position,
             base_version: base_version_arg(args)?,
@@ -552,14 +560,14 @@ impl InsertColumnsArgs {
 /// 検査した `delete_columns` の入力。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct DeleteColumnsArgs {
-    pub path: String,
+    pub document: DocumentRef,
     pub columns: Vec<ColumnRef>,
     pub base_version: Option<u64>,
 }
 
 impl DeleteColumnsArgs {
     pub fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = path_arg(args)?;
+        let document = document_arg(args)?;
         let items = array_arg(args, "columns", MAX_TABLE_COLUMNS_PER_CALL)?;
         let mut columns = Vec::with_capacity(items.len());
         let mut seen = HashSet::new();
@@ -574,7 +582,7 @@ impl DeleteColumnsArgs {
             columns.push(column);
         }
         Ok(Self {
-            path,
+            document,
             columns,
             base_version: base_version_arg(args)?,
         })

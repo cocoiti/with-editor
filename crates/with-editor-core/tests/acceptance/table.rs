@@ -70,8 +70,8 @@ async fn table_024_csv_is_listed_as_table_and_md_as_text() -> anyhow::Result<()>
     assert_eq!(
         list_documents(&client).await?,
         json!([
-            {"path": path_str(&a), "name": "a.csv", "lineCount": 2, "kind": "table", "unsaved": false},
-            {"path": path_str(&md), "name": "a.md", "lineCount": 1, "kind": "text", "unsaved": false},
+            {"documentId": "doc-1", "path": path_str(&a), "name": "a.csv", "lineCount": 2, "kind": "table", "unsaved": false},
+            {"documentId": "doc-2", "path": path_str(&md), "name": "a.md", "lineCount": 1, "kind": "text", "unsaved": false},
         ])
     );
     client.cancel().await?;
@@ -327,7 +327,7 @@ async fn table_012_cell_edit_reaches_read_document_and_file_on_save() -> anyhow:
     assert_ne!(read.is_error, Some(true), "{}", error_text(&read));
     assert_eq!(
         without_versions_and_selection(structured(&read)),
-        json!({"path": path_str(&a), "lineCount": 2, "content": "1\t名前,数\n2\tりんご,5", "unsaved": true})
+        json!({"documentId": "doc-1", "path": path_str(&a), "lineCount": 2, "content": "1\t名前,数\n2\tりんご,5", "unsaved": true})
     );
     // Cmd+S で保存するまでは、ファイルは変わらない（docs/spec/files.md）。
     assert_eq!(fs::read_to_string(&a)?, FRUITS);

@@ -3,22 +3,24 @@
 //!
 //! 入力の形の `INVALID_ARGUMENT` は、文書・スレッドを探す前にここで返す（判定の順は SPEC の「エラー」）。
 
-use std::path::Path;
-
 use rmcp::model::JsonObject;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{ToolError, invalid_argument, non_empty, text_arg};
+use super::{
+    DocumentInput, DocumentRef, ToolError, document_arg, invalid_argument, non_empty,
+    optional_document_arg, text_arg,
+};
 use crate::comments::{self, CommentError, Thread, ThreadState};
 
 /// `list_comments` の入力（`inputSchema` を示すためのもの。検査は [`ListCommentsArgs::parse`] で行う）。
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListCommentsInput {
-    /// 文書のファイルの絶対パス。省略すると、開いているすべての文書のスレッドを返す。
-    pub path: Option<String>,
+    /// 絞る文書（path か documentId のどちらか 1 つ）。どちらも省略すると、開いているすべての文書のスレッドを返す。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// true なら解決済みのスレッドも含める。省略すると false（解決済みでないものだけ）。
     pub include_resolved: Option<bool>,
 }
@@ -34,8 +36,9 @@ pub struct ListCommentsOutput {
 #[derive(Debug, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AddCommentInput {
-    /// 文書のファイルの絶対パス。
-    pub path: String,
+    /// 文書（path か documentId のどちらか 1 つを指定する）。
+    #[serde(flatten)]
+    pub document: DocumentInput,
     /// コメントを付ける範囲の今の本文（ちょうど 1 か所に一致すること。replace_text の oldText と同じ規則）。
     pub anchor_text: String,
     /// 最初のコメントの文（前後の空白を除いて 1〜5000 文字）。
@@ -97,16 +100,13 @@ pub struct ResolveCommentOutput {
 /// 検査した `list_comments` の入力。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ListCommentsArgs {
-    pub path: Option<String>,
+    pub document: Option<DocumentRef>,
     pub include_resolved: bool,
 }
 
 impl ListCommentsArgs {
     pub fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = match args.get("path") {
-            None | Some(Value::Null) => None,
-            Some(_) => Some(absolute_path(args)?),
-        };
+        let document = optional_document_arg(args)?;
         let include_resolved = match args.get("includeResolved") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(value)) => *value,
@@ -117,7 +117,7 @@ impl ListCommentsArgs {
             }
         };
         Ok(Self {
-            path,
+            document,
             include_resolved,
         })
     }
@@ -126,18 +126,18 @@ impl ListCommentsArgs {
 /// 検査した `add_comment` の入力。`text` は整えたもの。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct AddCommentArgs {
-    pub path: String,
+    pub document: DocumentRef,
     pub anchor_text: String,
     pub text: String,
 }
 
 impl AddCommentArgs {
     pub fn parse(args: &JsonObject) -> Result<Self, ToolError> {
-        let path = absolute_path(args)?;
+        let document = document_arg(args)?;
         let anchor_text = non_empty(text_arg(args, "anchorText")?, "anchorText")?;
         let text = comment_text(args)?;
         Ok(Self {
-            path,
+            document,
             anchor_text,
             text,
         })
@@ -156,20 +156,6 @@ impl ReplyCommentArgs {
         let thread_id = thread_id_arg(args)?;
         let text = comment_text(args)?;
         Ok(Self { thread_id, text })
-    }
-}
-
-/// `path` の入力。ない・空・絶対パスでないときは `path は絶対パスで指定してください: {path}`。
-fn absolute_path(args: &JsonObject) -> Result<String, ToolError> {
-    match args.get("path") {
-        Some(Value::String(path)) if Path::new(path).is_absolute() => Ok(path.clone()),
-        Some(Value::String(path)) => Err(invalid_argument(format!(
-            "path は絶対パスで指定してください: {path}"
-        ))),
-        None | Some(Value::Null) => Err(invalid_argument("path は絶対パスで指定してください: ")),
-        Some(other) => Err(invalid_argument(format!(
-            "path は絶対パスで指定してください: {other}"
-        ))),
     }
 }
 
@@ -194,7 +180,7 @@ pub(super) fn thread_id_arg(args: &JsonObject) -> Result<String, ToolError> {
 /// `list_comments` の説明。`port` は待ち受けているポート。
 pub fn list_comments_description(port: u16) -> String {
     format!(
-        "開いている文書の本文の範囲に付いたコメントのスレッド（コメントの並び・状態・今の範囲の行と文字）を返し、path で文書を絞れ、includeResolved が true なら解決済みのスレッドも含めます。人がアプリでコメントを付けると http://127.0.0.1:{port}/events の SSE（同じトークンの Authorization: Bearer）に comment.added が届きます。"
+        "開いている文書の本文の範囲に付いたコメントのスレッド（コメントの並び・状態・今の範囲の行と文字）を返し、path か documentId で文書を絞れ、includeResolved が true なら解決済みのスレッドも含めます。人がアプリでコメントを付けると http://127.0.0.1:{port}/events の SSE（同じトークンの Authorization: Bearer）に comment.added が届きます。"
     )
 }
 
@@ -213,14 +199,14 @@ mod tests {
         assert_eq!(
             ListCommentsArgs::parse(&object(json!({}))),
             Ok(ListCommentsArgs {
-                path: None,
+                document: None,
                 include_resolved: false
             })
         );
         assert_eq!(
             ListCommentsArgs::parse(&object(json!({"path": "/a.md", "includeResolved": true}))),
             Ok(ListCommentsArgs {
-                path: Some("/a.md".into()),
+                document: Some(DocumentRef::Path("/a.md".into())),
                 include_resolved: true
             })
         );
@@ -241,14 +227,14 @@ mod tests {
                 json!({"path": "/a.md", "anchorText": "x\r\ny", "text": "\r\n  直して\r\n"})
             )),
             Ok(AddCommentArgs {
-                path: "/a.md".into(),
+                document: DocumentRef::Path("/a.md".into()),
                 anchor_text: "x\ny".into(),
                 text: "直して".into()
             })
         );
         assert_eq!(
             AddCommentArgs::parse(&object(json!({"anchorText": "x", "text": "a"}))),
-            Err("INVALID_ARGUMENT: path は絶対パスで指定してください: ".into())
+            Err("INVALID_ARGUMENT: path か documentId のどちらかを指定してください。".into())
         );
         assert_eq!(
             AddCommentArgs::parse(&object(

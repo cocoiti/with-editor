@@ -7,7 +7,7 @@
 use std::{
     fmt, fs, io,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock},
+    sync::{Arc, Mutex, MutexGuard, RwLock},
     time::SystemTime,
 };
 
@@ -101,8 +101,10 @@ pub enum Restored {
 /// 開いている 1 つの文書。パスは「別の場所に保存」（`docs/spec/files.md` の「ファイルがなくなったとき」）で変わる。
 pub struct Document {
     location: RwLock<Location>,
-    /// 文書の ID（`doc-{番号}`）。文書のウィンドウで開いたときに振る（[`crate::sync::DocumentWindows::open`]）。
-    id: OnceLock<String>,
+    /// 文書の ID（`doc-{番号}`）。登録簿が開いたときに振り、パスが変わっても変えない（`docs/spec/mcp.md` の
+    /// 「文書の指し方」）。画面と本体のやりとり（[`crate::sync::DocumentWindows`] のラベル）と MCP の `documentId` は
+    /// この値を使う。
+    id: String,
     state: Mutex<DocumentState>,
 }
 
@@ -149,6 +151,7 @@ impl fmt::Debug for Document {
 
 impl Document {
     fn new(
+        id: String,
         path: PathBuf,
         content: &str,
         line_ending: LineEnding,
@@ -170,7 +173,7 @@ impl Document {
         comments.observe(&text);
         Self {
             location: RwLock::new(Location::new(path)),
-            id: OnceLock::new(),
+            id,
             state: Mutex::new(DocumentState {
                 doc,
                 line_ending,
@@ -199,14 +202,9 @@ impl Document {
         self.location().name.clone()
     }
 
-    /// 文書の ID（`doc-{番号}`）。文書のウィンドウで開いていなければ `None`。
-    pub fn id(&self) -> Option<&str> {
-        self.id.get().map(String::as_str)
-    }
-
-    /// 文書の ID を `id` にする。すでに振っていれば変えない。
-    pub(crate) fn set_id(&self, id: &str) {
-        let _ = self.id.set(id.to_owned());
+    /// 文書の ID（`doc-{番号}`）。
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// パスが `resolved` か。
@@ -558,6 +556,8 @@ pub struct Registry {
     documents: Arc<Mutex<Vec<Arc<Document>>>>,
     edit_ids: EditIds,
     external_edit_ids: EditIds,
+    /// 文書の ID の通し番号。閉じた文書の番号は使い直さない。
+    document_ids: EditIds,
     versions: Versions,
 }
 
@@ -567,6 +567,7 @@ impl Default for Registry {
             documents: Arc::default(),
             edit_ids: EditIds::default(),
             external_edit_ids: EditIds::external(),
+            document_ids: EditIds::documents(),
             versions: Versions::default(),
         }
     }
@@ -608,6 +609,7 @@ impl Registry {
             return Ok((Arc::clone(document), Opened::AlreadyOpen));
         }
         let document = Arc::new(Document::new(
+            self.document_ids.next(),
             resolved,
             &content,
             line_ending,
@@ -676,6 +678,7 @@ impl Registry {
             return Ok((Arc::clone(document), Restored::AlreadyOpen));
         }
         let document = Arc::new(Document::new(
+            self.document_ids.next(),
             resolved,
             &content,
             line_ending,
@@ -713,6 +716,11 @@ impl Registry {
     /// `path`（絶対パス）を解決し、開いている文書を探す。
     pub fn find(&self, path: impl AsRef<Path>) -> Option<Arc<Document>> {
         self.find_resolved(&resolve(path.as_ref()))
+    }
+
+    /// 文書の ID が `id` の開いている文書を探す。
+    pub fn find_by_id(&self, id: &str) -> Option<Arc<Document>> {
+        self.documents().iter().find(|d| d.id() == id).cloned()
     }
 
     fn find_resolved(&self, resolved: &Path) -> Option<Arc<Document>> {
@@ -799,6 +807,29 @@ mod tests {
             .map(|d| d.name().to_owned())
             .collect();
         assert_eq!(names, ["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn documents_get_ids_in_opened_order_and_closed_ids_are_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write(&dir, "a.md", b"a");
+        let b = write(&dir, "b.md", b"b");
+        let registry = Registry::new();
+
+        let (doc_a, _) = registry.open(&a).unwrap();
+        let (doc_b, _) = registry.open(&b).unwrap();
+        let (again, _) = registry.open(&a).unwrap();
+        assert_eq!(
+            (doc_a.id(), doc_b.id(), again.id()),
+            ("doc-1", "doc-2", "doc-1")
+        );
+        assert!(Arc::ptr_eq(&registry.find_by_id("doc-2").unwrap(), &doc_b));
+
+        assert!(registry.close(&b));
+        assert!(registry.find_by_id("doc-2").is_none());
+        let (reopened, _) = registry.open(&b).unwrap();
+        assert_eq!(reopened.id(), "doc-3");
+        assert!(registry.find_by_id("x-1").is_none());
     }
 
     #[test]
