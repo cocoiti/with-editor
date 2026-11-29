@@ -411,6 +411,9 @@ export function createTableView({
     ArrowRight: [0, 1],
   };
 
+  /** 編集していないときに既定の動き（キャレット・選択の移動）を止めるキー。 */
+  const CARET_KEYS = new Set(["Home", "End", "PageUp", "PageDown"]);
+
   const undo = () => {
     if (editing) {
       if (typeof document.execCommand === "function") document.execCommand("undo");
@@ -461,11 +464,18 @@ export function createTableView({
       }
       return;
     }
+    // 編集していない間、入力欄は選んでいるセルの値の全体を選んでいる。キャレット・選択を動かすキーを WebView に
+    // 任せると、次に打った文字が値を置き換えず値に挿入されるため、扱わないものも含めて既定の動きを止める。
     const arrow = ARROWS[event.key];
-    if (arrow && !event.altKey && !event.shiftKey) {
+    if (arrow) {
       handled();
+      if (event.altKey || event.shiftKey) return;
       if (event.metaKey) moveToEdge(...arrow);
       else move(...arrow);
+      return;
+    }
+    if (CARET_KEYS.has(event.key)) {
+      handled();
       return;
     }
     if (mod) {
@@ -473,6 +483,8 @@ export function createTableView({
       if (key === "a") handled();
       return;
     }
+    // ほかの理由で選択が崩れていても、打った文字・IME の変換が値の全体を置き換えるように選び直す。
+    positionInput();
     switch (event.key) {
       case "Tab":
         handled();

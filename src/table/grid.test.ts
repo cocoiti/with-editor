@@ -204,6 +204,30 @@ describe("セルの編集", () => {
     expect(text()).toBe("名前,数\nりんご,5\n");
   });
 
+  it("編集していないときの Home・End・PageUp・PageDown・Shift／Option 付きの矢印のあとも、打った文字で値を置き換える（TABLE-012）", () => {
+    for (const [name, init] of [
+      ["Home", {}],
+      ["End", {}],
+      ["PageUp", {}],
+      ["PageDown", {}],
+      ["ArrowLeft", { shiftKey: true }],
+      ["ArrowRight", { altKey: true }],
+      ["ArrowLeft", { metaKey: true, shiftKey: true }],
+    ] as const) {
+      const { view, input, key, type, text, selectedAddress } = setup();
+      view.select({ row: 1, column: 0 });
+      const notPrevented = key(name, init);
+      // jsdom はキャレットを動かさないので、止められなかったときは WebView の既定の動きを真似る。
+      if (notPrevented) input.setSelectionRange(0, 0);
+      expect(selectedAddress()).toBe("A2");
+      type("x");
+      expect(view.editing).toBe(true);
+      key("Enter");
+      expect(text()).toBe("名前,数\nx,3\n");
+      view.destroy();
+    }
+  });
+
   it("区切り文字を含む値は引用符で囲み、Option+Enter で改行を入れる（TABLE-013）", () => {
     const first = setup();
     first.view.select({ row: 1, column: 0 });
