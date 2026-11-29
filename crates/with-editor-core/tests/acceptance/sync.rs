@@ -284,6 +284,31 @@ async fn sync_015_closing_with_unsent_changes_asks_cannot_close_after_save() -> 
 }
 
 #[tokio::test]
+async fn sync_015_closing_with_unsent_changes_dont_save_closes_without_asking() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    let _unsent = window.type_locally(2, "打った");
+    windows.set_unsent(&window.label, true);
+
+    // Cmd+W から「保存しない」: 閉じられないときのダイアログは出ず、書かずに閉じる。
+    let mut closer = Closer::unsynced(
+        &windows,
+        &server.registry,
+        &[&window.label],
+        &[&window.label],
+    );
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::DontSave);
+    assert_eq!(closer.next(), Step::Close);
+    assert_eq!(std::fs::read_to_string(&a)?, "一\n");
+    server.stop().await
+}
+
+#[tokio::test]
 async fn sync_005_human_typing_inside_replaced_range_survives() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "abcdef\n")?;

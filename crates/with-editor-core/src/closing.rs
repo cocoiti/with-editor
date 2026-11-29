@@ -245,7 +245,7 @@ impl CloseFlow {
 
     /// 確かめのダイアログで `answer` が押された。「保存」「すべて保存」なら、ダイアログに出した文書を今の内容で書く
     /// （ファイルがなくなっていれば作らない）。書けなかった文書と同期できていない文書は、閉じられないときのダイアログに
-    /// 回す。
+    /// 回す。「保存しない」なら、同期できていない文書も書かずにそのまま閉じる。
     pub fn confirmed(&mut self, windows: &DocumentWindows, answer: Answer) {
         let Some(Waiting::Confirm(documents)) = self.waiting.take() else {
             return;
@@ -254,16 +254,15 @@ impl CloseFlow {
             Answer::Cancel => self.cancelled = true,
             Answer::Save | Answer::DontSave => {
                 for document in documents {
-                    if answer == Answer::Save
-                        && let Err(e) = windows.write_for_close(&document)
-                    {
+                    if answer == Answer::DontSave {
+                        // 変更を捨てると決めたので、同期できていない分が含まれても尋ね直さずに閉じる（SYNC-015）。
+                        self.discarded.insert(document.clone());
+                    } else if let Err(e) = windows.write_for_close(&document) {
                         // 本文は `保存できません: {理由}`（ファイルがなくなっていれば「ファイルが見つかりません」）。
                         self.problems.insert(document.clone(), e.message());
                     } else if self.unsynced.contains(&document) {
                         self.problems
                             .insert(document.clone(), UNSYNCED_MESSAGE.to_owned());
-                    } else if answer == Answer::DontSave {
-                        self.discarded.insert(document.clone());
                     }
                     self.confirmed.insert(document);
                 }
@@ -611,5 +610,20 @@ mod tests {
         );
         flow.cannot_close_answered(false);
         assert_eq!(flow.next(&f.windows, &f.targets), Step::Cancelled);
+    }
+
+    #[test]
+    fn 同期できていない文書でも保存しないなら尋ね直さずに書かずに閉じる() {
+        let f = Fixture::new(&["a.md"]);
+        f.edit(0, "1");
+        let mut flow = CloseFlow::new([f.id(0)]);
+
+        assert!(matches!(
+            flow.next(&f.windows, &f.targets),
+            Step::Confirm { .. }
+        ));
+        flow.confirmed(&f.windows, Answer::DontSave);
+        assert_eq!(flow.next(&f.windows, &f.targets), Step::Close);
+        assert_eq!(f.read("a.md"), "a");
     }
 }
