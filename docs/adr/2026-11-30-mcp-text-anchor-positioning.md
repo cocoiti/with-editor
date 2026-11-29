@@ -30,4 +30,4 @@ related: [docs/spec/mcp.md, docs/spec/sync.md, crates/with-editor-core/src/mcp.r
 - `MCP-007`〜`MCP-013`、`SYNC-004`。`crates/with-editor-core/src/mcp.rs`
 - Claude Code の `Edit`（`old_string`）と同じ考え方なので、エージェントが慣れている
 - 短いアンカーが偶然 1 か所に一致する危険は残る。強調と 1 件ずつの取り消し（`docs/spec/agent-edits.md`）で人間がすぐ戻せるようにして補う
-- 表のツールの位置（番号と今の値の照合）は `2026-11-28-mcp-table-position-value-check`、版の照合は `2026-11-29-mcp-edit-base-version-conflict` のまま
+- 表のツールの位置（番号と今の値の照合）と版の照合は、`2026-11-28-mcp-table-position-value-check` を引き継いだ `2026-11-29-mcp-edit-base-version-conflict` のまま
