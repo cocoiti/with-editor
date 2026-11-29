@@ -191,7 +191,9 @@ export function createPreview({ host, editor, ytext, setTimer }: PreviewOptions)
     else host.dataset.preview = mode;
     separator.hidden = mode !== "split";
     pane.hidden = mode === "editor";
-    editor.style.display = mode === "only" ? "none" : "";
+    // CodeMirror の基本のテーマは `.cm-editor` に `display: flex !important` を付けるので、important で隠す。
+    if (mode === "only") editor.style.setProperty("display", "none", "important");
+    else editor.style.removeProperty("display");
   };
   applyPercent();
 
