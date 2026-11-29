@@ -4,14 +4,14 @@
 //! そのウィンドウの画面に [`DOCUMENT_TABS`] を送り、ウィンドウの題名を選んでいるタブの文書のものにし、
 //! 「ウィンドウ」のメニューの「次のタブを表示」「前のタブを表示」を押せるかを決め直す。
 //!
-//! [`TabState`] のロックは短く持ち、持ったまま文書（`DocumentWindows`）や自動保存の関数を呼ばない
-//! （自動保存の知らせは文書のロックの中から来て、ここのロックを取るため）。
+//! [`TabState`] のロックは短く持ち、持ったまま文書（`DocumentWindows`）や保存の関数を呼ばない
+//! （保存の状態の知らせは文書のロックの中から来て、ここのロックを取るため）。
 
 use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use with_editor_core::{autosave::window_title, sync::DocumentWindows, tabs::Tabs};
+use with_editor_core::{save::window_title, sync::DocumentWindows, tabs::Tabs};
 
 use crate::{closing::front_document_label, menu};
 

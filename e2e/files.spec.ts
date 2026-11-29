@@ -73,11 +73,11 @@ test("FILE-016: 開始ウィンドウの「新規作成」を押すと保存先�
   await expect.poll(() => dialogCalls(page)).toEqual([NEW_FILE_DIALOG]);
 });
 
-// ---- 自動保存・閉じる（docs/spec/files.md の「自動保存」「閉じる」）の文書のウィンドウの側 ----
+// ---- 保存・閉じる（docs/spec/files.md の「保存」「閉じる」）の文書のウィンドウの側 ----
 // 文書のウィンドウ（入口は本番と同じ `/`、ラベル `window-1`）を開き、本体の正本と同期の窓口は
 // e2e/support/fake-canonical.ts で模す。保存の状態は本体が送るイベント `document-save-status`、閉じる・終了の前に
-// 送り切らせるのはイベント `document-flush` で、画面はそれに `document_flushed` で答える。
-// ファイルへの書き込み・題名の ● ・閉じるかどうかは本体の側（crates/with-editor-core/tests/acceptance/files.rs）で確かめる。
+// 送り切らせるのはイベント `document-flush` で、画面はそれに `document_flushed` で答える（Cmd+S・閉じる・終了の前）。
+// ファイルへの書き込み・題名の ● ・確かめのダイアログ・閉じるかどうかは本体の側（crates/with-editor-core/tests/acceptance/files.rs）で確かめる。
 // つなぎ直しの 1 秒は実時間で待たず、時計を差し替えて止めておく。
 
 const INITIAL = "既存の行\n";
@@ -93,7 +93,7 @@ async function openDocumentWindow(page: Page, canonical: FakeCanonical): Promise
   await page.keyboard.press("ControlOrMeta+End");
 }
 
-test("FILE-035: 本体が書き込みの権限がなくて書けなかったと知らせると、帯が「保存できません: 書き込みの権限がありません」になり、編集した内容はウィンドウに残る", async ({
+test("FILE-067: Cmd+S で本体が書き込みの権限がなくて書けなかったと知らせると、帯が「保存できません: 書き込みの権限がありません」になり、編集した内容はウィンドウに残る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(INITIAL);
@@ -106,13 +106,13 @@ test("FILE-035: 本体が書き込みの権限がなくて書けなかったと�
   await expect(page.getByText(NO_PERMISSION, { exact: true })).toBeVisible();
   await expect(page.locator(".cm-content")).toContainText("追記");
 
-  // 同じ状態がもう一度届いても（次の書けなかった自動保存・閉じるダイアログの「キャンセル」）、帯は 1 つのまま。
+  // 同じ状態がもう一度届いても（もう一度 Cmd+S で書けなかった・閉じるダイアログの「キャンセル」）、帯は 1 つのまま。
   await emitEvent(page, "document-save-status", { dirty: true, error: NO_PERMISSION });
   await expect(page.getByText(NO_PERMISSION, { exact: true })).toHaveCount(1);
   await expect(page.locator(".cm-content")).toContainText("追記");
 });
 
-test("FILE-011: 本体が書けなかったと知らせると「保存できません」の帯が出て、そのあと書けたと知らせると帯が消え、編集した内容はウィンドウに残る", async ({
+test("FILE-067: 本体が書けなかったと知らせると「保存できません」の帯が出て、権限を戻して Cmd+S で書けたと知らせると帯が消え、編集した内容はウィンドウに残る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(INITIAL);
@@ -130,7 +130,7 @@ test("FILE-011: 本体が書けなかったと知らせると「保存できま�
   await expect(page.locator(".cm-content")).toContainText("追記");
 });
 
-test("FILE-038: 打った直後に閉じるとき、本体に送り切ったと知らせる前に、打った内容が正本に入っている", async ({
+test("FILE-064: 打った直後に Cmd+W で閉じるとき、本体に送り切ったと知らせる前に、打った内容が正本に入っている", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(INITIAL);
@@ -143,7 +143,7 @@ test("FILE-038: 打った直後に閉じるとき、本体に送り切ったと�
   expect(canonical.flushed[0]).toBe(`${INITIAL}追記`);
 });
 
-test("FILE-038: 送信が失敗してまだ正本に届いていない変更も、閉じるときに送り切ってから知らせる", async ({
+test("FILE-064: 送信が失敗してまだ正本に届いていない変更も、閉じるときに送り切ってから知らせる", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(INITIAL);
@@ -274,7 +274,7 @@ test("FILE-043: 本体が UTF-8 でない内容に変わったと知らせると
   expect(canonical.content()).toBe(THREE_LINES);
 });
 
-test("FILE-044: UTF-8 でない内容の帯が出たあとに人間が 1 文字打ち、本体が書けたと知らせると、帯が消える", async ({
+test("FILE-071: UTF-8 でない内容の帯が出たあとに人間が 1 文字打っても帯は残り、Cmd+S で本体が書けたと知らせると、帯が消える", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -287,6 +287,8 @@ test("FILE-044: UTF-8 でない内容の帯が出たあとに人間が 1 文字�
   await page.keyboard.insertText("字");
   await expect.poll(() => canonical.content()).toBe(`${THREE_LINES}字`);
   await emitEvent(page, "document-save-status", saveStatus({ dirty: true, notUtf8: true }));
+  await expect(page.getByText(NOT_UTF8, { exact: true })).toBeVisible();
+  // Cmd+S で書けた。
   await emitEvent(page, "document-save-status", saveStatus({}));
 
   await expect(page.getByText(NOT_UTF8, { exact: true })).toHaveCount(0);
@@ -336,7 +338,7 @@ test("FILE-047: 「元の場所に保存」で書けなかったと知らせる�
   await expect(page.getByText(MISSING, { exact: true })).toBeVisible();
 });
 
-test("FILE-048: 「別の場所に保存」を押すと本体に頼み、別の場所に書けたと知らせると帯が消える", async ({
+test("FILE-072: 「別の場所に保存」を押すと本体に頼み、別の場所に書けたと知らせると帯が消える", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -366,7 +368,7 @@ test("FILE-049: 「別の場所に保存」の画面を取り消した（本体�
   await expect(page.getByRole("button", { name: "別の場所に保存", exact: true })).toBeVisible();
 });
 
-test("FILE-051: ファイルが戻ってきて本体が取り込むと、その内容が文書に入り、帯が消える", async ({
+test("FILE-073: ファイルが戻ってきて本体が取り込むと、その内容が文書に入り、帯が消える", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);

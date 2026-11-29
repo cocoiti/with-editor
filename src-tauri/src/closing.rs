@@ -1,14 +1,15 @@
-//! 文書を保存する・タブを閉じる・ウィンドウを閉じる・アプリを終了するとき（`docs/spec/files.md` の「自動保存」
-//! 「閉じる」、`docs/spec/app.md` の「起動と終了」「タブ」）の、タブ・ウィンドウとダイアログの扱い。
+//! 文書を保存する・タブを閉じる・ウィンドウを閉じる・アプリを終了するとき（`docs/spec/files.md` の「保存」「閉じる」
+//! 「確かめのダイアログ」、`docs/spec/app.md` の「起動と終了」「タブ」）の、タブ・ウィンドウとダイアログの扱い。
 //!
-//! 閉じる・保存・終了の前に、その文書のタブがあるウィンドウに [`DOCUMENT_FLUSH`]（中身は文書の ID）を送り、画面で
-//! 打ったばかりでまだ本体に届いていない変更を送り切らせる。画面は送り切ったら `document_flushed` を文書の ID で
-//! 呼ぶ。[`FLUSH_TIMEOUT`] たっても返事がなければ待たずに進む。そのあと自動保存を待たずに書き
-//! （`with_editor_core::sync::DocumentWindows`）、書けなかったら閉じずに、その文書のタブを選んでからダイアログを出す。
+//! 保存・閉じる・終了の前に、その文書のタブがあるウィンドウに [`DOCUMENT_FLUSH`]（中身は文書の ID）を送り、画面で
+//! 打ったばかりでまだ本体に届いていない変更を送り切らせる。画面は送り切ったら `document_flushed` を文書の ID と
+//! 送り切れたかで呼ぶ。[`FLUSH_TIMEOUT`] たっても返事がない・送り切れなかった文書は「同期できていない」として進む。
 //! 送り切らせることと未保存の印は文書ごとに行う（`docs/adr/2026-11-29-tabs-address-documents-by-id.md`）。
 //!
-//! Dock のメニューの「終了」は macOS が終了を決めてから知らせるため止められない。そのときは `RunEvent::Exit` で
-//! まだ書いていない自動保存を書くだけにする。
+//! ファイルに書くのは人間が保存したときだけ（`docs/adr/2026-11-29-explicit-save-only.md`）。閉じる・終了では、
+//! 未保存の文書を確かめのダイアログで尋ね、「保存」「すべて保存」のときだけ書く。どのダイアログを出し、押したあとに
+//! どうするかは `with_editor_core::closing::CloseFlow` が決め、ここはタブを選んでダイアログを出し、閉じる・終わる。
+//! Dock のメニューの「終了」・ログアウトによる終了の要求も、Cmd+Q と同じ手順にする（`crate::terminate`）。
 
 use std::{
     collections::{HashMap, HashSet},
@@ -24,9 +25,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use with_editor_core::{
-    autosave::{CANCEL, CANNOT_CLOSE_TITLE, CLOSE_WITHOUT_SAVING, SaveError},
+    closing::{CannotClose, CloseFlow, Step, Target},
     document::Registry,
     sync::DocumentWindows,
+    tabs::tab_names,
 };
 
 use crate::tabs::{self, TabState};
@@ -34,14 +36,14 @@ use crate::tabs::{self, TabState};
 /// 文書のウィンドウに、ある文書のまだ本体に送っていない変更を送り切らせるイベント。中身は [`DocumentRef`]。
 pub const DOCUMENT_FLUSH: &str = "document-flush";
 
-/// 文書のウィンドウに、ある文書の保存の状態（`with_editor_core::autosave::SaveStatus` に文書の ID を足したもの）を
+/// 文書のウィンドウに、ある文書の保存の状態（`with_editor_core::save::SaveStatus` に文書の ID を足したもの）を
 /// 送るイベント。
 pub const DOCUMENT_SAVE_STATUS: &str = "document-save-status";
 
 /// 文書のウィンドウに、ある文書に外部の変更を取り込んだことを知らせるイベント。中身は [`DocumentRef`]。
 pub const DOCUMENT_IMPORTED: &str = "document-imported";
 
-/// 送り切った返事を待つ長さ。画面が応えないときも、閉じる・終了を止めない。
+/// 送り切った返事を待つ長さ。画面が応えないときも、保存・閉じる・終了を止めない。
 pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// どの文書についてのイベントか。
@@ -51,19 +53,19 @@ pub struct DocumentRef {
     pub document_id: String,
 }
 
-/// 送り切った返事を待っている文書（文書の ID）。
+/// 送り切った返事を待っている文書（文書の ID）。返事は送り切れたか。
 #[derive(Default)]
-pub struct Flushes(Mutex<HashMap<String, Vec<mpsc::Sender<()>>>>);
+pub struct Flushes(Mutex<HashMap<String, Vec<mpsc::Sender<bool>>>>);
 
 impl Flushes {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Vec<mpsc::Sender<()>>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Vec<mpsc::Sender<bool>>>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 文書 `document` を送り切った。
-    pub fn done(&self, document: &str) {
+    /// 文書 `document` の送り切りの返事が来た。`complete` は、まだ送れていない変更が残っていないか。
+    pub fn done(&self, document: &str, complete: bool) {
         for waiter in self.lock().remove(document).unwrap_or_default() {
-            let _ = waiter.send(());
+            let _ = waiter.send(complete);
         }
     }
 }
@@ -85,7 +87,7 @@ impl Closing {
         self.targets().insert(target.to_owned())
     }
 
-    /// 終了している途中か（Cmd+Q を押してから、終わるかキャンセルされるまで）。
+    /// 終了している途中か（終了を始めてから、終わるかキャンセルされるまで）。
     pub fn quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
     }
@@ -97,11 +99,12 @@ impl Closing {
 }
 
 /// `documents` の文書のタブがあるウィンドウに送り切らせ、すべて返事が来たら（または [`FLUSH_TIMEOUT`] たったら）
-/// main thread で `then` を呼ぶ。正本につながっていない文書は待たない。
+/// main thread で `then` を呼ぶ。`then` には、返事が来なかった・送り切れなかった文書を渡す。正本につながっていない
+/// 文書は待たない。
 pub fn flush_then<R: Runtime>(
     app: &AppHandle<R>,
     documents: Vec<String>,
-    then: impl FnOnce(&AppHandle<R>) + Send + 'static,
+    then: impl FnOnce(&AppHandle<R>, HashSet<String>) + Send + 'static,
 ) {
     let document_windows = app.state::<DocumentWindows>();
     let flushes = app.state::<Flushes>();
@@ -120,7 +123,7 @@ pub fn flush_then<R: Runtime>(
             document_id: document.clone(),
         };
         if app.emit_to(window.as_str(), DOCUMENT_FLUSH, event).is_ok() {
-            waiting.push(rx);
+            waiting.push((document, rx));
         } else {
             flushes.lock().remove(&document);
         }
@@ -128,12 +131,15 @@ pub fn flush_then<R: Runtime>(
     let handle = app.clone();
     std::thread::spawn(move || {
         let deadline = Instant::now() + FLUSH_TIMEOUT;
-        for rx in waiting {
+        let mut unsynced = HashSet::new();
+        for (document, rx) in waiting {
             let left = deadline.saturating_duration_since(Instant::now());
-            let _ = rx.recv_timeout(left);
+            if rx.recv_timeout(left) != Ok(true) {
+                unsynced.insert(document);
+            }
         }
         let app = handle.clone();
-        if let Err(e) = handle.run_on_main_thread(move || then(&app)) {
+        if let Err(e) = handle.run_on_main_thread(move || then(&app, unsynced)) {
             eprintln!("閉じる・保存の続きを始められない: {e}");
         }
     });
@@ -155,47 +161,95 @@ pub fn front_document<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     app.state::<TabState>().selected(&label)
 }
 
-/// 文書 `document` を、送り切らせてからすぐ書く（メニューの「保存」・帯の「元の場所に保存」）。ファイルが
-/// なくなっていれば作る。書けなかったことは帯で知らせる。
+/// 文書 `document` を、送り切らせてから書く（メニューの「保存」・帯の「元の場所に保存」）。ファイルがなくなって
+/// いれば作る。送り切れなかったときも、正本にある分を書く。書けなかったことは帯で知らせる。
 pub fn save<R: Runtime>(app: &AppHandle<R>, document: String) {
-    flush_then(app, vec![document.clone()], move |app| {
+    flush_then(app, vec![document.clone()], move |app, _| {
         if let Err(e) = app.state::<DocumentWindows>().save(&document) {
             eprintln!("{document} を保存できない: {e}");
         }
     });
 }
 
-/// 文書 `document` のタブを閉じる（「タブを閉じる」・タブの閉じるボタン・中ボタン）。送り切らせ、まだ書いていない
-/// 自動保存をすぐ書いてから閉じる。書けなかったら閉じずに、そのタブを選んでダイアログを出す。
+/// 何を閉じるか。
+#[derive(Debug, Clone)]
+enum Scope {
+    /// 文書のタブ 1 つ（「タブを閉じる」・タブの閉じるボタン・中ボタン）。
+    Tab(String),
+    /// 文書のウィンドウのすべてのタブ（ウィンドウの閉じるボタン・「ウィンドウを閉じる」）。
+    Window(String),
+    /// アプリの終了（すべての文書のウィンドウのすべてのタブ）。
+    Quit,
+}
+
+impl Scope {
+    /// 閉じる対象の今の文書。確かめのダイアログ・閉じられないときのダイアログを出す順に並べる（ウィンドウの中は
+    /// タブの左から。終了ではいちばん前のウィンドウから）。名前はタブの名前と同じにする。
+    fn targets<R: Runtime>(&self, app: &AppHandle<R>) -> Vec<Target> {
+        let tab_state = app.state::<TabState>();
+        let windows: Vec<Vec<String>> = {
+            let tabs = tab_state.lock();
+            match self {
+                Self::Tab(document) => tabs
+                    .window_of(document)
+                    .and_then(|label| tabs.window(label))
+                    .map(|w| w.tabs().to_vec())
+                    .into_iter()
+                    .collect(),
+                Self::Window(label) => tabs
+                    .window(label)
+                    .map(|w| w.tabs().to_vec())
+                    .into_iter()
+                    .collect(),
+                Self::Quit => tabs
+                    .windows_front_to_back()
+                    .into_iter()
+                    .map(|w| w.tabs().to_vec())
+                    .collect(),
+            }
+        };
+        let document_windows = app.state::<DocumentWindows>();
+        let mut targets = Vec::new();
+        for documents in windows {
+            let opened: Vec<(String, std::path::PathBuf)> = documents
+                .into_iter()
+                .filter_map(|id| Some((id.clone(), document_windows.document(&id)?.path())))
+                .collect();
+            let paths: Vec<&std::path::Path> = opened.iter().map(|(_, p)| p.as_path()).collect();
+            let names = tab_names(&paths);
+            targets.extend(
+                opened
+                    .iter()
+                    .zip(names)
+                    .map(|((document, _), name)| Target {
+                        document: document.clone(),
+                        name,
+                    }),
+            );
+        }
+        if let Self::Tab(document) = self {
+            targets.retain(|t| &t.document == document);
+        }
+        targets
+    }
+
+    /// 送り切らせる文書。
+    fn documents<R: Runtime>(&self, app: &AppHandle<R>) -> Vec<String> {
+        self.targets(app).into_iter().map(|t| t.document).collect()
+    }
+}
+
+/// 文書 `document` のタブを閉じる（「タブを閉じる」・タブの閉じるボタン・中ボタン）。送り切らせ、未保存なら確かめて
+/// から閉じる。
 pub fn request_close_tab<R: Runtime>(app: &AppHandle<R>, document: String) {
     if !app.state::<Closing>().begin(&document) {
         return;
     }
-    flush_then(app, vec![document.clone()], move |app| {
-        match app.state::<DocumentWindows>().write_pending(&document) {
-            Ok(()) => {
-                app.state::<Closing>().closed(&document);
-                close_tab(app, &document);
-            }
-            Err(error) => {
-                let handle = app.clone();
-                let target = document.clone();
-                ask_close_without_saving(app, &target, &error, move |discard| {
-                    handle.state::<Closing>().closed(&document);
-                    if discard {
-                        close_tab(&handle, &document);
-                    }
-                });
-            }
-        }
-    });
+    start(app, Scope::Tab(document));
 }
 
 /// 文書のウィンドウ `label` を閉じる（ウィンドウの閉じるボタン・「ウィンドウを閉じる」）。すべてのタブの文書を
-/// 送り切らせて書き、すべて書けたら閉じる。書けない文書があったら、左のタブから順にそのタブを選んでダイアログを出し、
-/// すべて「保存せずに閉じる」なら閉じる。どれかで「キャンセル」なら、ウィンドウとすべてのタブを開いたままにする。
-/// 書かずに閉じるのは「保存せずに閉じる」と答えた文書だけで、ダイアログを出している間にほかのタブに届いた変更
-/// （エージェントの編集・Cmd+O で足したタブ）は閉じる前に書く。
+/// 送り切らせ、未保存の文書があれば確かめてから閉じる。
 pub fn request_close_window<R: Runtime>(app: &AppHandle<R>, label: String) {
     if app.state::<TabState>().lock().window(&label).is_none() {
         // タブのないウィンドウ（作りかけ）は、そのまま閉じる。
@@ -205,138 +259,135 @@ pub fn request_close_window<R: Runtime>(app: &AppHandle<R>, label: String) {
     if !app.state::<Closing>().begin(&label) {
         return;
     }
-    close_window_saving(app, label, HashSet::new());
+    start(app, Scope::Window(label));
 }
 
-/// ウィンドウ `label` の、`discarded`（「保存せずに閉じる」と答えた文書）を除くタブの文書を送り切らせて書く。
-/// 書けない文書があれば尋ね、すべて「保存せずに閉じる」なら、そのとき開いているタブでもう一度確かめる。書けない
-/// 文書がなくなったら閉じる。
-fn close_window_saving<R: Runtime>(app: &AppHandle<R>, label: String, discarded: HashSet<String>) {
-    let documents: Vec<String> = app
-        .state::<TabState>()
-        .lock()
-        .window(&label)
-        .map(|w| w.tabs().to_vec())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|document| !discarded.contains(document))
-        .collect();
-    flush_then(app, documents.clone(), move |app| {
-        let failed = write_each(app, &documents);
-        if failed.is_empty() {
-            app.state::<Closing>().closed(&label);
-            close_window(app, &label, &discarded);
-            return;
-        }
-        ask_each(
-            app,
-            failed,
-            |_, _| {},
-            move |app, answered| match answered {
-                Some(more) => {
-                    let mut discarded = discarded;
-                    discarded.extend(more);
-                    close_window_saving(app, label, discarded);
-                }
-                None => app.state::<Closing>().closed(&label),
-            },
-        );
+/// アプリを終了する（Cmd+Q・Dock のメニューの「終了」・ログアウトや再起動）。すべてのタブの文書を送り切らせ、
+/// 未保存の文書があれば確かめてから終わる。すでに終了している途中なら何もしない。
+pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
+    if app.state::<Closing>().quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    start(app, Scope::Quit);
+}
+
+fn start<R: Runtime>(app: &AppHandle<R>, scope: Scope) {
+    let documents = scope.documents(app);
+    flush_then(app, documents, move |app, unsynced| {
+        drive(app, CloseFlow::new(unsynced), scope);
     });
 }
 
-/// アプリを終了する（Cmd+Q）。すべてのタブの文書を送り切らせ、まだ書いていない自動保存を書いてから終わる。
-/// 書けなかった文書ごとに、そのタブを選んでからダイアログを出し、「キャンセル」なら終了をやめる。
-pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
-    let closing = app.state::<Closing>();
-    if closing.quitting.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let documents = app.state::<TabState>().lock().documents();
-    flush_then(app, documents.clone(), move |app| {
-        let failed = write_each(app, &documents);
-        ask_each(app, failed, close_tab, |app, answered| {
-            if answered.is_some() {
-                app.exit(0);
+/// 確かめを 1 歩進める。ダイアログを出したら、押されたあとに main thread でまた呼ぶ。
+fn drive<R: Runtime>(app: &AppHandle<R>, mut flow: CloseFlow, scope: Scope) {
+    let targets = scope.targets(app);
+    let step = flow.next(&app.state::<DocumentWindows>(), &targets);
+    match step {
+        Step::Confirm { documents, dialog } => {
+            let parent = if let [document] = documents.as_slice() {
+                tabs::select_and_show(app, document)
             } else {
+                documents
+                    .first()
+                    .and_then(|document| app.state::<TabState>().window_of(document))
+                    .inspect(|label| show_window(app, label))
+            };
+            let handle = app.clone();
+            crate::alert::confirm(app, parent.as_deref(), &dialog, move |answer| {
+                on_main(&handle, move |app| {
+                    flow.confirmed(&app.state::<DocumentWindows>(), answer);
+                    drive(app, flow, scope);
+                });
+            });
+        }
+        Step::CannotClose { document, dialog } => {
+            let handle = app.clone();
+            let target = document.clone();
+            ask_close_without_saving(app, &target, &dialog, move |discard| {
+                on_main(&handle, move |app| {
+                    flow.cannot_close_answered(discard);
+                    // 終了では、書かずに閉じると決めた文書のタブをすぐ閉じ、次の文書に進む。
+                    if discard && matches!(scope, Scope::Quit) {
+                        close_tab(app, &document);
+                    }
+                    drive(app, flow, scope);
+                });
+            });
+        }
+        Step::Close => finish(app, &scope, true),
+        Step::Cancelled => finish(app, &scope, false),
+    }
+}
+
+/// 確かめを終える。`close` なら対象を書かずに閉じる（終了なら終わる）。
+fn finish<R: Runtime>(app: &AppHandle<R>, scope: &Scope, close: bool) {
+    match scope {
+        Scope::Tab(document) => {
+            app.state::<Closing>().closed(document);
+            if close {
+                close_tab(app, document);
+            }
+        }
+        Scope::Window(label) => {
+            app.state::<Closing>().closed(label);
+            if close {
+                close_window(app, label);
+            }
+        }
+        Scope::Quit => {
+            if !close {
                 app.state::<Closing>()
                     .quitting
                     .store(false, Ordering::SeqCst);
             }
-        });
-    });
-}
-
-/// `documents` のまだ書いていない自動保存をすぐ書き、書けなかった文書と理由を `documents` の順に返す。
-fn write_each<R: Runtime>(app: &AppHandle<R>, documents: &[String]) -> Vec<(String, SaveError)> {
-    let document_windows = app.state::<DocumentWindows>();
-    documents
-        .iter()
-        .filter_map(|id| {
-            document_windows
-                .write_pending(id)
-                .err()
-                .map(|e| (id.clone(), e))
-        })
-        .collect()
-}
-
-/// 書けなかった文書を 1 つずつ尋ねる。「保存せずに閉じる」なら `discarded` を呼んで次に進み、すべて済んだら
-/// `done(Some(「保存せずに閉じる」と答えた文書))`。「キャンセル」なら、そこで `done(None)`。
-fn ask_each<R: Runtime>(
-    app: &AppHandle<R>,
-    failed: Vec<(String, SaveError)>,
-    discarded: fn(&AppHandle<R>, &str),
-    done: impl FnOnce(&AppHandle<R>, Option<Vec<String>>) + Send + 'static,
-) {
-    ask_rest(app, failed.into_iter(), Vec::new(), discarded, done);
-}
-
-fn ask_rest<R: Runtime>(
-    app: &AppHandle<R>,
-    mut failed: std::vec::IntoIter<(String, SaveError)>,
-    mut answered: Vec<String>,
-    discarded: fn(&AppHandle<R>, &str),
-    done: impl FnOnce(&AppHandle<R>, Option<Vec<String>>) + Send + 'static,
-) {
-    let Some((document, error)) = failed.next() else {
-        done(app, Some(answered));
-        return;
-    };
-    let handle = app.clone();
-    let target = document.clone();
-    ask_close_without_saving(app, &target, &error, move |discard| {
-        if discard {
-            discarded(&handle, &document);
-            answered.push(document);
-            ask_rest(&handle, failed, answered, discarded, done);
-        } else {
-            done(&handle, None);
+            crate::terminate::finish(app, close);
         }
-    });
+    }
 }
 
-/// 文書 `document` のタブを選んでそのウィンドウを前に出し、題名 `閉じられません`・本文 `保存できません: {理由}`・
-/// ボタン「保存せずに閉じる」「キャンセル」のダイアログを出す。「保存せずに閉じる」なら `answer(true)`。
+/// `then` を main thread で呼ぶ（ダイアログの答えは main thread 以外から届くことがある）。
+fn on_main<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce(&AppHandle<R>) + Send + 'static) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || then(&handle)) {
+        eprintln!("閉じる・終了の続きを始められない: {e}");
+    }
+}
+
+/// ウィンドウ `label` を最小化から戻して前に出す。
+fn show_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
+        let shown = window
+            .unminimize()
+            .and_then(|()| window.show())
+            .and_then(|()| window.set_focus());
+        if let Err(e) = shown {
+            eprintln!("{label} を前に出せない: {e}");
+        }
+    }
+}
+
+/// 文書 `document` のタブを選んでそのウィンドウを前に出し、閉じられないときのダイアログ（題名 `閉じられません`・
+/// ボタン「保存せずに閉じる」「キャンセル」）を出す。「保存せずに閉じる」なら `answer(true)`。
 fn ask_close_without_saving<R: Runtime>(
     app: &AppHandle<R>,
     document: &str,
-    error: &SaveError,
+    dialog: &CannotClose,
     answer: impl FnOnce(bool) + Send + 'static,
 ) {
     let label = tabs::select_and_show(app, document);
-    let mut dialog = app
+    let mut message = app
         .dialog()
-        .message(error.message())
-        .title(CANNOT_CLOSE_TITLE)
+        .message(dialog.body.clone())
+        .title(dialog.title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            CLOSE_WITHOUT_SAVING.into(),
-            CANCEL.into(),
+            dialog.discard.into(),
+            dialog.cancel.into(),
         ));
     if let Some(window) = label.and_then(|label| app.get_webview_window(&label)) {
-        dialog = dialog.parent(&window);
+        message = message.parent(&window);
     }
-    dialog.show(answer);
+    message.show(answer);
 }
 
 /// 書かずに文書 `document` のタブを閉じる。最後のタブならウィンドウも閉じ、そうでなければ残りのタブを画面に送る。
@@ -351,20 +402,13 @@ fn close_tab<R: Runtime>(app: &AppHandle<R>, document: &str) {
     }
 }
 
-/// ウィンドウ `label` のすべてのタブの文書を閉じ、ウィンドウを壊す。`discarded`（「保存せずに閉じる」と答えた文書）は
-/// 書かずに閉じ、ほかの文書はまだ書いていない自動保存を書いてから閉じる。直前に書けた文書がここで書けなかったときは、
-/// 記録に残して閉じる。
-fn close_window<R: Runtime>(app: &AppHandle<R>, label: &str, discarded: &HashSet<String>) {
+/// ウィンドウ `label` のすべてのタブの文書を書かずに閉じ、ウィンドウを壊す。
+fn close_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
     let documents = app.state::<TabState>().lock().remove_window(label);
     let document_windows = app.state::<DocumentWindows>();
     let registry = app.state::<Registry>();
     for document in documents {
-        if discarded.contains(&document) {
-            document_windows.close(&registry, &document);
-        } else if let Err(e) = document_windows.close_saving(&registry, &document) {
-            eprintln!("{document} を閉じる前に保存できない: {e}");
-            document_windows.close(&registry, &document);
-        }
+        document_windows.close(&registry, &document);
     }
     destroy(app, label);
 }
@@ -380,15 +424,5 @@ fn destroy<R: Runtime>(app: &AppHandle<R>, label: &str) {
 fn destroy_window<R: Runtime>(window: &WebviewWindow<R>) {
     if let Err(e) = window.destroy() {
         eprintln!("{} を閉じられない: {e}", window.label());
-    }
-}
-
-/// 終わるとき（`RunEvent::Exit`）に、まだ書いていない自動保存をすべて書く。Dock のメニューの「終了」は止められないので、
-/// 書けなかった文書はダイアログを出さずに記録に残す。
-pub fn write_all_on_exit<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(document_windows) = app.try_state::<DocumentWindows>() {
-        for (document, e) in document_windows.write_all_pending() {
-            eprintln!("終了のときに {document} を保存できない: {e}");
-        }
     }
 }

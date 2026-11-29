@@ -76,7 +76,7 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu
         )
         .item(&MenuItemBuilder::with_id(id::CONNECTION, "MCP の接続情報").build(app)?)
         .separator()
-        // 終了の前に自動保存を書く処理（docs/spec/files.md）を挟めるよう、OS の既定の項目にしない。
+        // 終了の前に未保存を確かめる処理（docs/spec/app.md の「起動と終了」）を挟めるよう、OS の既定の項目にしない。
         .item(
             &MenuItemBuilder::with_id(id::QUIT, "with-editor を終了")
                 .accelerator("CmdOrCtrl+Q")
@@ -185,7 +185,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match event.id().as_ref() {
         id::SETTINGS => show(app, AppWindow::Settings),
         id::CONNECTION => show(app, AppWindow::Connection),
-        // 終了の前に自動保存を書く（docs/spec/app.md の「起動と終了」）。
+        // 終了の前に未保存を確かめる（docs/spec/app.md の「起動と終了」）。
         id::QUIT => crate::closing::request_quit(app),
         id::NEW_FILE => crate::files::new_file(app),
         id::OPEN_FILE => crate::files::open_file(app),

@@ -67,7 +67,7 @@ SPEC: [docs/spec/editor.md](../spec/editor.md)。アプリの WebView（WKWebVie
 
 操作
 1. 文書のウィンドウをクリックし、何も打たずに `printf '一\n変更済み\n三\n' > /tmp/we-files/undo.md` を実行する。2 行目が `変更済み` になってから Cmd+Z を押す
-2. 1 行目の末尾に `X` と打ち、2 秒待つ（自動保存でファイルに入る）。`printf '一X\n外の変更\n三\n' > /tmp/we-files/undo.md` を実行し、2 行目が `外の変更` になってから Cmd+Z を押す
+2. 1 行目の末尾に `X` と打ち、Cmd+S を押す（ファイルに入る）。`printf '一X\n外の変更\n三\n' > /tmp/we-files/undo.md` を実行し、2 行目が `外の変更` になってから Cmd+Z を押す
 
 期待する結果
 - 手順 1: Cmd+Z を押しても何も変わらず、2 行目は `変更済み` のまま

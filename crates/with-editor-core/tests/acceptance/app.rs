@@ -4,12 +4,12 @@
 //! テストでは既定のポート 39217 で待ち受けない（手元で動いているアプリや CI とぶつかる）。39217 は設定の値と
 //! URL の文字列で確かめ、待ち受けは空いているポート（[`free_port`]）で確かめる。
 //!
-//! 終了（APP-033・APP-034）は、アプリの終了の手順を本体の部品で行うことに読み替える。人間の文書のウィンドウは
-//! yrs の `Doc`（[`FakeWindow`]）を同期の窓口につないだもの、「Cmd+Q」は `DocumentWindows::write_all_pending` で
-//! まだ書いていない自動保存を書き、書けない文書がなければ `McpServerController::shutdown` で止めること、
-//! ダイアログの「保存せずに閉じる」は `DocumentWindows::close`、「キャンセル」は何もしないことにする。
-//! Cmd+Q・Dock のメニューの「終了」から本体の手順を呼ぶこと（APP-035）と OS のダイアログは
-//! `docs/manual-tests/app.md` の手順で確かめる。
+//! 終了（APP-056〜APP-058）は、アプリの終了の手順を本体の部品で行うことに読み替える。人間の文書のウィンドウは
+//! yrs の `Doc`（[`FakeWindow`]）を同期の窓口につないだもの、「Cmd+Q」はすべての文書を対象にした閉じる確かめ
+//! （`closing::CloseFlow`。`src-tauri/src/closing.rs` が進める）を [`Closer`] で進め、閉じてよいと決まったら
+//! `McpServerController::shutdown` で止めること、ダイアログのボタンを押すのは `Closer::confirm`・
+//! `Closer::cannot_close` に読み替える。Cmd+Q・Dock のメニューの「終了」・ログアウトから本体の手順を呼ぶこと
+//! （APP-059）と OS のダイアログは `docs/manual-tests/app.md` の手順で確かめる。
 
 use std::{
     fs,
@@ -19,14 +19,15 @@ use std::{
 
 use serde_json::{Value, json};
 use with_editor_core::{
-    autosave::{CANCEL, CANNOT_CLOSE_TITLE, CLOSE_WITHOUT_SAVING},
+    closing::{Answer, Step},
     document::Registry,
     server::{ConnectionInfo, McpServerController, PortChangeError, ServerStatus},
     settings::{BROKEN_FILE_NAME, DEFAULT_PORT, FILE_NAME, Settings},
+    sync::DocumentWindows,
 };
 
 use crate::support::{
-    Client, FakeWindow, TestServer, borrow, call, client_info, connect_url, eventually, free_port,
+    Client, Closer, FakeWindow, TestServer, borrow, call, client_info, connect_url, free_port,
     initialize, structured,
 };
 
@@ -207,21 +208,14 @@ async fn app_006_port_in_use_still_starts_and_shows_the_reason() -> anyhow::Resu
     assert_eq!(info.url, format!("http://127.0.0.1:{port}/mcp"));
     let path = app.dir.join("a.md");
     fs::write(&path, "本文\n")?;
-    let windows = with_editor_core::sync::DocumentWindows::new();
+    let windows = DocumentWindows::new();
     let window = FakeWindow::open_in(&windows, &app.registry, &path)?;
     assert_eq!(window.content(), "本文\n");
 
-    // 打った内容がファイルに入る（自動保存は最後の変更から 1 秒）。
+    // 打った内容が Cmd+S でファイルに入る。
     window.type_at_end(&windows, "追記")?;
-    assert!(
-        eventually(std::time::Duration::from_secs(2), || fs::read_to_string(
-            &path
-        )
-        .is_ok_and(|file| file == "本文\n追記"))
-        .await,
-        "{:?}",
-        fs::read_to_string(&path)
-    );
+    windows.save(&window.label)?;
+    assert_eq!(fs::read_to_string(&path)?, "本文\n追記");
     app.stop().await;
     Ok(())
 }
@@ -580,7 +574,7 @@ async fn app_025_changed_port_is_sent_to_every_window() -> anyhow::Result<()> {
     Ok(())
 }
 
-// ---- 終了・すべて閉じる（APP-033〜APP-036） ----
+// ---- 終了・すべて閉じる（APP-036・APP-056〜APP-058） ----
 
 /// `dir` に `name` のファイルを `content` で書く。
 fn write_file(dir: &tempfile::TempDir, name: &str, content: &str) -> anyhow::Result<PathBuf> {
@@ -589,22 +583,41 @@ fn write_file(dir: &tempfile::TempDir, name: &str, content: &str) -> anyhow::Res
     Ok(path)
 }
 
+/// Cmd+Q: すべての文書を対象にした確かめ。
+fn quit<'a>(windows: &'a DocumentWindows, registry: &'a Registry) -> Closer<'a> {
+    let labels = windows.labels();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    Closer::new(windows, registry, &labels)
+}
+
 #[tokio::test]
-async fn app_033_cmd_q_right_after_typing_writes_and_stops_the_server() -> anyhow::Result<()> {
+async fn app_056_cmd_q_right_after_typing_asks_and_save_writes_then_quits() -> anyhow::Result<()> {
     let port = free_port();
     let app_dir = tempfile::tempdir()?;
     let files = tempfile::tempdir()?;
     let a = write_file(&files, "a.md", "一\n")?;
     let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
-    let windows = with_editor_core::sync::DocumentWindows::new();
+    let windows = DocumentWindows::new();
     let window = FakeWindow::open_in(&windows, &app.registry, &a)?;
     let client = connect(port, TOKEN, "a").await?;
     assert_eq!(initialize_status(port, TOKEN).await, Some(200));
 
-    // 打った直後（自動保存の 1 秒を待たずに）Cmd+Q。
+    // 打った直後に Cmd+Q: 終わらず、FILE-064 と同じ確かめのダイアログを出す。
     window.type_at_end(&windows, "追記")?;
-    let failed = windows.write_all_pending();
-    assert!(failed.is_empty(), "{failed:?}");
+    let mut closer = quit(&windows, &app.registry);
+    let Step::Confirm { dialog, .. } = closer.next() else {
+        panic!("確かめのダイアログが出る");
+    };
+    assert_eq!(dialog.title, "“a.md” への変更を保存しますか？");
+    assert_eq!(
+        initialize_status(port, TOKEN).await,
+        Some(200),
+        "まだ終わらない"
+    );
+
+    // 「保存」: 書いてから終わる。
+    closer.confirm(Answer::Save);
+    assert_eq!(closer.next(), Step::Close);
     app.stop().await;
 
     assert_eq!(fs::read_to_string(&a)?, "一\n追記");
@@ -613,9 +626,73 @@ async fn app_033_cmd_q_right_after_typing_writes_and_stops_the_server() -> anyho
     Ok(())
 }
 
+#[tokio::test]
+async fn app_057_cmd_q_with_two_edited_documents_asks_once_for_both() -> anyhow::Result<()> {
+    let port = free_port();
+    let app_dir = tempfile::tempdir()?;
+    let files = tempfile::tempdir()?;
+    let a = write_file(&files, "a.md", "一\n")?;
+    let b = write_file(&files, "b.md", "二\n")?;
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let windows = DocumentWindows::new();
+    let first = FakeWindow::open_in(&windows, &app.registry, &a)?;
+    let second = FakeWindow::open_in(&windows, &app.registry, &b)?;
+    let client = connect(port, TOKEN, "a").await?;
+    first.type_at_end(&windows, "A")?;
+    second.type_at_end(&windows, "B")?;
+
+    // Cmd+Q から「キャンセル」: 終わらず、MCP の接続が続けてできる。
+    let mut closer = quit(&windows, &app.registry);
+    let Step::Confirm { documents, dialog } = closer.next() else {
+        panic!("確かめのダイアログが出る");
+    };
+    assert_eq!(documents, [first.label.clone(), second.label.clone()]);
+    assert_eq!(dialog.title, "保存していない変更のある文書が 2 個あります");
+    assert_eq!(
+        dialog.body,
+        "保存しないと、変更は失われます。\n\na.md\nb.md"
+    );
+    assert_eq!(
+        [dialog.save, dialog.dont_save, dialog.cancel],
+        ["すべて保存", "保存しない", "キャンセル"]
+    );
+    closer.confirm(Answer::Cancel);
+    assert_eq!(closer.next(), Step::Cancelled);
+    let listed = structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(listed["documents"].as_array().unwrap().len(), 2);
+
+    // もう一度 Cmd+Q から「保存しない」: 両方のファイルを変えずに終わる。
+    let mut closer = quit(&windows, &app.registry);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::DontSave);
+    assert_eq!(closer.next(), Step::Close);
+    app.stop().await;
+    assert_eq!(fs::read_to_string(&a)?, "一\n");
+    assert_eq!(fs::read_to_string(&b)?, "二\n");
+    assert_eq!(initialize_status(port, TOKEN).await, None);
+
+    // 開き直して同じように編集し、Cmd+Q から「すべて保存」: 両方を書いてから終わる。
+    let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
+    let windows = DocumentWindows::new();
+    let first = FakeWindow::open_in(&windows, &app.registry, &a)?;
+    let second = FakeWindow::open_in(&windows, &app.registry, &b)?;
+    first.type_at_end(&windows, "A")?;
+    second.type_at_end(&windows, "B")?;
+    let mut closer = quit(&windows, &app.registry);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    assert_eq!(closer.next(), Step::Close);
+    app.stop().await;
+
+    assert_eq!(fs::read_to_string(&a)?, "一\nA");
+    assert_eq!(fs::read_to_string(&b)?, "二\nB");
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
-async fn app_034_cmd_q_with_unwritable_file_asks_and_cancel_keeps_running() -> anyhow::Result<()> {
+async fn app_058_cmd_q_save_with_unwritable_file_asks_cannot_close_and_cancel_keeps_running()
+-> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let port = free_port();
@@ -628,36 +705,41 @@ async fn app_034_cmd_q_with_unwritable_file_asks_and_cancel_keeps_running() -> a
         return Ok(());
     }
     let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
-    let windows = with_editor_core::sync::DocumentWindows::new();
+    let windows = DocumentWindows::new();
     let window = FakeWindow::open_in(&windows, &app.registry, &a)?;
     let client = connect(port, TOKEN, "a").await?;
     window.type_at_end(&windows, "追記")?;
 
-    // Cmd+Q: a.md が書けないので終わらず、閉じるときと同じダイアログを出す。
-    let failed = windows.write_all_pending();
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert_eq!(failed[0].0, window.label);
+    // Cmd+Q から「保存」: a.md が書けないので終わらず、閉じられないときのダイアログを出す。
+    let mut closer = quit(&windows, &app.registry);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    let Step::CannotClose { document, dialog } = closer.next() else {
+        panic!("閉じられないときのダイアログが出る");
+    };
+    assert_eq!(document, window.label);
+    assert_eq!(dialog.title, "閉じられません");
+    assert_eq!(dialog.body, "保存できません: 書き込みの権限がありません");
     assert_eq!(
-        failed[0].1.message(),
-        "保存できません: 書き込みの権限がありません"
-    );
-    assert_eq!(CANNOT_CLOSE_TITLE, "閉じられません");
-    assert_eq!(
-        [CLOSE_WITHOUT_SAVING, CANCEL],
+        [dialog.discard, dialog.cancel],
         ["保存せずに閉じる", "キャンセル"]
     );
 
     // 「キャンセル」: 終わらず、a.md のウィンドウが残り、MCP の接続が続けてできる。
+    closer.cannot_close(false);
+    assert_eq!(closer.next(), Step::Cancelled);
     assert!(windows.labels().contains(&window.label));
     let listed = structured(&call(&client, "list_documents", json!({})).await?);
     assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
     assert_eq!(initialize_status(port, TOKEN).await, Some(200));
 
-    // もう一度 Cmd+Q: また同じダイアログ。「保存せずに閉じる」で閉じて終わる。
-    let again = windows.write_all_pending();
-    assert_eq!(again.len(), 1, "{again:?}");
-    assert!(windows.close(&app.registry, &again[0].0).is_some());
-    assert!(windows.write_all_pending().is_empty());
+    // もう一度 Cmd+Q から「保存」・「保存せずに閉じる」: 終わる。
+    let mut closer = quit(&windows, &app.registry);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    assert!(matches!(closer.next(), Step::CannotClose { .. }));
+    closer.cannot_close(true);
+    assert_eq!(closer.next(), Step::Close);
     app.stop().await;
     let bytes = fs::read(&a)?;
     fs::set_permissions(&a, fs::Permissions::from_mode(0o644))?;
@@ -672,15 +754,19 @@ async fn app_036_session_keeps_working_after_closing_every_document_window() -> 
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
     let b = server.write("b.md", "二\n")?;
-    let windows = with_editor_core::sync::DocumentWindows::new();
+    let windows = DocumentWindows::new();
     let first = FakeWindow::open(&windows, &server, &a)?;
     let second = FakeWindow::open(&windows, &server, &b)?;
     let client = server.connect().await?;
     let listed = structured(&call(&client, "list_documents", json!({})).await?);
     assert_eq!(listed["documents"].as_array().unwrap().len(), 2);
 
-    windows.close_saving(&server.registry, &first.label)?;
-    windows.close_saving(&server.registry, &second.label)?;
+    for label in [&first.label, &second.label] {
+        assert_eq!(
+            Closer::new(&windows, &server.registry, &[label]).next(),
+            Step::Close
+        );
+    }
 
     assert!(windows.is_empty());
     let listed = structured(&call(&client, "list_documents", json!({})).await?);

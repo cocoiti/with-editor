@@ -47,6 +47,11 @@ export interface DocumentSyncOptions {
   onSynced?: () => void;
   /** 本体の窓口につないだとき。初めてつないだときも、つなぎ直したときも呼ぶ。 */
   onConnected?: (info: DocumentWindowInfo) => void;
+  /**
+   * 同期できないことを知らせている間に、まだ本体へ送れていない変更があるか（`true`）・なくなったか（`false`）。
+   * ある間は、本体が未保存の印を出し続ける（docs/spec/sync.md の「ウィンドウと正本の同期が途切れたとき」）。
+   */
+  onUnsent?: (unsent: boolean) => void;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -56,9 +61,10 @@ export interface DocumentSync {
   start(): Promise<DocumentWindowInfo>;
   /**
    * 送っている途中の変更がすべて本体に届く（または送れなかった）まで待つ。閉じる・保存・終了の前に、画面で
-   * 打ったばかりの変更を正本に入れるために使う（docs/spec/files.md の「閉じる」）。
+   * 打ったばかりの変更を正本に入れるために使う（docs/spec/files.md の「保存」「閉じる」）。送れなかった変更が
+   * 残っていなければ `true`。
    */
-  flush(): Promise<void>;
+  flush(): Promise<boolean>;
   /** 同期をやめる。 */
   destroy(): void;
 }
@@ -79,7 +85,7 @@ function message(write: (encoder: encoding.Encoder) => void): Uint8Array {
 export function createDocumentSync(
   doc: Y.Doc,
   transport: SyncTransport,
-  { onTrouble, onSynced, onConnected, setTimer = setTimeout }: DocumentSyncOptions = {},
+  { onTrouble, onSynced, onConnected, onUnsent, setTimer = setTimeout }: DocumentSyncOptions = {},
 ): DocumentSync {
   let destroyed = false;
   let failures = 0;
@@ -97,10 +103,20 @@ export function createDocumentSync(
     return promise;
   };
 
+  /** 本体に知らせた「まだ送れていない変更がある」か。 */
+  let reportedUnsent = false;
+  const reportUnsent = () => {
+    const next = troubled && unsent;
+    if (reportedUnsent === next) return;
+    reportedUnsent = next;
+    onUnsent?.(next);
+  };
+
   const setTroubled = (next: boolean) => {
     if (troubled === next) return;
     troubled = next;
     onTrouble?.(next);
+    reportUnsent();
   };
 
   const failed = (error: unknown) => {
@@ -109,6 +125,7 @@ export function createDocumentSync(
     failures += 1;
     unsent = true;
     if (failures >= FAILURES_BEFORE_NOTICE) setTroubled(true);
+    reportUnsent();
     scheduleReconnect();
   };
 
@@ -216,9 +233,13 @@ export function createDocumentSync(
         const sent = await track(
           send(message((encoder) => syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc)))),
         );
-        if (sent) unsent = false;
+        if (sent) {
+          unsent = false;
+          reportUnsent();
+        }
         await settle();
       }
+      return !unsent;
     },
     destroy() {
       destroyed = true;

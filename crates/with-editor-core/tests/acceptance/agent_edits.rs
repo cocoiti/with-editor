@@ -12,14 +12,18 @@
 use serde_json::json;
 use tokio::sync::broadcast::error::TryRecvError;
 use with_editor_core::agent_edits::AgentEditPayload;
-use with_editor_core::{agent_edits::AgentSessionPayload, sync::DocumentWindows};
+use with_editor_core::{
+    agent_edits::AgentSessionPayload,
+    closing::{Answer, Step},
+    sync::DocumentWindows,
+};
 use yrs::{
     ReadTxn, StateVector, StickyIndex, Text, Transact,
     sync::SyncMessage,
     updates::{decoder::Decode, encoder::Encode},
 };
 
-use crate::support::{FakeWindow, TestServer, call, path_str, structured};
+use crate::support::{Closer, FakeWindow, TestServer, call, path_str, structured};
 
 /// 標準の base64 を戻す。
 fn unbase64(text: &str) -> Vec<u8> {
@@ -211,12 +215,11 @@ async fn agent_013_records_are_gone_after_closing_and_reopening_the_window() -> 
         .agent_edits_and_subscribe();
     assert_eq!(records.len(), 1);
 
-    // 閉じる（`docs/spec/files.md` の「閉じる」: 書いてから閉じる）。
-    assert!(
-        windows
-            .close_saving(&server.registry, &window.label)?
-            .is_some()
-    );
+    // 閉じる（`docs/spec/files.md` の「閉じる」: 確かめのダイアログで「保存」を押し、書いてから閉じる）。
+    let mut closer = Closer::new(&windows, &server.registry, &[&window.label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+    closer.confirm(Answer::Save);
+    assert_eq!(closer.next(), Step::Close);
     let reopened = FakeWindow::open(&windows, &server, &a)?;
 
     // 開き直したウィンドウがつないだときに受け取る記録は空（強調も一覧も出ない）。

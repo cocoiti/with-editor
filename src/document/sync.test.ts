@@ -199,7 +199,7 @@ describe("createDocumentSync", () => {
     expect(backend.text()).toBe("ab人間");
   });
 
-  it("flush は送れずにつなぎ直しを待っている変更も、その場でつなぎ直して送り切る（FILE-038）", async () => {
+  it("flush は送れずにつなぎ直しを待っている変更も、その場でつなぎ直して送り切る（FILE-064）", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { backend, timers, ytext, sync } = setup("ab");
     await sync.start();
@@ -210,7 +210,7 @@ describe("createDocumentSync", () => {
     await flush();
     expect(backend.text()).toBe("ab");
 
-    await sync.flush();
+    expect(await sync.flush()).toBe(true);
     expect(backend.text()).toBe("xab");
 
     // 予約していたつなぎ直しは捨てる。
@@ -219,7 +219,7 @@ describe("createDocumentSync", () => {
     expect(ytext.toString()).toBe("xab");
   });
 
-  it("flush は送れなかったときも終わる", async () => {
+  it("flush は送れなかったときも終わり、送れなかった変更が残っていることを返す（SYNC-015）", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { backend, ytext, sync } = setup("ab");
     await sync.start();
@@ -227,8 +227,35 @@ describe("createDocumentSync", () => {
     backend.failSends(Infinity);
 
     ytext.insert(0, "x");
-    await sync.flush();
 
+    expect(await sync.flush()).toBe(false);
     expect(backend.text()).toBe("ab");
+  });
+
+  it("同期できないと知らせている間に送れていない変更があることを知らせ、送れたら取り消す（SYNC-015）", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const backend = fakeSyncBackend("ab");
+    const timers = fakeTimers();
+    const doc = new Y.Doc();
+    const onUnsent = vi.fn<(unsent: boolean) => void>();
+    const sync = createDocumentSync(doc, backend.transport, {
+      onUnsent,
+      setTimer: timers.setTimer,
+    });
+    syncs.push(sync);
+    await sync.start();
+    await flush();
+    backend.failSends(Infinity);
+
+    for (let i = 0; i < FAILURES_BEFORE_NOTICE; i += 1) {
+      doc.getText("content").insert(0, "x");
+      await flush();
+    }
+    expect(onUnsent.mock.calls).toEqual([[true]]);
+
+    backend.failSends(0);
+    expect(await sync.flush()).toBe(true);
+    expect(onUnsent.mock.calls).toEqual([[true], [false]]);
+    expect(backend.text()).toBe("xxxab");
   });
 });

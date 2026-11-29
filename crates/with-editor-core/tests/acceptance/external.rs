@@ -3,8 +3,9 @@
 //! 人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につなぐ（`files.rs` と同じ読み替え）。
 //! 「別のプログラムが書き換える」はテストからファイルを書くこと、「知らせが出る」は本体が取り込んだことを知らせること
 //! （`DocumentWindows::with_imported_listener`）、「帯が出る」は本体が知らせる保存の状態（`missing`・`not_utf8`・
-//! `error`）に読み替える。帯の「元の場所に保存」は `DocumentWindows::save`、「別の場所に保存」で決めたパスは
-//! `DocumentWindows::save_as` に渡すこと、ダイアログは本体が作る値で確かめる。
+//! `error`）に読み替える。「Cmd+S」と帯の「元の場所に保存」は `DocumentWindows::save`、「別の場所に保存」で決めた
+//! パスは `DocumentWindows::save_as` に渡すこと、「Cmd+W」は閉じる確かめを [`Closer`] で進めること、ダイアログは
+//! 本体が作る値で確かめる。タブ・題名の `●` は保存の状態の `dirty` とする。
 //!
 //! 画面の側（知らせが右下に出て 3 秒で消える FILE-042・帯とボタン・EDIT-005 の取り消し）は `e2e/` で、
 //! OS の保存先の画面（FILE-049 の取り消し）とダイアログが OS の画面に出ることは `docs/manual-tests/files.md` の手順で確かめる。
@@ -21,17 +22,21 @@ use std::{
 
 use serde_json::{Value, json};
 use with_editor_core::{
-    autosave::{
-        CANCEL, CANNOT_CLOSE_TITLE, CLOSE_WITHOUT_SAVING, MISSING_MESSAGE, SaveStatus, window_title,
-    },
+    closing::Step,
     files::{Notice, SaveAsError},
+    save::{MISSING_MESSAGE, SaveStatus, window_title},
     sync::DocumentWindows,
 };
 
-use crate::support::{Client, FakeWindow, TestServer, call, eventually, path_str, structured};
+use crate::support::{
+    Client, Closer, FakeWindow, TestServer, call, eventually, path_str, structured,
+};
 
 /// 外部の変更が文書に入るまでの長さ（SPEC の「2 秒以内」）。
 const WITHIN: Duration = Duration::from_secs(2);
+
+/// 「3 秒待っても」の長さ。
+const QUIET: Duration = Duration::from_secs(3);
 
 /// 監視が始まるまで待つ長さ（FSEvents は監視を始めてから少し遅れて知らせ始める）。
 const WATCH_STARTS: Duration = Duration::from_millis(300);
@@ -129,7 +134,8 @@ async fn file_007_external_rewrite_of_line_2_is_imported_and_notified() -> anyho
 }
 
 #[tokio::test]
-async fn file_008_unsaved_typing_and_external_change_both_remain() -> anyhow::Result<()> {
+async fn file_069_unsaved_typing_and_external_change_both_remain_until_cmd_s() -> anyhow::Result<()>
+{
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n二\n三\n")?;
     let observed = Observed::default();
@@ -137,9 +143,10 @@ async fn file_008_unsaved_typing_and_external_change_both_remain() -> anyhow::Re
     let window = FakeWindow::open(&windows, &server, &a)?;
     tokio::time::sleep(WATCH_STARTS).await;
 
-    // 1 行目を打っている途中（まだ自動保存していない）に、3 行目が書き換えられる。
+    // 1 行目に打って保存していない間に、3 行目が書き換えられる。
     window.send(&windows, &window.type_locally(1, "目"))?;
-    fs::write(&a, "一\n二\n三行目を変更\n")?;
+    let theirs = "一\n二\n三行目を変更\n";
+    fs::write(&a, theirs)?;
 
     let both = "一目\n二\n三行目を変更\n";
     assert!(
@@ -151,16 +158,42 @@ async fn file_008_unsaved_typing_and_external_change_both_remain() -> anyhow::Re
         "{}",
         window.content()
     );
-    assert!(
-        eventually(WITHIN, || read(&a) == both).await,
-        "{}",
-        read(&a)
-    );
+    assert!(observed.status().dirty, "● が残る");
+    assert_eq!(read(&a), theirs);
+
+    windows.save(&window.label)?;
+
+    assert_eq!(read(&a), both);
     server.stop().await
 }
 
 #[tokio::test]
-async fn file_009_own_autosave_is_not_imported() -> anyhow::Result<()> {
+async fn file_070_external_change_without_unsaved_changes_leaves_no_mark() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n二\n")?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    tokio::time::sleep(WATCH_STARTS).await;
+
+    fs::write(&a, "一\n変更済み\n")?;
+
+    assert!(eventually(WITHIN, || observed.imports() == 1).await);
+    window.process(&windows)?;
+    assert_eq!(window.content(), "一\n変更済み\n");
+    assert!(!windows.save_status(&window.label).unwrap().dirty);
+    assert!(
+        observed.titles.lock().unwrap().iter().all(|t| t == "a.md"),
+        "題名に ● が出ない: {:?}",
+        observed.titles.lock().unwrap()
+    );
+    let mut closer = Closer::new(&windows, &server.registry, &[&window.label]);
+    assert_eq!(closer.next(), Step::Close, "ダイアログを出さずに閉じる");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_009_own_cmd_s_is_not_imported() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
     let observed = Observed::default();
@@ -169,7 +202,8 @@ async fn file_009_own_autosave_is_not_imported() -> anyhow::Result<()> {
     tokio::time::sleep(WATCH_STARTS).await;
 
     window.type_at_end(&windows, "追記")?;
-    assert!(eventually(WITHIN, || read(&a) == "一\n追記").await);
+    windows.save(&window.label)?;
+    assert_eq!(read(&a), "一\n追記");
     // 書いたことによるファイルの変化を知り、読んで確かめるまで待つ。
     tokio::time::sleep(Duration::from_millis(600)).await;
 
@@ -253,7 +287,7 @@ async fn file_043_shift_jis_content_is_not_imported_nor_overwritten() -> anyhow:
 }
 
 #[tokio::test]
-async fn file_044_typing_after_shift_jis_writes_utf8_and_clears_the_banner() -> anyhow::Result<()> {
+async fn file_071_typing_after_shift_jis_keeps_the_file_until_cmd_s() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "本文\n")?;
     let observed = Observed::default();
@@ -264,9 +298,13 @@ async fn file_044_typing_after_shift_jis_writes_utf8_and_clears_the_banner() -> 
     assert!(eventually(WITHIN, || observed.status().not_utf8).await);
 
     window.type_at_end(&windows, "字")?;
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(fs::read(&a)?, SJIS);
 
-    assert!(eventually(WITHIN, || read_utf8(&a).as_deref() == Some("本文\n字")).await);
-    assert!(eventually(WITHIN, || !observed.status().not_utf8).await);
+    windows.save(&window.label)?;
+
+    assert_eq!(read_utf8(&a).as_deref(), Some("本文\n字"));
+    assert!(!observed.status().not_utf8);
     server.stop().await
 }
 
@@ -348,7 +386,8 @@ async fn file_047_save_in_place_without_the_folder_shows_both_banners() -> anyho
 }
 
 #[tokio::test]
-async fn file_048_save_as_moves_the_document_to_the_new_path() -> anyhow::Result<()> {
+async fn file_072_save_as_moves_the_document_and_later_edits_wait_for_cmd_s() -> anyhow::Result<()>
+{
     let server = TestServer::start().await?;
     fs::create_dir(server.dir().join("x"))?;
     fs::create_dir(server.dir().join("y"))?;
@@ -376,7 +415,10 @@ async fn file_048_save_as_moves_the_document_to_the_new_path() -> anyhow::Result
     assert_eq!(old.is_error, Some(true));
 
     window.type_at_end(&windows, "三\n")?;
-    assert!(eventually(WITHIN, || read(&b) == "一\n二\n三\n").await);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(read(&b), "一\n二\n");
+    windows.save(&window.label)?;
+    assert_eq!(read(&b), "一\n二\n三\n");
     assert!(!a.exists());
 
     tokio::time::sleep(WATCH_STARTS).await;
@@ -431,7 +473,8 @@ async fn file_050_save_as_an_open_document_shows_a_dialog_and_changes_nothing() 
 }
 
 #[tokio::test]
-async fn file_051_recreated_file_is_imported_and_autosave_resumes() -> anyhow::Result<()> {
+async fn file_073_recreated_file_is_imported_and_later_edits_wait_for_cmd_s() -> anyhow::Result<()>
+{
     let server = TestServer::start().await?;
     let a = server.write("a.md", "一\n")?;
     let observed = Observed::default();
@@ -452,7 +495,10 @@ async fn file_051_recreated_file_is_imported_and_autosave_resumes() -> anyhow::R
     );
     assert!(eventually(WITHIN, || !observed.status().missing).await);
     window.type_at_end(&windows, "追記")?;
-    assert!(eventually(WITHIN, || read(&a) == "作り直した\n追記").await);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(read(&a), "作り直した\n");
+    windows.save(&window.label)?;
+    assert_eq!(read(&a), "作り直した\n追記");
     server.stop().await
 }
 
@@ -468,26 +514,37 @@ async fn file_052_closing_while_missing_asks_and_closes_without_creating() -> an
     fs::remove_file(&a)?;
     assert!(wait_missing(&observed).await);
 
-    // Cmd+W: 書かずに、閉じられないことを返す。
-    let error = windows
-        .close_saving(&server.registry, &window.label)
-        .unwrap_err();
-    assert_eq!(error.message(), MISSING_MESSAGE);
+    // Cmd+W: 確かめのダイアログに数えず、書かずに、閉じられないときのダイアログを出す。
+    window.type_at_end(&windows, "追記")?;
+    let mut closer = Closer::new(&windows, &server.registry, &[&window.label]);
+    let Step::CannotClose { dialog, .. } = closer.next() else {
+        panic!("閉じられないときのダイアログが出る");
+    };
     assert_eq!(
-        (CANNOT_CLOSE_TITLE, CLOSE_WITHOUT_SAVING, CANCEL),
-        ("閉じられません", "保存せずに閉じる", "キャンセル")
+        (
+            dialog.title,
+            dialog.body.as_str(),
+            dialog.discard,
+            dialog.cancel
+        ),
+        (
+            "閉じられません",
+            MISSING_MESSAGE,
+            "保存せずに閉じる",
+            "キャンセル"
+        )
     );
     // キャンセル: 閉じない。
+    closer.cannot_close(false);
+    assert_eq!(closer.next(), Step::Cancelled);
     assert!(observed.status().missing);
     assert_eq!(list_documents(&client).await?.as_array().unwrap().len(), 1);
 
     // もう一度 Cmd+W から「保存せずに閉じる」。
-    assert!(
-        windows
-            .close_saving(&server.registry, &window.label)
-            .is_err()
-    );
-    windows.close(&server.registry, &window.label);
+    let mut closer = Closer::new(&windows, &server.registry, &[&window.label]);
+    assert!(matches!(closer.next(), Step::CannotClose { .. }));
+    closer.cannot_close(true);
+    assert_eq!(closer.next(), Step::Close);
 
     assert!(!a.exists());
     assert_eq!(list_documents(&client).await?, json!([]));
@@ -504,7 +561,10 @@ async fn file_053_changes_after_closing_are_ignored() -> anyhow::Result<()> {
     let window = FakeWindow::open(&windows, &server, &a)?;
     let client = server.connect().await?;
     tokio::time::sleep(WATCH_STARTS).await;
-    windows.close_saving(&server.registry, &window.label)?;
+    assert_eq!(
+        Closer::new(&windows, &server.registry, &[&window.label]).next(),
+        Step::Close
+    );
 
     fs::write(&a, "閉じたあとの変更\n")?;
     tokio::time::sleep(WITHIN).await;

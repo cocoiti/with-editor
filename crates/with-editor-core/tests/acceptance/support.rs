@@ -25,9 +25,11 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use with_editor_core::{
+    closing::{Answer, CloseFlow, Step, Target},
     document::Registry,
     mcp::{DEFAULT_IDLE_TIMEOUT, McpServer},
     sync::{DocumentWindows, Sender},
+    tabs::tab_names,
 };
 use yrs::{
     Doc, GetString, OffsetKind, Options, ReadTxn, StateVector, Text, TextRef, Transact, Update,
@@ -480,6 +482,17 @@ impl FakeWindow {
         SyncMessage::Update(update).encode_v1()
     }
 
+    /// 人間が UTF-16 で `index` の位置から `len` 文字を消したことにし（取り消し・Backspace）、その更新を正本に送る。
+    pub fn delete_at(&self, windows: &DocumentWindows, index: u32, len: u32) -> anyhow::Result<()> {
+        let before: StateVector = self.doc.transact().state_vector();
+        {
+            let mut txn = self.doc.transact_mut();
+            self.text.remove_range(&mut txn, index, len);
+        }
+        let update = self.doc.transact().encode_diff_v1(&before);
+        self.send(windows, &SyncMessage::Update(update).encode_v1())
+    }
+
     /// [`Self::type_locally`] のメッセージを正本に送る。
     pub fn send(&self, windows: &DocumentWindows, message: &[u8]) -> anyhow::Result<()> {
         windows.receive(&self.label, message)?;
@@ -488,5 +501,79 @@ impl FakeWindow {
 
     pub fn content(&self) -> String {
         self.text.get_string(&self.doc.transact())
+    }
+}
+
+/// 閉じる対象（同じウィンドウのタブの文書）。名前はタブの名前と同じ決め方（`tabs::tab_names`）にする。
+pub fn targets(windows: &DocumentWindows, labels: &[&str]) -> Vec<Target> {
+    let paths: Vec<PathBuf> = labels
+        .iter()
+        .map(|label| windows.document(label).expect("開いている").path())
+        .collect();
+    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    labels
+        .iter()
+        .zip(tab_names(&refs))
+        .map(|(label, name)| Target {
+            document: (*label).to_owned(),
+            name,
+        })
+        .collect()
+}
+
+/// 閉じる・終了の確かめ（`src-tauri/src/closing.rs` が `CloseFlow` で進めるもの）を、ダイアログを出す代わりに
+/// 次のダイアログを返して進める。
+pub struct Closer<'a> {
+    pub windows: &'a DocumentWindows,
+    pub registry: &'a Registry,
+    pub labels: Vec<String>,
+    pub flow: CloseFlow,
+}
+
+impl<'a> Closer<'a> {
+    /// `labels` の文書を閉じる（Cmd+W・閉じるボタン・終了）。送り切りの返事は来たとする。
+    pub fn new(windows: &'a DocumentWindows, registry: &'a Registry, labels: &[&str]) -> Self {
+        Self::unsynced(windows, registry, labels, &[])
+    }
+
+    /// [`Self::new`] と同じ。ただし `unsynced` の文書は送り切りの返事が来なかったとする。
+    pub fn unsynced(
+        windows: &'a DocumentWindows,
+        registry: &'a Registry,
+        labels: &[&str],
+        unsynced: &[&str],
+    ) -> Self {
+        Self {
+            windows,
+            registry,
+            labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+            flow: CloseFlow::new(unsynced.iter().map(|l| (*l).to_owned())),
+        }
+    }
+
+    /// 次にすること。[`Step::Close`] なら、まだ開いている対象を書かずに閉じる。
+    pub fn next(&mut self) -> Step {
+        self.labels
+            .retain(|label| self.windows.document(label).is_some());
+        let labels: Vec<&str> = self.labels.iter().map(String::as_str).collect();
+        let step = self
+            .flow
+            .next(self.windows, &targets(self.windows, &labels));
+        if step == Step::Close {
+            for label in &self.labels {
+                self.windows.close(self.registry, label);
+            }
+        }
+        step
+    }
+
+    /// 確かめのダイアログで押す。
+    pub fn confirm(&mut self, answer: Answer) {
+        self.flow.confirmed(self.windows, answer);
+    }
+
+    /// 閉じられないときのダイアログで押す（`discard` なら「保存せずに閉じる」）。
+    pub fn cannot_close(&mut self, discard: bool) {
+        self.flow.cannot_close_answered(discard);
     }
 }

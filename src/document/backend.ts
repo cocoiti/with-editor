@@ -5,6 +5,7 @@ import type { DocumentWindowInfo, SyncTransport } from "./sync";
 export const DOCUMENT_SYNC_CONNECT = "document_sync_connect";
 export const DOCUMENT_SYNC = "document_sync";
 export const DOCUMENT_FLUSHED = "document_flushed";
+export const DOCUMENT_UNSENT = "document_unsent";
 export const DOCUMENT_SAVE_IN_PLACE = "document_save_in_place";
 export const DOCUMENT_SAVE_AS = "document_save_as";
 export const DOCUMENT_WINDOW_TABS = "document_window_tabs";
@@ -70,9 +71,17 @@ export const tauriTabsBackend: TabsBackend = {
   },
 };
 
-/** 閉じる・保存・終了の前に、文書のまだ送っていない変更を送り切ったことを本体に知らせる（src-tauri/src/closing.rs）。 */
-export async function notifyFlushed(documentId: string): Promise<void> {
-  await invoke(DOCUMENT_FLUSHED, { documentId });
+/**
+ * 閉じる・保存・終了の前に、文書のまだ送っていない変更を送り切ったことを本体に知らせる（src-tauri/src/closing.rs）。
+ * `complete` が偽なら、送れなかった変更が残っている（docs/spec/sync.md）。
+ */
+export async function notifyFlushed(documentId: string, complete = true): Promise<void> {
+  await invoke(DOCUMENT_FLUSHED, { documentId, complete });
+}
+
+/** 同期が途切れて、まだ本体へ送れていない変更があるか（未保存の印を出し続けるか）を本体に知らせる（docs/spec/sync.md）。 */
+export async function notifyUnsent(documentId: string, unsent: boolean): Promise<void> {
+  await invoke(DOCUMENT_UNSENT, { documentId, unsent });
 }
 
 /** 帯の「元の場所に保存」「別の場所に保存」で本体に頼むこと。 */

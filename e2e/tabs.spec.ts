@@ -283,7 +283,7 @@ test("APP-043: x/a.md と y/a.md のタブは「a.md — x」「a.md — y」と
   expect(Number(await name.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
 });
 
-test("APP-044: a.md に打った直後に a.md のタブの × の位置に ● が出て、書き終えたら消える。選んでいない b.md のタブにはポインタを置いたときだけ × が出る", async ({
+test("APP-061: a.md に打つと a.md のタブの × の位置に ● が出て、3 秒たっても消えず、Cmd+S で本体が書けたと知らせると消える。選んでいない b.md のタブにはポインタを置いたときだけ × が出る", async ({
   page,
 }) => {
   const fake = await openTabs(
@@ -308,7 +308,11 @@ test("APP-044: a.md に打った直後に a.md のタブの × の位置に ● 
   const dot = await mark("a.md", "●").boundingBox();
   expect(dot!.x).toBeGreaterThanOrEqual(button!.x - 1);
   expect(dot!.x + dot!.width).toBeLessThanOrEqual(button!.x + button!.width + 1);
+  // 3 秒たっても消えない（画面は時間で印を消さない。印を消すのは本体が書けたと知らせたとき）。
+  await page.waitForTimeout(3000);
+  expect(await shown(mark("a.md", "●"))).toBe(true);
 
+  // Cmd+S で書けた。
   await fake.setDirty(a, false);
   await expect.poll(() => shown(mark("a.md", "●"))).toBe(false);
   await expect.poll(() => shown(mark("a.md", "×"))).toBe(true);

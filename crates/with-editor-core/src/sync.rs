@@ -31,9 +31,9 @@ use yrs::{
 };
 
 use crate::{
-    autosave::{self, AutoSave, Checked, SaveError, SaveStatus},
     document::{Document, OpenError, Opened, Registry},
     files::{self, CreateError, SaveAsError},
+    save::{self, Checked, SaveError, SaveStatus, Saver},
 };
 
 /// 文書の ID の頭（ID は `doc-{連番}`。画面の `src/document/window.ts` も同じ形で受け取る）。
@@ -211,7 +211,7 @@ pub type SaveStatusListener = Arc<dyn Fn(&str, &str, &SaveStatus) + Send + Sync>
 /// 文書のウィンドウの文書に、外部の変更を取り込んだことを受け取る。引数はウィンドウのラベル。
 pub type ImportedListener = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// 開いている文書（ID `doc-{連番}`）と、その同期の窓口・自動保存（`docs/spec/files.md`）。
+/// 開いている文書（ID `doc-{連番}`）と、その同期の窓口・保存（`docs/spec/files.md`）。
 /// `clone` しても同じものを指す。
 #[derive(Clone, Default)]
 pub struct DocumentWindows {
@@ -238,7 +238,7 @@ struct Windows {
 struct Window {
     document: Arc<Document>,
     connection: Option<Arc<SyncConnection>>,
-    autosave: Arc<AutoSave>,
+    saver: Arc<Saver>,
 }
 
 /// [`DocumentWindows::open`] の結果。
@@ -275,19 +275,16 @@ impl DocumentWindows {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn autosave(&self, label: &str) -> Option<Arc<AutoSave>> {
-        self.lock()
-            .windows
-            .get(label)
-            .map(|w| Arc::clone(&w.autosave))
+    fn saver(&self, label: &str) -> Option<Arc<Saver>> {
+        self.lock().windows.get(label).map(|w| Arc::clone(&w.saver))
     }
 
-    fn start_autosave(&self, label: &str, document: &Arc<Document>) -> AutoSave {
+    fn start_saver(&self, label: &str, document: &Arc<Document>) -> Saver {
         let status = self.listener.clone().map(|listener| {
             let label = label.to_owned();
             // ファイル名は「別の場所に保存」で変わるので、知らせるときに読む。
             let document = Arc::downgrade(document);
-            let forward: autosave::StatusListener = Arc::new(move |status: &SaveStatus| {
+            let forward: save::StatusListener = Arc::new(move |status: &SaveStatus| {
                 if let Some(document) = document.upgrade() {
                     listener(&label, &document.name(), status);
                 }
@@ -296,13 +293,10 @@ impl DocumentWindows {
         });
         let imported = self.imported.clone().map(|listener| {
             let label = label.to_owned();
-            let forward: autosave::ImportListener = Arc::new(move || listener(&label));
+            let forward: save::ImportListener = Arc::new(move || listener(&label));
             forward
         });
-        AutoSave::start(
-            Arc::clone(document),
-            autosave::Listeners { status, imported },
-        )
+        Saver::start(Arc::clone(document), save::Listeners { status, imported })
     }
 
     /// `path` を登録簿に開き、その文書のウィンドウのラベルを返す。すでにウィンドウがあればそのラベルを返す。
@@ -327,13 +321,13 @@ impl DocumentWindows {
         }
         windows.next += 1;
         let label = format!("{DOCUMENT_ID_PREFIX}{}", windows.next);
-        let autosave = Arc::new(self.start_autosave(&label, &document));
+        let saver = Arc::new(self.start_saver(&label, &document));
         windows.windows.insert(
             label.clone(),
             Window {
                 document: Arc::clone(&document),
                 connection: None,
-                autosave,
+                saver,
             },
         );
         Ok(OpenedWindow {
@@ -408,38 +402,43 @@ impl DocumentWindows {
         connection.receive(message)
     }
 
-    /// ウィンドウ `label` を書かずに閉じる（「保存せずに閉じる」）。自動保存をやめ、同期の窓口を外し、文書を登録簿から
-    /// 閉じる。閉じた文書を返す。
+    /// ウィンドウ `label` を書かずに閉じる（書くものは閉じる前の確かめで書く。`crate::closing`）。保存の状態の追跡と
+    /// 監視をやめ、同期の窓口を外し、文書を登録簿から閉じる。閉じた文書を返す。
     pub fn close(&self, registry: &Registry, label: &str) -> Option<Arc<Document>> {
         let window = self.lock().windows.remove(label)?;
-        window.autosave.stop();
+        window.saver.stop();
         drop(window.connection);
         registry.remove(&window.document);
         Some(window.document)
     }
 
-    /// ウィンドウ `label` の、まだ書いていない自動保存をすぐ書いてから閉じる（`docs/spec/files.md` の「閉じる」）。
-    /// 書けなかったときは閉じずに理由を返す。そのウィンドウがなければ `Ok(None)`。
-    pub fn close_saving(
-        &self,
-        registry: &Registry,
-        label: &str,
-    ) -> Result<Option<Arc<Document>>, SaveError> {
-        self.write_pending(label)?;
-        Ok(self.close(registry, label))
-    }
-
     /// ウィンドウ `label` の保存の状態。
     pub fn save_status(&self, label: &str) -> Option<SaveStatus> {
-        Some(self.autosave(label)?.status())
+        Some(self.saver(label)?.status())
     }
 
-    /// ウィンドウ `label` の文書を、待たずにすぐ書く（メニューの「保存」）。変更がないときも書く。
-    /// そのウィンドウがなければ何もしない。
+    /// ウィンドウ `label` の文書を書く（メニューの「保存」・帯の「元の場所に保存」）。変更がないときも書き、ファイルが
+    /// なくなっていれば作る。そのウィンドウがなければ何もしない。
     pub fn save(&self, label: &str) -> Result<(), SaveError> {
-        match self.autosave(label) {
-            Some(autosave) => autosave.save(),
+        match self.saver(label) {
+            Some(saver) => saver.save(),
             None => Ok(()),
+        }
+    }
+
+    /// ウィンドウ `label` の文書を書く（閉じる・終了の確かめの「保存」「すべて保存」）。ファイルがなくなっていれば作らずに
+    /// [`SaveError::missing`] を返す。そのウィンドウがなければ何もしない。
+    pub fn write_for_close(&self, label: &str) -> Result<(), SaveError> {
+        match self.saver(label) {
+            Some(saver) => saver.write_for_close(),
+            None => Ok(()),
+        }
+    }
+
+    /// ウィンドウ `label` の画面に、同期が途切れてまだ正本へ送れていない変更があるか。ある間は未保存の印を出す。
+    pub fn set_unsent(&self, label: &str, unsent: bool) {
+        if let Some(saver) = self.saver(label) {
+            saver.set_unsent(unsent);
         }
     }
 
@@ -454,14 +453,14 @@ impl DocumentWindows {
         label: &str,
         chosen: impl AsRef<Path>,
     ) -> Result<(), SaveAsError> {
-        let Some(autosave) = self.autosave(label) else {
+        let Some(saver) = self.saver(label) else {
             return Ok(());
         };
         let chosen = chosen.as_ref();
         let path = files::new_file_path(chosen)?;
         if let Some(open) = registry.find(&path) {
-            if Arc::ptr_eq(&open, autosave.document()) {
-                return autosave.save().map_err(SaveAsError::Save);
+            if Arc::ptr_eq(&open, saver.document()) {
+                return saver.save().map_err(SaveAsError::Save);
             }
             return Err(SaveAsError::AlreadyOpen { path });
         }
@@ -470,29 +469,12 @@ impl DocumentWindows {
         }
         // シンボリックリンクを決めたら、リンクを普通のファイルで置き換えず、たどった先に書く。
         let resolved = crate::document::resolve(&path);
-        autosave.save_as(&resolved).map_err(SaveAsError::Save)
+        saver.save_as(&resolved).map_err(SaveAsError::Save)
     }
 
     /// ウィンドウ `label` のファイルを読んで確かめ、外部の変更があれば取り込む（ファイルの監視と同じ処理を、待たずに行う）。
     pub fn check_file(&self, label: &str) -> Option<Checked> {
-        Some(self.autosave(label)?.check_file())
-    }
-
-    /// ウィンドウ `label` の、まだ書いていない自動保存があれば、待たずにすぐ書く（閉じる・終了のとき）。
-    pub fn write_pending(&self, label: &str) -> Result<(), SaveError> {
-        match self.autosave(label) {
-            Some(autosave) => autosave.write_pending(),
-            None => Ok(()),
-        }
-    }
-
-    /// すべてのウィンドウの、まだ書いていない自動保存を書く（終了のとき）。書けなかったウィンドウのラベルと理由を、
-    /// ウィンドウを開いた順に返す。
-    pub fn write_all_pending(&self) -> Vec<(String, SaveError)> {
-        self.labels()
-            .into_iter()
-            .filter_map(|label| self.write_pending(&label).err().map(|e| (label, e)))
-            .collect()
+        Some(self.saver(label)?.check_file())
     }
 
     /// 開いている文書のウィンドウのラベル。開いた順。
@@ -961,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn close_saving_writes_typed_text_before_closing() {
+    fn typed_text_is_unsaved_until_saved_and_closing_does_not_write() {
         let (_dir, registry, windows, window) = synced("本文\n");
         let path = registry.list()[0].path().to_owned();
 
@@ -969,27 +951,28 @@ mod tests {
             .receive("doc-1", &window.type_at(0, "人間"))
             .unwrap();
         assert_eq!(windows.save_status("doc-1").map(|s| s.dirty), Some(true));
-        let closed = windows.close_saving(&registry, "doc-1").unwrap();
+        windows.write_for_close("doc-1").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "人間本文\n");
+        assert_eq!(windows.save_status("doc-1").map(|s| s.dirty), Some(false));
+
+        windows.receive("doc-1", &window.type_at(0, "!")).unwrap();
+        let closed = windows.close(&registry, "doc-1");
 
         assert!(closed.is_some());
         assert_eq!(fs::read_to_string(&path).unwrap(), "人間本文\n");
         assert!(registry.list().is_empty());
         assert!(windows.save_status("doc-1").is_none());
-        assert!(windows.close_saving(&registry, "doc-1").unwrap().is_none());
+        assert!(windows.write_for_close("doc-1").is_ok());
     }
 
     #[test]
-    fn closing_without_saving_does_not_write() {
-        let (_dir, registry, windows, window) = synced("本文\n");
-        let path = registry.list()[0].path().to_owned();
+    fn unsent_changes_keep_the_dirty_mark() {
+        let (_dir, _registry, windows, _window) = synced("本文\n");
 
-        windows
-            .receive("doc-1", &window.type_at(0, "人間"))
-            .unwrap();
-        windows.close(&registry, "doc-1");
-        std::thread::sleep(crate::autosave::SAVE_DELAY + std::time::Duration::from_millis(300));
-
-        assert_eq!(fs::read_to_string(&path).unwrap(), "本文\n");
+        windows.set_unsent("doc-1", true);
+        assert_eq!(windows.save_status("doc-1").map(|s| s.dirty), Some(true));
+        windows.set_unsent("doc-1", false);
+        assert_eq!(windows.save_status("doc-1").map(|s| s.dirty), Some(false));
     }
 
     #[test]
@@ -1138,7 +1121,7 @@ mod tests {
         assert!(windows.is_connected("doc-1"));
 
         agent_insert(&registry.list()[0], 0, "前");
-        windows.write_pending("doc-1").unwrap();
+        windows.save("doc-1").unwrap();
 
         assert_eq!(
             *got.lock().unwrap(),
@@ -1147,7 +1130,6 @@ mod tests {
                 ("doc-1".to_owned(), "a.md".to_owned(), false)
             ]
         );
-        assert!(windows.write_all_pending().is_empty());
     }
 
     /// Yjs と yrs の更新の互換（`docs/design/concept.md` 8 章「Yjs と yrs の違い」）。
