@@ -165,4 +165,18 @@ describe("createSettingsView", () => {
     display.emit({ ...display.current(), editorFontSize: 15 });
     expect(size.value).toBe("15");
   });
+
+  it("正しくない値の理由の文が出ていても、メニューなどからの変更で欄を書き直したら消す", async () => {
+    const { size, sizeError, display } = setup();
+    size.value = "40";
+    size.dispatchEvent(new Event("blur"));
+    await expect.poll(() => sizeError.hidden).toBe(false);
+    expect(size.getAttribute("aria-invalid")).toBe("true");
+
+    display.emit({ ...display.current(), editorFontSize: 15 });
+    expect(size.value).toBe("15");
+    expect(sizeError.hidden).toBe(true);
+    expect(sizeError.textContent).toBe("");
+    expect(size.getAttribute("aria-invalid")).toBe("false");
+  });
 });

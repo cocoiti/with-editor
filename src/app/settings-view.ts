@@ -198,16 +198,16 @@ function createEditorDisplaySettings(backend: EditorDisplayBackend): {
     error.hidden = message == null;
     size.setAttribute("aria-invalid", String(message != null));
   };
+  /** 欄を本体の値で書き直す。メニューや Cmd++ からの変更でも、もう当てはまらない理由の文は消す。 */
   const update = (display: EditorDisplay) => {
+    showError(null);
     font.value = display.editorFontFamily;
     size.value = String(display.editorFontSize);
   };
   /** 本体に頼んだ変更の結果を出す。断られたら理由の文を出し、欄は入れた値のままにする。 */
   const apply = async (request: Promise<EditorDisplay>) => {
     try {
-      const display = await request;
-      showError(null);
-      update(display);
+      update(await request);
     } catch (e) {
       showError(errorMessage(e));
     }
