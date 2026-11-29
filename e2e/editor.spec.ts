@@ -127,15 +127,21 @@ for (const name of ["a.md", "A.MD", "b.markdown"]) {
     page,
   }) => {
     await openEditor(page, name, headingDoc);
-    const body = await styleOf(page, "本文");
-    const h1 = await styleOf(page, "見出し1");
-    const h2 = await styleOf(page, "見出し2");
-
-    expect(h1.weight).toBeGreaterThanOrEqual(600);
-    expect(h2.weight).toBeGreaterThanOrEqual(600);
-    expect(body.weight).toBeLessThan(600);
-    expect(h1.size / body.size).toBeCloseTo(1.6, 2);
-    expect(h2.size / body.size).toBeCloseTo(1.4, 2);
+    // 遅い CI では構文の解析が表示の後に終わることがあるので、1 回読んで決めず、書式が付くまで条件で待つ。
+    await expect
+      .poll(async () => {
+        const body = await styleOf(page, "本文");
+        const h1 = await styleOf(page, "見出し1");
+        const h2 = await styleOf(page, "見出し2");
+        return {
+          h1Bold: h1.weight >= 600,
+          h2Bold: h2.weight >= 600,
+          bodyBold: body.weight >= 600,
+          h1Ratio: Math.round((h1.size / body.size) * 100) / 100,
+          h2Ratio: Math.round((h2.size / body.size) * 100) / 100,
+        };
+      })
+      .toEqual({ h1Bold: true, h2Bold: true, bodyBold: false, h1Ratio: 1.6, h2Ratio: 1.4 });
   });
 }
 
