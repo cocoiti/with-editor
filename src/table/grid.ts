@@ -879,6 +879,49 @@ export function createTableView({
     }
   };
 
+  /**
+   * メニューを出している間に届いた変更のあとも、右クリックした行・列（同じレコード・同じ列）を指すように
+   * メニューの行・列の番号を写す。その行・列が消えていたら、メニューの項目を効かなくする。
+   */
+  const followPendingMenu = (before: Table, delta: readonly DeltaOp[]) => {
+    if (!pendingMenu) return;
+    const { target } = pendingMenu;
+    const index =
+      target.kind === "row"
+        ? mapMenuRow(before, delta, target.index)
+        : mapMenuColumn(before, delta, target.index);
+    pendingMenu =
+      index === "deleted" ? null : { ...pendingMenu, target: { kind: target.kind, index } };
+  };
+  const mapMenuRow = (before: Table, delta: readonly DeltaOp[], row: number) => {
+    const record = before.rows[row];
+    // 足すための行（いちばん下の空の行）は、変更のあとも足すための行。
+    if (!record) return table.rows.length;
+    if (rangeDeleted(delta, record.start, record.next)) return "deleted";
+    return Math.min(cellAt(table, mapPosition(delta, record.start)).row, table.rows.length);
+  };
+  const mapMenuColumn = (before: Table, delta: readonly DeltaOp[], column: number) => {
+    // 足すための列（いちばん右の空の列）は、変更のあとも足すための列。
+    if (column >= before.columnCount) return table.columnCount;
+    // その列のセルがある行で、セルのテキストとそれに付く区切り文字（1 列目は後ろ、ほかは前）を見る。
+    // 値の入ったセルがあればそれで決める（空のセルだけだと、隣の列の削除と見分けられない）。
+    let reference: { from: number; to: number; start: number } | null = null;
+    for (const row of before.rows) {
+      const cell = row.cells[column];
+      if (!cell) continue;
+      const from = column === 0 ? cell.start : row.cells[column - 1].end;
+      const to = column === 0 ? (row.cells[1]?.start ?? cell.end) : cell.end;
+      if (cell.end > cell.start) {
+        reference = { from: cell.start, to: cell.end, start: cell.start };
+        break;
+      }
+      if (!reference && to > from) reference = { from, to, start: cell.start };
+    }
+    if (!reference) return column;
+    if (rangeDeleted(delta, reference.from, reference.to)) return "deleted";
+    return cellAt(table, mapPosition(delta, reference.start)).column;
+  };
+
   const observer = (event: Y.YTextEvent, transaction: Y.Transaction) => {
     if (!visible) {
       // テキストで表示している間は読み直さない（表で表示にするとき、カーソルの位置から選ぶ）。
@@ -888,6 +931,7 @@ export function createTableView({
     const before = table;
     readTable();
     const delta = event.delta as DeltaOp[];
+    followPendingMenu(before, delta);
     if (transaction.origin === undoManager) {
       // 戻した・やり直した範囲の始まりを含むセルを選ぶ。
       const at = firstChange(delta);

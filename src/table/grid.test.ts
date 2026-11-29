@@ -833,6 +833,61 @@ describe("行・列の挿入と削除", () => {
     expect(text()).toBe(FRUITS);
   });
 
+  it("メニューを出したあとに上へ行が入っても、右クリックした行を消す・その隣に入れる", () => {
+    const remove = setup();
+    remove.rightClick("row", "2");
+    remove.agent(() => remove.ytext.insert(5, "x,y\n"));
+    remove.choose("行を削除");
+    expect(remove.ytext.toString()).toBe("名前,数\nx,y\n");
+
+    const below = setup();
+    below.rightClick("row", "2");
+    below.agent(() => below.ytext.insert(5, "x,y\n"));
+    below.choose("下に 1 行挿入");
+    expect(below.ytext.toString()).toBe("名前,数\nx,y\nりんご,3\n,\n");
+    expect(below.selectedAddress()).toBe("A4");
+  });
+
+  it("メニューを出したあとに左へ列が入っても、右クリックした列を消す・その隣に入れる", () => {
+    const remove = setup();
+    remove.rightClick("column", "B");
+    remove.agent(() => {
+      remove.ytext.insert(9, "z,");
+      remove.ytext.insert(3, "x,");
+    });
+    expect(remove.ytext.toString()).toBe("名前,x,数\nりんご,z,3\n");
+    remove.choose("列を削除");
+    expect(remove.ytext.toString()).toBe("名前,x\nりんご,z\n");
+
+    const left = setup();
+    left.rightClick("column", "B");
+    left.agent(() => {
+      left.ytext.insert(9, "z,");
+      left.ytext.insert(3, "x,");
+    });
+    left.choose("左に 1 列挿入");
+    expect(left.ytext.toString()).toBe("名前,x,,数\nりんご,z,,3\n");
+    expect(left.selectedAddress()).toBe("C1");
+  });
+
+  it("メニューを出したあとに右クリックした行・列が消されたら、メニューの項目は効かない", () => {
+    const row = setup();
+    row.rightClick("row", "2");
+    row.agent(() => row.ytext.delete(5, 6));
+    row.choose("上に 1 行挿入");
+    expect(row.ytext.toString()).toBe("名前,数\n");
+
+    const column = setup();
+    column.rightClick("column", "B");
+    column.agent(() => {
+      column.ytext.delete(8, 2);
+      column.ytext.delete(2, 2);
+    });
+    expect(column.ytext.toString()).toBe("名前\nりんご\n");
+    column.choose("列を削除");
+    expect(column.ytext.toString()).toBe("名前\nりんご\n");
+  });
+
   it("セル・表の角ではメニューを出さず、WebView のメニューも止める", () => {
     const { view, cell, showContextMenu } = setup();
     const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
