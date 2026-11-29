@@ -19,6 +19,8 @@ import {
   IMPORTED_NOTICE_MS,
   MISSING_BANNER_ID,
   MISSING_MESSAGE,
+  RESTORED_MESSAGE,
+  RESTORED_NOTICE_MS,
   NOT_UTF8_BANNER_ID,
   NOT_UTF8_MESSAGE,
   SAVE_AS_LABEL,
@@ -272,6 +274,25 @@ describe("mountDocumentWindow", () => {
     expect(win.layout.banners.contains(toast(win))).toBe(false);
     expect(win.layout.banners.childElementCount).toBe(0);
     await timers.advance(IMPORTED_NOTICE_MS);
+    expect(toast(win)?.hidden).toBe(true);
+  });
+
+  it("控えから復元した文書を初めてつないだら、知らせを 3 秒出す", async () => {
+    const { timers, win } = await setup("一\n二\n三", {
+      name: "a.md",
+      path: "/tmp/a.md",
+      restored: true,
+    });
+
+    expect(toast(win)?.hidden).toBe(false);
+    expect(toast(win)?.textContent).toBe(RESTORED_MESSAGE);
+    await timers.advance(RESTORED_NOTICE_MS);
+    expect(toast(win)?.hidden).toBe(true);
+  });
+
+  it("復元した文書でなければ、つないだときに知らせを出さない", async () => {
+    const { win } = await setup("本文\n");
+
     expect(toast(win)?.hidden).toBe(true);
   });
 

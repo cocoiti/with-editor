@@ -14,6 +14,7 @@ pub mod lines;
 pub mod mcp;
 pub mod merge;
 pub mod outline;
+pub mod recovery;
 pub mod save;
 pub mod server;
 pub mod session;

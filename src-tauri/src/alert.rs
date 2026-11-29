@@ -1,5 +1,6 @@
 //! 閉じる・終了の確かめのダイアログ（`docs/spec/files.md` の「確かめのダイアログ」）と、保存の前の上書きの確かめの
-//! シート（「上書きの確かめ」。`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）。
+//! シート（「上書きの確かめ」。`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）と、起動のときの
+//! 復元のダイアログ（「復元」）。
 //!
 //! 文言・ボタンの並び（右から「保存」・「キャンセル」・左端に「保存しない」）・キー（Return・Esc・Cmd+D）・
 //! ウィンドウのシートを決めて出すため、macOS では本体から `NSAlert` を直接出す。tauri-plugin-dialog（rfd）の
@@ -9,8 +10,44 @@
 use tauri::{AppHandle, Runtime};
 use with_editor_core::{
     closing::{Answer, Confirmation},
+    recovery::RecoveryPrompt,
     save::{OverwriteAnswer, OverwriteConfirmation},
 };
+
+/// 復元のダイアログをアプリのモーダルで出し、「復元」なら `answer(true)`、「破棄」なら `answer(false)` を渡す。
+/// ボタンは右に「復元」（既定。Return）、その左に「破棄」。Esc には何も割り当てない。main thread で呼ぶ。
+pub fn ask_recovery<R: Runtime>(
+    app: &AppHandle<R>,
+    dialog: &RecoveryPrompt,
+    answer: impl FnOnce(bool) + Send + 'static,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos::show_recovery(dialog, answer);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri_plugin_dialog::{
+            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+        };
+        let discard = dialog.discard.to_owned();
+        app.dialog()
+            .message(dialog.body.clone())
+            .title(dialog.title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                dialog.restore.into(),
+                dialog.discard.into(),
+            ))
+            .show_with_result(move |result| {
+                // 「破棄」を押したときだけ消す（閉じただけで変更を失わない）。
+                answer(
+                    !matches!(result, MessageDialogResult::Custom(pressed) if pressed == discard),
+                )
+            });
+    }
+}
 
 /// ウィンドウ `parent`（文書のウィンドウのラベル）のシートで確かめのダイアログを出し、押されたボタンを `answer` に渡す。
 /// `parent` がない・見つからないときは、アプリのモーダルで出す。
@@ -122,11 +159,32 @@ mod macos {
     use objc2_foundation::NSString;
     use with_editor_core::{
         closing::{Answer, Confirmation},
+        recovery::RecoveryPrompt,
         save::{OverwriteAnswer, OverwriteConfirmation},
     };
 
     /// Esc のキーのコード。
     const ESCAPE_KEY_CODE: u16 = 53;
+
+    /// 復元のダイアログをアプリのモーダルで出す。main thread で呼ぶ。
+    pub fn show_recovery(dialog: &RecoveryPrompt, answer: impl FnOnce(bool) + Send + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("復元のダイアログは main thread で出す");
+            // 控えを消さずに残し、次の起動でまた尋ねる。
+            return;
+        };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(dialog.title));
+        alert.setInformativeText(&NSString::from_str(&dialog.body));
+        // 足した順に右から並ぶ。1 つ目が既定のボタン。変更を失うほうの「破棄」には Esc を含めてキーを付けない。
+        let restore = alert.addButtonWithTitle(&NSString::from_str(dialog.restore));
+        restore.setKeyEquivalent(&NSString::from_str("\r"));
+        let discard = alert.addButtonWithTitle(&NSString::from_str(dialog.discard));
+        discard.setKeyEquivalent(&NSString::from_str(""));
+        let response = alert.runModal();
+        answer(response == NSAlertFirstButtonReturn);
+    }
 
     /// `window`（`NSWindow` のポインタ）のシートで出す。なければアプリのモーダルで出す。main thread で呼ぶ。
     pub fn show(

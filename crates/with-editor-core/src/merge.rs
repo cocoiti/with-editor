@@ -277,9 +277,9 @@ pub fn hunks(ours: &str, splices: &[Splice]) -> Vec<Hunk> {
     groups.into_iter().map(gather).collect()
 }
 
-/// `text` に `splices`（[`rebase`] の順）を当てる（単体テスト用。文書には `Y.Text` の操作で当てる）。
-#[cfg(test)]
-fn apply(text: &str, splices: &[Splice]) -> String {
+/// `text` に `splices`（[`rebase`] の順）を当てる（控えからの復元で開く前の本文を作るときと単体テスト。開いている
+/// 文書には `Y.Text` の操作で当てる）。
+pub fn apply(text: &str, splices: &[Splice]) -> String {
     let mut chars: Vec<char> = text.chars().collect();
     for splice in splices {
         chars.splice(

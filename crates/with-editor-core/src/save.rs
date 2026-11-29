@@ -29,6 +29,10 @@
 //! メニューの「すべて保存」では、尋ねずに書かずに飛ばし、外部の変更の帯を出す（[`SavedUnsaved::ExternalChange`]）。
 //! 監視の知らせを待っている（[`watch::DEBOUNCE`]）間の変更もここで見つける。
 //!
+//! 作るときに控え（[`Backups`]）を渡すと、本文が変わったら・未保存でなくなったら控えに知らせる
+//! （`docs/spec/files.md` の「未保存の変更の控え」）。知らせは文書のロックの中で送り、本文の変更と同じ順に届ける。
+//! 文書を閉じたら（[`Saver::stop`]）控えを消す。
+//!
 //! ロックは「書き込み → 文書（`Document::lock`）→ 保存の状態」の順にだけ取る。正本の変更の通知は文書の
 //! ロックの中で届くので、そこでは文書のロックを取らず、通知のトランザクションから本文を読む。
 
@@ -48,6 +52,7 @@ use yrs::{GetString, TextRef};
 use crate::{
     document::{CONTENT, Document, LineEnding, decode},
     merge,
+    recovery::{Backups, DocumentBackup},
     watch::{self, FileWatcher},
 };
 
@@ -348,6 +353,8 @@ struct Shared {
     /// 最後に知らせた状態。知らせる順と状態の順を合わせるため、このロックの中で今の状態を読んで知らせる。
     published: Mutex<SaveStatus>,
     listeners: Listeners,
+    /// 未保存の変更の控え。
+    backup: Option<DocumentBackup>,
 }
 
 #[derive(Debug)]
@@ -422,6 +429,18 @@ impl Saver {
     /// [`Saver::start`] と同じ。ただし `watching` が偽ならファイルを監視しない（ファイルを読んで確かめるのは
     /// [`Saver::check_file`] を呼んだときだけ。テストで監視の知らせを差し替える）。
     pub fn start_with(document: Arc<Document>, listeners: Listeners, watching: bool) -> Self {
+        Self::start_backed(document, listeners, watching, None)
+    }
+
+    /// [`Saver::start_with`] と同じ。ただし `backups` があれば、未保存の間は本文の控えを書かせ、未保存でなくなったら・
+    /// 閉じたら消させる。
+    pub fn start_backed(
+        document: Arc<Document>,
+        listeners: Listeners,
+        watching: bool,
+        backups: Option<&Backups>,
+    ) -> Self {
+        let backup = backups.map(|backups| backups.watch(&document));
         let observer = format!("save:{}", NEXT_OBSERVER.fetch_add(1, Ordering::Relaxed));
         let shared = {
             let state = document.lock();
@@ -447,7 +466,11 @@ impl Saver {
                     ..SaveStatus::default()
                 }),
                 listeners,
+                backup,
             });
+            if changed {
+                shared.backup(true);
+            }
             // 観測の関数が保存を持ち続けないよう、弱い参照にする。
             let weak: Weak<Shared> = Arc::downgrade(&shared);
             state
@@ -568,6 +591,13 @@ impl Saver {
         self.shared.check_file()
     }
 
+    /// 今の本文が未保存なら控えを書かせ（待ち直す）、そうでなければ消させる（控えから復元して開いたあと）。
+    pub(crate) fn sync_backup(&self) {
+        let _document = self.shared.document.lock();
+        let changed = self.shared.state().changed;
+        self.shared.backup(changed);
+    }
+
     /// 画面にまだ正本へ送れていない変更があるか（同期が途切れている間）を受け取る。ある間は未保存の印を出す。
     pub fn set_unsent(&self, unsent: bool) {
         self.shared.state().unsent = unsent;
@@ -584,6 +614,9 @@ impl Saver {
                 return;
             }
             state.stopped = true;
+        }
+        if let Some(backup) = &self.shared.backup {
+            backup.stop();
         }
         drop(
             self.watcher
@@ -622,11 +655,25 @@ impl Shared {
 
     /// 正本が変わって本文が `content` になった（文書のロックの中から呼ばれる）。
     fn changed(&self, content: &str) {
-        {
+        let changed = {
             let mut state = self.state();
             state.changed = content != state.written;
-        }
+            state.changed
+        };
+        self.backup(changed);
         self.publish(false);
+    }
+
+    /// 控えに、本文が未保存のまま変わったか（`changed`）、未保存でなくなったかを知らせる（文書のロックの中で呼び、
+    /// 本文の変更と同じ順に届ける）。
+    fn backup(&self, changed: bool) {
+        if let Some(backup) = &self.backup {
+            if changed {
+                backup.touch();
+            } else {
+                backup.clean();
+            }
+        }
     }
 
     /// 今の状態が最後に知らせたものと違えば（`force` なら同じでも）知らせる。
@@ -661,14 +708,18 @@ impl Shared {
                 }
                 let current = document.content();
                 document.set_last_written(content.clone());
-                let mut state = self.state();
-                state.changed = current != content;
-                state.written = content;
-                state.error = None;
-                state.missing = false;
-                state.not_utf8 = false;
-                state.disk = None;
-                state.confirming = false;
+                let changed = current != content;
+                {
+                    let mut state = self.state();
+                    state.changed = changed;
+                    state.written = content;
+                    state.error = None;
+                    state.missing = false;
+                    state.not_utf8 = false;
+                    state.disk = None;
+                    state.confirming = false;
+                }
+                self.backup(changed);
             }
             Err(e) if e.is_missing() => {
                 let mut state = self.state();
@@ -817,9 +868,12 @@ impl Shared {
                 document.set_last_written(disk.clone());
             }
             let changed = document.content() != disk;
-            let mut state = self.state();
-            state.changed = changed;
-            state.written = disk;
+            {
+                let mut state = self.state();
+                state.changed = changed;
+                state.written = disk;
+            }
+            self.backup(changed);
         }
         self.publish(false);
     }
@@ -931,6 +985,8 @@ impl Shared {
                 state.changed = false;
                 state.disk = None;
                 state.confirming = false;
+                drop(state);
+                self.backup(false);
                 return Checked::Unchanged;
             }
             if state.unsaved(&content) {
