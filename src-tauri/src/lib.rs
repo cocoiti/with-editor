@@ -7,6 +7,7 @@ mod commands;
 mod files;
 mod menu;
 mod recovery;
+mod reopen;
 mod tabs;
 mod terminate;
 mod windows;
@@ -62,6 +63,7 @@ pub fn run() {
             commands::document::document_save_as,
             commands::document::document_use_disk,
             commands::document::document_keep_mine,
+            commands::document::document_reopen,
             commands::agent_edits::agent_edits_connect,
             commands::tabs::document_window_tabs,
             commands::tabs::tab_select,

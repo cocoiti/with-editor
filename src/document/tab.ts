@@ -20,6 +20,13 @@ import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu"
 import { createTableView, type TableView } from "../table/grid";
 import { delimiterForName } from "../table/table";
 import type { FileActions } from "./backend";
+import {
+  createEncodingStatus,
+  DOCUMENT_REOPENED,
+  type EncodingStatus,
+  REOPENED_NOTICE_MS,
+  reopenedMessage,
+} from "./encoding";
 import { createTabParts, type TabParts } from "./layout";
 import { createDocumentSync, type DocumentWindowInfo, type SyncTransport } from "./sync";
 
@@ -100,6 +107,10 @@ export interface SaveStatus {
   notText?: boolean;
   /** 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。 */
   externalChange?: boolean;
+  /** 文書の文字コードの名前（下端の欄の文字コードの要素）。 */
+  encoding?: string;
+  /** 文書の文字コードが BOM 付きか。 */
+  bom?: boolean;
 }
 
 export interface DocumentTabOptions {
@@ -149,6 +160,8 @@ export interface DocumentTab {
   readonly editor: EditorHandle;
   readonly agentEdits: AgentEditsUi;
   readonly comments: CommentsUi;
+  /** 下端の欄の文字コードの要素（docs/spec/app.md の「ウィンドウ」）。 */
+  readonly encoding: EncodingStatus;
   /** 今の選択に「コメントを追加」できるか（文字を選んでいて、表で表示していない）。 */
   canAddComment(): boolean;
   /** 表の文書なら、表で表示かテキストで表示か。表の文書でなければ `null`。 */
@@ -232,19 +245,30 @@ export async function mountDocumentTab({
     else if (!parts.banners.querySelector(`[data-banner="${id}"]`))
       parts.showBanner(id, create(), "warning");
   };
+  // 下端の欄の文字コードの要素。選んだ文字コードで開き直すのは本体に頼む（docs/spec/files.md の「開き直す」）。
+  const encodingStatus = createEncodingStatus({
+    onChoose: (name) => ask(() => fileActions.reopen(name))(),
+  });
   const showStatus = ({
     error,
     missing,
     invalidEncoding,
     notText,
     externalChange,
+    encoding,
+    bom,
   }: {
     error?: string | null;
     missing?: boolean;
     invalidEncoding?: string | null;
     notText?: boolean;
     externalChange?: boolean;
+    encoding?: string;
+    bom?: boolean;
   }) => {
+    encodingStatus.set(encoding ?? "UTF-8", bom ?? false);
+    // 読み直すファイルがない文書は開き直せない。
+    encodingStatus.setEnabled(!missing);
     if (error) parts.showBanner(SAVE_BANNER_ID, error, "error");
     else parts.hideBanner(SAVE_BANNER_ID);
     toggleButtonBanner(MISSING_BANNER_ID, missing, () =>
@@ -306,6 +330,8 @@ export async function mountDocumentTab({
       return true;
     },
   });
+  // 接続中のエージェント（残りの幅）の右に置く。
+  parts.statusBar.append(encodingStatus.element);
   const commentsUi = createCommentsUi(parts.comments, doc, ytext, {
     listen,
     backend: comments,
@@ -515,6 +541,11 @@ export async function mountDocumentTab({
     listen(DOCUMENT_IMPORTED, () => {
       if (isSelected()) notify(IMPORTED_MESSAGE, IMPORTED_NOTICE_MS);
     }),
+    listen(DOCUMENT_REOPENED, (payload) => {
+      const name = (payload as { displayName?: unknown } | null)?.displayName;
+      if (isSelected() && typeof name === "string")
+        notify(reopenedMessage(name), REOPENED_NOTICE_MS);
+    }),
     listen(MENU_VIEW_TABLE, () => setViewMode("table")),
     listen(MENU_VIEW_TEXT, () => setViewMode("text")),
     listen(MENU_PREVIEW_SPLIT, () => choosePreview("split")),
@@ -534,6 +565,7 @@ export async function mountDocumentTab({
     editor,
     agentEdits: agentEditsUi,
     comments: commentsUi,
+    encoding: encodingStatus,
     canAddComment: () => commentsUi.canAdd(),
     synced,
     get viewMode() {
@@ -550,6 +582,7 @@ export async function mountDocumentTab({
     setPreviewMode,
     rename,
     deactivate() {
+      encodingStatus.close();
       scroll = editor.view.scrollSnapshot();
       tableView?.deactivate();
       preview.deactivate();
@@ -573,6 +606,7 @@ export async function mountDocumentTab({
       unlisten.forEach((stop) => stop());
       tableView?.destroy();
       preview.destroy();
+      encodingStatus.destroy();
       sync.destroy();
       editor.destroy();
       doc.destroy();

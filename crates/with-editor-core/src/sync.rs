@@ -34,7 +34,9 @@ use crate::{
     document::{Document, OpenError, Opened, Registry, Restored},
     files::{self, CreateError, SaveAsError},
     recovery::{Backup, Backups},
+    reopen::ReopenError,
     save::{self, Checked, SaveError, SaveStatus, Saved, SavedUnsaved, Saver},
+    text::Charset,
 };
 
 /// 文書の ID の頭（ID は `doc-{連番}`。画面の `src/document/window.ts` も同じ形で受け取る）。
@@ -567,6 +569,15 @@ impl DocumentWindows {
     pub fn cancel_overwrite(&self, label: &str) {
         if let Some(saver) = self.saver(label) {
             saver.cancel_overwrite();
+        }
+    }
+
+    /// ウィンドウ `label` の文書を、文字コード `charset` を指定して開き直す（[`Saver::reopen`]。未保存かの確かめは
+    /// 呼ぶ側）。そのウィンドウがなければ [`ReopenError::Closed`]。
+    pub fn reopen(&self, label: &str, charset: Charset) -> Result<(), ReopenError> {
+        match self.saver(label) {
+            Some(saver) => saver.reopen(charset),
+            None => Err(ReopenError::Closed),
         }
     }
 

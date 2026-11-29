@@ -31,6 +31,10 @@
 //! メニューの「すべて保存」では、尋ねずに書かずに飛ばし、外部の変更の帯を出す（[`SavedUnsaved::ExternalChange`]）。
 //! 監視の知らせを待っている（[`watch::DEBOUNCE`]）間の変更もここで見つける。
 //!
+//! 文字コードを指定して開き直すとき（[`Saver::reopen`]）も、書き込みと同じロックの中でファイルを読み、文書のロックの
+//! 中で今の本文から読んだ内容への差分を出どころ external の 1 つのトランザクションで入れる（エージェントの編集の記録には
+//! 入れない）。読んだ内容を最後に書いた内容にし、文書の文字コード・BOM・改行コードを変え、帯を消す。
+//!
 //! 作るときに控え（[`Backups`]）を渡すと、本文が変わったら・未保存でなくなったら控えに知らせる
 //! （`docs/spec/files.md` の「未保存の変更の控え」）。知らせは文書のロックの中で送り、本文の変更と同じ順に届ける。
 //! 文書を閉じたら（[`Saver::stop`]）控えを消す。
@@ -55,7 +59,8 @@ use crate::{
     document::{CONTENT, Document},
     merge,
     recovery::{Backups, DocumentBackup},
-    text::{self, NotText, Unrepresentable},
+    reopen::ReopenError,
+    text::{self, Charset, NotText, Unrepresentable},
     watch::{self, FileWatcher},
 };
 
@@ -292,8 +297,9 @@ impl fmt::Display for SaveError {
 
 impl std::error::Error for SaveError {}
 
-/// 文書の保存の状態。ウィンドウの題名・タブの未保存の印と、帯の欄の帯に出す。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// 文書の保存の状態。ウィンドウの題名・タブの未保存の印と、帯の欄の帯に出す。下端の欄の文字コードの要素にも出す。
+/// 既定は、帯のない、未保存でない BOM のない `UTF-8` の文書の状態。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveStatus {
     /// 未保存（本文が最後に書いた内容と違う。同期が途切れて画面にまだ送れていない変更があるときも）。
@@ -311,6 +317,25 @@ pub struct SaveStatus {
     /// 未保存の間にアプリの外でファイルが未保存の変更と重なる内容に変わり、取り込んでいない
     /// （[`EXTERNAL_CHANGE_MESSAGE`] の帯を出す）。
     pub external_change: bool,
+    /// 文書の文字コードの名前（下端の欄の文字コードの要素と、開き直す一覧の ✓）。BOM の有無は `bom`。
+    pub encoding: String,
+    /// 文書の文字コードが BOM 付きか（BOM のある文字コードのときだけ立つ）。
+    pub bom: bool,
+}
+
+impl Default for SaveStatus {
+    fn default() -> Self {
+        Self {
+            dirty: false,
+            error: None,
+            missing: false,
+            invalid_encoding: None,
+            not_text: false,
+            external_change: false,
+            encoding: Charset::UTF_8.name().to_owned(),
+            bom: false,
+        }
+    }
 }
 
 /// 保存の状態が変わったことを受け取る。
@@ -382,6 +407,9 @@ struct State {
     invalid_encoding: Option<&'static str>,
     /// アプリの外でテキストでない内容に変わった。
     not_text: bool,
+    /// 文書の文字コードと BOM の有無（文書の `charset`・`bom` の写し。知らせる状態に入れる）。
+    charset: Charset,
+    bom: bool,
     /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。上書きの確かめの
     /// シートで尋ねている間も持つ（`confirming`）。
     disk: Option<String>,
@@ -410,6 +438,8 @@ impl State {
             invalid_encoding: self.invalid_encoding.map(str::to_owned),
             not_text: self.not_text,
             external_change: self.disk.is_some() && !self.confirming,
+            encoding: self.charset.name().to_owned(),
+            bom: self.bom,
         }
     }
 
@@ -458,6 +488,7 @@ impl Saver {
             let state = document.lock();
             let written = state.last_written().to_owned();
             let changed = state.content() != written;
+            let (charset, bom) = (state.charset(), state.bom());
             let text: TextRef = state.doc().get_or_insert_text(CONTENT);
             let shared = Arc::new(Shared {
                 document: Arc::clone(&document),
@@ -469,6 +500,8 @@ impl Saver {
                     missing: false,
                     invalid_encoding: None,
                     not_text: false,
+                    charset,
+                    bom,
                     disk: None,
                     confirming: false,
                     stopped: false,
@@ -476,6 +509,8 @@ impl Saver {
                 writing: Mutex::new(()),
                 published: Mutex::new(SaveStatus {
                     dirty: changed,
+                    encoding: charset.name().to_owned(),
+                    bom,
                     ..SaveStatus::default()
                 }),
                 listeners,
@@ -596,6 +631,15 @@ impl Saver {
             watcher.set_path(&self.shared.document.path());
         }
         Ok(())
+    }
+
+    /// 文字コードを指定して開き直す（`docs/spec/files.md` の「文字コード」の「開き直す」）。ファイルを `charset` で読み
+    /// （推測もバイナリの判定もしない。先頭が `charset` の BOM なら除いて BOM 付きにする）、今の本文から読んだ内容への
+    /// 差分を外部の変更と同じ出どころで入れ（エージェントの編集の記録・人間の取り消しには入らない）、それを最後に書いた
+    /// 内容にして、文書の文字コード・BOM・改行コードを変え、帯を消す。未保存かは確かめない（確かめは呼ぶ側）。
+    /// 読めない・`charset` として正しくない・`ファイルが見つかりません` の帯が出ているときは何も変えない。
+    pub fn reopen(&self, charset: Charset) -> Result<(), ReopenError> {
+        self.shared.reopen(charset)
     }
 
     /// ファイルを読み、最後に書いた内容と比べる。違えば、未保存でないか未保存の変更と重ならなければ外部の変更として
@@ -1000,6 +1044,48 @@ impl Shared {
         checked
     }
 
+    /// [`Saver::reopen`] の中身。
+    fn reopen(&self, charset: Charset) -> Result<(), ReopenError> {
+        let _writing = self.writing();
+        {
+            let state = self.state();
+            if state.stopped {
+                return Err(ReopenError::Closed);
+            }
+            if state.missing {
+                return Err(ReopenError::Missing);
+            }
+        }
+        // ファイルがなくなっていたときの帯は、監視の知らせ（`check_file`）で出す。
+        let bytes = fs::read(self.document.path()).map_err(ReopenError::Unreadable)?;
+        let decoded =
+            text::decode_with(bytes, charset).map_err(|_| ReopenError::Invalid(charset))?;
+        {
+            // 決めてから入れ終えるまで文書のロックを離さないので、間にほかの変更は割り込まない。
+            let mut document = self.document.lock();
+            // 入れる変更の通知（`changed`）で比べる相手を先に読んだ内容にし、途中の状態を知らせない。
+            self.state().written = decoded.content.clone();
+            document.reload_external(&decoded.content);
+            document.set_encoding(decoded.charset, decoded.bom, decoded.line_ending);
+            let changed = document.content() != decoded.content;
+            {
+                let mut state = self.state();
+                state.written = decoded.content;
+                state.changed = changed;
+                state.charset = decoded.charset;
+                state.bom = decoded.bom;
+                state.error = None;
+                state.invalid_encoding = None;
+                state.not_text = false;
+                state.disk = None;
+                state.confirming = false;
+            }
+            self.backup(changed);
+        }
+        self.publish(false);
+        Ok(())
+    }
+
     /// 読んだファイルの中身を、文書の文字コードで読む（推測し直さない）。
     fn decode(&self, bytes: Vec<u8>) -> Result<String, NotText> {
         let (charset, bom) = {
@@ -1136,6 +1222,14 @@ mod tests {
         fs::OpenOptions::new().write(true).open(path).is_ok()
     }
 
+    /// 帯のない、未保存でない Shift_JIS の文書の状態。
+    fn sjis_status() -> SaveStatus {
+        SaveStatus {
+            encoding: "Shift_JIS".into(),
+            ..SaveStatus::default()
+        }
+    }
+
     #[test]
     fn 題名は未保存のときだけファイル名の後ろに印を付ける() {
         assert_eq!(window_title("a.md", true), "a.md ●");
@@ -1156,7 +1250,7 @@ mod tests {
             fs::read(&path).unwrap(),
             b"\x93\xFA\x96\x7B\x8C\xEA\r\n\x93\xF1\x8D\x73\x96\xDA\r\n\x82\xA0"
         );
-        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(saver.status(), sjis_status());
     }
 
     #[test]
@@ -1179,7 +1273,7 @@ mod tests {
             SaveStatus {
                 dirty: true,
                 error: Some(message.to_owned()),
-                ..SaveStatus::default()
+                ..sjis_status()
             }
         );
         assert_eq!(saver.write_for_close().unwrap_err().message(), message);
@@ -1198,7 +1292,7 @@ mod tests {
             fs::read(&path).unwrap(),
             [sjis.as_slice(), b"\x92\xC7\x8B\x4C"].concat()
         );
-        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(saver.status(), sjis_status());
     }
 
     #[test]
@@ -2346,5 +2440,168 @@ mod tests {
 
         assert_eq!(saver.status().error, Some(error.message()));
         assert_eq!(document.path(), fs::canonicalize(&path).unwrap());
+    }
+
+    /// Shift_JIS で `日本語\n` と書いた 7 バイト（推測では `windows-1250` になる）。
+    const SHORT_SJIS: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\n";
+
+    #[test]
+    fn 指定した文字コードで開き直すと差分を外部の変更として入れ_記録せずに文字コードを変える() {
+        let (_dir, path, document) = open(SHORT_SJIS);
+        assert_eq!(document.lock().charset().name(), "windows-1250");
+        let (listener, rx) = statuses();
+        let saver = unwatched(&document, status_only(listener));
+
+        saver.reopen(Charset::SHIFT_JIS).unwrap();
+
+        assert_eq!(document.content(), "日本語\n");
+        assert_eq!(document.lock().last_written(), "日本語\n");
+        assert_eq!(document.lock().charset(), Charset::SHIFT_JIS);
+        assert!(
+            document.lock().agent_edits().is_empty(),
+            "エージェントの編集の記録に入れない"
+        );
+        assert_eq!(saver.status(), sjis_status());
+        assert_eq!(rx.try_iter().last(), Some(sjis_status()));
+        // そのあとの保存は Shift_JIS で書く。
+        append(&document, "追記");
+        saver.save().unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            [SHORT_SJIS, b"\x92\xC7\x8B\x4C"].concat()
+        );
+        assert_eq!(saver.status(), sjis_status());
+    }
+
+    #[test]
+    fn 開き直す文字コードとして正しくなければ何も変えない() {
+        let (_dir, _path, document) = open("あ".as_bytes());
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "x");
+
+        let error = saver.reopen(Charset::SHIFT_JIS).unwrap_err();
+
+        assert!(matches!(error, ReopenError::Invalid(c) if c == Charset::SHIFT_JIS));
+        assert_eq!(document.content(), "あx");
+        assert_eq!(document.lock().charset(), Charset::UTF_8);
+        assert_eq!(saver.status(), dirty());
+    }
+
+    #[test]
+    fn 未保存でも開き直すと本文がディスクの内容になり未保存でなくなる() {
+        let (_dir, path, document) = open(b"abc\n");
+        let saver = unwatched(&document, Listeners::default());
+        append(&document, "x");
+        assert!(saver.status().dirty);
+
+        saver.reopen(Charset::UTF_8).unwrap();
+
+        assert_eq!(document.content(), "abc\n");
+        assert_eq!(saver.status(), SaveStatus::default());
+        assert_eq!(fs::read(&path).unwrap(), b"abc\n", "ファイルは変えない");
+    }
+
+    #[test]
+    fn 開き直すと文字コードとして正しくない内容の帯を消して読んだ内容にする() {
+        let (_dir, path, document) = open(&Charset::SHIFT_JIS.write("日本語\n二行目\n").unwrap());
+        let saver = unwatched(&document, Listeners::default());
+        replace_externally(&path, "あ\n".as_bytes());
+        assert_eq!(saver.check_file(), Checked::InvalidEncoding);
+
+        saver.reopen(Charset::UTF_8).unwrap();
+
+        assert_eq!(document.content(), "あ\n");
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn bom_のない_utf_16_で開き直すとバイナリとせずに読み_bom_なしで書き_監視でも帯を出さない() {
+        let (_dir, path, document) = open(b"a\n");
+        let saver = unwatched(&document, Listeners::default());
+        replace_externally(&path, b"a\0\n\0");
+        assert_eq!(saver.check_file(), Checked::NotText);
+
+        saver.reopen(Charset::UTF_16_LE).unwrap();
+
+        assert_eq!(document.content(), "a\n");
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                encoding: "UTF-16 LE".into(),
+                ..SaveStatus::default()
+            }
+        );
+        append(&document, "あ");
+        saver.save().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a\0\n\0\x42\x30");
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert!(!saver.status().not_text);
+    }
+
+    #[test]
+    fn bom_付きは_bom_付きのまま保ち_bom_のない文字コードでは_bom_を除かない() {
+        let (_dir, path, document) = open(b"\xEF\xBB\xBFa\n");
+        let saver = unwatched(&document, Listeners::default());
+        let with_bom = SaveStatus {
+            bom: true,
+            ..SaveStatus::default()
+        };
+        assert_eq!(saver.status(), with_bom);
+
+        saver.reopen(Charset::UTF_8).unwrap();
+        assert_eq!(saver.status(), with_bom);
+        assert_eq!(document.content(), "a\n");
+
+        saver.reopen(Charset::WINDOWS_1252).unwrap();
+        assert_eq!(document.content(), "ï»¿a\n");
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                encoding: "windows-1252".into(),
+                ..SaveStatus::default()
+            }
+        );
+        saver.save().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFa\n");
+    }
+
+    #[test]
+    fn 開き直すと改行コードを読んだ内容で決め直す() {
+        let (_dir, path, document) = open(b"a\nb\n");
+        let saver = unwatched(&document, Listeners::default());
+        fs::write(&path, b"a\r\nb\r\n").unwrap();
+
+        saver.reopen(Charset::UTF_8).unwrap();
+
+        assert_eq!(document.content(), "a\nb\n");
+        assert_eq!(
+            document.lock().line_ending(),
+            crate::document::LineEnding::CrLf
+        );
+    }
+
+    #[test]
+    fn ファイルを読めない・なくなった帯が出ているときは開き直さない() {
+        let (_dir, path, document) = open(b"abc\n");
+        let saver = unwatched(&document, Listeners::default());
+        fs::remove_file(&path).unwrap();
+
+        let error = saver.reopen(Charset::SHIFT_JIS).unwrap_err();
+        assert!(
+            matches!(&error, ReopenError::Unreadable(e) if e.kind() == io::ErrorKind::NotFound)
+        );
+        assert_eq!(document.lock().charset(), Charset::UTF_8);
+        assert!(!saver.status().missing, "帯は監視の知らせで出す");
+
+        assert_eq!(saver.check_file(), Checked::Missing);
+        assert!(matches!(
+            saver.reopen(Charset::UTF_8).unwrap_err(),
+            ReopenError::Missing
+        ));
+        saver.stop();
+        assert!(matches!(
+            saver.reopen(Charset::UTF_8).unwrap_err(),
+            ReopenError::Closed
+        ));
     }
 }

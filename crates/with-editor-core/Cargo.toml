@@ -23,7 +23,7 @@ notify = { workspace = true }
 similar = { workspace = true }
 # 未保存の変更の控えのファイル名（文書のパスの SHA-256。docs/spec/files.md の「未保存の変更の控え」）
 sha2 = { workspace = true }
-# 文字コードの推測と読み書き（docs/spec/files.md の「文字コード」。docs/adr/2026-11-29-detect-encoding-on-open.md）
+# 文字コードの推測と読み書き（docs/spec/files.md の「文字コード」。docs/adr/2026-11-29-detect-encoding-and-reopen-by-choice.md）
 chardetng = { workspace = true }
 encoding_rs = { workspace = true }
 

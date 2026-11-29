@@ -145,7 +145,8 @@ impl Location {
 pub struct DocumentState {
     doc: Doc,
     line_ending: LineEnding,
-    /// 文書の文字コード（`docs/spec/files.md` の「文字コード」）。開いたときに決め、閉じるまで変えない。
+    /// 文書の文字コード（`docs/spec/files.md` の「文字コード」）。開いたときに決め、文字コードを指定して開き直した
+    /// ときだけ変える。
     charset: Charset,
     bom: bool,
     last_written: String,
@@ -305,6 +306,13 @@ impl DocumentState {
     /// ファイルに `content`（改行は LF）を書いたことにする（保存で書けたとき）。
     pub(crate) fn set_last_written(&mut self, content: String) {
         self.last_written = content;
+    }
+
+    /// 文書の文字コード・BOM の有無・改行コードを変える（文字コードを指定して開き直したとき）。
+    pub(crate) fn set_encoding(&mut self, charset: Charset, bom: bool, line_ending: LineEnding) {
+        self.charset = charset;
+        self.bom = bom;
+        self.line_ending = line_ending;
     }
 
     /// ファイルから読んだ `theirs`（改行は LF）を外部の変更として正本に入れ、それを最後に書いた内容にする（未保存の
@@ -651,8 +659,9 @@ impl Registry {
         Ok((document, Opened::New))
     }
 
-    /// 控え `backup` から文書を開いて登録する（`docs/spec/files.md` の「復元」）。ファイルがあれば「開く」と同じに読み
-    /// （文字コードは推測し、文字コード・改行コード・BOM はファイルのもの）、控えの最後に書いた内容から本文への変更を、重ならなければ（[`merge::overlaps`]）
+    /// 控え `backup` から文書を開いて登録する（`docs/spec/files.md` の「復元」）。ファイルがあれば読み（文字コードは、
+    /// 控えの `encoding` として正しく読めればそれにし、読めなければ「開く」と同じに推測する（[`decode_backup`]）。改行
+    /// コード・BOM はファイルのもの）、控えの最後に書いた内容から本文への変更を、重ならなければ（[`merge::overlaps`]）
     /// 読んだ内容の上に位置を移して入れた本文で開く。入れた本文は開いたときの内容にするので、版の変更・エージェントの
     /// 編集の記録・画面の取り消しの履歴には入らない。重なれば [`Restored::Overlapping`]、ファイルがなければ
     /// [`Restored::Missing`]（文字コードは控えの `encoding`）。バイナリ・文字コードを判別できない・読めないときは開かない。
@@ -690,7 +699,8 @@ impl Registry {
                     line_ending,
                     charset,
                     bom,
-                } = text::decode(bytes).map_err(|reason| OpenError::not_text(&path, reason))?;
+                } = decode_backup(bytes, backup.charset())
+                    .map_err(|reason| OpenError::not_text(&path, reason))?;
                 if disk == *mine {
                     (
                         disk.clone(),
@@ -767,6 +777,20 @@ impl Registry {
 
     fn find_resolved(&self, resolved: &Path) -> Option<Arc<Document>> {
         self.documents().iter().find(|d| d.is_at(resolved)).cloned()
+    }
+}
+
+/// 控えから復元するときに、ファイルの中身 `bytes` を読む（`docs/spec/files.md` の「復元」）。控えの文字コード
+/// `charset` として正しく読めればそれで読み（[`text::decode_with`]。文字コードを指定して開き直した文書を推測し直して
+/// 文字化けさせない）、読めなければ「開く」と同じに推測する。バイナリの判定は推測の前にし、`charset` が UTF-16 なら
+/// しない。
+fn decode_backup(bytes: Vec<u8>, charset: Charset) -> Result<Decoded, NotText> {
+    if !charset.is_utf16() && text::is_binary(&bytes) {
+        return Err(NotText::Binary);
+    }
+    match text::decode_with(bytes.clone(), charset) {
+        Ok(decoded) => Ok(decoded),
+        Err(_) => text::decode(bytes),
     }
 }
 
@@ -1409,6 +1433,30 @@ mod tests {
 
         assert_eq!(document.content(), "一\n新しい文\n外\n");
         assert_eq!(range_text(&document), "新しい文");
+    }
+
+    #[test]
+    fn decode_backup_reads_with_the_backup_encoding_and_guesses_only_if_invalid() {
+        // 推測なら windows-1250 になる短い Shift_JIS を、控えの Shift_JIS で読む。
+        let short = b"\x93\xFA\x96\x7B\x8C\xEA\n".to_vec();
+        let decoded = decode_backup(short.clone(), Charset::SHIFT_JIS).unwrap();
+        assert_eq!(
+            (decoded.content.as_str(), decoded.charset),
+            ("日本語\n", Charset::SHIFT_JIS)
+        );
+        // 控えの文字コードで読めなければ推測する。
+        let guessed = decode_backup("あ".as_bytes().to_vec(), Charset::SHIFT_JIS).unwrap();
+        assert_eq!(guessed.charset, Charset::UTF_8);
+        // BOM は控えの文字コードの BOM があるかで決める。
+        let bom = decode_backup(b"\xEF\xBB\xBFa".to_vec(), Charset::UTF_8).unwrap();
+        assert_eq!((bom.content.as_str(), bom.bom), ("a", true));
+        // UTF-16 の控えならバイナリの判定をしない。ほかの控えではする。
+        let le = decode_backup(b"a\0".to_vec(), Charset::UTF_16_LE).unwrap();
+        assert_eq!((le.content.as_str(), le.bom), ("a", false));
+        assert_eq!(
+            decode_backup(b"a\0".to_vec(), Charset::UTF_8),
+            Err(NotText::Binary)
+        );
     }
 
     #[test]

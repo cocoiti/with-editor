@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-detect-encoding-and-reopen-by-choice
 domain: files
 summary: 開くとき・控えから復元するときに BOM → ISO-2022-JP のエスケープ → UTF-8 → chardetng（UTF-8 を除き、ドメインの手がかりなし）の順で文字コードを推測し、読み書きは encoding_rs（UTF-16 の書き込みだけ自前）で行い、保存は開いたときの文字コードのまま書き、表せない文字があれば書かず、控えに encoding を足す（人間の決定 Q-015）
 related: [docs/spec/files.md, docs/spec/agent-edits.md, docs/spec/table.md, crates/with-editor-core/src/text.rs, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/save.rs, crates/with-editor-core/src/recovery.rs, crates/with-editor-core/Cargo.toml, Cargo.toml, src/document/tab.ts, src-tauri/src/commands/document.rs]

@@ -949,3 +949,48 @@ async fn restore_skips_a_path_that_became_a_folder_and_opens_the_rest() -> anyho
     app.backups.dir().discard_all()?;
     app.quit(Answer::DontSave).await
 }
+
+#[tokio::test]
+async fn file_153_backup_after_reopening_as_shift_jis_keeps_the_encoding_and_restores_with_it()
+-> anyhow::Result<()> {
+    use with_editor_core::text::Charset;
+    // Shift_JIS で `日本語\n` と書いた 7 バイト（推測で windows-1250 になる）。
+    const SHORT_SJIS: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\n";
+    let data = Data::new()?;
+    let app = App::launch(&data).await?;
+    let s = data.files().join("s.txt");
+    fs::write(&s, SHORT_SJIS)?;
+    let window = FakeWindow::open(&app.windows, &app.server, &s)?;
+    assert_eq!(app.status(&window.label).encoding, "windows-1250");
+    app.windows.reopen(&window.label, Charset::SHIFT_JIS)?;
+    window.process(&app.windows)?;
+    assert_eq!(window.content(), "日本語\n");
+
+    window.type_at_end(&app.windows, "追記")?;
+    app.wait(TWO_SECONDS);
+
+    assert!(eventually(WITHIN, || data.backup_of(&s).is_some()).await);
+    let backup = data.backup_of(&s).unwrap();
+    assert_eq!(backup["encoding"], "Shift_JIS");
+    assert_eq!(backup["content"], "日本語\n追記");
+    app.crash().await?;
+
+    let app = App::launch(&data).await?;
+    let (opened, notices) = app.restore(&mut Tabs::new());
+    assert!(notices.is_empty(), "{notices:?}");
+    let [window] = opened.as_slice() else {
+        panic!("s.txt のタブが 1 つ開く");
+    };
+    let client = app.server.connect().await?;
+    let read_back =
+        structured(&call(&client, "read_document", json!({"path": path_str(&s)})).await?);
+    assert_eq!(read_back["content"], "1\t日本語\n2\t追記");
+    let status = app.status(&window.label);
+    assert_eq!(
+        Charset::from_name(&status.encoding).map(|c| c.display_name(status.bom)),
+        Some("Shift_JIS".to_owned()),
+        "下端の欄の文字コード: {status:?}"
+    );
+    client.cancel().await?;
+    app.quit(Answer::DontSave).await
+}

@@ -1,6 +1,6 @@
 //! 閉じる・終了の確かめのダイアログ（`docs/spec/files.md` の「確かめのダイアログ」）と、保存の前の上書きの確かめの
 //! シート（「上書きの確かめ」。`docs/adr/2026-11-29-external-change-merge-unless-overlapping.md`）と、起動のときの
-//! 復元のダイアログ（「復元」）。
+//! 復元のダイアログ（「復元」）と、文字コードを指定して開き直すときの確かめ・開き直せないときのシート（「開き直す」）。
 //!
 //! 文言・ボタンの並び（右から「保存」・「キャンセル」・左端に「保存しない」）・キー（Return・Esc・Cmd+D）・
 //! ウィンドウのシートを決めて出すため、macOS では本体から `NSAlert` を直接出す。tauri-plugin-dialog（rfd）の
@@ -11,8 +11,83 @@ use tauri::{AppHandle, Runtime};
 use with_editor_core::{
     closing::{Answer, Confirmation},
     recovery::RecoveryPrompt,
+    reopen::{ReopenConfirmation, ReopenFailure},
     save::{OverwriteAnswer, OverwriteConfirmation},
 };
+
+/// ウィンドウ `parent` のシートで、未保存の文書を開き直す前の確かめを出し、「開き直す」なら `answer(true)` を渡す。
+/// ボタンは右に「キャンセル」（既定。Return・Esc）、その左に「開き直す」。`parent` が見つからないときはアプリの
+/// モーダルで出す。main thread で呼ぶ。
+pub fn confirm_reopen<R: Runtime>(
+    app: &AppHandle<R>,
+    parent: Option<&str>,
+    dialog: &ReopenConfirmation,
+    answer: impl FnOnce(bool) + Send + 'static,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        let window = parent
+            .and_then(|label| app.get_webview_window(label))
+            .and_then(|window| window.ns_window().ok());
+        macos::show_reopen(window, dialog, answer);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri::Manager;
+        use tauri_plugin_dialog::{
+            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+        };
+        let reopen = dialog.reopen.to_owned();
+        let mut message = app
+            .dialog()
+            .message(dialog.body)
+            .title(dialog.title.clone())
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                dialog.reopen.into(),
+                dialog.cancel.into(),
+            ));
+        if let Some(window) = parent.and_then(|label| app.get_webview_window(label)) {
+            message = message.parent(&window);
+        }
+        message.show_with_result(move |result| {
+            answer(matches!(result, MessageDialogResult::Custom(pressed) if pressed == reopen))
+        });
+    }
+}
+
+/// ウィンドウ `parent` のシートで、開き直せないことを知らせる（ボタンは「OK」）。`parent` が見つからないときはアプリの
+/// モーダルで出す。main thread で呼ぶ。
+pub fn notify_reopen_failure<R: Runtime>(
+    app: &AppHandle<R>,
+    parent: Option<&str>,
+    failure: &ReopenFailure,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        let window = parent
+            .and_then(|label| app.get_webview_window(label))
+            .and_then(|window| window.ns_window().ok());
+        macos::show_notice(window, &failure.title, &failure.body);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri::Manager;
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let mut message = app
+            .dialog()
+            .message(failure.body.clone())
+            .title(failure.title.clone())
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::Ok);
+        if let Some(window) = parent.and_then(|label| app.get_webview_window(label)) {
+            message = message.parent(&window);
+        }
+        message.show(|_| {});
+    }
+}
 
 /// 復元のダイアログをアプリのモーダルで出し、「復元」なら `answer(true)`、「破棄」なら `answer(false)` を渡す。
 /// ボタンは右に「復元」（既定。Return）、その左に「破棄」。Esc には何も割り当てない。main thread で呼ぶ。
@@ -153,13 +228,14 @@ mod macos {
     use block2::RcBlock;
     use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
     use objc2_app_kit::{
-        NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSEvent,
-        NSEventMask, NSEventModifierFlags, NSModalResponse, NSWindow,
+        NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSButton,
+        NSEvent, NSEventMask, NSEventModifierFlags, NSModalResponse, NSWindow,
     };
     use objc2_foundation::NSString;
     use with_editor_core::{
         closing::{Answer, Confirmation},
         recovery::RecoveryPrompt,
+        reopen::ReopenConfirmation,
         save::{OverwriteAnswer, OverwriteConfirmation},
     };
 
@@ -248,27 +324,7 @@ mod macos {
         cancel.setKeyEquivalent(&NSString::from_str("\r"));
         alert.addButtonWithTitle(&NSString::from_str(dialog.overwrite));
         alert.addButtonWithTitle(&NSString::from_str(dialog.use_disk));
-
-        // 1 つのボタンにはキーを 1 つしか割り当てられないので、Esc はシートが前にある間だけキーの入力を見て
-        // 「キャンセル」を押す。
-        let alert_window = alert.window();
-        let escape = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
-            // SAFETY: AppKit は生きているイベントを渡す。
-            let event_ref = unsafe { event.as_ref() };
-            let on_alert = event_ref
-                .window(mtm)
-                .is_some_and(|w| Retained::as_ptr(&w) == Retained::as_ptr(&alert_window));
-            if on_alert && event_ref.keyCode() == ESCAPE_KEY_CODE {
-                // SAFETY: シートの「キャンセル」のボタンは、アラートが生きている間はある。
-                unsafe { cancel.performClick(None) };
-                return std::ptr::null_mut();
-            }
-            event.as_ptr()
-        });
-        // SAFETY: 渡すブロックはイベントを返すか null を返す。
-        let monitor: Option<Retained<AnyObject>> = unsafe {
-            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &escape)
-        };
+        let monitor = escape_presses(mtm, &alert, cancel);
 
         let pending = RefCell::new(Some((answer, Retained::clone(&alert), monitor)));
         let handler = RcBlock::new(move |response: NSModalResponse| {
@@ -288,6 +344,106 @@ mod macos {
             Some(sheet) => alert.beginSheetModalForWindow_completionHandler(&sheet, Some(&handler)),
             None => handler.call((alert.runModal(),)),
         }
+    }
+
+    /// 1 つのボタンにはキーを 1 つしか割り当てられないので、Return を既定のボタンに割り当てたアラートでは、Esc は
+    /// シートが前にある間だけキーの入力を見て `cancel` を押す。返した監視は、答えたら外す。
+    fn escape_presses(
+        mtm: MainThreadMarker,
+        alert: &NSAlert,
+        cancel: Retained<NSButton>,
+    ) -> Option<Retained<AnyObject>> {
+        let alert_window = alert.window();
+        let escape = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit は生きているイベントを渡す。
+            let event_ref = unsafe { event.as_ref() };
+            let on_alert = event_ref
+                .window(mtm)
+                .is_some_and(|w| Retained::as_ptr(&w) == Retained::as_ptr(&alert_window));
+            if on_alert && event_ref.keyCode() == ESCAPE_KEY_CODE {
+                // SAFETY: シートの「キャンセル」のボタンは、アラートが生きている間はある。
+                unsafe { cancel.performClick(None) };
+                return std::ptr::null_mut();
+            }
+            event.as_ptr()
+        });
+        // SAFETY: 渡すブロックはイベントを返すか null を返す。
+        unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &escape)
+        }
+    }
+
+    /// `alert` を `window`（`NSWindow` のポインタ）のシートで出し、答えたら `handler` を呼ぶ。なければアプリのモーダルで
+    /// 出す。
+    fn present(
+        alert: &NSAlert,
+        window: Option<*mut c_void>,
+        handler: &block2::Block<dyn Fn(NSModalResponse)>,
+    ) {
+        let sheet = window.and_then(|window| {
+            // SAFETY: Tauri の `ns_window` は、生きている文書のウィンドウの `NSWindow` を指す。
+            unsafe { Retained::retain(window.cast::<NSWindow>()) }
+        });
+        match sheet {
+            Some(sheet) => alert.beginSheetModalForWindow_completionHandler(&sheet, Some(handler)),
+            None => handler.call((alert.runModal(),)),
+        }
+    }
+
+    /// 未保存の文書を開き直す前の確かめを `window` のシートで出す。ボタンは右に「キャンセル」（既定。Return・Esc）、
+    /// その左に「開き直す」（取り返せない操作を既定にしない）。main thread で呼ぶ。
+    pub fn show_reopen(
+        window: Option<*mut c_void>,
+        dialog: &ReopenConfirmation,
+        answer: impl FnOnce(bool) + Send + 'static,
+    ) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("開き直す前の確かめは main thread で出す");
+            answer(false);
+            return;
+        };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(&dialog.title));
+        alert.setInformativeText(&NSString::from_str(dialog.body));
+        // 足した順に右から並ぶ。1 つ目が既定のボタン。
+        let cancel = alert.addButtonWithTitle(&NSString::from_str(dialog.cancel));
+        cancel.setKeyEquivalent(&NSString::from_str("\r"));
+        let reopen = alert.addButtonWithTitle(&NSString::from_str(dialog.reopen));
+        reopen.setKeyEquivalent(&NSString::from_str(""));
+        let monitor = escape_presses(mtm, &alert, cancel);
+
+        let pending = RefCell::new(Some((answer, Retained::clone(&alert), monitor)));
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            if let Some((answer, _alert, monitor)) = pending.borrow_mut().take() {
+                if let Some(monitor) = monitor {
+                    // SAFETY: `addLocalMonitorForEventsMatchingMask_handler` が返したもの。
+                    unsafe { NSEvent::removeMonitor(&monitor) };
+                }
+                answer(response == NSAlertSecondButtonReturn);
+            }
+        });
+        present(&alert, window, &handler);
+    }
+
+    /// 題名 `title`・本文 `body`・ボタン「OK」（Return）の知らせを `window` のシートで出す。main thread で呼ぶ。
+    pub fn show_notice(window: Option<*mut c_void>, title: &str, body: &str) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("知らせのシートは main thread で出す: {title}");
+            return;
+        };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(body));
+        let ok = alert.addButtonWithTitle(&NSString::from_str("OK"));
+        ok.setKeyEquivalent(&NSString::from_str("\r"));
+        // 答えるまでアラートを持ち続け、答えたら放す。
+        let pending = RefCell::new(Some(Retained::clone(&alert)));
+        let handler = RcBlock::new(move |_: NSModalResponse| {
+            pending.borrow_mut().take();
+        });
+        present(&alert, window, &handler);
     }
 
     fn overwrite_answer_of(response: NSModalResponse) -> OverwriteAnswer {

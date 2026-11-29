@@ -11,6 +11,9 @@
 //! タブに効く。チャットのウィンドウが前にあるときの「タブを閉じる」「ウィンドウを閉じる」は、チャットのウィンドウを
 //! 閉じる。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
+//! 「ファイル」の最後の「文字コードを指定して開き直す」は、前にある文書のウィンドウの選んでいるタブの文書の文字コードに
+//! ✓ を付け、その文書がないとき・`ファイルが見つかりません` の帯が出ているときは押せない（[`set_reopen_items`]）。
+//! 選ばれたら `crate::reopen::request` に渡す（`docs/spec/files.md` の「開き直す」）。
 //! 「編集」の最後の「コメントを追加」は、前にある文書のウィンドウの選んでいるタブで文字を選んでいる（表で表示して
 //! いない）ときだけ押せる（`commands::comments::comment_target`）。エディタのコンテキストメニューの
 //! 「コメントを追加」（[`EDITOR_ADD_COMMENT`]）と同じく、前にある文書のウィンドウに [`MENU_ADD_COMMENT`] を送る。
@@ -22,6 +25,8 @@ use tauri::{
         SubmenuBuilder,
     },
 };
+
+use with_editor_core::{reopen, text::Charset};
 
 use crate::{
     closing::{front_document, front_document_label},
@@ -229,6 +234,22 @@ pub const DOCUMENT_ITEMS: [(&str, &str, &str); 4] = [
     ("すべて保存", id::SAVE_ALL, "CmdOrCtrl+Alt+S"),
 ];
 
+/// 「ファイル」の最後の、文字コードを指定して開き直すサブメニューの名前。
+pub const REOPEN_MENU_LABEL: &str = "文字コードを指定して開き直す";
+
+/// 開き直すサブメニューの項目の ID の頭。後ろに文字コードの名前を付ける（`reopen-encoding:Shift_JIS`）。
+pub const REOPEN_PREFIX: &str = "reopen-encoding:";
+
+/// 文字コード `charset` で開き直す項目の ID。
+pub fn reopen_item_id(charset: Charset) -> String {
+    format!("{REOPEN_PREFIX}{}", charset.name())
+}
+
+/// メニューの項目の ID が開き直す項目のものなら、その文字コード。
+pub fn reopen_choice(item_id: &str) -> Option<Charset> {
+    Charset::from_name(item_id.strip_prefix(REOPEN_PREFIX)?)
+}
+
 /// 「ウィンドウ」の先頭のタブの項目（名前, ID, ショートカット）。この順に並べる（docs/spec/app.md の「メニュー」）。
 /// Cmd+Shift+]・Cmd+Shift+[ でも同じ動きにする（画面がキーを受け取る）。
 pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
@@ -236,8 +257,8 @@ pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
     ("前のタブを表示", id::PREVIOUS_TAB, "Ctrl+Shift+Tab"),
 ];
 
-/// 「新規作成」「開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」の順に置く
-/// （docs/spec/files.md）。
+/// 「新規作成」「開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」「すべて保存」・区切り・
+/// 「文字コードを指定して開き直す」の順に置く（docs/spec/files.md）。開き直すサブメニューは、開いたときは押せない。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -252,7 +273,19 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
     for entry in DOCUMENT_ITEMS {
         menu = menu.item(&item(entry)?);
     }
-    menu.build()
+    let mut reopen_menu =
+        SubmenuBuilder::with_id(app, REOPEN_PREFIX, REOPEN_MENU_LABEL).enabled(false);
+    for choice in reopen::choices(None) {
+        if choice.separator_before {
+            reopen_menu = reopen_menu.separator();
+        }
+        reopen_menu = reopen_menu.item(
+            &CheckMenuItemBuilder::with_id(reopen_item_id(choice.charset), choice.charset.name())
+                .checked(false)
+                .build(app)?,
+        );
+    }
+    menu.separator().item(&reopen_menu.build()?).build()
 }
 
 fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
@@ -402,6 +435,15 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             }
         }
         id::SAVE_ALL => crate::closing::save_all(app),
+        // macOS はチェックの項目を押すとチェックを変えるので、今の文字コードに戻してから開き直す。
+        other if other.starts_with(REOPEN_PREFIX) => {
+            tabs::update_menu(app, front_document_label(app).as_deref());
+            if let Some(charset) = reopen_choice(other)
+                && let Some(document) = front_document(app)
+            {
+                crate::reopen::request(app, document, charset);
+            }
+        }
         id::NEXT_TAB => step_tab(app, true),
         id::PREVIOUS_TAB => step_tab(app, false),
         other => {
@@ -522,6 +564,39 @@ pub fn set_preview_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<Previ
     }
 }
 
+/// 「文字コードを指定して開き直す」のサブメニューを、前にある文書のウィンドウの選んでいるタブの文書の文字コード
+/// `current` に合わせる。`current` が `None`（その文書がない・`ファイルが見つかりません` の帯が出ている）なら押せない。
+pub fn set_reopen_items<R: Runtime>(app: &AppHandle<R>, current: Option<Charset>) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        let Some(reopen_menu) = submenu.get(REOPEN_PREFIX) else {
+            continue;
+        };
+        let Some(reopen_menu) = reopen_menu.as_submenu() else {
+            continue;
+        };
+        if let Err(e) = reopen_menu.set_enabled(current.is_some()) {
+            eprintln!("{REOPEN_MENU_LABEL} を切り替えられない: {e}");
+        }
+        for choice in reopen::choices(current) {
+            let item_id = reopen_item_id(choice.charset);
+            if let Some(item) = reopen_menu.get(&item_id)
+                && let Some(item) = item.as_check_menuitem()
+                && let Err(e) = item
+                    .set_enabled(current.is_some())
+                    .and_then(|()| item.set_checked(choice.checked))
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+    }
+}
+
 /// チャットのウィンドウが前にある（フォーカスがある）か。
 fn front_chat<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
     app.get_webview_window(AppWindow::Chat.label())
@@ -589,6 +664,22 @@ mod tests {
                 ("すべて保存", "CmdOrCtrl+Alt+S")
             ]
         );
+    }
+
+    #[test]
+    fn 開き直す項目の_id_は文字コードの名前を付けて戻せる() {
+        for charset in Charset::REOPEN_CHOICES {
+            let item = reopen_item_id(charset);
+            assert!(item.starts_with(REOPEN_PREFIX));
+            assert_eq!(reopen_choice(&item), Some(charset));
+        }
+        assert_eq!(
+            reopen_item_id(Charset::SHIFT_JIS),
+            "reopen-encoding:Shift_JIS"
+        );
+        assert_eq!(reopen_choice(id::SAVE_ALL), None);
+        assert_eq!(reopen_choice("reopen-encoding:sjis"), None);
+        assert_eq!(REOPEN_MENU_LABEL, "文字コードを指定して開き直す");
     }
 
     #[test]

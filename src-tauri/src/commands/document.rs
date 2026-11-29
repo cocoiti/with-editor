@@ -17,6 +17,7 @@ use with_editor_core::{
     document::Registry,
     files::{CANNOT_CREATE_TITLE, CANNOT_OPEN_TITLE, Notice},
     sync::{DocumentWindows, OpenedWindow, SyncError},
+    text::Charset,
 };
 
 use crate::{
@@ -46,6 +47,10 @@ pub struct DocumentWindowInfo {
     pub not_text: bool,
     /// 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。
     pub external_change: bool,
+    /// 文書の文字コードの名前（下端の欄の文字コードの要素）。
+    pub encoding: String,
+    /// 文書の文字コードが BOM 付きか。
+    pub bom: bool,
     /// 控えから復元した文書で、画面が初めてつないだ（知らせ `保存されていなかった変更を復元しました` を出す。
     /// `docs/spec/files.md` の「復元」）。
     pub restored: bool,
@@ -169,6 +174,8 @@ pub fn document_sync_connect<R: Runtime>(
         invalid_encoding: status.invalid_encoding,
         not_text: status.not_text,
         external_change: status.external_change,
+        encoding: status.encoding,
+        bom: status.bom,
         restored: document_windows.take_restored(&document_id),
     })
 }
@@ -236,6 +243,24 @@ pub fn document_keep_mine<R: Runtime>(
 ) -> Result<(), String> {
     check_tab(&window, &document_id)?;
     document_windows.keep_mine(&document_id);
+    Ok(())
+}
+
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` を、文字コードの名前が `encoding` の文字コードで開き直す（下端の欄の
+/// 文字コードの要素のポップアップ。`docs/spec/files.md` の「開き直す」）。送り切らせ、未保存なら確かめのシートを出す。
+/// 開き直す一覧にない名前なら断る。
+#[tauri::command]
+pub fn document_reopen<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    document_id: String,
+    encoding: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    let charset = Charset::from_name(&encoding)
+        .filter(|charset| Charset::REOPEN_CHOICES.contains(charset))
+        .ok_or_else(|| format!("{encoding} は開き直す一覧にない文字コードです"))?;
+    crate::reopen::request(&app, document_id, charset);
     Ok(())
 }
 

@@ -3,14 +3,16 @@
 //! 開く・外部の変更・上書きの確かめ・なくなったファイルが戻ってきたとき・控えからの復元のどれも、ここで読む
 //! （`docs/adr/2026-11-29-open-any-text-file.md`）。順は「読めるか（呼ぶ側）→ バイナリか（[`is_binary`]）→
 //! 文字コード」。開くとき・控えから復元するときは文字コードを推測し（[`decode`]）、外部の変更・上書きの確かめ・
-//! 戻ってきたファイルでは文書の文字コードで読む（[`decode_as`]）。推測の順と読み書きのしかたは
-//! `docs/adr/2026-11-29-detect-encoding-on-open.md`。
+//! 戻ってきたファイルでは文書の文字コードで読む（[`decode_as`]）。文字コードを指定して開き直すときと、控えの
+//! `encoding` で復元するときは、指定した文字コードで読み、BOM はその文字コードの BOM があるかで決める
+//! （[`decode_with`]）。推測の順と読み書きのしかたは `docs/adr/2026-11-29-detect-encoding-and-reopen-by-choice.md`。
 
 use std::fmt;
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{
-    EUC_JP, EncoderResult, Encoding, ISO_2022_JP, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE,
+    BIG5, EUC_JP, EUC_KR, EncoderResult, Encoding, GBK, ISO_2022_JP, SHIFT_JIS, UTF_8, UTF_16BE,
+    UTF_16LE, WINDOWS_1252,
 };
 
 use crate::document::LineEnding;
@@ -38,6 +40,39 @@ impl Charset {
     pub const SHIFT_JIS: Self = Self(SHIFT_JIS);
     pub const EUC_JP: Self = Self(EUC_JP);
     pub const ISO_2022_JP: Self = Self(ISO_2022_JP);
+    pub const WINDOWS_1252: Self = Self(WINDOWS_1252);
+    pub const GBK: Self = Self(GBK);
+    pub const BIG5: Self = Self(BIG5);
+    pub const EUC_KR: Self = Self(EUC_KR);
+
+    /// 文字コードを指定して開き直す一覧（`docs/spec/files.md` の「開き直す」の「入口と一覧」）。この順に並べ、
+    /// [`REOPEN_SEPARATOR_BEFORE`] 番目の前に区切りを置く。
+    pub const REOPEN_CHOICES: [Self; 10] = [
+        Self::UTF_8,
+        Self::UTF_16_LE,
+        Self::UTF_16_BE,
+        Self::SHIFT_JIS,
+        Self::EUC_JP,
+        Self::ISO_2022_JP,
+        Self::WINDOWS_1252,
+        Self::GBK,
+        Self::BIG5,
+        Self::EUC_KR,
+    ];
+
+    /// UTF-16（LE・BE）か。BOM のない UTF-16 は `00` を含むので、この文字コードの文書ではバイナリの判定をしない。
+    pub fn is_utf16(self) -> bool {
+        self == Self::UTF_16_LE || self == Self::UTF_16_BE
+    }
+
+    /// 表示の名前（`docs/spec/files.md` の用語）。`bom` で、BOM のある文字コードなら名前に `（BOM 付き）` を続ける。
+    pub fn display_name(self, bom: bool) -> String {
+        if bom && !self.bom().is_empty() {
+            format!("{}（BOM 付き）", self.name())
+        } else {
+            self.name().to_owned()
+        }
+    }
 
     /// 文字コードの名前（`docs/spec/files.md` の「文字コード」の「名前」）。UTF-16 は `UTF-16 LE`・`UTF-16 BE`、
     /// ほかは WHATWG の Encoding Standard の名前（`Shift_JIS`・`EUC-JP`・`windows-1252` など）。
@@ -123,6 +158,9 @@ impl Charset {
         }
     }
 }
+
+/// [`Charset::REOPEN_CHOICES`] の中で、前に区切りを置く項目の番号（`windows-1252` の前）。
+pub const REOPEN_SEPARATOR_BEFORE: usize = 6;
 
 impl Charset {
     /// 書いた `bytes` を同じ文字コードで読み戻し、`text` と同じなら `bytes` を返す。違えば最初に違う `text` の文字を
@@ -221,13 +259,9 @@ fn decode_guessing(
         charset.read(body)
     }
     .ok_or(NotText::Invalid)?;
-    let line_ending = match text.find('\n') {
-        Some(i) if text[..i].ends_with('\r') => LineEnding::CrLf,
-        _ => LineEnding::Lf,
-    };
     Ok(Decoded {
+        line_ending: line_ending_of(&text),
         content: to_lf(text),
-        line_ending,
         charset,
         bom,
     })
@@ -263,9 +297,10 @@ fn guess_legacy(bytes: &[u8]) -> &'static Encoding {
 
 /// 読んだファイルの中身を、文書の文字コード `charset` で読んでテキスト（改行は LF）にする（外部の変更・上書きの
 /// 確かめ・戻ってきたファイル。推測し直さない）。`bom` なら先頭のその文字コードの BOM を除く。バイナリなら
-/// [`NotText::Binary`]、文書の文字コードとして正しくなければ [`NotText::Invalid`]。
+/// [`NotText::Binary`]、文書の文字コードとして正しくなければ [`NotText::Invalid`]。UTF-16 の文書ではバイナリの
+/// 判定をしない（BOM のない UTF-16 は `00` を含む）。
 pub fn decode_as(bytes: Vec<u8>, charset: Charset, bom: bool) -> Result<String, NotText> {
-    if is_binary(&bytes) {
+    if !charset.is_utf16() && is_binary(&bytes) {
         return Err(NotText::Binary);
     }
     let body = match bytes.strip_prefix(charset.bom()) {
@@ -273,6 +308,33 @@ pub fn decode_as(bytes: Vec<u8>, charset: Charset, bom: bool) -> Result<String, 
         _ => &bytes[..],
     };
     charset.read(body).map(to_lf).ok_or(NotText::Invalid)
+}
+
+/// 読んだファイルの中身を、指定した文字コード `charset` で読む（文字コードを指定して開き直すとき・控えの
+/// `encoding` で復元するとき）。推測もバイナリの判定もしない。先頭が `charset` の BOM なら除いて BOM 付きにし、
+/// なければ BOM なしにする（BOM のない文字コードでは除かない）。`charset` として正しくなければ [`NotText::Invalid`]。
+pub fn decode_with(bytes: Vec<u8>, charset: Charset) -> Result<Decoded, NotText> {
+    let bom = !charset.bom().is_empty() && bytes.starts_with(charset.bom());
+    let body = if bom {
+        &bytes[charset.bom().len()..]
+    } else {
+        &bytes[..]
+    };
+    let text = charset.read(body).ok_or(NotText::Invalid)?;
+    Ok(Decoded {
+        line_ending: line_ending_of(&text),
+        content: to_lf(text),
+        charset,
+        bom,
+    })
+}
+
+/// 最初の改行の改行コード（改行がなければ LF）。
+fn line_ending_of(text: &str) -> LineEnding {
+    match text.find('\n') {
+        Some(i) if text[..i].ends_with('\r') => LineEnding::CrLf,
+        _ => LineEnding::Lf,
+    }
 }
 
 fn to_lf(text: String) -> String {
@@ -498,6 +560,93 @@ mod tests {
             decode_as(b"\xFF\xFEa\0".to_vec(), Charset::UTF_16_LE, true).unwrap(),
             "a"
         );
+    }
+
+    #[test]
+    fn utf_16_の文書ではバイナリの判定をしない() {
+        assert_eq!(
+            decode_as(b"a\0\n\0".to_vec(), Charset::UTF_16_LE, false).unwrap(),
+            "a\n"
+        );
+        assert_eq!(
+            decode_as(b"\0a\0\n".to_vec(), Charset::UTF_16_BE, false).unwrap(),
+            "a\n"
+        );
+        assert_eq!(
+            decode_as(b"a\0\n\0".to_vec(), Charset::UTF_8, false),
+            Err(NotText::Binary)
+        );
+    }
+
+    #[test]
+    fn 指定した文字コードで読み_その_bom_があれば除いて_bom_付きにする() {
+        let decoded =
+            decode_with(b"\x93\xFA\x96\x7B\x8C\xEA\r\n".to_vec(), Charset::SHIFT_JIS).unwrap();
+        assert_eq!(
+            decoded,
+            Decoded {
+                content: "日本語\n".into(),
+                line_ending: LineEnding::CrLf,
+                charset: Charset::SHIFT_JIS,
+                bom: false,
+            }
+        );
+        // バイナリの判定をしない（BOM のない UTF-16 LE）。
+        let le = decode_with(b"a\0\n\0".to_vec(), Charset::UTF_16_LE).unwrap();
+        assert_eq!((le.content.as_str(), le.bom), ("a\n", false));
+        let be = decode_with(b"\xFE\xFF\0a".to_vec(), Charset::UTF_16_BE).unwrap();
+        assert_eq!((be.content.as_str(), be.bom), ("a", true));
+        let utf8 = decode_with(b"\xEF\xBB\xBFa\n".to_vec(), Charset::UTF_8).unwrap();
+        assert_eq!((utf8.content.as_str(), utf8.bom), ("a\n", true));
+        // BOM のない文字コードでは除かない。
+        let latin = decode_with(b"\xEF\xBB\xBFa\n".to_vec(), Charset::WINDOWS_1252).unwrap();
+        assert_eq!((latin.content.as_str(), latin.bom), ("ï»¿a\n", false));
+        // 正しくない並びがあれば読まない。
+        assert_eq!(
+            decode_with("あ".as_bytes().to_vec(), Charset::SHIFT_JIS),
+            Err(NotText::Invalid)
+        );
+        // 別の文字コードの BOM は除かない（UTF-8 の BOM を UTF-16 LE として読む）。
+        assert_eq!(
+            decode_with(b"\xEF\xBB\xBF\0".to_vec(), Charset::UTF_16_LE),
+            Ok(Decoded {
+                content: "\u{BBEF}\u{00BF}".into(),
+                line_ending: LineEnding::Lf,
+                charset: Charset::UTF_16_LE,
+                bom: false,
+            })
+        );
+    }
+
+    #[test]
+    fn 開き直す一覧と表示の名前() {
+        let names: Vec<_> = Charset::REOPEN_CHOICES.iter().map(|c| c.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "UTF-8",
+                "UTF-16 LE",
+                "UTF-16 BE",
+                "Shift_JIS",
+                "EUC-JP",
+                "ISO-2022-JP",
+                "windows-1252",
+                "GBK",
+                "Big5",
+                "EUC-KR"
+            ]
+        );
+        assert_eq!(
+            Charset::REOPEN_CHOICES[REOPEN_SEPARATOR_BEFORE],
+            Charset::WINDOWS_1252
+        );
+        assert_eq!(Charset::UTF_8.display_name(true), "UTF-8（BOM 付き）");
+        assert_eq!(Charset::UTF_16_LE.display_name(false), "UTF-16 LE");
+        assert_eq!(
+            Charset::UTF_16_BE.display_name(true),
+            "UTF-16 BE（BOM 付き）"
+        );
+        assert_eq!(Charset::SHIFT_JIS.display_name(true), "Shift_JIS");
     }
 
     #[test]

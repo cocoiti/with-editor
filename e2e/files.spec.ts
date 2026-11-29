@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { FakeCanonical } from "./support/fake-canonical";
 import { emitEvent, mockIpc } from "./support/mock-ipc";
 
@@ -201,6 +201,8 @@ function saveStatus(status: {
   missing?: boolean;
   invalidEncoding?: string | null;
   externalChange?: boolean;
+  encoding?: string;
+  bom?: boolean;
 }): Record<string, unknown> {
   return {
     dirty: false,
@@ -605,4 +607,256 @@ test("FILE-100: 帯が出ている間にファイルが元に戻ったと知ら�
 
   await expect(page.getByText(EXTERNAL_CHANGE, { exact: true })).toHaveCount(0);
   await expect(page.locator(".cm-line").nth(2)).toHaveText("三人間");
+});
+
+// ---- 文字コードを指定して開き直す（docs/spec/files.md の「文字コード」の「開き直す」、docs/spec/app.md の「ウィンドウ」の下端の欄） ----
+// 文書の文字コードは本体が `document-save-status` の `encoding`・`bom` で、開き直したことはイベント `document-reopened`
+// （`displayName` は開き直したあとの表示の名前）で知らせる。下端の欄の一覧で選ぶと、画面は本体のコマンド `document_reopen`
+// （`documentId`・`encoding`）を呼ぶ。読み直した本文は本体からの正本の変更（FakeCanonical.externalReplace）で模す。
+// 確かめ・開き直せないときのシート・メニューのサブメニューは本体の側（crates/with-editor-core/tests/acceptance/files.rs）と
+// docs/manual-tests/files.md で確かめる。
+
+const REOPEN = "document_reopen";
+const ENCODING_TOOLTIP = "文字コードを指定して開き直す";
+const REOPEN_LIST = [
+  "UTF-8",
+  "UTF-16 LE",
+  "UTF-16 BE",
+  "Shift_JIS",
+  "EUC-JP",
+  "ISO-2022-JP",
+  "windows-1252",
+  "GBK",
+  "Big5",
+  "EUC-KR",
+];
+
+const encodingName = (display: string) =>
+  `文字コード: ${display}。押すと文字コードを指定して開き直せます`;
+
+/** 下端の欄の文字コードの要素。 */
+const encodingButton = (page: Page, display: string) =>
+  page.getByRole("button", { name: encodingName(display), exact: true });
+
+/** 文字コードが `encoding`（BOM `bom`）の文書のウィンドウを開く。 */
+async function openEncodedWindow(
+  page: Page,
+  canonical: FakeCanonical,
+  status: { encoding: string; bom?: boolean; missing?: boolean; invalidEncoding?: string | null },
+): Promise<void> {
+  await page.clock.install();
+  await canonical.attach(page, "window-1", { document_reopen: () => null });
+  await page.goto("/");
+  await expect(page.locator(".cm-content")).toContainText(canonical.content().split("\n")[0]);
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await emitEvent(page, "document-save-status", saveStatus({ bom: false, ...status }));
+}
+
+/** 一覧の項目が、文字コードの名前（✓ の印を除いた読み上げの名前）でこの順に並ぶ。 */
+async function expectChoices(items: Locator): Promise<void> {
+  await expect(items).toHaveCount(REOPEN_LIST.length);
+  for (const [i, name] of REOPEN_LIST.entries()) {
+    await expect(items.nth(i)).toHaveAccessibleName(name);
+    await expect(items.nth(i)).toContainText(name);
+  }
+}
+
+/** 画面が本体に頼んだ開き直しの引数（呼んだ順）。 */
+async function reopenCalls(page: Page): Promise<unknown[]> {
+  return page.evaluate(
+    (name) =>
+      (window as unknown as { __IPC_CALLS__: { cmd: string; args: unknown }[] }).__IPC_CALLS__
+        .filter((c) => c.cmd === name)
+        .map((c) => c.args),
+    REOPEN,
+  );
+}
+
+test("APP-070: UTF-8 の文書では下端の欄の右端に UTF-8 の button が出て、読み上げの名前とツールチップが付き、押すと一覧が順に出て UTF-8 にだけ ✓ が付き、Esc で閉じると何も変わらない", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("abc\n");
+  await openEncodedWindow(page, canonical, { encoding: "UTF-8" });
+
+  const button = encodingButton(page, "UTF-8");
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText("UTF-8");
+  // 右端にある（ウィンドウの右半分）。
+  const box = (await button.boundingBox())!;
+  expect(box.x + box.width).toBeGreaterThan(page.viewportSize()!.width / 2);
+  await button.hover();
+  await expect(button).toHaveAccessibleDescription(ENCODING_TOOLTIP);
+
+  await button.click();
+
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  const items = menu.getByRole("menuitemradio");
+  await expectChoices(items);
+  // 区切りは ISO-2022-JP と windows-1252 の間に 1 つ。
+  await expect(menu.getByRole("separator")).toHaveCount(1);
+  const separator = (await menu.getByRole("separator").boundingBox())!;
+  const iso = (await items.nth(5).boundingBox())!;
+  const w1252 = (await items.nth(6).boundingBox())!;
+  expect(separator.y).toBeGreaterThanOrEqual(iso.y + iso.height - 1);
+  expect(separator.y + separator.height).toBeLessThanOrEqual(w1252.y + 1);
+  // 要素の上に出る。
+  const menuBox = (await menu.boundingBox())!;
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(box.y + 1);
+  for (const [i, name] of REOPEN_LIST.entries()) {
+    await expect(items.nth(i)).toHaveAttribute("aria-checked", name === "UTF-8" ? "true" : "false");
+  }
+
+  await page.keyboard.press("Escape");
+
+  await expect(menu).toBeHidden();
+  await expect(button).toHaveText("UTF-8");
+  expect(await reopenCalls(page)).toEqual([]);
+  expect(canonical.content()).toBe("abc\n");
+});
+
+test("APP-070: 推測で windows-1250 になった文書では、下端の欄に windows-1250 が出て、一覧のどの項目にも ✓ が付かない", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("“ú–{Œê\n");
+  await openEncodedWindow(page, canonical, { encoding: "windows-1250" });
+
+  const button = encodingButton(page, "windows-1250");
+  await expect(button).toHaveText("windows-1250");
+  await button.click();
+
+  const items = page.getByRole("menu").getByRole("menuitemradio");
+  await expectChoices(items);
+  for (let i = 0; i < REOPEN_LIST.length; i++) {
+    await expect(items.nth(i)).toHaveAttribute("aria-checked", "false");
+  }
+});
+
+test("FILE-143: 下端の欄で Shift_JIS を選ぶと本体に開き直しを頼み、本体が読み直すと本文が日本語になり、下端の欄が Shift_JIS になり、知らせ「Shift_JIS で開き直しました」が出る", async ({
+  page,
+}) => {
+  const garbled = "“ú–{Œê\n";
+  const canonical = new FakeCanonical(garbled);
+  await openEncodedWindow(page, canonical, { encoding: "windows-1250" });
+
+  await encodingButton(page, "windows-1250").click();
+  await page.getByRole("menuitemradio", { name: "Shift_JIS", exact: true }).click();
+
+  await expect
+    .poll(() => reopenCalls(page))
+    .toEqual([{ documentId: "doc-1", encoding: "Shift_JIS" }]);
+  canonical.externalReplace(0, garbled.length, "日本語\n");
+  await emitEvent(page, "document-save-status", saveStatus({ encoding: "Shift_JIS", bom: false }));
+  await emitEvent(page, "document-reopened", { displayName: "Shift_JIS" });
+
+  await expect(page.locator(".cm-line").nth(0)).toHaveText("日本語");
+  await expect(encodingButton(page, "Shift_JIS")).toHaveText("Shift_JIS");
+  const toast = page.getByText("Shift_JIS で開き直しました", { exact: true });
+  await expect(toast).toBeVisible();
+  await page.clock.runFor(3_100);
+  await expect(toast).toBeHidden();
+  // 開き直したあとの一覧では Shift_JIS に ✓。
+  await encodingButton(page, "Shift_JIS").click();
+  await expect(page.getByRole("menuitemradio", { name: "Shift_JIS", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+});
+
+test("FILE-147: 開き直しで本文が入れ替わったあとに Cmd+Z を押しても、本文は開き直す前の内容に戻らない", async ({
+  page,
+}) => {
+  const garbled = "“ú–{Œê\n";
+  const canonical = new FakeCanonical(garbled);
+  await openEncodedWindow(page, canonical, { encoding: "windows-1250" });
+  await page.locator(".cm-content").click();
+
+  canonical.externalReplace(0, garbled.length, "日本語\n");
+  await emitEvent(page, "document-save-status", saveStatus({ encoding: "Shift_JIS", bom: false }));
+  await emitEvent(page, "document-reopened", { displayName: "Shift_JIS" });
+  await expect(page.locator(".cm-line").nth(0)).toHaveText("日本語");
+
+  await page.keyboard.press("ControlOrMeta+z");
+
+  await expect(page.locator(".cm-line").nth(0)).toHaveText("日本語");
+  expect(canonical.content()).toBe("日本語\n");
+});
+
+test("FILE-148: ファイルが見つかりませんの帯が出ている間は、下端の欄の文字コードの要素は名前を出したまま押せず、押しても一覧が出ない", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("abc\n");
+  await openEncodedWindow(page, canonical, { encoding: "UTF-8" });
+  await expect(encodingButton(page, "UTF-8")).not.toHaveAttribute("aria-disabled", "true");
+
+  await emitEvent(page, "document-save-status", saveStatus({ encoding: "UTF-8", missing: true }));
+  await expect(page.getByText(MISSING, { exact: true })).toBeVisible();
+
+  const button = encodingButton(page, "UTF-8");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await expect(button).toHaveText("UTF-8");
+  await button.click({ force: true });
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await reopenCalls(page)).toEqual([]);
+
+  // ファイルが戻って帯が消えたら、また押せる。
+  await emitEvent(page, "document-save-status", saveStatus({ encoding: "UTF-8" }));
+  await expect(encodingButton(page, "UTF-8")).not.toHaveAttribute("aria-disabled", "true");
+});
+
+test("FILE-149: 文字コードとして正しくない内容の帯が出ているときに UTF-8 で開き直すと、帯が消えて本文がファイルの内容になり、下端の欄が UTF-8 になる", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("日本語\n二行目\n");
+  await openEncodedWindow(page, canonical, {
+    encoding: "Shift_JIS",
+    invalidEncoding: "Shift_JIS",
+  });
+  const banner = page.getByText(
+    "アプリの外で Shift_JIS として正しくない内容に変わったため、取り込みませんでした",
+    { exact: true },
+  );
+  await expect(banner).toBeVisible();
+
+  await encodingButton(page, "Shift_JIS").click();
+  await page.getByRole("menuitemradio", { name: "UTF-8", exact: true }).click();
+
+  await expect.poll(() => reopenCalls(page)).toEqual([{ documentId: "doc-1", encoding: "UTF-8" }]);
+  canonical.externalReplace(0, "日本語\n二行目\n".length, "あ\n");
+  await emitEvent(page, "document-save-status", saveStatus({ encoding: "UTF-8" }));
+  await emitEvent(page, "document-reopened", { displayName: "UTF-8" });
+
+  await expect(banner).toHaveCount(0);
+  await expect(page.locator(".cm-line").nth(0)).toHaveText("あ");
+  await expect(encodingButton(page, "UTF-8")).toHaveText("UTF-8");
+});
+
+test("FILE-152: BOM 付きの UTF-8 の文書では下端の欄が UTF-8（BOM 付き）になり、一覧では UTF-8 に ✓ が付き、開き直すと知らせ「UTF-8（BOM 付き） で開き直しました」が出る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("a\n");
+  await openEncodedWindow(page, canonical, { encoding: "UTF-8", bom: true });
+
+  const button = encodingButton(page, "UTF-8（BOM 付き）");
+  await expect(button).toHaveText("UTF-8（BOM 付き）");
+  await button.click();
+  await expect(page.getByRole("menuitemradio", { name: "UTF-8", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await page.getByRole("menuitemradio", { name: "UTF-8", exact: true }).click();
+
+  await expect.poll(() => reopenCalls(page)).toEqual([{ documentId: "doc-1", encoding: "UTF-8" }]);
+  await emitEvent(page, "document-save-status", saveStatus({ encoding: "UTF-8", bom: true }));
+  await emitEvent(page, "document-reopened", { displayName: "UTF-8（BOM 付き）" });
+
+  await expect(page.getByText("UTF-8（BOM 付き） で開き直しました", { exact: true })).toBeVisible();
+  await expect(encodingButton(page, "UTF-8（BOM 付き）")).toBeVisible();
+
+  // 続けて windows-1252 で開き直すと、下端の欄が windows-1252 になる。
+  canonical.externalReplace(0, "a\n".length, "ï»¿a\n");
+  await emitEvent(page, "document-save-status", saveStatus({ encoding: "windows-1252" }));
+  await emitEvent(page, "document-reopened", { displayName: "windows-1252" });
+  await expect(page.locator(".cm-line").nth(0)).toHaveText("ï»¿a");
+  await expect(encodingButton(page, "windows-1252")).toHaveText("windows-1252");
 });
