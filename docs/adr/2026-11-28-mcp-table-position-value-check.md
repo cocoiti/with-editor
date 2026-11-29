@@ -1,9 +1,8 @@
 ---
-status: superseded
+status: accepted
 domain: mcp
 summary: テキストのツールの位置はアンカーのテキストと見出しのパスで指定する決定をそのまま引き継ぎ、表のツール（set_cells・insert_rows・delete_rows・insert_columns・delete_columns）は行・列の番号で指したうえで今の値の照合を必須にし、1 つでも一致しなければ何も書かずに VALUE_MISMATCH を返す
 related: [docs/spec/mcp.md, docs/spec/sync.md, docs/spec/agent-edits.md, docs/spec/table.md, crates/with-editor-core/src/mcp.rs, crates/with-editor-core/src/table.rs]
-superseded_by: 2026-11-29-mcp-edit-base-version-conflict
 ---
 
 # テキストはアンカーで、表は行・列の番号と今の値の照合で位置を指定する

@@ -3,7 +3,7 @@ status: superseded
 domain: mcp
 summary: エージェントの編集の位置は、ちょうど 1 か所に一致するテキスト（アンカー）と見出しのパスで指定し、行番号・文字のオフセットは編集の位置に使わない
 related: [docs/spec/mcp.md, docs/spec/sync.md]
-superseded_by: 2026-11-28-mcp-table-position-value-check
+superseded_by: 2026-11-30-mcp-text-anchor-positioning
 ---
 
 # 編集の位置をアンカーのテキストと見出しのパスで指定する
