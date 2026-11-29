@@ -219,10 +219,18 @@ export function createPreview({
     pane.scrollTop = top;
     guard.mark(pane);
   };
-  /** エディタの上端の小数の行番号に欄を合わせる。エディタは動かさない。 */
+  /** 欄から動かしたエディタが測り直しで落ち着くまでの間か。この間は欄がもとなので、エディタの位置を使わない。 */
+  const followingPane = () => linked() && follower?.active === true;
+  /**
+   * エディタの上端の小数の行番号に欄を合わせる。エディタは動かさない。欄から動かしたエディタが落ち着くまでの間は、
+   * エディタの位置は欄に合わせている途中なので、代わりに欄の上端の行にエディタを合わせ直す。
+   */
   const alignPaneToEditor = () => {
-    // 欄から動かしたエディタが測り直しで落ち着くまでは、エディタの位置は欄に合わせている途中なので使わない。
-    if (!linked() || !editorScroller || follower?.active) return;
+    if (followingPane()) {
+      alignEditorToPane();
+      return;
+    }
+    if (!linked() || !editorScroller) return;
     const el = editorScroller.element;
     if (atStart(el)) scrollPaneTo(0);
     else if (atEnd(el)) scrollPaneTo(maxScroll(pane));
@@ -288,14 +296,19 @@ export function createPreview({
 
   /**
    * 図を後から差し替えるとき、「エディタとプレビュー」ではエディタの上端の行に欄を合わせ直し、「プレビューだけ」では
-   * 差し替える前に上端にあった要素を、差し替えたあとも上端に戻す。
+   * 差し替える前に上端にあった要素を、差し替えたあとも上端に戻す。欄から動かしたエディタが落ち着くまでの間は、
+   * 欄がもとなので、上端にあった要素を上端に戻してから、欄の上端の行にエディタを合わせ直す。
    */
   const keepAnchor = (replace: () => void) => {
-    const anchor = visible() && !linked() ? captureAnchor() : null;
+    const holdPane = !linked() || followingPane();
+    const anchor = visible() && holdPane ? captureAnchor() : null;
     replace();
     invalidatePositions();
-    if (linked()) alignPaneToEditor();
-    else if (anchor) restoreAnchor(anchor);
+    if (!holdPane) alignPaneToEditor();
+    else if (anchor) {
+      restoreAnchor(anchor);
+      if (linked()) alignEditorToPane();
+    }
   };
 
   /** `keepPane` なら、「エディタとプレビュー」でも欄をエディタに合わせず、上端にあった要素を上端に戻す。 */
@@ -315,8 +328,13 @@ export function createPreview({
       message.textContent = "";
       starts = lineStarts(source);
       invalidatePositions();
-      if (!keepPane && linked()) alignPaneToEditor();
-      else if (anchor) restoreAnchor(anchor);
+      // 欄から動かしたエディタが落ち着くまでの間は、欄がもとなので、上端にあった要素を上端に戻してから
+      // 欄の上端の行にエディタを合わせ直す。
+      if (!keepPane && linked() && !followingPane()) alignPaneToEditor();
+      else if (anchor) {
+        restoreAnchor(anchor);
+        if (!keepPane && linked()) alignEditorToPane();
+      } else if (!keepPane) alignPaneToEditor();
     } else {
       content.replaceChildren();
       images.paint(content);

@@ -836,6 +836,49 @@ describe("スクロールの連動", () => {
     expect(headingOffset("見出し100")).toBe(0);
   });
 
+  it("欄から動かしたエディタが落ち着く前に図を描き終えても、欄の上端の要素を保ち、エディタをその行に合わせ直す（PREVIEW-033）", async () => {
+    let resolve: (result: DiagramResult) => void = () => {};
+    const renderer: DiagramRenderer = {
+      languages: ["mermaid"],
+      render: () => new Promise((r) => (resolve = r)),
+    };
+    const { editor, pane, scroller, scroll, preview, headingOffset } = setupLinked(
+      `\`\`\`mermaid\ngraph TD\n  A-->B\n\`\`\`\n\n${sections()}`,
+      {
+        diagramRenderers: [renderer],
+        // 図を差し替えたら、図より後ろの要素が 300px 下にずれる。
+        grown: (line) => (document.querySelector("svg") && line > 3 ? 300 : 0),
+      },
+    );
+    preview.setMode("split");
+    // 欄を慣性で動かし続けている間（連動の見張りのフレームを進めない）に、図を描き終える。
+    scroll(pane, (headingLine(100) + 5) * LINE);
+    expect(editor.scrollTop).toBe((headingLine(100) + 5) * LINE);
+
+    resolve({ ok: true, svg: "<svg></svg>" });
+    await flush();
+    expect(headingOffset("見出し100")).toBe(0);
+    expect(scroller.scrollToLine).toHaveBeenLastCalledWith(headingLine(100) + 5);
+    expect(editor.scrollTop).toBe((headingLine(100) + 5) * LINE);
+    expect(scroller.topLine).not.toHaveBeenCalled();
+  });
+
+  it("欄から動かしたエディタが落ち着く前に描き直しても、欄の上端の要素を保ち、エディタをその行に合わせ直す（PREVIEW-035）", async () => {
+    const { ytext, editor, pane, scroller, timers, preview, scroll, headingOffset } =
+      setupLinked(sections());
+    preview.setMode("split");
+    scroll(pane, headingLine(100) * LINE);
+
+    const lines = Array.from({ length: 30 }, (_, i) => `前に入れた行${i + 1}`).join("\n");
+    ytext.insert(0, `${lines}\n\n`);
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(preview.pane.querySelector("p")?.textContent).toContain("前に入れた行30");
+    expect(headingOffset("見出し100")).toBe(0);
+    expect(scroller.scrollToLine).toHaveBeenLastCalledWith(headingLine(100) + 31);
+    expect(editor.scrollTop).toBe((headingLine(100) + 31) * LINE);
+    expect(scroller.topLine).not.toHaveBeenCalled();
+  });
+
   it("「エディタだけ」から「エディタとプレビュー」に移ると、エディタの上端の行に欄を合わせる", () => {
     const { editor, preview, scroll, headingOffset } = setupLinked(sections());
     scroll(editor, headingLine(30) * LINE);
