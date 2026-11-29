@@ -386,6 +386,15 @@ impl DocumentWindows {
             .map(|w| Arc::clone(&w.document))
     }
 
+    /// 文書 `document` の ID。文書のウィンドウで開いていなければ `None`。
+    pub fn id_of(&self, document: &Arc<Document>) -> Option<String> {
+        self.lock()
+            .windows
+            .iter()
+            .find(|(_, w)| Arc::ptr_eq(&w.document, document))
+            .map(|(label, _)| label.clone())
+    }
+
     /// ウィンドウ `label` を正本につなぐ。前につないでいた窓口は捨てる（つなぎ直し）。
     pub fn connect(&self, label: &str, send: Sender) -> Result<Arc<Document>, SyncError> {
         let mut windows = self.lock();
@@ -890,6 +899,17 @@ mod tests {
             windows.receive("doc-2", &[0, 0]),
             Err(SyncError::NotConnected("doc-2".into()))
         );
+    }
+
+    #[test]
+    fn id_of_finds_the_document_id_until_closed() {
+        let (_dir, registry, path) = open("a");
+        let windows = DocumentWindows::new();
+        let opened = windows.open(&registry, &path).unwrap();
+        assert_eq!(windows.id_of(&opened.document).as_deref(), Some("doc-1"));
+
+        windows.close(&registry, &opened.label);
+        assert_eq!(windows.id_of(&opened.document), None);
     }
 
     #[test]

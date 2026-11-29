@@ -64,6 +64,9 @@ pub fn run() {
             commands::tabs::tab_close,
             commands::tabs::document_view_mode,
             commands::table::table_context_menu,
+            commands::chat::chat_send,
+            commands::chat::chat_messages,
+            commands::chat::chat_connections,
         ])
         .on_window_event(|window, event| {
             let app = window.app_handle();
@@ -123,6 +126,7 @@ pub fn run() {
             ))?;
             commands::app::forward_connection_info(app.handle().clone(), &controller);
             commands::agent_edits::forward_sessions(app.handle().clone(), &controller);
+            commands::chat::forward_chat(app.handle().clone(), &controller);
             app.manage(commands::agent_edits::AgentEditForwards::default());
             app.manage(registry);
             app.manage(controller);

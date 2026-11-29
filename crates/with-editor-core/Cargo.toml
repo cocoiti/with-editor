@@ -9,10 +9,11 @@ publish.workspace = true
 
 [dependencies]
 axum = { workspace = true }
+chrono = { workspace = true }
 futures = { workspace = true }
 getrandom = { workspace = true }
 rmcp = { workspace = true, features = ["server", "macros", "transport-streamable-http-server"] }
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-util = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }

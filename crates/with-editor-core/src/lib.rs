@@ -4,6 +4,8 @@
 //! Tauri なしでビルドとテストができるようにする（`docs/adr/2026-11-28-ci-excludes-tauri-crate.md`）。
 
 pub mod agent_edits;
+pub mod chat;
+pub mod clock;
 pub mod closing;
 pub mod document;
 pub mod edit;

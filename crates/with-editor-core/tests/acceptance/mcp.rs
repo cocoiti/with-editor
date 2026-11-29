@@ -585,8 +585,7 @@ fn edit_ids(server: &TestServer, path: &std::path::Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn mcp_053_tools_list_has_twelve_tools_with_descriptions_and_output_schemas()
--> anyhow::Result<()> {
+async fn mcp_059_tools_list_has_fourteen_tools_and_chat_points_to_events() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
 
@@ -604,6 +603,8 @@ async fn mcp_053_tools_list_has_twelve_tools_with_descriptions_and_output_schema
             "insert_rows",
             "insert_text",
             "list_documents",
+            "post_chat_message",
+            "read_chat_messages",
             "read_document",
             "read_table",
             "replace_section",
@@ -623,7 +624,55 @@ async fn mcp_053_tools_list_has_twelve_tools_with_descriptions_and_output_schema
             tool.name
         );
     }
+    let chat = tools
+        .iter()
+        .find(|t| t.name == "read_chat_messages")
+        .unwrap();
+    let events = format!("http://127.0.0.1:{}/events", server.port());
+    assert!(
+        chat.description.as_deref().unwrap().contains(&events),
+        "{:?}",
+        chat.description
+    );
     client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_058_events_is_checked_like_mcp_and_only_accepts_get() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+
+    let no_token = server.headers(None);
+    let unauthorized = server
+        .http("GET", "/events", &borrow(&no_token), "")
+        .await?;
+    assert_eq!(unauthorized.status, 401);
+    assert_eq!(unauthorized.header("www-authenticate"), Some("Bearer"));
+    assert_eq!(unauthorized.body, "Unauthorized");
+
+    let origin = with_token(&server, &[("Origin", "https://example.com")]);
+    let foreign = server.http("GET", "/events", &borrow(&origin), "").await?;
+    assert_eq!(foreign.status, 403);
+    assert_eq!(foreign.body, "Forbidden: Origin");
+
+    let host = format!("example.com:{}", server.port());
+    let authorization = format!("Bearer {TOKEN}");
+    let wrong_host = server
+        .http(
+            "GET",
+            "/events",
+            &[("Host", &host), ("Authorization", &authorization)],
+            "",
+        )
+        .await?;
+    assert_eq!(wrong_host.status, 403);
+    assert_eq!(wrong_host.body, "Forbidden: Host");
+
+    let token = server.headers(Some(TOKEN));
+    let post = server.http("POST", "/events", &borrow(&token), "").await?;
+    assert_eq!(post.status, 405);
+    assert_eq!(post.header("allow"), Some("GET"));
+    assert_eq!(post.body, "Method Not Allowed");
     server.stop().await
 }
 

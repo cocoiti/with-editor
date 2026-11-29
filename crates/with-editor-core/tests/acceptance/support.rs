@@ -3,7 +3,12 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -19,15 +24,16 @@ use rmcp::{
 };
 use serde_json::Value;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
 use with_editor_core::{
+    clock::ManualClock,
     closing::{Answer, CloseFlow, Step, Target},
     document::Registry,
-    mcp::{DEFAULT_IDLE_TIMEOUT, McpServer},
+    mcp::{McpOptions, McpServer},
     sync::{DocumentWindows, Sender},
     tabs::tab_names,
 };
@@ -57,16 +63,34 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start() -> anyhow::Result<Self> {
-        Self::start_with_idle_timeout(DEFAULT_IDLE_TIMEOUT).await
+        Self::start_with_options(McpOptions::default()).await
     }
 
     /// リクエストのないまま `idle_timeout` たったセッションを終えるサーバを動かす。
     pub async fn start_with_idle_timeout(idle_timeout: Duration) -> anyhow::Result<Self> {
+        Self::start_with_options(McpOptions {
+            idle_timeout,
+            ..McpOptions::default()
+        })
+        .await
+    }
+
+    /// 時計を `clock` に差し替えたサーバを動かす。
+    pub async fn start_with_clock(clock: &ManualClock) -> anyhow::Result<Self> {
+        Self::start_with_options(McpOptions {
+            clock: Arc::new(clock.clone()),
+            ..McpOptions::default()
+        })
+        .await
+    }
+
+    /// `options` のサーバを動かす。
+    pub async fn start_with_options(options: McpOptions) -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let cancellation_token = CancellationToken::new();
         let registry = Registry::new();
-        let mcp = McpServer::with_idle_timeout(registry.clone(), TOKEN, idle_timeout);
+        let mcp = McpServer::with_options(registry.clone(), TOKEN, options);
         let handle = tokio::spawn({
             let mcp = mcp.clone();
             let cancellation_token = cancellation_token.clone();
@@ -85,6 +109,11 @@ impl TestServer {
     /// 待ち受けているポート。
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+
+    /// 待ち受けているアドレス。
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
     }
 
     fn url(&self) -> String {
@@ -186,6 +215,129 @@ impl TestServer {
         self.cancellation_token.cancel();
         self.handle.await??;
         Ok(())
+    }
+
+    /// 同じ本体（同じ履歴・同じトークン）を、もう 1 つの空いているポートで、相手が黙って消えた接続を作れる
+    /// 待ち受けで動かす。[`Cuttable::cut`] のあとは、本体からはそれまでの接続の読み込みが何も起きないまま、
+    /// 書き込みだけが失敗する（`curl -N` が落ちたのを本体がまだ知らない間に書こうとしたときに当たる）。
+    /// 待ち受けは `self` を止めると一緒に止まる。
+    pub async fn serve_cuttable(&self) -> anyhow::Result<Cuttable> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let cut = Arc::new(AtomicBool::new(false));
+        let app = self
+            .mcp
+            .router(addr.port(), self.cancellation_token.child_token());
+        let shutdown = self.cancellation_token.clone();
+        let listener = CuttableListener {
+            listener,
+            cut: cut.clone(),
+        };
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move { shutdown.cancelled_owned().await })
+                .await
+        });
+        Ok(Cuttable { addr, cut })
+    }
+}
+
+/// [`TestServer::serve_cuttable`] の待ち受け。
+pub struct Cuttable {
+    addr: SocketAddr,
+    cut: Arc<AtomicBool>,
+}
+
+impl Cuttable {
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// これまでとこれからの接続を、相手が黙って消えたものにする。
+    pub fn cut(&self) {
+        self.cut.store(true, Ordering::SeqCst);
+    }
+}
+
+struct CuttableListener {
+    listener: TcpListener,
+    cut: Arc<AtomicBool>,
+}
+
+impl axum::serve::Listener for CuttableListener {
+    type Io = CuttableIo;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            if let Ok((stream, addr)) = self.listener.accept().await {
+                let io = CuttableIo {
+                    stream,
+                    cut: self.cut.clone(),
+                };
+                return (io, addr);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+/// 切ったあとは、読み込みは何も起きず（`Pending` のまま）、書き込みは `BrokenPipe` で失敗する接続。
+struct CuttableIo {
+    stream: TcpStream,
+    cut: Arc<AtomicBool>,
+}
+
+impl CuttableIo {
+    fn is_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+}
+
+fn broken_pipe() -> std::io::Error {
+    std::io::Error::from(std::io::ErrorKind::BrokenPipe)
+}
+
+impl AsyncRead for CuttableIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.is_cut() {
+            return Poll::Pending;
+        }
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CuttableIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if self.is_cut() {
+            return Poll::Ready(Err(broken_pipe()));
+        }
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.is_cut() {
+            return Poll::Ready(Err(broken_pipe()));
+        }
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.is_cut() {
+            return Poll::Ready(Err(broken_pipe()));
+        }
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -581,5 +733,214 @@ impl<'a> Closer<'a> {
     /// 閉じられないときのダイアログで押す（`discard` なら「保存せずに閉じる」）。
     pub fn cannot_close(&mut self, discard: bool) {
         self.flow.cannot_close_answered(discard);
+    }
+}
+
+/// `/events` の SSE の 1 つの接続（`curl -N` に当たる）。応答の本文を `Transfer-Encoding: chunked` から戻し、行ごとに読む。
+pub struct EventStream {
+    stream: TcpStream,
+    raw: Vec<u8>,
+    decoded: Vec<u8>,
+    chunked: bool,
+    ended: bool,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
+/// SSE の 1 つのイベント。
+#[derive(Debug, Clone)]
+pub struct SseEvent {
+    pub id: Option<String>,
+    pub event: Option<String>,
+    pub data: String,
+}
+
+impl SseEvent {
+    /// `data` の JSON。
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.data).expect("data は JSON")
+    }
+}
+
+impl EventStream {
+    /// `addr` の `/events` に `headers` だけを付けて GET し、応答のヘッダまで読む。
+    pub async fn connect(addr: SocketAddr, headers: &[(&str, &str)]) -> anyhow::Result<Self> {
+        let mut request = "GET /events HTTP/1.1\r\n".to_owned();
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        let mut stream = TcpStream::connect(addr).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let mut buffer = Vec::new();
+        let head_end = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    return anyhow::Ok(end);
+                }
+                let mut chunk = [0; 1024];
+                let n = stream.read(&mut chunk).await?;
+                anyhow::ensure!(n > 0, "応答のヘッダの途中で切れた");
+                buffer.extend_from_slice(&chunk[..n]);
+            }
+        })
+        .await??;
+        let head = String::from_utf8(buffer[..head_end].to_vec())?;
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .ok_or_else(|| anyhow::anyhow!("状態の行がない: {head}"))?
+            .parse()?;
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
+            .collect();
+        let chunked = headers.iter().any(|(n, v)| {
+            n.eq_ignore_ascii_case("transfer-encoding") && v.eq_ignore_ascii_case("chunked")
+        });
+        let rest = buffer[head_end + 4..].to_vec();
+        let mut this = Self {
+            stream,
+            raw: Vec::new(),
+            decoded: Vec::new(),
+            chunked,
+            ended: false,
+            status,
+            headers,
+        };
+        this.take(&rest);
+        Ok(this)
+    }
+
+    /// 正しい `Host` とトークン `token` で `server` の `/events` につなぐ。`extra` のヘッダを足す。
+    pub async fn open(
+        server: &TestServer,
+        token: &str,
+        extra: &[(&str, &str)],
+    ) -> anyhow::Result<Self> {
+        Self::open_at(server.addr(), token, extra).await
+    }
+
+    /// 正しい `Host` とトークン `token` で `addr` の `/events` につなぐ。`extra` のヘッダを足す。
+    pub async fn open_at(
+        addr: SocketAddr,
+        token: &str,
+        extra: &[(&str, &str)],
+    ) -> anyhow::Result<Self> {
+        let host = format!("127.0.0.1:{}", addr.port());
+        let authorization = format!("Bearer {token}");
+        let mut headers = vec![
+            ("Host", host.as_str()),
+            ("Authorization", authorization.as_str()),
+        ];
+        headers.extend_from_slice(extra);
+        Self::connect(addr, &headers).await
+    }
+
+    /// 名前（大文字・小文字を区別しない）が `name` のヘッダの値。
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// 届いたバイト列を本文に戻す。
+    fn take(&mut self, bytes: &[u8]) {
+        if !self.chunked {
+            self.decoded.extend_from_slice(bytes);
+            return;
+        }
+        self.raw.extend_from_slice(bytes);
+        loop {
+            let Some(line_end) = self.raw.windows(2).position(|w| w == b"\r\n") else {
+                return;
+            };
+            let size_text = String::from_utf8_lossy(&self.raw[..line_end]).to_string();
+            let size_text = size_text.split(';').next().unwrap_or("").trim().to_owned();
+            let size = usize::from_str_radix(&size_text, 16).expect("chunk の長さ");
+            if size == 0 {
+                self.ended = true;
+                self.raw.clear();
+                return;
+            }
+            let start = line_end + 2;
+            if self.raw.len() < start + size + 2 {
+                return;
+            }
+            self.decoded
+                .extend_from_slice(&self.raw[start..start + size]);
+            self.raw.drain(..start + size + 2);
+        }
+    }
+
+    /// 次の行（`\n` を除く）。`wait` のあいだに届かなければ `Ok(None)`。接続が切れたらエラー。
+    pub async fn line(&mut self, wait: Duration) -> anyhow::Result<Option<String>> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(end) = self.decoded.iter().position(|b| *b == b'\n') {
+                let line = String::from_utf8(self.decoded[..end].to_vec())?;
+                self.decoded.drain(..=end);
+                return Ok(Some(line));
+            }
+            anyhow::ensure!(!self.ended, "接続が終わった");
+            let mut chunk = [0; 4096];
+            match tokio::time::timeout_at(deadline, self.stream.read(&mut chunk)).await {
+                Err(_) => return Ok(None),
+                Ok(Ok(0)) => anyhow::bail!("接続が切れた"),
+                Ok(Ok(n)) => self.take(&chunk[..n]),
+                Ok(Err(e)) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// `wait` のあいだに必ず届く次の行。
+    pub async fn expect_line(&mut self, wait: Duration) -> anyhow::Result<String> {
+        self.line(wait)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("{wait:?} のあいだに行が届かない"))
+    }
+
+    /// 次のイベント（`id:`・`event:`・`data:` と空の行）。コメントと `retry:` の行は飛ばす。
+    pub async fn event(&mut self, wait: Duration) -> anyhow::Result<SseEvent> {
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut event = SseEvent {
+            id: None,
+            event: None,
+            data: String::new(),
+        };
+        let mut has_data = false;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let line = self.expect_line(left).await?;
+            if line.is_empty() {
+                if has_data {
+                    return Ok(event);
+                }
+                continue;
+            }
+            if let Some(id) = line.strip_prefix("id: ") {
+                event.id = Some(id.to_owned());
+            } else if let Some(kind) = line.strip_prefix("event: ") {
+                event.event = Some(kind.to_owned());
+            } else if let Some(data) = line.strip_prefix("data: ") {
+                event.data = data.to_owned();
+                has_data = true;
+            }
+        }
+    }
+
+    /// `wait` のあいだに接続が切れたか（届いた行は捨てる）。
+    pub async fn closed_within(&mut self, wait: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match self.line(left).await {
+                Err(_) => return true,
+                Ok(None) => return false,
+                Ok(Some(_)) => {}
+            }
+        }
     }
 }
