@@ -114,6 +114,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
   - 「すべて保存」（Cmd+Option+S）
   - 「別名で保存…」（Cmd+Shift+S。[files.md](files.md) の「別名で保存と複製」）
   - 「複製…」（[files.md](files.md) の「別名で保存と複製」）
+  - 「名称変更…」・「移動…」（[files.md](files.md) の「名称変更と移動」）
   - 区切り
   - 「文字コードを指定して開き直す」（サブメニュー。中身と押せないときは [files.md](files.md) の「文字コード」の「開き直す」）
 - 「編集」: 「取り消す」（Cmd+Z）・「やり直す」（Cmd+Shift+Z）・区切り・「カット」（Cmd+X）・「コピー」（Cmd+C）・「ペースト」（Cmd+V）・「すべてを選択」（Cmd+A）・区切り・「コメントを追加」（Cmd+Shift+K。[comments.md](comments.md) の「画面」の「付ける」）
