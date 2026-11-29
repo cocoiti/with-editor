@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-explicit-save-only
 domain: files
 summary: ローカルのファイルを内容の正本にして変更から 1 秒後に自動保存し、CRDT の状態とエージェントの編集の記録はアプリを閉じたら残さない
 related: [docs/spec/files.md, docs/spec/agent-edits.md, docs/spec/sync.md]
