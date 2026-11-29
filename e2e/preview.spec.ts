@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
+import { waitForEditorSettled } from "./support/editor-scroll";
 import { emitEvent, type IpcHandlers } from "./support/mock-ipc";
 
 // Markdown のプレビュー（docs/spec/preview.md）の画面の側の受け入れテスト。
@@ -1196,4 +1197,199 @@ test("PREVIEW-032: ftp: のリンクは この種類のリンクは開けませ�
   expect(await ipcArgs(page, OPEN_URL)).toEqual([]);
   expect(await ipcArgs(page, PREVIEW_OPEN_LINK)).toEqual([]);
   expect(page.url()).toBe(url);
+});
+
+// ---- エディタとプレビューのスクロールの連動（PREVIEW-033〜036） ----
+
+/** `## 見出し{n}` と 3 行の本文の段落からなる 200 節の文書。節 n の見出しは 0 始まりで 6(n-1) 行目。 */
+const SECTIONS =
+  Array.from(
+    { length: 200 },
+    (_, i) =>
+      `## 見出し${i + 1}\n\n本文${i + 1}の1行目\n本文${i + 1}の2行目\n本文${i + 1}の3行目\n`,
+  ).join("\n") + "\n";
+
+/** エディタの中で内容が `text` の行の上端の、エディタの見える範囲の上端からの距離（px）。描いていなければ NaN。 */
+async function editorLineOffset(page: Page, text: string): Promise<number> {
+  return page.evaluate((text) => {
+    const scroller = document.querySelector(".cm-scroller");
+    if (!scroller) throw new Error("エディタが見つからない");
+    const line = Array.from(document.querySelectorAll(".cm-content .cm-line")).find(
+      (l) => l.textContent === text,
+    );
+    if (!line) return Number.NaN;
+    return line.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  }, text);
+}
+
+/** エディタの中で内容が `text` の行の高さ（px）。 */
+async function editorLineHeight(page: Page, text: string): Promise<number> {
+  return page.evaluate((text) => {
+    const line = Array.from(document.querySelectorAll(".cm-content .cm-line")).find(
+      (l) => l.textContent === text,
+    );
+    if (!line) throw new Error(`行 ${text} が描かれていない`);
+    return line.getBoundingClientRect().height;
+  }, text);
+}
+
+/** プレビューの段落 `text` の 1 行の高さ（3 行の段落の高さの 3 分の 1）。 */
+async function previewBodyLineHeight(page: Page, text: string): Promise<number> {
+  const p = preview(page).locator("p", { hasText: text }).first();
+  const box = await p.boundingBox();
+  if (!box) throw new Error("段落が見えない");
+  return box.height / 3;
+}
+
+/** エディタを、内容が `text` の行（0 始まりで `index` 行目）が上端に来るまでスクロールする。 */
+async function scrollEditorLineToTop(page: Page, text: string, index: number): Promise<void> {
+  await waitForEditorSettled(page);
+  await expect(async () => {
+    await page.evaluate(
+      ([text, index]) => {
+        const scroller = document.querySelector(".cm-scroller")!;
+        const lines = Array.from(document.querySelectorAll(".cm-content .cm-line"));
+        const line = lines.find((l) => l.textContent === text);
+        if (line) {
+          scroller.scrollTop +=
+            line.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        } else {
+          // まだ描いていなければ、描いている行の高さで見積もった位置まで動かす。
+          scroller.scrollTop = lines[0].getBoundingClientRect().height * (index as number);
+        }
+      },
+      [text, index] as const,
+    );
+    await waitForEditorSettled(page);
+    expect(Math.abs(await editorLineOffset(page, text))).toBeLessThan(2);
+  }).toPass();
+}
+
+/** プレビューの欄を、h2 の `text` が上端に来るまでスクロールする。 */
+async function scrollPreviewHeadingToTop(page: Page, text: string): Promise<void> {
+  await expect(async () => {
+    await onScroller(
+      page,
+      new Function(
+        "el",
+        `const h = Array.from(el.querySelectorAll("h2")).find((e) => (e.textContent ?? "").trim() === ${JSON.stringify(text)});
+         el.scrollTop += h.getBoundingClientRect().top - el.getBoundingClientRect().top;`,
+      ) as (el: HTMLElement) => void,
+    );
+    expect(Math.abs(await headingOffset(page, "h2", text))).toBeLessThan(2);
+  }).toPass();
+}
+
+async function openSections(page: Page): Promise<FakeTabs> {
+  const fake = await openTabs(page, [{ name: "a.md", content: SECTIONS }]);
+  await splitMenu(page);
+  await expect(preview(page).locator("h2")).toHaveCount(200);
+  await expect(editorBox(page)).toBeVisible();
+  return fake;
+}
+
+test("PREVIEW-033: エディタを ## 見出し100 の行が上端に来るまでスクロールすると、プレビューの欄の上端に 見出し100 が出る（本文の 1 行の高さの差まで）", async ({
+  page,
+}) => {
+  await openSections(page);
+  const bodyLine = await previewBodyLineHeight(page, "本文1の1行目");
+  expect(await headingOffset(page, "h2", "見出し100")).toBeGreaterThan(HEIGHT);
+
+  await scrollEditorLineToTop(page, "## 見出し100", 6 * 99);
+  await expect
+    .poll(async () => Math.abs(await headingOffset(page, "h2", "見出し100")))
+    .toBeLessThanOrEqual(bodyLine + 1);
+});
+
+test("PREVIEW-034: プレビューの欄を 見出し50 が上端に来るまでスクロールすると、エディタの上端に ## 見出し50 の行が出て、1 秒たっても欄のスクロールの位置は変わらない", async ({
+  page,
+}) => {
+  // 「1 秒たっても」は実時間で待たず、ページの時計を止めて 1 秒だけ進めて確かめる。
+  await page.clock.install();
+  await openSections(page);
+  await waitForEditorSettled(page);
+  expect(await editorLineOffset(page, "## 見出し50")).not.toBeLessThan(0);
+
+  await scrollPreviewHeadingToTop(page, "見出し50");
+  await expect
+    .poll(async () => {
+      const offset = await editorLineOffset(page, "## 見出し50");
+      const height = await editorLineHeight(page, "## 見出し50").catch(() => 0);
+      return Number.isNaN(offset) ? Number.POSITIVE_INFINITY : Math.abs(offset) - height;
+    })
+    .toBeLessThanOrEqual(1);
+  await waitForEditorSettled(page);
+
+  const before = await onScroller(page, (el) => el.scrollTop);
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(now + 50);
+  await page.clock.runFor(1000);
+  expect(await onScroller(page, (el) => el.scrollTop)).toBe(before);
+  expect(Math.abs(await headingOffset(page, "h2", "見出し50"))).toBeLessThan(
+    (await previewBodyLineHeight(page, "本文50の1行目")) + 1,
+  );
+  await page.clock.resume();
+});
+
+test("PREVIEW-035: エディタを ## 見出し100 を上端にしてからエージェントが先頭に 30 行の段落を入れても、描き直したあともエディタとプレビューの上端に 見出し100 がある", async ({
+  page,
+}) => {
+  const fake = await openSections(page);
+  const bodyLine = await previewBodyLineHeight(page, "本文1の1行目");
+  await scrollEditorLineToTop(page, "## 見出し100", 6 * 99);
+  await expect
+    .poll(async () => Math.abs(await headingOffset(page, "h2", "見出し100")))
+    .toBeLessThanOrEqual(bodyLine + 1);
+  const editorLine = await editorLineHeight(page, "## 見出し100");
+
+  const lines = Array.from({ length: 30 }, (_, i) => `前に入れた行${i + 1}`).join("\n") + "\n\n";
+  fake.agentInsert(fake.ids()[0], lines, 0);
+  await fake.sent();
+  await expect(preview(page).locator("p", { hasText: "前に入れた行30" })).toHaveCount(1);
+  await waitForEditorSettled(page);
+
+  await expect
+    .poll(async () => Math.abs(await editorLineOffset(page, "## 見出し100")))
+    .toBeLessThanOrEqual(editorLine + 1);
+  await expect
+    .poll(async () => Math.abs(await headingOffset(page, "h2", "見出し100")))
+    .toBeLessThanOrEqual(bodyLine + 1);
+  // 描き直しが落ち着いたあとも上端にある。
+  await waitForEditorSettled(page);
+  expect(Math.abs(await editorLineOffset(page, "## 見出し100"))).toBeLessThanOrEqual(
+    editorLine + 1,
+  );
+  expect(Math.abs(await headingOffset(page, "h2", "見出し100"))).toBeLessThanOrEqual(bodyLine + 1);
+});
+
+test("PREVIEW-036: PREVIEW-008 の a.md のプレビューを横に出して 目的へ を押すと、プレビューの欄の上端に 目的 が、エディタの上端に ## 目的 の行が来る", async ({
+  page,
+}) => {
+  const body = Array.from(
+    { length: 200 },
+    (_, i) => `これは本文の${i + 1}行目で、見出しまでの距離を作るための文です。`,
+  ).join("\n");
+  await openTabs(page, [
+    {
+      name: "a.md",
+      content: `[目的へ](#目的) と [外へ](https://example.com)\n\n${body}\n\n## 目的\n\n${body}\n`,
+    },
+  ]);
+  await splitMenu(page);
+  await expect(preview(page).locator("h2")).toHaveText("目的");
+  await waitForEditorSettled(page);
+  expect(
+    Number.isNaN(await editorLineOffset(page, "## 目的")) ||
+      (await editorLineOffset(page, "## 目的")) > HEIGHT,
+  ).toBe(true);
+
+  await preview(page).getByRole("link", { name: "目的へ", exact: true }).click();
+  await expect.poll(async () => Math.abs(await headingOffset(page, "h2", "目的"))).toBeLessThan(32);
+  await expect
+    .poll(async () => {
+      const offset = await editorLineOffset(page, "## 目的");
+      if (Number.isNaN(offset)) return Number.POSITIVE_INFINITY;
+      return Math.abs(offset) - (await editorLineHeight(page, "## 目的"));
+    })
+    .toBeLessThanOrEqual(1);
 });
