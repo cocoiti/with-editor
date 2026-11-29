@@ -31,7 +31,7 @@ MCP の接続の規則（Host・Origin・トークンの検査）は [mcp.md](mc
   - `focusedDocumentId`: 人のメッセージを受け取った時点の、人が選んでいる文書の ID。開いている文書がなければ `null`。エージェントのメッセージは `null`
   - `receivedAt`: 人のメッセージが受け取り済みになった時刻（`sentAt` と同じ形）。まだなら `null`。エージェントのメッセージは `null`
 - `openDocuments`・`focusedDocumentId` は送った時点の写しで、あとで文書を閉じたり選ぶタブを変えたりしても変わらない
-- `openDocuments` に文書の版（`version`）を入れないのは、送った時点の写しの版を今の版と取り違えて編集のツールの `baseVersion` に渡さないため。版は `list_documents`・`read_document`・`get_outline` で読む（[mcp.md](mcp.md) の「版と重なりの確かめ」）
+- `openDocuments` に文書の版（`version`）を入れないのは、送った時点の写しの版を今の版と取り違えて編集のツールの `baseVersion` に渡さないため。版は `list_documents`・`read_document`・`get_outline`・`read_table` で読む（[mcp.md](mcp.md) の「版と重なりの確かめ」）
 
 ### メッセージの文
 - 受け取った文の CRLF を LF にし、前後の空白（スペース・タブ・改行）を除いたものを `text` にする
