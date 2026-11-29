@@ -42,6 +42,8 @@ pub struct DocumentWindowInfo {
     pub missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった（その帯）。
     pub not_utf8: bool,
+    /// アプリの外でテキストでない内容に変わった（その帯）。
+    pub not_text: bool,
     /// 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。
     pub external_change: bool,
     /// 控えから復元した文書で、画面が初めてつないだ（知らせ `保存されていなかった変更を復元しました` を出す。
@@ -165,6 +167,7 @@ pub fn document_sync_connect<R: Runtime>(
         save_error: status.error,
         missing: status.missing,
         not_utf8: status.not_utf8,
+        not_text: status.not_text,
         external_change: status.external_change,
         restored: document_windows.take_restored(&document_id),
     })

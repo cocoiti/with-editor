@@ -155,6 +155,33 @@ test("EDIT-008: c.txt では見出しがハイライトされず、本文と同�
   expect(h2).toEqual(body);
 });
 
+test("FILE-120: a.json はその内容がハイライトなしで出る（Markdown の書式も付かない）", async ({
+  page,
+}) => {
+  await openEditor(page, "a.json", '{"a": 1}\n');
+  await expect(page.locator(".cm-content")).toContainText('{"a": 1}');
+  // 文字はどれも行の要素の直下にあり、書式の付いた要素で包まれていない。
+  const wrapped = await page.evaluate(() => {
+    const content = document.querySelector(".cm-content");
+    if (!content) throw new Error("エディタの本文が見つからない");
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    const found: string[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.textContent && !node.parentElement?.classList.contains("cm-line")) {
+        found.push(node.textContent);
+      }
+    }
+    return found;
+  });
+  expect(wrapped).toEqual([]);
+
+  // Markdown の見出しと同じ並びの内容でも、a.json では見出しにならない。
+  await openEditor(page, "a.json", headingDoc);
+  const body = await styleOf(page, "本文");
+  expect(await styleOf(page, "見出し1")).toEqual(body);
+  expect(await styleOf(page, "見出し2")).toEqual(body);
+});
+
 test("EDIT-009: 一\\n二\\n三\\n の文書では行番号は 1・2・3 だけで、4 は出ない", async ({
   page,
 }) => {

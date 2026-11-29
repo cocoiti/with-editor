@@ -3,7 +3,7 @@
 //! 人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につなぐ（`files.rs` と同じ読み替え）。
 //! 「別のプログラムが書き換える」はテストからファイルを書くこと、「知らせが出る」は本体が取り込んだことを知らせること
 //! （`DocumentWindows::with_imported_listener`）、「帯が出る」は本体が知らせる保存の状態（`missing`・`not_utf8`・
-//! `error`）に読み替える。「Cmd+S」と帯の「元の場所に保存」は `DocumentWindows::save`、「別の場所に保存」で決めた
+//! `not_text`・`error`）に読み替える。「Cmd+S」と帯の「元の場所に保存」は `DocumentWindows::save`、「別の場所に保存」で決めた
 //! パスは `DocumentWindows::save_as` に渡すこと、「Cmd+W」は閉じる確かめを [`Closer`] で進めること、ダイアログは
 //! 本体が作る値で確かめる。タブ・題名の `●` は保存の状態の `dirty` とする。
 //!
@@ -290,6 +290,194 @@ async fn file_071_typing_after_shift_jis_keeps_the_file_until_cmd_s() -> anyhow:
 
     assert_eq!(read_utf8(&a).as_deref(), Some("本文\n字"));
     assert!(!observed.status().not_utf8);
+    server.stop().await
+}
+
+/// PNG の画像の中身（シグネチャと IHDR の長さ。`00` を含む）。
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
+/// 文書のエージェントの編集の記録（アプリの外の編集を含む）の件数。
+fn agent_edit_count(windows: &DocumentWindows, label: &str) -> usize {
+    windows
+        .document(label)
+        .expect("文書")
+        .agent_edits_and_subscribe()
+        .0
+        .len()
+}
+
+/// `a.md`（`本文\n`）をファイルを監視せずに開き、別のプログラムが PNG の中身に書き換えて監視の知らせが届き、
+/// テキストでない内容の帯が出た状態（FILE-127 の途中まで）。監視の知らせは `check_file` を呼ぶことにして、実時間で
+/// 待たない（監視から 2 秒以内に帯が出ることは [`file_127_file_130_watched_binary_content_shows_the_banner_within_2_seconds`]）。
+async fn rewritten_to_png() -> anyhow::Result<(
+    TestServer,
+    std::path::PathBuf,
+    Observed,
+    DocumentWindows,
+    FakeWindow,
+)> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "本文\n")?;
+    let observed = Observed::default();
+    let windows = observed.unwatched_windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    replace_externally(&a, PNG)?;
+
+    assert_eq!(windows.check_file(&window.label), Some(Checked::NotText));
+    assert!(observed.status().not_text, "{:?}", observed.status());
+    Ok((server, a, observed, windows, window))
+}
+
+#[tokio::test]
+async fn file_127_binary_content_is_not_imported_nor_overwritten_and_text_again_clears_the_banner()
+-> anyhow::Result<()> {
+    let (server, a, observed, windows, window) = rewritten_to_png().await?;
+
+    let status = observed.status();
+    assert!(!status.not_utf8, "UTF-8 でない内容の帯は出ない: {status:?}");
+    assert!(!status.dirty, "{status:?}");
+    assert_eq!(observed.imports(), 0, "取り込みの知らせは出ない");
+    assert_eq!(agent_edit_count(&windows, &window.label), 0);
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    // そのあと（2 秒たって監視の知らせがまた届いても）アプリは上書きせず、ファイルは PNG のまま。
+    assert_eq!(windows.check_file(&window.label), Some(Checked::NotText));
+    assert_eq!(fs::read(&a)?, PNG);
+    assert!(observed.status().not_text);
+    assert_eq!(observed.imports(), 0);
+
+    // 別のプログラムが元のテキストに戻すと、帯が消え、文書は変わらない。
+    replace_externally(&a, "本文\n".as_bytes())?;
+    windows.check_file(&window.label);
+
+    let status = observed.status();
+    assert!(!status.not_text, "帯が消える: {status:?}");
+    assert!(
+        !status.not_utf8 && !status.external_change && !status.dirty,
+        "{status:?}"
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(observed.imports(), 0);
+    assert_eq!(agent_edit_count(&windows, &window.label), 0);
+    assert_eq!(read(&a), "本文\n");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_128_typing_and_cmd_s_while_binary_writes_the_app_content() -> anyhow::Result<()> {
+    let (server, a, observed, windows, window) = rewritten_to_png().await?;
+
+    window.type_at_end(&windows, "字")?;
+    assert_eq!(fs::read(&a)?, PNG, "打っただけでは書かない");
+    windows.save(&window.label)?;
+
+    assert_eq!(read_utf8(&a).as_deref(), Some("本文\n字"));
+    let status = observed.status();
+    assert!(!status.not_text, "帯が消える: {status:?}");
+    assert!(!status.dirty, "{status:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_129_shift_jis_after_binary_shows_only_the_not_utf8_banner() -> anyhow::Result<()> {
+    let (server, a, observed, windows, window) = rewritten_to_png().await?;
+
+    replace_externally(&a, SJIS)?;
+
+    assert_eq!(windows.check_file(&window.label), Some(Checked::NotUtf8));
+    let status = observed.status();
+    assert!(status.not_utf8, "UTF-8 でない内容の帯が出る: {status:?}");
+    assert!(
+        !status.not_text,
+        "テキストでない内容の帯は消える: {status:?}"
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(fs::read(&a)?, SJIS);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_130_file_back_as_binary_clears_missing_and_shows_the_not_text_banner()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "本文\n")?;
+    let observed = Observed::default();
+    let windows = observed.unwatched_windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    fs::remove_file(&a)?;
+    assert_eq!(windows.check_file(&window.label), Some(Checked::Missing));
+    assert!(observed.status().missing);
+
+    fs::write(&a, PNG)?;
+
+    assert_eq!(windows.check_file(&window.label), Some(Checked::NotText));
+    let status = observed.status();
+    assert!(status.not_text, "テキストでない内容の帯が出る: {status:?}");
+    assert!(
+        !status.missing,
+        "ファイルが見つかりません の帯が消える: {status:?}"
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(observed.imports(), 0);
+    assert_eq!(fs::read(&a)?, PNG);
+    server.stop().await
+}
+
+/// FILE-127・FILE-130 を、`check_file` に差し替えずに本当の監視の知らせで確かめる（監視から帯までの道筋）。
+/// 待つのは帯が出る・消えるまで（条件で待つ）。
+#[tokio::test]
+async fn file_127_file_130_watched_binary_content_shows_the_banner_within_2_seconds()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "本文\n")?;
+    let observed = Observed::default();
+    let windows = observed.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    tokio::time::sleep(WATCH_STARTS).await;
+
+    // FILE-127: 2 秒以内にテキストでない内容の帯が出て、文書は変わらない。
+    replace_externally(&a, PNG)?;
+    assert!(
+        eventually(WITHIN, || observed.status().not_text).await,
+        "帯が出る: {:?}",
+        observed.status()
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(observed.imports(), 0);
+    assert_eq!(fs::read(&a)?, PNG);
+
+    // 元のテキストに戻すと帯が消える。
+    replace_externally(&a, "本文\n".as_bytes())?;
+    assert!(
+        eventually(WITHIN, || !observed.status().not_text).await,
+        "帯が消える: {:?}",
+        observed.status()
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(observed.imports(), 0);
+
+    // FILE-130: 消してから同じパスに PNG の中身で作ると、ファイルが見つかりません の帯が消えてテキストでない内容の帯が出る。
+    fs::remove_file(&a)?;
+    assert!(wait_missing(&observed).await);
+    fs::write(&a, PNG)?;
+    assert!(
+        eventually(WITHIN, || {
+            let status = observed.status();
+            status.not_text && !status.missing
+        })
+        .await,
+        "{:?}",
+        observed.status()
+    );
+    window.process(&windows)?;
+    assert_eq!(window.content(), "本文\n");
+    assert_eq!(observed.imports(), 0);
     server.stop().await
 }
 

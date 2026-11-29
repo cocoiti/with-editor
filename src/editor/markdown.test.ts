@@ -9,7 +9,7 @@ describe("isMarkdownFileName", () => {
     },
   );
 
-  it.each(["c.txt", "a.md.txt", "md", "a.mdx", "notes"])(
+  it.each(["c.txt", "a.md.txt", "md", "a.mdx", "notes", "a.json", "Makefile", ".env"])(
     "%s は Markdown として扱わない",
     (name) => {
       expect(isMarkdownFileName(name)).toBe(false);

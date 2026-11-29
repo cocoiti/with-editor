@@ -417,7 +417,7 @@ impl DocumentWindows {
         chosen: impl AsRef<Path>,
     ) -> Result<OpenedWindow, CreateError> {
         let chosen = chosen.as_ref();
-        let path = files::new_file_path(chosen)?;
+        let path = files::new_file_path(chosen);
         if registry.find(&path).is_none() {
             if path == chosen {
                 files::create_empty(&path)?;
@@ -592,7 +592,7 @@ impl DocumentWindows {
             return Ok(());
         };
         let chosen = chosen.as_ref();
-        let path = files::new_file_path(chosen)?;
+        let path = files::new_file_path(chosen);
         if let Some(open) = registry.find(&path) {
             if Arc::ptr_eq(&open, saver.document()) {
                 return saver.overwrite().map_err(SaveAsError::Save);
@@ -1056,18 +1056,17 @@ mod tests {
     }
 
     #[test]
-    fn create_rejects_other_extensions_without_making_a_file() {
+    fn create_makes_a_file_of_any_extension() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Registry::new();
         let windows = DocumentWindows::new();
 
-        let error = windows
+        windows
             .create(&registry, dir.path().join("a.json"))
-            .unwrap_err();
+            .unwrap();
 
-        assert!(matches!(error, CreateError::Extension { .. }));
-        assert!(!dir.path().join("a.json").exists());
-        assert!(registry.list().is_empty());
+        assert_eq!(fs::read(dir.path().join("a.json")).unwrap(), b"");
+        assert_eq!(registry.list().len(), 1);
     }
 
     #[test]
@@ -1212,23 +1211,15 @@ mod tests {
         let exists = windows
             .save_as(&registry, "doc-1", dir.path().join("memo"))
             .unwrap_err();
-        let extension = windows
-            .save_as(&registry, "doc-1", dir.path().join("a.json"))
-            .unwrap_err();
 
         assert!(matches!(
             exists,
             SaveAsError::Create(CreateError::Exists { .. })
         ));
-        assert!(matches!(
-            extension,
-            SaveAsError::Create(CreateError::Extension { .. })
-        ));
         assert_eq!(
             fs::read_to_string(dir.path().join("memo.md")).unwrap(),
             "memo\n"
         );
-        assert!(!dir.path().join("a.json").exists());
         // 元のパスを決めたら、元の場所に保存と同じ。
         windows.save_as(&registry, "doc-1", &path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "a\n");

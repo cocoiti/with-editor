@@ -50,9 +50,10 @@ use serde::Serialize;
 use yrs::{GetString, TextRef};
 
 use crate::{
-    document::{CONTENT, Document, LineEnding, decode},
+    document::{CONTENT, Document, LineEnding},
     merge,
     recovery::{Backups, DocumentBackup},
+    text::{self, Decoded, NotText},
     watch::{self, FileWatcher},
 };
 
@@ -65,6 +66,10 @@ pub const MISSING_MESSAGE: &str = "ファイルが見つかりません";
 /// アプリの外で UTF-8 でない内容に変わったときの帯の文言。
 pub const NOT_UTF8_MESSAGE: &str =
     "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
+
+/// アプリの外でテキストでない内容（バイナリ。`docs/spec/files.md` の「バイナリの判定」）に変わったときの帯の文言。
+pub const NOT_TEXT_MESSAGE: &str =
+    "アプリの外でテキストでない内容に変わったため、取り込みませんでした";
 
 /// 未保存の変更がある文書のファイルがアプリの外で変わったときの帯の文言。
 pub const EXTERNAL_CHANGE_MESSAGE: &str =
@@ -299,8 +304,10 @@ pub struct SaveStatus {
     pub error: Option<String>,
     /// ファイルがなくなった（[`MISSING_MESSAGE`] の帯を出す）。
     pub missing: bool,
-    /// アプリの外で UTF-8 でない内容に変わった（[`NOT_UTF8_MESSAGE`] の帯を出す）。
+    /// アプリの外で UTF-8 でない内容に変わった（[`NOT_UTF8_MESSAGE`] の帯を出す）。`not_text` と同時には立たない。
     pub not_utf8: bool,
+    /// アプリの外でテキストでない内容に変わった（[`NOT_TEXT_MESSAGE`] の帯を出す）。`not_utf8` と同時には立たない。
+    pub not_text: bool,
     /// 未保存の間にアプリの外でファイルが未保存の変更と重なる内容に変わり、取り込んでいない
     /// （[`EXTERNAL_CHANGE_MESSAGE`] の帯を出す）。
     pub external_change: bool,
@@ -332,6 +339,8 @@ pub enum Checked {
     Asked,
     /// UTF-8 として正しくない内容に変わっていたので取り込まなかった。
     NotUtf8,
+    /// テキストでない（バイナリの）内容に変わっていたので取り込まなかった。
+    NotText,
     /// ファイルがない。
     Missing,
     /// 読めなかった（権限がない、など）。何も変えない。
@@ -371,6 +380,8 @@ struct State {
     missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった。
     not_utf8: bool,
+    /// アプリの外でテキストでない内容に変わった。
+    not_text: bool,
     /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。上書きの確かめの
     /// シートで尋ねている間も持つ（`confirming`）。
     disk: Option<String>,
@@ -397,6 +408,7 @@ impl State {
             error: self.error.as_ref().map(SaveError::message),
             missing: self.missing,
             not_utf8: self.not_utf8,
+            not_text: self.not_text,
             external_change: self.disk.is_some() && !self.confirming,
         }
     }
@@ -456,6 +468,7 @@ impl Saver {
                     error: None,
                     missing: false,
                     not_utf8: false,
+                    not_text: false,
                     disk: None,
                     confirming: false,
                     stopped: false,
@@ -697,7 +710,7 @@ impl Shared {
     }
 
     /// 書こうとした結果を状態に入れる。書けたら `content` を最後に書いた内容にし、帯（書けなかった・なくなった・
-    /// UTF-8 でない）を消す。`moved` は書けたときに文書のパスを変える先。
+    /// UTF-8 でない・テキストでない）を消す。`moved` は書けたときに文書のパスを変える先。
     fn record(&self, content: String, result: &Result<(), SaveError>, moved: Option<PathBuf>) {
         match result {
             Ok(()) => {
@@ -716,6 +729,7 @@ impl Shared {
                     state.error = None;
                     state.missing = false;
                     state.not_utf8 = false;
+                    state.not_text = false;
                     state.disk = None;
                     state.confirming = false;
                 }
@@ -835,7 +849,10 @@ impl Shared {
                 return Err(error);
             }
         };
-        let Some((theirs, _, _)) = decode(bytes) else {
+        let Ok(Decoded {
+            content: theirs, ..
+        }) = text::decode(bytes)
+        else {
             return Ok(true);
         };
         let checked = self.external(theirs, reading);
@@ -941,17 +958,22 @@ impl Shared {
                 eprintln!("{} を読めない: {e}", path.display());
                 Checked::Unreadable
             }
-            Ok(bytes) => match decode(bytes) {
-                None => {
-                    // 外で書かれた内容を、人間が保存するまで上書きしない。最後に書いた内容も変えない。
+            Ok(bytes) => match text::decode(bytes) {
+                Err(reason) => {
+                    // 外で書かれた内容を、人間が保存するまで上書きしない。最後に書いた内容も変えない。帯は後に読んだ
+                    // 内容に合う方だけを出す。
                     let mut state = self.state();
                     state.missing = false;
-                    state.not_utf8 = true;
+                    state.not_utf8 = reason == NotText::NotUtf8;
+                    state.not_text = reason == NotText::Binary;
                     state.disk = None;
                     state.confirming = false;
-                    Checked::NotUtf8
+                    match reason {
+                        NotText::Binary => Checked::NotText,
+                        NotText::NotUtf8 => Checked::NotUtf8,
+                    }
                 }
-                Some((theirs, _, _)) => self.external(theirs, Reading::Watch),
+                Ok(Decoded { content, .. }) => self.external(content, Reading::Watch),
             },
         };
         self.publish(false);
@@ -972,6 +994,7 @@ impl Shared {
             let mut state = self.state();
             state.missing = false;
             state.not_utf8 = false;
+            state.not_text = false;
             if theirs == state.written {
                 // 帯が出ていれば、ファイルが元に戻ったので消す。未保存の印はそのまま。
                 state.disk = None;
@@ -2021,6 +2044,69 @@ mod tests {
 
         assert_eq!(saver.check_file(), Checked::Unchanged);
         assert!(!saver.status().not_utf8);
+    }
+
+    #[test]
+    fn テキストでない内容は上書きせず_保存で書いて帯を消す() {
+        let (_dir, path, document) = open("本文\n".as_bytes());
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        fs::write(&path, png).unwrap();
+
+        assert_eq!(saver.check_file(), Checked::NotText);
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                not_text: true,
+                ..SaveStatus::default()
+            },
+            "最後に書いた内容は変えないので未保存でない"
+        );
+        assert_eq!(document.lock().content(), "本文\n");
+        append(&document, "!");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(fs::read(&path).unwrap(), png);
+
+        saver.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "本文\n!");
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn テキストでない内容と_utf_8_でない内容の帯は後に読んだ方だけを出す() {
+        let (_dir, path, document) = open(b"a");
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        fs::write(&path, b"a\0").unwrap();
+        assert_eq!(saver.check_file(), Checked::NotText);
+
+        fs::write(&path, b"\x93\xfa\x96\x7b").unwrap();
+        assert_eq!(saver.check_file(), Checked::NotUtf8);
+        let status = saver.status();
+        assert!(status.not_utf8 && !status.not_text);
+
+        fs::write(&path, b"a\0").unwrap();
+        assert_eq!(saver.check_file(), Checked::NotText);
+        let status = saver.status();
+        assert!(status.not_text && !status.not_utf8);
+
+        fs::write(&path, b"a").unwrap();
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert_eq!(saver.status(), SaveStatus::default());
+    }
+
+    #[test]
+    fn なくなったファイルがテキストでない内容で戻ったら_その帯だけを出す() {
+        let (_dir, path, document) = open(b"a");
+        let saver = Saver::start(Arc::clone(&document), Listeners::default());
+        fs::remove_file(&path).unwrap();
+        assert_eq!(saver.check_file(), Checked::Missing);
+
+        fs::write(&path, b"\0").unwrap();
+
+        assert_eq!(saver.check_file(), Checked::NotText);
+        let status = saver.status();
+        assert!(status.not_text && !status.missing);
+        assert_eq!(document.lock().content(), "a");
     }
 
     #[test]
