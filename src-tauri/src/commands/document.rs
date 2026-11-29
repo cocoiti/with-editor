@@ -42,6 +42,8 @@ pub struct DocumentWindowInfo {
     pub missing: bool,
     /// アプリの外で UTF-8 でない内容に変わった（その帯）。
     pub not_utf8: bool,
+    /// 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。
+    pub external_change: bool,
 }
 
 /// `path` の文書を登録簿に開き、最後に前面にあった文書のウィンドウのタブで出す（文書のウィンドウがなければ作る）。
@@ -160,6 +162,7 @@ pub fn document_sync_connect<R: Runtime>(
         save_error: status.error,
         missing: status.missing,
         not_utf8: status.not_utf8,
+        external_change: status.external_change,
     })
 }
 
@@ -201,6 +204,31 @@ pub fn document_save_in_place<R: Runtime>(
 ) -> Result<(), String> {
     check_tab(&window, &document_id)?;
     crate::closing::save(&app, document_id);
+    Ok(())
+}
+
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` を、ディスクの内容にする（外部の変更の帯の「ディスクの内容にする」。
+/// `docs/spec/files.md` の「外部の変更」）。ファイルには書かない。
+#[tauri::command]
+pub fn document_use_disk<R: Runtime>(
+    window: WebviewWindow<R>,
+    document_windows: State<'_, DocumentWindows>,
+    document_id: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    document_windows.use_disk(&document_id);
+    Ok(())
+}
+
+/// 呼んだ文書のウィンドウのタブの文書 `document_id` の外部の変更の帯を、文書を変えずに消す（「自分の内容を残す」）。
+#[tauri::command]
+pub fn document_keep_mine<R: Runtime>(
+    window: WebviewWindow<R>,
+    document_windows: State<'_, DocumentWindows>,
+    document_id: String,
+) -> Result<(), String> {
+    check_tab(&window, &document_id)?;
+    document_windows.keep_mine(&document_id);
     Ok(())
 }
 

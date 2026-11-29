@@ -1,4 +1,5 @@
-//! 閉じる・終了の確かめのダイアログ（`docs/spec/files.md` の「確かめのダイアログ」）。
+//! 閉じる・終了の確かめのダイアログ（`docs/spec/files.md` の「確かめのダイアログ」）と、保存の前の上書きの確かめの
+//! シート（「上書きの確かめ」。`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
 //!
 //! 文言・ボタンの並び（右から「保存」・「キャンセル」・左端に「保存しない」）・キー（Return・Esc・Cmd+D）・
 //! ウィンドウのシートを決めて出すため、macOS では本体から `NSAlert` を直接出す。tauri-plugin-dialog（rfd）の
@@ -6,7 +7,10 @@
 //! Esc・Cmd+D が付くかは OS の言語の設定に任される（`docs/adr/2026-11-29-explicit-save-only.md`）。
 
 use tauri::{AppHandle, Runtime};
-use with_editor_core::closing::{Answer, Confirmation};
+use with_editor_core::{
+    closing::{Answer, Confirmation},
+    save::{OverwriteAnswer, OverwriteConfirmation},
+};
 
 /// ウィンドウ `parent`（文書のウィンドウのラベル）のシートで確かめのダイアログを出し、押されたボタンを `answer` に渡す。
 /// `parent` がない・見つからないときは、アプリのモーダルで出す。
@@ -54,18 +58,75 @@ pub fn confirm<R: Runtime>(
     }
 }
 
+/// ウィンドウ `parent` のシートで上書きの確かめを出し、押されたボタンを `answer` に渡す。ボタンは右から「キャンセル」
+/// （既定。Return・Esc）・「上書き保存」・左端に「ディスクの内容にする」。`parent` が見つからないときはアプリの
+/// モーダルで出す。
+pub fn confirm_overwrite<R: Runtime>(
+    app: &AppHandle<R>,
+    parent: Option<&str>,
+    dialog: &OverwriteConfirmation,
+    answer: impl FnOnce(OverwriteAnswer) + Send + 'static,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        let window = parent
+            .and_then(|label| app.get_webview_window(label))
+            .and_then(|window| window.ns_window().ok());
+        macos::show_overwrite(window, dialog, answer);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri::Manager;
+        use tauri_plugin_dialog::{
+            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+        };
+        let (overwrite, use_disk) = (dialog.overwrite.to_owned(), dialog.use_disk.to_owned());
+        let mut message = app
+            .dialog()
+            .message(dialog.body)
+            .title(dialog.title.clone())
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                dialog.cancel.into(),
+                dialog.overwrite.into(),
+                dialog.use_disk.into(),
+            ));
+        if let Some(window) = parent.and_then(|label| app.get_webview_window(label)) {
+            message = message.parent(&window);
+        }
+        message.show_with_result(move |result| {
+            answer(match result {
+                MessageDialogResult::Custom(pressed) if pressed == overwrite => {
+                    OverwriteAnswer::Overwrite
+                }
+                MessageDialogResult::Custom(pressed) if pressed == use_disk => {
+                    OverwriteAnswer::UseDisk
+                }
+                _ => OverwriteAnswer::Cancel,
+            })
+        });
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{cell::RefCell, ffi::c_void};
 
     use block2::RcBlock;
-    use objc2::{MainThreadMarker, rc::Retained};
+    use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
     use objc2_app_kit::{
-        NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle,
-        NSEventModifierFlags, NSModalResponse, NSWindow,
+        NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSEvent,
+        NSEventMask, NSEventModifierFlags, NSModalResponse, NSWindow,
     };
     use objc2_foundation::NSString;
-    use with_editor_core::closing::{Answer, Confirmation};
+    use with_editor_core::{
+        closing::{Answer, Confirmation},
+        save::{OverwriteAnswer, OverwriteConfirmation},
+    };
+
+    /// Esc のキーのコード。
+    const ESCAPE_KEY_CODE: u16 = 53;
 
     /// `window`（`NSWindow` のポインタ）のシートで出す。なければアプリのモーダルで出す。main thread で呼ぶ。
     pub fn show(
@@ -105,6 +166,80 @@ mod macos {
         match sheet {
             Some(sheet) => alert.beginSheetModalForWindow_completionHandler(&sheet, Some(&handler)),
             None => handler.call((alert.runModal(),)),
+        }
+    }
+
+    /// 上書きの確かめを `window`（`NSWindow` のポインタ）のシートで出す。なければアプリのモーダルで出す。main thread で
+    /// 呼ぶ。
+    pub fn show_overwrite(
+        window: Option<*mut c_void>,
+        dialog: &OverwriteConfirmation,
+        answer: impl FnOnce(OverwriteAnswer) + Send + 'static,
+    ) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("上書きの確かめは main thread で出す");
+            answer(OverwriteAnswer::Cancel);
+            return;
+        };
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(&dialog.title));
+        alert.setInformativeText(&NSString::from_str(dialog.body));
+        // 足した順に右から並び、3 つ目は左端に離れる。失われる操作を既定にしないよう、「キャンセル」を既定（Return）にする。
+        let cancel = alert.addButtonWithTitle(&NSString::from_str(dialog.cancel));
+        cancel.setKeyEquivalent(&NSString::from_str("\r"));
+        alert.addButtonWithTitle(&NSString::from_str(dialog.overwrite));
+        alert.addButtonWithTitle(&NSString::from_str(dialog.use_disk));
+
+        // 1 つのボタンにはキーを 1 つしか割り当てられないので、Esc はシートが前にある間だけキーの入力を見て
+        // 「キャンセル」を押す。
+        let alert_window = alert.window();
+        let escape = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit は生きているイベントを渡す。
+            let event_ref = unsafe { event.as_ref() };
+            let on_alert = event_ref
+                .window(mtm)
+                .is_some_and(|w| Retained::as_ptr(&w) == Retained::as_ptr(&alert_window));
+            if on_alert && event_ref.keyCode() == ESCAPE_KEY_CODE {
+                // SAFETY: シートの「キャンセル」のボタンは、アラートが生きている間はある。
+                unsafe { cancel.performClick(None) };
+                return std::ptr::null_mut();
+            }
+            event.as_ptr()
+        });
+        // SAFETY: 渡すブロックはイベントを返すか null を返す。
+        let monitor: Option<Retained<AnyObject>> = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &escape)
+        };
+
+        let pending = RefCell::new(Some((answer, Retained::clone(&alert), monitor)));
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            if let Some((answer, _alert, monitor)) = pending.borrow_mut().take() {
+                if let Some(monitor) = monitor {
+                    // SAFETY: `addLocalMonitorForEventsMatchingMask_handler` が返したもの。
+                    unsafe { NSEvent::removeMonitor(&monitor) };
+                }
+                answer(overwrite_answer_of(response));
+            }
+        });
+        let sheet = window.and_then(|window| {
+            // SAFETY: Tauri の `ns_window` は、生きている文書のウィンドウの `NSWindow` を指す。
+            unsafe { Retained::retain(window.cast::<NSWindow>()) }
+        });
+        match sheet {
+            Some(sheet) => alert.beginSheetModalForWindow_completionHandler(&sheet, Some(&handler)),
+            None => handler.call((alert.runModal(),)),
+        }
+    }
+
+    fn overwrite_answer_of(response: NSModalResponse) -> OverwriteAnswer {
+        if response == NSAlertFirstButtonReturn {
+            OverwriteAnswer::Cancel
+        } else if response == NSAlertSecondButtonReturn {
+            OverwriteAnswer::Overwrite
+        } else {
+            // 3 つ目（NSAlertThirdButtonReturn）。
+            OverwriteAnswer::UseDisk
         }
     }
 

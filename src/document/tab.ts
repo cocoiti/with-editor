@@ -44,6 +44,13 @@ export const MENU_VIEW_TEXT = "menu-view-text";
 /** 表の文書のタブの中身の出し方。表の文書でなければ `null`。 */
 export type ViewMode = "table" | "text";
 
+/** 未保存の間にアプリの外でファイルが変わったときの帯（docs/spec/files.md の「未保存の変更があるとき」）。 */
+export const EXTERNAL_CHANGE_BANNER_ID = "external-change";
+export const EXTERNAL_CHANGE_MESSAGE =
+  "アプリの外でファイルが変更されました。保存していない変更があります。";
+export const USE_DISK_LABEL = "ディスクの内容にする";
+export const KEEP_MINE_LABEL = "自分の内容を残す";
+
 /** 外部の変更を取り込んだときの知らせ（docs/spec/files.md の「外部の変更」）。 */
 export const IMPORTED_MESSAGE = "アプリの外での変更を取り込みました";
 export const IMPORTED_NOTICE_MS = 3000;
@@ -66,6 +73,8 @@ export interface SaveStatus {
   missing?: boolean;
   /** アプリの外で UTF-8 でない内容に変わった。 */
   notUtf8?: boolean;
+  /** 未保存の間にアプリの外でファイルが変わった（外部の変更の帯）。 */
+  externalChange?: boolean;
 }
 
 export interface DocumentTabOptions {
@@ -147,15 +156,16 @@ export async function mountDocumentTab({
   const ask = (action: () => Promise<void>) => () => {
     action().catch((error: unknown) => console.error("保存を本体に頼めません", error));
   };
-  const missingBanner = () => {
+  /** 文言と、左から並べるボタン（押したら本体に頼む）の帯の中身。 */
+  const bannerWithButtons = (
+    message: string,
+    buttons: readonly (readonly [string, () => Promise<void>])[],
+  ) => {
     const content = document.createDocumentFragment();
     const text = document.createElement("span");
-    text.textContent = MISSING_MESSAGE;
+    text.textContent = message;
     content.append(text);
-    for (const [label, action] of [
-      [SAVE_IN_PLACE_LABEL, fileActions.saveInPlace],
-      [SAVE_AS_LABEL, fileActions.saveAs],
-    ] as const) {
+    for (const [label, action] of buttons) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
@@ -164,23 +174,39 @@ export async function mountDocumentTab({
     }
     return content;
   };
+  /** ボタンのある帯を、出すときだけ作る（ボタンを押している間に作り直さない）。 */
+  const toggleButtonBanner = (id: string, shown: boolean | undefined, create: () => Node) => {
+    if (!shown) parts.hideBanner(id);
+    else if (!parts.banners.querySelector(`[data-banner="${id}"]`))
+      parts.showBanner(id, create(), "warning");
+  };
   const showStatus = ({
     error,
     missing,
     notUtf8,
+    externalChange,
   }: {
     error?: string | null;
     missing?: boolean;
     notUtf8?: boolean;
+    externalChange?: boolean;
   }) => {
     if (error) parts.showBanner(SAVE_BANNER_ID, error, "error");
     else parts.hideBanner(SAVE_BANNER_ID);
-    // ボタンを押している間に作り直さないよう、出ていないときだけ作る。
-    if (!missing) parts.hideBanner(MISSING_BANNER_ID);
-    else if (!parts.banners.querySelector(`[data-banner="${MISSING_BANNER_ID}"]`))
-      parts.showBanner(MISSING_BANNER_ID, missingBanner(), "warning");
+    toggleButtonBanner(MISSING_BANNER_ID, missing, () =>
+      bannerWithButtons(MISSING_MESSAGE, [
+        [SAVE_IN_PLACE_LABEL, fileActions.saveInPlace],
+        [SAVE_AS_LABEL, fileActions.saveAs],
+      ]),
+    );
     if (notUtf8) parts.showBanner(NOT_UTF8_BANNER_ID, NOT_UTF8_MESSAGE, "warning");
     else parts.hideBanner(NOT_UTF8_BANNER_ID);
+    toggleButtonBanner(EXTERNAL_CHANGE_BANNER_ID, externalChange, () =>
+      bannerWithButtons(EXTERNAL_CHANGE_MESSAGE, [
+        [USE_DISK_LABEL, fileActions.useDisk],
+        [KEEP_MINE_LABEL, fileActions.keepMine],
+      ]),
+    );
   };
   const sync = createDocumentSync(doc, transport, {
     setTimer,

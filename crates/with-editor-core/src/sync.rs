@@ -33,7 +33,7 @@ use yrs::{
 use crate::{
     document::{Document, OpenError, Opened, Registry},
     files::{self, CreateError, SaveAsError},
-    save::{self, Checked, SaveError, SaveStatus, Saver},
+    save::{self, Checked, SaveError, SaveStatus, Saved, Saver},
 };
 
 /// 文書の ID の頭（ID は `doc-{連番}`。画面の `src/document/window.ts` も同じ形で受け取る）。
@@ -218,6 +218,8 @@ pub struct DocumentWindows {
     inner: Arc<Mutex<Windows>>,
     listener: Option<SaveStatusListener>,
     imported: Option<ImportedListener>,
+    /// ファイルを監視しない（テストで監視の知らせを [`DocumentWindows::check_file`] に差し替える）。
+    unwatched: bool,
 }
 
 impl fmt::Debug for DocumentWindows {
@@ -262,7 +264,15 @@ impl DocumentWindows {
             inner: Arc::default(),
             listener: Some(listener),
             imported: None,
+            unwatched: false,
         }
+    }
+
+    /// これから開く文書のファイルを監視しない。ファイルを読んで確かめるのは [`DocumentWindows::check_file`] を呼んだ
+    /// ときと保存の前だけになる（受け入れテストで、監視の知らせの時機をテストが決める）。
+    pub fn without_watching(mut self) -> Self {
+        self.unwatched = true;
+        self
     }
 
     /// 文書のウィンドウの文書に外部の変更を取り込むたびに `listener` で知らせる。
@@ -296,7 +306,11 @@ impl DocumentWindows {
             let forward: save::ImportListener = Arc::new(move || listener(&label));
             forward
         });
-        Saver::start(Arc::clone(document), save::Listeners { status, imported })
+        Saver::start_with(
+            Arc::clone(document),
+            save::Listeners { status, imported },
+            !self.unwatched,
+        )
     }
 
     /// `path` を登録簿に開き、その文書のウィンドウのラベルを返す。すでにウィンドウがあればそのラベルを返す。
@@ -418,20 +432,53 @@ impl DocumentWindows {
     }
 
     /// ウィンドウ `label` の文書を書く（メニューの「保存」・帯の「元の場所に保存」）。変更がないときも書き、ファイルが
-    /// なくなっていれば作る。そのウィンドウがなければ何もしない。
-    pub fn save(&self, label: &str) -> Result<(), SaveError> {
+    /// なくなっていれば作る。書く前に上書きの確かめをし、要れば書かずに [`Saved::NeedsConfirmation`] を返す
+    /// （[`Saver::save`]）。そのウィンドウがなければ何もしない。
+    pub fn save(&self, label: &str) -> Result<Saved, SaveError> {
         match self.saver(label) {
             Some(saver) => saver.save(),
+            None => Ok(Saved::Written),
+        }
+    }
+
+    /// ウィンドウ `label` の文書を、上書きの確かめをせずに書く（上書きの確かめの「上書き保存」）。そのウィンドウがなければ
+    /// 何もしない。
+    pub fn overwrite(&self, label: &str) -> Result<(), SaveError> {
+        match self.saver(label) {
+            Some(saver) => saver.overwrite(),
             None => Ok(()),
         }
     }
 
     /// ウィンドウ `label` の文書を書く（閉じる・終了の確かめの「保存」「すべて保存」）。ファイルがなくなっていれば作らずに
-    /// [`SaveError::missing`] を返す。そのウィンドウがなければ何もしない。
-    pub fn write_for_close(&self, label: &str) -> Result<(), SaveError> {
+    /// [`SaveError::missing`] を返す。上書きの確かめは [`DocumentWindows::save`] と同じ。そのウィンドウがなければ何もしない。
+    pub fn write_for_close(&self, label: &str) -> Result<Saved, SaveError> {
         match self.saver(label) {
             Some(saver) => saver.write_for_close(),
+            None => Ok(Saved::Written),
+        }
+    }
+
+    /// 閉じる・終了の確かめから出した上書きの確かめの「上書き保存」で、ウィンドウ `label` の文書を確かめずに書く。
+    /// ファイルがなくなっていれば作らない。そのウィンドウがなければ何もしない。
+    pub fn overwrite_for_close(&self, label: &str) -> Result<(), SaveError> {
+        match self.saver(label) {
+            Some(saver) => saver.overwrite_for_close(),
             None => Ok(()),
+        }
+    }
+
+    /// ウィンドウ `label` の文書の「ディスクの内容にする」（外部の変更の帯・上書きの確かめ。[`Saver::use_disk`]）。
+    pub fn use_disk(&self, label: &str) {
+        if let Some(saver) = self.saver(label) {
+            saver.use_disk();
+        }
+    }
+
+    /// ウィンドウ `label` の文書の「自分の内容を残す」（外部の変更の帯。[`Saver::keep_mine`]）。
+    pub fn keep_mine(&self, label: &str) {
+        if let Some(saver) = self.saver(label) {
+            saver.keep_mine();
         }
     }
 
@@ -460,7 +507,7 @@ impl DocumentWindows {
         let path = files::new_file_path(chosen)?;
         if let Some(open) = registry.find(&path) {
             if Arc::ptr_eq(&open, saver.document()) {
-                return saver.save().map_err(SaveAsError::Save);
+                return saver.overwrite().map_err(SaveAsError::Save);
             }
             return Err(SaveAsError::AlreadyOpen { path });
         }
@@ -472,7 +519,8 @@ impl DocumentWindows {
         saver.save_as(&resolved).map_err(SaveAsError::Save)
     }
 
-    /// ウィンドウ `label` のファイルを読んで確かめ、外部の変更があれば取り込む（ファイルの監視と同じ処理を、待たずに行う）。
+    /// ウィンドウ `label` のファイルを読んで確かめ、外部の変更があれば取り込むか帯を出す（ファイルの監視と同じ処理を、
+    /// 待たずに行う）。
     pub fn check_file(&self, label: &str) -> Option<Checked> {
         Some(self.saver(label)?.check_file())
     }

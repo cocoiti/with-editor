@@ -2,7 +2,10 @@
 //!
 //! 最後に書いた内容（`base`）からファイルの新しい内容（`theirs`）への文字の単位の差分を取り、その位置を `base` の上で
 //! 決めてから、今の文書の内容（`ours`。人間・エージェントがまだファイルに書いていない文字を含む）の上の位置に移す。
-//! `ours` で入れた文字は消さず、`ours` で消した文字は戻さない。
+//! `ours` で入れた文字は消さず、`ours` で消した文字は戻さない（未保存の変更がない文書の取り込み）。
+//!
+//! 未保存の変更がある文書で「ディスクの内容にする」を選んだときは、今の内容からファイルの内容への差分（[`changes`]）を
+//! そのまま入れる（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
 
 use std::time::{Duration, Instant};
 
@@ -88,6 +91,47 @@ pub fn rebase(base: &str, ours: &str, theirs: &str) -> Vec<Splice> {
             .cmp(&a.start)
             .then_with(|| (a.delete == 0).cmp(&(b.delete == 0)))
     });
+    splices
+}
+
+/// `from` から `to` への文字の単位の差分（similar の Myers）を `from` の上の書き換えにする。並びは [`rebase`] と同じく
+/// 位置の大きいものからで、前から順に当てると `to` になる。変わらない部分には触れない。
+pub fn changes(from: &str, to: &str) -> Vec<Splice> {
+    let from: Vec<char> = from.chars().collect();
+    let to: Vec<char> = to.chars().collect();
+    let mut splices: Vec<Splice> = diff(&from, &to)
+        .into_iter()
+        .filter_map(|op| match op {
+            DiffOp::Equal { .. } => None,
+            DiffOp::Delete {
+                old_index, old_len, ..
+            } => Some(Splice {
+                start: old_index,
+                delete: old_len,
+                insert: String::new(),
+            }),
+            DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => Some(Splice {
+                start: old_index,
+                delete: 0,
+                insert: to[new_index..new_index + new_len].iter().collect(),
+            }),
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => Some(Splice {
+                start: old_index,
+                delete: old_len,
+                insert: to[new_index..new_index + new_len].iter().collect(),
+            }),
+        })
+        .collect();
+    splices.reverse();
     splices
 }
 
@@ -240,6 +284,36 @@ mod tests {
         let theirs = "絵🎉の文字\n";
 
         assert_eq!(merge(base, ours, theirs), "絵🎉の文字\n追記");
+    }
+
+    #[test]
+    fn changes_を当てると_to_になる() {
+        for (from, to) in [
+            ("一\n人間二\n三\n", "一\n二\n外の変更\n"),
+            ("", "abc"),
+            ("abc", ""),
+            ("絵🎉文字", "絵の🎉字"),
+            ("同じ", "同じ"),
+        ] {
+            assert_eq!(apply(from, &changes(from, to)), to, "{from:?} → {to:?}");
+        }
+    }
+
+    #[test]
+    fn changes_は変わらない部分に触れず位置の大きいものから並ぶ() {
+        let splices = changes("一\n二\n三\n", "一\n二\n変更\n");
+
+        assert_eq!(
+            splices,
+            [Splice {
+                start: 4,
+                delete: 1,
+                insert: "変更".into(),
+            }]
+        );
+        let many = changes("abcdef", "aBcdeF");
+        let starts: Vec<_> = many.iter().map(|s| s.start).collect();
+        assert_eq!(starts, [5, 1]);
     }
 
     #[test]

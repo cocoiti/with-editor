@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-external-change-ask-when-unsaved
 domain: files
 summary: 外部の変更は、最後に書いた内容から新しい内容への文字の単位の差分（similar の Myers）を取り、最後に書いた内容から今の内容への差分で位置を今の内容の上に移して、出どころ external の 1 つのトランザクションで正本に入れる
 related: [docs/spec/files.md, docs/spec/sync.md, crates/with-editor-core/src/merge.rs, crates/with-editor-core/src/document.rs, Cargo.toml, crates/with-editor-core/Cargo.toml]

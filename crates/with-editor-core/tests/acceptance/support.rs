@@ -573,6 +573,11 @@ impl<'a> Closer<'a> {
         self.flow.confirmed(self.windows, answer);
     }
 
+    /// 上書きの確かめのシートで押す。
+    pub fn overwrite(&mut self, answer: with_editor_core::save::OverwriteAnswer) {
+        self.flow.overwrite_answered(self.windows, answer);
+    }
+
     /// 閉じられないときのダイアログで押す（`discard` なら「保存せずに閉じる」）。
     pub fn cannot_close(&mut self, discard: bool) {
         self.flow.cannot_close_answered(discard);

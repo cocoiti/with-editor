@@ -8,6 +8,8 @@ export const DOCUMENT_FLUSHED = "document_flushed";
 export const DOCUMENT_UNSENT = "document_unsent";
 export const DOCUMENT_SAVE_IN_PLACE = "document_save_in_place";
 export const DOCUMENT_SAVE_AS = "document_save_as";
+export const DOCUMENT_USE_DISK = "document_use_disk";
+export const DOCUMENT_KEEP_MINE = "document_keep_mine";
 export const DOCUMENT_WINDOW_TABS = "document_window_tabs";
 export const TAB_SELECT = "tab_select";
 export const TAB_SELECT_NUMBER = "tab_select_number";
@@ -94,13 +96,18 @@ export async function tauriViewMenu(mode: "table" | "text" | null): Promise<void
   await invoke(DOCUMENT_VIEW_MODE, { mode });
 }
 
-/** 帯の「元の場所に保存」「別の場所に保存」で本体に頼むこと。 */
+/** 帯のボタン（「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」）で本体に頼むこと。 */
 export interface FileActions {
   saveInPlace(): Promise<void>;
   saveAs(): Promise<void>;
+  useDisk(): Promise<void>;
+  keepMine(): Promise<void>;
 }
 
-/** 文書の帯の「元の場所に保存」「別の場所に保存」を本体に頼む（docs/spec/files.md の「ファイルがなくなったとき」）。 */
+/**
+ * 文書の帯のボタンを本体に頼む（docs/spec/files.md の「ファイルがなくなったとき」の「元の場所に保存」「別の場所に保存」と、
+ * 「未保存の変更があるとき」の「ディスクの内容にする」「自分の内容を残す」）。
+ */
 export function tauriFileActions(documentId: string): FileActions {
   return {
     async saveInPlace() {
@@ -108,6 +115,12 @@ export function tauriFileActions(documentId: string): FileActions {
     },
     async saveAs() {
       await invoke(DOCUMENT_SAVE_AS, { documentId });
+    },
+    async useDisk() {
+      await invoke(DOCUMENT_USE_DISK, { documentId });
+    },
+    async keepMine() {
+      await invoke(DOCUMENT_KEEP_MINE, { documentId });
     },
   };
 }

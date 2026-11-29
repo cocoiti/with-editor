@@ -54,6 +54,8 @@ pub fn run() {
             commands::document::document_unsent,
             commands::document::document_save_in_place,
             commands::document::document_save_as,
+            commands::document::document_use_disk,
+            commands::document::document_keep_mine,
             commands::agent_edits::agent_edits_connect,
             commands::tabs::document_window_tabs,
             commands::tabs::tab_select,

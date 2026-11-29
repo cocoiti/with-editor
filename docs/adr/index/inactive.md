@@ -5,6 +5,7 @@
 | ADR | 決定の要点 | 状態 |
 |-----|-----------|------|
 | [2026-11-28-agent-edit-events-to-window](../2026-11-28-agent-edit-events-to-window.md) | エージェントの編集の記録とセッションの変化は、同期の Channel とは別の Tauri のイベントで文書のウィンドウに送り、範囲は Yjs の RelativePosition の符号化（base64）で渡して画面が絶対位置に直し、エージェントの色は画面（ウィンドウ）で割り当てる | 置き換え済み → [2026-11-29-tabs-address-documents-by-id](../2026-11-29-tabs-address-documents-by-id.md) |
+| [2026-11-28-external-change-text-rebase](../2026-11-28-external-change-text-rebase.md) | 外部の変更は、最後に書いた内容から新しい内容への文字の単位の差分（similar の Myers）を取り、最後に書いた内容から今の内容への差分で位置を今の内容の上に移して、出どころ external の 1 つのトランザクションで正本に入れる | 置き換え済み → [2026-11-29-external-change-ask-when-unsaved](../2026-11-29-external-change-ask-when-unsaved.md) |
 | [2026-11-28-flush-before-close-and-exit](../2026-11-28-flush-before-close-and-exit.md) | 閉じる・保存・Cmd+Q は本体が閉じる・終了の要求を止め、画面にイベントで未送信の変更を送り切らせて返事（最長 2 秒）を待ってから書き、止められない Dock の「終了」は RunEvent::Exit で書けるものだけ書く | 置き換え済み → [2026-11-29-tabs-address-documents-by-id](../2026-11-29-tabs-address-documents-by-id.md) |
 | [2026-11-28-local-file-canonical](../2026-11-28-local-file-canonical.md) | ローカルのファイルを内容の正本にして変更から 1 秒後に自動保存し、CRDT の状態とエージェントの編集の記録はアプリを閉じたら残さない | 置き換え済み → [2026-11-29-explicit-save-only](../2026-11-29-explicit-save-only.md) |
 | [2026-11-28-mcp-text-anchor-positioning](../2026-11-28-mcp-text-anchor-positioning.md) | エージェントの編集の位置は、ちょうど 1 か所に一致するテキスト（アンカー）と見出しのパスで指定し、行番号・文字のオフセットは編集の位置に使わない | 置き換え済み → [2026-11-28-mcp-table-position-value-check](../2026-11-28-mcp-table-position-value-check.md) |

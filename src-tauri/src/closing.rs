@@ -10,6 +10,9 @@
 //! 未保存の文書を確かめのダイアログで尋ね、「保存」「すべて保存」のときだけ書く。どのダイアログを出し、押したあとに
 //! どうするかは `with_editor_core::closing::CloseFlow` が決め、ここはタブを選んでダイアログを出し、閉じる・終わる。
 //! Dock のメニューの「終了」・ログアウトによる終了の要求も、Cmd+Q と同じ手順にする（`crate::terminate`）。
+//!
+//! メニューの「保存」と確かめの「保存」「すべて保存」は、書く前に上書きの確かめをし、ファイルがアプリの外で
+//! 変わっていれば、その文書のタブを選んでシートで尋ねる（`docs/adr/2026-11-29-external-change-ask-when-unsaved.md`）。
 
 use std::{
     collections::{HashMap, HashSet},
@@ -27,6 +30,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use with_editor_core::{
     closing::{CannotClose, CloseFlow, Step, Target},
     document::Registry,
+    save::{OverwriteAnswer, Saved, overwrite_confirmation},
     sync::DocumentWindows,
     tabs::tab_names,
 };
@@ -162,13 +166,49 @@ pub fn front_document<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 }
 
 /// 文書 `document` を、送り切らせてから書く（メニューの「保存」・帯の「元の場所に保存」）。ファイルがなくなって
-/// いれば作る。送り切れなかったときも、正本にある分を書く。書けなかったことは帯で知らせる。
+/// いれば作る。送り切れなかったときも、正本にある分を書く。書けなかったことは帯で知らせる。ファイルがアプリの外で
+/// 変わっていれば、書かずに上書きの確かめのシートで尋ねる。
 pub fn save<R: Runtime>(app: &AppHandle<R>, document: String) {
     flush_then(app, vec![document.clone()], move |app, _| {
-        if let Err(e) = app.state::<DocumentWindows>().save(&document) {
-            eprintln!("{document} を保存できない: {e}");
+        match app.state::<DocumentWindows>().save(&document) {
+            Ok(Saved::Written) => {}
+            Ok(Saved::NeedsConfirmation) => ask_overwrite(app, document),
+            Err(e) => eprintln!("{document} を保存できない: {e}"),
         }
     });
+}
+
+/// 文書 `document` のタブを選んでウィンドウを前に出し、上書きの確かめのシートを出す。「上書き保存」なら確かめずに書き、
+/// 「ディスクの内容にする」なら文書をファイルの内容にする。
+fn ask_overwrite<R: Runtime>(app: &AppHandle<R>, document: String) {
+    let Some(name) = app
+        .state::<DocumentWindows>()
+        .document(&document)
+        .map(|d| d.name())
+    else {
+        return;
+    };
+    let parent = tabs::select_and_show(app, &document);
+    let handle = app.clone();
+    crate::alert::confirm_overwrite(
+        app,
+        parent.as_deref(),
+        &overwrite_confirmation(&name),
+        move |answer| {
+            on_main(&handle, move |app| {
+                let windows = app.state::<DocumentWindows>();
+                match answer {
+                    OverwriteAnswer::Overwrite => {
+                        if let Err(e) = windows.overwrite(&document) {
+                            eprintln!("{document} を保存できない: {e}");
+                        }
+                    }
+                    OverwriteAnswer::UseDisk => windows.use_disk(&document),
+                    OverwriteAnswer::Cancel => {}
+                }
+            });
+        },
+    );
 }
 
 /// 何を閉じるか。
@@ -300,6 +340,16 @@ fn drive<R: Runtime>(app: &AppHandle<R>, mut flow: CloseFlow, scope: Scope) {
             crate::alert::confirm(app, parent.as_deref(), &dialog, move |answer| {
                 on_main(&handle, move |app| {
                     flow.confirmed(&app.state::<DocumentWindows>(), answer);
+                    drive(app, flow, scope);
+                });
+            });
+        }
+        Step::Overwrite { document, dialog } => {
+            let parent = tabs::select_and_show(app, &document);
+            let handle = app.clone();
+            crate::alert::confirm_overwrite(app, parent.as_deref(), &dialog, move |answer| {
+                on_main(&handle, move |app| {
+                    flow.overwrite_answered(&app.state::<DocumentWindows>(), answer);
                     drive(app, flow, scope);
                 });
             });

@@ -147,6 +147,8 @@ export class FakeTabs {
         document_save_as: () => null,
         // 選んでいるタブの出し方（メニューの「表で表示」「テキストで表示」のため）。window.__IPC_CALLS__ に残る。
         document_view_mode: () => null,
+        document_use_disk: () => null,
+        document_keep_mine: () => null,
         document_sync_connect: (args) => {
           const w = window as unknown as Record<string, unknown>;
           const { documentId, channel } = args as { documentId: string; channel: unknown };
