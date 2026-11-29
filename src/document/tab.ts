@@ -370,6 +370,8 @@ export async function mountDocumentTab({
   });
   // 選んでいない間のスクロールの位置。変更が入るたびに位置をずらす（docs/spec/sync.md の SYNC-012）。
   let scroll: StateEffect<unknown> | null = null;
+  /** 開き直したタブを選んでいない間の、選んだときにエディタの一番上に来るようにする行の先頭の位置。 */
+  let restoreTopAt: number | null = null;
   const editor = mountEditor(parts.editor, {
     ytext,
     fileName: info.name,
@@ -379,6 +381,8 @@ export async function mountDocumentTab({
       agentEditsUi.extension,
       EditorView.updateListener.of((update) => {
         if (scroll && update.docChanged) scroll = scroll.map(update.changes) ?? null;
+        if (restoreTopAt !== null && update.docChanged)
+          restoreTopAt = update.changes.mapPos(restoreTopAt);
         if (update.selectionSet || update.docChanged) onCommentTargetChange?.();
         if (update.selectionSet) onSessionChange?.();
       }),
@@ -415,12 +419,11 @@ export async function mountDocumentTab({
   });
   let markdown = isMarkdownFileName(info.name);
   previewHidesEditor = () => preview.mode === "only";
-  const scroller = editorScroller(editor.view);
   /** 最後に選んでいたときの、見えている範囲の一番上の行（1 から）。 */
   let topLine = restore?.topLine ?? 1;
   const measureTopLine = () => {
     if (isSelected() && editor.view.dom.isConnected && editor.view.scrollDOM.clientHeight > 0)
-      topLine = Math.floor(scroller.topLine()) + 1;
+      topLine = firstVisibleLine(editor.view);
     return topLine;
   };
   const onScroll = () => {
@@ -611,14 +614,10 @@ export async function mountDocumentTab({
     void synced.then(() => {
       const view = editor.view;
       const { anchor, scrollTo } = restoredPosition(view.state.doc, cursorLine, cursorColumn, top);
-      const effect = EditorView.scrollIntoView(scrollTo, { y: "start" });
-      if (isSelected() && view.dom.isConnected) {
-        view.dispatch({ selection: { anchor }, effects: effect });
-      } else {
-        // 選んでいない間はエディタを枠から外しているので、選んだときにスクロールする。
-        view.dispatch({ selection: { anchor } });
-        scroll = effect;
-      }
+      view.dispatch({ selection: { anchor } });
+      if (isSelected() && view.dom.isConnected) scrollLineToTop(view, scrollTo);
+      // 選んでいない間はエディタを枠から外しているので、選んだときにスクロールする。
+      else restoreTopAt = scrollTo;
     });
   }
 
@@ -675,7 +674,12 @@ export async function mountDocumentTab({
     activate() {
       const view = editor.view;
       view.requestMeasure();
-      if (scroll) {
+      if (restoreTopAt !== null) {
+        const at = restoreTopAt;
+        restoreTopAt = null;
+        scroll = null;
+        scrollLineToTop(view, at);
+      } else if (scroll) {
         const effect = scroll;
         scroll = null;
         view.dispatch({ effects: effect });
@@ -722,6 +726,49 @@ function placeDomSelection(view: EditorView): void {
   const from = view.domAtPos(anchor);
   const to = view.domAtPos(head);
   selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+}
+
+/** 一番上の行とみなすときに、前の行が上端に見えていても無視する高さ（px）。行の高さの小数の切り捨てを吸収する。 */
+const TOP_LINE_SLACK = 1;
+
+/**
+ * エディタの見えている範囲の一番上の行（1 から）。上端から収まっている最初の行で、前の行が
+ * {@link TOP_LINE_SLACK} 以下しか見えていないときは次の行を一番上とする（docs/spec/app.md の「開き直す」）。
+ */
+function firstVisibleLine(view: EditorView): number {
+  const height = view.scrollDOM.getBoundingClientRect().top - view.documentTop;
+  const block = view.lineBlockAtHeight(height);
+  const line = view.state.doc.lineAt(block.from).number;
+  return block.bottom - height <= TOP_LINE_SLACK && line < view.state.doc.lines ? line + 1 : line;
+}
+
+/** {@link scrollLineToTop} で、行の上端をスクロールの欄の上端に合わせ直す測り直しの回数の上限。 */
+const ALIGN_ROUNDS = 5;
+
+/**
+ * 位置 `pos` の行の上端を、エディタのスクロールの欄の上端に合わせる（開き直したタブの一番上の行。
+ * docs/spec/app.md の「開き直す」）。行の上端は {@link firstVisibleLine} と同じく CodeMirror の高さの表で測る。
+ * `EditorView.scrollIntoView` は使わない。行の箱ではなく文字の箱（行の高さより低い）を上端に合わせるうえ既定の余白
+ * （5px）が付くので、前の行が数 px 見えたり記録の行の上端が数 px 隠れたりし、一番上の行の測り方とずれる（#128）。
+ * スクロールしたあとに CodeMirror が行を描いて高さを測り直すと見積もりとの差の分だけ行がずれるので、測り直しのたびに
+ * 残ったずれを直す（ずれが 0.5px 未満になるか、{@link ALIGN_ROUNDS} 回まで）。
+ */
+function scrollLineToTop(view: EditorView, pos: number): void {
+  const align = (rounds: number) =>
+    view.requestMeasure({
+      key: scrollLineToTop,
+      read: (v) => {
+        const at = Math.min(pos, v.state.doc.length);
+        const top = v.scrollDOM.getBoundingClientRect().top - v.documentTop;
+        return v.lineBlockAt(at).top - top;
+      },
+      write: (offset, v) => {
+        if (Math.abs(offset) < 0.5) return;
+        v.scrollDOM.scrollTop += offset;
+        if (rounds > 1) align(rounds - 1);
+      },
+    });
+  align(ALIGN_ROUNDS);
 }
 
 /**
