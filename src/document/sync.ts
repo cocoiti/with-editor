@@ -35,6 +35,8 @@ export interface DocumentWindowInfo {
   encoding?: string;
   /** 文書の文字コードが BOM 付きか。 */
   bom?: boolean;
+  /** 保存するときに書く改行コード（docs/spec/files.md の「改行コード」）。 */
+  lineEnding?: "LF" | "CRLF";
   /** 控えから復元した文書で、初めてつないだ（知らせを出す。docs/spec/files.md の「復元」）。 */
   restored?: boolean;
 }

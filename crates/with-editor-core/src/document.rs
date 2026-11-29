@@ -40,8 +40,10 @@ pub const EXTERNAL_ORIGIN: &str = "external";
 /// 購読していて受け取っていないエージェントの編集の通知を、文書ごとに貯めておける数。
 const AGENT_EDIT_EVENT_CAPACITY: usize = 256;
 
-/// ファイルの改行コード。文書の中では LF にそろえ、保存のときに戻す。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ファイルの改行コード。文書の中では LF にそろえ、保存のときに戻す。画面へは `"LF"`・`"CRLF"` で渡す
+/// （下端の欄の改行コードの要素。`docs/spec/app.md` の「ウィンドウ」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum LineEnding {
     Lf,
     CrLf,

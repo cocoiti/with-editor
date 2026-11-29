@@ -14,7 +14,7 @@ use tauri::{
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
 use with_editor_core::{
-    document::Registry,
+    document::{LineEnding, Registry},
     files::{CANNOT_CREATE_TITLE, CANNOT_OPEN_TITLE, Notice},
     sync::{DocumentWindows, OpenedWindow, Relocation, SyncError},
     text::Charset,
@@ -51,6 +51,8 @@ pub struct DocumentWindowInfo {
     pub encoding: String,
     /// 文書の文字コードが BOM 付きか。
     pub bom: bool,
+    /// 保存するときに書く改行コード（下端の欄の改行コードの要素。`"LF"`・`"CRLF"`）。
+    pub line_ending: LineEnding,
     /// 控えから復元した文書で、画面が初めてつないだ（知らせ `保存されていなかった変更を復元しました` を出す。
     /// `docs/spec/files.md` の「復元」）。
     pub restored: bool,
@@ -225,6 +227,7 @@ pub fn document_sync_connect<R: Runtime>(
         external_change: status.external_change,
         encoding: status.encoding,
         bom: status.bom,
+        line_ending: status.line_ending,
         restored: document_windows.take_restored(&document_id),
     })
 }

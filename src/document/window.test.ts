@@ -382,6 +382,54 @@ describe("mountDocumentWindow", () => {
     expect(element?.textContent).toBe("Shift_JIS");
   });
 
+  it("下端の欄に左から接続中のエージェント・行と列・改行コード・文字コードを出し、カーソルが動いたら出し直す（APP-089）", async () => {
+    const { win, view } = await setup("一\n二三\n");
+    const bar = win.layout.statusBar.firstElementChild!;
+    expect([...bar.children].map((c) => c.className)).toEqual([
+      "agent-presence",
+      "cursor-status",
+      "line-ending-status",
+      "encoding-status",
+    ]);
+    const cursor = bar.querySelector(".cursor-status")!;
+    expect(cursor.textContent).toBe("行 1、列 1");
+    view.dispatch({ selection: { anchor: 4 } });
+    expect(cursor.textContent).toBe("行 2、列 3");
+    view.dispatch({ selection: { anchor: 5 } });
+    expect(cursor.textContent).toBe("行 3、列 1");
+    expect(bar.querySelector(".line-ending-status")?.textContent).toBe("LF");
+  });
+
+  it("ほかの変更でカーソルの行がずれたら行と列を出し直す（APP-092）", async () => {
+    const { backend, win, view } = await setup("1\n2\n3\n4\n5\n");
+    view.dispatch({ selection: { anchor: 8 } });
+    const cursor = win.layout.statusBar.querySelector(".cursor-status")!;
+    expect(cursor.textContent).toBe("行 5、列 1");
+    backend.doc.getText("content").insert(0, "a\nb\nc\n");
+    await flush();
+    expect(cursor.textContent).toBe("行 8、列 1");
+  });
+
+  it("改行コードはつないだときと保存の状態で出し直す（APP-090）", async () => {
+    const { menu, win } = await setup("a\nb\n", {
+      name: "crlf.md",
+      path: "/tmp/crlf.md",
+      encoding: "UTF-8",
+      bom: true,
+      lineEnding: "CRLF",
+    });
+    const lineEnding = win.layout.statusBar.querySelector(".line-ending-status")!;
+    expect(lineEnding.textContent).toBe("CRLF");
+    menu.send(DOCUMENT_SAVE_STATUS, {
+      dirty: false,
+      error: null,
+      encoding: "UTF-8",
+      bom: false,
+      lineEnding: "LF",
+    });
+    expect(lineEnding.textContent).toBe("LF");
+  });
+
   it("ファイルが見つからない間は、文字コードの要素を押せない", async () => {
     const { menu, win } = await setup("本文\n");
     const element = win.layout.statusBar.querySelector<HTMLButtonElement>(".encoding-status");
@@ -923,6 +971,22 @@ describe("表の文書", () => {
     expect(viewMenu).toHaveBeenLastCalledWith("table");
   });
 
+  it("下端の欄に、表で表示しているときは選んでいるセルの番地を、テキストで表示に戻したら行と列を出す（APP-094）", async () => {
+    const { win, menu } = await setupTabs({ "doc-1": "a,b\n1,2\n", "doc-2": "" }, [
+      "t.csv",
+      "b.md",
+    ]);
+    const cursor = () => win.layout.statusBar.querySelector(".cursor-status")?.textContent;
+    expect(cursor()).toBe("セル A1");
+    win.selected.table!.select({ row: 1, column: 1 });
+    expect(cursor()).toBe("セル B2");
+    win.selected.table!.select({ row: 0, column: 0 });
+    expect(cursor()).toBe("セル A1");
+    win.selected.table!.select({ row: 1, column: 1 });
+    menu.send(MENU_VIEW_TEXT);
+    expect(cursor()).toBe("行 2、列 3");
+  });
+
   it("表で表示している間の「取り消す」は表で確定したものを戻す", async () => {
     const { win, menu, backends } = await setupTabs({ "doc-1": FRUITS, "doc-2": "" }, [
       "a.csv",
@@ -1153,6 +1217,26 @@ describe("プレビュー", () => {
     expect(view.state.selection.main.from).toBe(4);
     expect(view.state.selection.main.to).toBe(6);
     expect(commentTarget).toHaveBeenLastCalledWith(true);
+  });
+
+  it("「プレビューだけ」では下端の欄に行と列を出さず、改行コードと文字コードは出す（APP-095）", async () => {
+    const { win, menu, select } = await setupTabs({ "doc-1": "# 見出し\n", "doc-2": "二\n" });
+    const status = () => win.layout.statusBar;
+    const cursor = () => status().querySelector<HTMLElement>(".cursor-status")!;
+    menu.send(MENU_PREVIEW_ONLY);
+    expect(cursor().hidden).toBe(true);
+    expect(status().querySelector(".line-ending-status")?.textContent).toBe("LF");
+    expect(status().querySelector(".encoding-status")?.textContent).toBe("UTF-8");
+
+    // ほかのタブはそのタブの出し方で出す。
+    await select("doc-2");
+    expect(cursor().hidden).toBe(false);
+    await select("doc-1");
+    expect(cursor().hidden).toBe(true);
+
+    menu.send(MENU_PREVIEW_ONLY);
+    expect(cursor().hidden).toBe(false);
+    expect(cursor().textContent).toBe("行 1、列 1");
   });
 
   it("「プレビューだけ」で「エージェントの編集」の一覧の行を押しても、エディタの選択を変えない（PREVIEW-007）", async () => {

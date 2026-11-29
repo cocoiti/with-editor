@@ -333,6 +333,8 @@ pub struct SaveStatus {
     pub encoding: String,
     /// 文書の文字コードが BOM 付きか（BOM のある文字コードのときだけ立つ）。
     pub bom: bool,
+    /// 保存するときに書く改行コード（下端の欄の改行コードの要素）。
+    pub line_ending: LineEnding,
 }
 
 impl Default for SaveStatus {
@@ -346,6 +348,7 @@ impl Default for SaveStatus {
             external_change: false,
             encoding: Charset::UTF_8.name().to_owned(),
             bom: false,
+            line_ending: LineEnding::Lf,
         }
     }
 }
@@ -458,9 +461,10 @@ struct State {
     invalid_encoding: Option<&'static str>,
     /// アプリの外でテキストでない内容に変わった。
     not_text: bool,
-    /// 文書の文字コードと BOM の有無（文書の `charset`・`bom` の写し。知らせる状態に入れる）。
+    /// 文書の文字コードと BOM の有無と改行コード（文書の `charset`・`bom`・`line_ending` の写し。知らせる状態に入れる）。
     charset: Charset,
     bom: bool,
+    line_ending: LineEnding,
     /// 外部の変更の帯が出ている間の、ディスクの内容（最後に読んだファイルの内容。改行は LF）。上書きの確かめの
     /// シートで尋ねている間も持つ（`confirming`）。
     disk: Option<String>,
@@ -493,6 +497,7 @@ impl State {
             external_change: self.disk.is_some() && !self.confirming,
             encoding: self.charset.name().to_owned(),
             bom: self.bom,
+            line_ending: self.line_ending,
         }
     }
 
@@ -556,7 +561,7 @@ impl Saver {
             let state = document.lock();
             let written = state.last_written().to_owned();
             let changed = state.content() != written;
-            let (charset, bom) = (state.charset(), state.bom());
+            let (charset, bom, line_ending) = (state.charset(), state.bom(), state.line_ending());
             let text: TextRef = state.doc().get_or_insert_text(CONTENT);
             let shared = Arc::new(Shared {
                 document: Arc::clone(&document),
@@ -570,6 +575,7 @@ impl Saver {
                     not_text: false,
                     charset,
                     bom,
+                    line_ending,
                     disk: None,
                     confirming: false,
                     bookmark,
@@ -580,6 +586,7 @@ impl Saver {
                     dirty: changed,
                     encoding: charset.name().to_owned(),
                     bom,
+                    line_ending,
                     ..SaveStatus::default()
                 }),
                 listeners,
@@ -1323,6 +1330,7 @@ impl Shared {
                 state.changed = changed;
                 state.charset = decoded.charset;
                 state.bom = decoded.bom;
+                state.line_ending = decoded.line_ending;
                 state.error = None;
                 state.invalid_encoding = None;
                 state.not_text = false;
@@ -1479,6 +1487,19 @@ mod tests {
     }
 
     #[test]
+    fn 画面へは改行コードを_lf_か_crlf_で渡す() {
+        let status = SaveStatus {
+            line_ending: LineEnding::CrLf,
+            ..SaveStatus::default()
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["lineEnding"], "CRLF");
+        assert_eq!(json["encoding"], "UTF-8");
+        let json = serde_json::to_value(SaveStatus::default()).unwrap();
+        assert_eq!(json["lineEnding"], "LF");
+    }
+
+    #[test]
     fn 題名は未保存のときだけファイル名の後ろに印を付ける() {
         assert_eq!(window_title("a.md", true), "a.md ●");
         assert_eq!(window_title("a.md", false), "a.md");
@@ -1498,7 +1519,14 @@ mod tests {
             fs::read(&path).unwrap(),
             b"\x93\xFA\x96\x7B\x8C\xEA\r\n\x93\xF1\x8D\x73\x96\xDA\r\n\x82\xA0"
         );
-        assert_eq!(saver.status(), sjis_status());
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                line_ending: LineEnding::CrLf,
+                ..sjis_status()
+            },
+            "下端の欄の改行コードの要素に CRLF を出させる"
+        );
     }
 
     #[test]
@@ -2889,12 +2917,18 @@ mod tests {
         let saver = unwatched(&document, Listeners::default());
         fs::write(&path, b"a\r\nb\r\n").unwrap();
 
+        assert_eq!(saver.status().line_ending, LineEnding::Lf);
         saver.reopen(Charset::UTF_8).unwrap();
 
         assert_eq!(document.content(), "a\nb\n");
         assert_eq!(
             document.lock().line_ending(),
             crate::document::LineEnding::CrLf
+        );
+        assert_eq!(
+            saver.status().line_ending,
+            LineEnding::CrLf,
+            "知らせる状態も変える"
         );
     }
 
@@ -2997,7 +3031,13 @@ mod tests {
             document.lock().line_ending(),
             crate::document::LineEnding::CrLf
         );
-        assert_eq!(saver.status(), sjis_status());
+        assert_eq!(
+            saver.status(),
+            SaveStatus {
+                line_ending: LineEnding::CrLf,
+                ..sjis_status()
+            }
+        );
         append(&document, "三");
         saver.save().unwrap();
         assert_eq!(

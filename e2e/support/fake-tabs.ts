@@ -23,6 +23,13 @@ export interface FakeFile {
   /** 絶対パス（省略すると `/Users/u/{name}`）。 */
   path?: string;
   content: string;
+  /**
+   * 本体が読んだファイルの文字コード・BOM・改行コード（`document_sync_connect` で画面に渡す。省略すると BOM のない
+   * `UTF-8`・`LF`）。下端の欄の文字コードと改行コードの要素（docs/spec/app.md の「ウィンドウ」）に出る。
+   */
+  encoding?: string;
+  bom?: boolean;
+  lineEnding?: "LF" | "CRLF";
 }
 
 /** 画面から届いた更新を正本に入れるときの出どころ（送り返さない）。 */
@@ -39,6 +46,10 @@ class FakeDocument {
   connects = 0;
   /** 本体につないだときに画面に渡すエージェントの記録とセッション（`agent_edits_connect`）。 */
   snapshot: { sessions: unknown[]; edits: AgentEditRecord[] } = { sessions: [], edits: [] };
+  /** 本体が読んだファイルの文字コード・BOM・改行コード（{@link FakeFile}）。 */
+  encoding = "UTF-8";
+  bom = false;
+  lineEnding: "LF" | "CRLF" = "LF";
 
   constructor(
     readonly id: string,
@@ -294,6 +305,9 @@ export class FakeTabs {
       file.content,
       this.nextId,
     );
+    if (file.encoding) d.encoding = file.encoding;
+    if (file.bom) d.bom = file.bom;
+    if (file.lineEnding) d.lineEnding = file.lineEnding;
     this.nextId += 1;
     d.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === FROM_WINDOW) return;
@@ -381,6 +395,9 @@ export class FakeTabs {
             saveError: null,
             missing: false,
             invalidEncoding: null,
+            encoding: d.encoding,
+            bom: d.bom,
+            lineEnding: d.lineEnding,
           },
         };
       }
