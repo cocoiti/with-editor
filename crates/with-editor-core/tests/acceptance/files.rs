@@ -1187,3 +1187,453 @@ async fn file_140_new_file_is_written_as_utf8_without_bom() -> anyhow::Result<()
     assert_eq!(fs::read(&new)?, b"\xE3\x81\x82");
     server.stop().await
 }
+
+// ---- 文字コードを指定して開き直す（FILE-143〜FILE-152・APP-070・APP-071 の本体の側） ----
+// 「メニュー・下端の欄で `{文字コード}` を選ぶ」は `DocumentWindows::reopen` を呼ぶこと、「確かめのシートが出る・出ない」は
+// 選んだ時点の保存の状態の `dirty`（未保存なら `reopen::confirmation` のシートを出してから呼ぶ。`src-tauri/src/reopen.rs`）、
+// 確かめの「キャンセル」は呼ばないこと、「開き直せませんのシート」は `ReopenError::failure` の値、「下端の欄の文字コード」は
+// 保存の状態の `encoding`・`bom` から作る表示の名前、「知らせ `{表示の名前} で開き直しました`」の表示の名前も同じもの、
+// 「一覧と ✓」は `reopen::choices` に読み替える。帯はファイルを監視せずに開き、監視の知らせを `check_file` を呼ぶことに
+// して出す（実時間で待たない）。シート・メニュー・ポップアップが画面に出ることは `e2e/files.spec.ts` と
+// `docs/manual-tests/files.md` で確かめる。
+
+/// Shift_JIS で `日本語\n` と書いた 7 バイト（推測で `windows-1250` になる）。
+const SHORT_SJIS: &[u8] = b"\x93\xFA\x96\x7B\x8C\xEA\n";
+
+/// 下端の欄に出す文字コードの表示の名前（知らせ `{表示の名前} で開き直しました` の表示の名前も同じ）。
+fn encoding_shown(windows: &DocumentWindows, label: &str) -> String {
+    let status = windows.save_status(label).expect("開いている");
+    with_editor_core::text::Charset::from_name(&status.encoding)
+        .unwrap_or_else(|| panic!("文字コードの名前: {}", status.encoding))
+        .display_name(status.bom)
+}
+
+/// 開き直す一覧の項目の名前と ✓・区切り（`|` は区切り、`✓` は ✓ の付いた項目）。
+fn shown_choices(current: Option<with_editor_core::text::Charset>) -> Vec<String> {
+    let mut shown = Vec::new();
+    for choice in with_editor_core::reopen::choices(current) {
+        if choice.separator_before {
+            shown.push("|".to_owned());
+        }
+        let name = choice.charset.name();
+        shown.push(if choice.checked {
+            format!("✓{name}")
+        } else {
+            name.to_owned()
+        });
+    }
+    shown
+}
+
+fn current_charset(
+    windows: &DocumentWindows,
+    label: &str,
+) -> Option<with_editor_core::text::Charset> {
+    with_editor_core::text::Charset::from_name(
+        &windows.save_status(label).expect("開いている").encoding,
+    )
+}
+
+#[tokio::test]
+async fn file_143_reopening_a_windows_1250_guess_as_shift_jis_reads_and_saves_shift_jis()
+-> anyhow::Result<()> {
+    use with_editor_core::text::Charset;
+    let server = TestServer::start().await?;
+    let s = server.dir().join("s.txt");
+    fs::write(&s, SHORT_SJIS)?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &s)?;
+    assert_eq!(encoding_shown(&windows, &window.label), "windows-1250");
+    assert!(!dirty(&windows, &window.label), "確かめのシートは出ない");
+
+    windows.reopen(&window.label, Charset::SHIFT_JIS)?;
+
+    assert_eq!(read_content(&client, &s).await?, "1\t日本語");
+    assert_eq!(encoding_shown(&windows, &window.label), "Shift_JIS");
+    assert!(!dirty(&windows, &window.label), "未保存の印は出ない");
+    window.process(&windows)?;
+    assert_eq!(window.content(), "日本語\n");
+
+    window.type_at_end(&windows, "追記")?;
+    windows.save(&window.label)?;
+
+    // 「追記」の Shift_JIS は 92 C7 8B 4C。
+    assert_eq!(
+        fs::read(&s)?,
+        [SHORT_SJIS, b"\x92\xC7\x8B\x4C".as_slice()].concat()
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_144_utf8_a_reopened_as_shift_jis_shows_the_invalid_sheet_and_changes_nothing()
+-> anyhow::Result<()> {
+    use with_editor_core::{reopen::ReopenError, text::Charset};
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "あ")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    assert!(!dirty(&windows, &window.label));
+
+    let error = windows
+        .reopen(&window.label, Charset::SHIFT_JIS)
+        .unwrap_err();
+
+    assert!(matches!(error, ReopenError::Invalid(_)), "{error:?}");
+    let sheet = error.failure("a.txt").expect("シートが出る");
+    assert_eq!(sheet.title, "“a.txt”を Shift_JIS で開き直せません");
+    assert_eq!(sheet.body, "Shift_JIS として正しくない部分があります。");
+    assert_eq!(read_content(&client, &a).await?, "1\tあ");
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-8");
+    assert!(!dirty(&windows, &window.label));
+    assert_eq!(fs::read(&a)?, "あ".as_bytes());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_145_unsaved_document_asks_and_cancel_keeps_and_reopen_reads_the_disk()
+-> anyhow::Result<()> {
+    use with_editor_core::{reopen, text::Charset};
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "abc\n")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    window.type_at_end(&windows, "x")?;
+
+    // UTF-8 を選んだ: 未保存なので確かめのシートが出る。
+    assert!(dirty(&windows, &window.label), "確かめのシートが出る");
+    let sheet = reopen::confirmation("a.txt", Charset::UTF_8);
+    assert_eq!(
+        (sheet.title.as_str(), sheet.body, sheet.reopen, sheet.cancel),
+        (
+            "“a.txt”を UTF-8 で開き直しますか?",
+            "保存していない変更は失われます。",
+            "開き直す",
+            "キャンセル"
+        )
+    );
+    // 「キャンセル」: 何もしない。
+    assert_eq!(read_content(&client, &a).await?, "1\tabc\n2\tx");
+    assert!(dirty(&windows, &window.label), "未保存の印が残る");
+
+    // もう一度選んで「開き直す」。
+    assert!(dirty(&windows, &window.label), "もう一度シートが出る");
+    windows.reopen(&window.label, Charset::UTF_8)?;
+
+    assert_eq!(read_content(&client, &a).await?, "1\tabc");
+    assert!(!dirty(&windows, &window.label), "未保存の印が消える");
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-8");
+    assert_eq!(read(&a), "abc\n", "ファイルは変わらない");
+    window.process(&windows)?;
+    assert_eq!(window.content(), "abc\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_146_reopen_that_fails_after_the_confirmation_keeps_the_unsaved_changes()
+-> anyhow::Result<()> {
+    use with_editor_core::{reopen::ReopenError, text::Charset};
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "あ")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    window.type_at_end(&windows, "x")?;
+    assert!(dirty(&windows, &window.label), "確かめのシートが出る");
+
+    // 確かめのシートで「開き直す」。
+    let error = windows
+        .reopen(&window.label, Charset::SHIFT_JIS)
+        .unwrap_err();
+
+    assert!(matches!(error, ReopenError::Invalid(_)), "{error:?}");
+    assert_eq!(
+        error.failure("a.txt").expect("シートが出る").title,
+        "“a.txt”を Shift_JIS で開き直せません"
+    );
+    assert_eq!(read_content(&client, &a).await?, "1\tあx");
+    assert!(dirty(&windows, &window.label), "未保存の印が残る");
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-8");
+    window.process(&windows)?;
+    assert_eq!(window.content(), "あx");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_147_reopen_adds_no_agent_edit_and_keeps_the_document_id_and_path()
+-> anyhow::Result<()> {
+    use with_editor_core::text::Charset;
+    let server = TestServer::start().await?;
+    let s = server.dir().join("s.txt");
+    fs::write(&s, SHORT_SJIS)?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &s)?;
+    let before = list_documents(&client).await?;
+    let agent_edits = || {
+        windows
+            .document(&window.label)
+            .expect("文書")
+            .agent_edits_and_subscribe()
+            .0
+            .len()
+    };
+    assert_eq!(agent_edits(), 0);
+
+    windows.reopen(&window.label, Charset::SHIFT_JIS)?;
+
+    assert_eq!(agent_edits(), 0, "エージェントの編集の一覧に項目が増えない");
+    let after = list_documents(&client).await?;
+    assert_eq!(after[0]["documentId"], before[0]["documentId"]);
+    assert_eq!(after[0]["path"], before[0]["path"]);
+    assert_eq!(after[0]["path"], json!(path_str(&s)));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_148_reopen_is_refused_while_the_file_is_missing() -> anyhow::Result<()> {
+    use with_editor_core::{reopen::ReopenError, save::Checked, text::Charset};
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "abc\n")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    fs::remove_file(&a)?;
+    assert_eq!(windows.check_file(&window.label), Some(Checked::Missing));
+    assert!(windows.save_status(&window.label).unwrap().missing);
+
+    // 押せない項目・要素の代わりに直接呼んでも、何も変わらず、シートも出さない。
+    let error = windows.reopen(&window.label, Charset::UTF_8).unwrap_err();
+    assert!(matches!(error, ReopenError::Missing), "{error:?}");
+    assert!(error.failure("a.txt").is_none());
+    assert_eq!(read_content(&client, &a).await?, "1\tabc");
+    assert!(windows.save_status(&window.label).unwrap().missing);
+    assert!(!a.exists());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_149_reopening_as_utf8_while_the_invalid_encoding_banner_is_shown_imports_the_file()
+-> anyhow::Result<()> {
+    use with_editor_core::{save::Checked, text::Charset};
+    let server = TestServer::start().await?;
+    let sjis = server.dir().join("sjis.txt");
+    fs::write(&sjis, SJIS)?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &sjis)?;
+    assert_eq!(encoding_shown(&windows, &window.label), "Shift_JIS");
+
+    let temp = sjis.with_file_name(".external.tmp");
+    fs::write(&temp, "あ\n")?;
+    fs::rename(&temp, &sjis)?;
+    assert_eq!(
+        windows.check_file(&window.label),
+        Some(Checked::InvalidEncoding)
+    );
+    let status = windows.save_status(&window.label).unwrap();
+    assert_eq!(
+        status
+            .invalid_encoding
+            .as_deref()
+            .map(with_editor_core::save::invalid_encoding_message)
+            .as_deref(),
+        Some("アプリの外で Shift_JIS として正しくない内容に変わったため、取り込みませんでした")
+    );
+    assert!(!status.dirty, "確かめのシートは出ない");
+
+    windows.reopen(&window.label, Charset::UTF_8)?;
+
+    assert_eq!(read_content(&client, &sjis).await?, "1\tあ");
+    let status = windows.save_status(&window.label).unwrap();
+    assert_eq!(status.invalid_encoding, None, "帯が消える: {status:?}");
+    assert!(!status.dirty, "{status:?}");
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-8");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_150_unreadable_file_shows_the_cannot_reopen_sheet_with_the_reason()
+-> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use with_editor_core::{reopen::ReopenError, text::Charset};
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "abc\n")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o000))?;
+    if fs::read(&a).is_ok() {
+        // root で動いていて権限を外しても読める。
+        fs::set_permissions(&a, fs::Permissions::from_mode(0o644))?;
+        return server.stop().await;
+    }
+    // 「開く」の `開けません: {理由}` の理由（同じく読めないファイルを開いたとき）。
+    let other = server.write("other.txt", "x")?;
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000))?;
+    let open_notice = windows.open(&server.registry, &other).unwrap_err().notice();
+
+    let result = windows.reopen(&window.label, Charset::UTF_8);
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o644))?;
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o644))?;
+
+    let error = result.unwrap_err();
+    assert!(matches!(error, ReopenError::Unreadable(_)), "{error:?}");
+    let sheet = error.failure("a.txt").expect("シートが出る");
+    assert_eq!(sheet.title, "“a.txt”を開き直せません");
+    let reason = open_notice
+        .body
+        .strip_prefix("開けません: ")
+        .expect("開けません: {理由}");
+    assert!(!sheet.body.is_empty());
+    assert_eq!(sheet.body, reason, "理由は「開く」と同じ文");
+    assert_eq!(read_content(&client, &a).await?, "1\tabc");
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-8");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_151_utf16_le_without_bom_is_read_without_the_binary_check_and_saved_without_bom()
+-> anyhow::Result<()> {
+    use with_editor_core::{save::Checked, text::Charset};
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "a\n")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &a)?;
+
+    let temp = a.with_file_name(".external.tmp");
+    fs::write(&temp, b"a\0\n\0")?;
+    fs::rename(&temp, &a)?;
+    assert_eq!(windows.check_file(&window.label), Some(Checked::NotText));
+    assert!(windows.save_status(&window.label).unwrap().not_text);
+
+    windows.reopen(&window.label, Charset::UTF_16_LE)?;
+
+    assert_eq!(read_content(&client, &a).await?, "1\ta");
+    let status = windows.save_status(&window.label).unwrap();
+    assert!(!status.not_text, "帯が消える: {status:?}");
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-16 LE");
+
+    window.process(&windows)?;
+    window.type_at_end(&windows, "あ")?;
+    windows.save(&window.label)?;
+
+    assert_eq!(fs::read(&a)?, b"a\0\n\0\x42\x30");
+    // そのあとの監視の読み込み（3 秒の間に届く知らせ）でも、テキストでない内容の帯は出ない。
+    let checked = windows.check_file(&window.label);
+    assert_ne!(checked, Some(Checked::NotText));
+    let status = windows.save_status(&window.label).unwrap();
+    assert!(!status.not_text && !status.dirty, "{status:?}");
+    assert_eq!(read_content(&client, &a).await?, "1\ta\n2\tあ");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_152_bom_is_kept_for_the_same_encoding_and_not_stripped_by_windows_1252()
+-> anyhow::Result<()> {
+    use with_editor_core::text::Charset;
+    let server = TestServer::start().await?;
+    let bom = server.dir().join("bom.txt");
+    fs::write(&bom, b"\xEF\xBB\xBFa\n")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &bom)?;
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-8（BOM 付き）");
+
+    windows.reopen(&window.label, Charset::UTF_8)?;
+
+    assert_eq!(encoding_shown(&windows, &window.label), "UTF-8（BOM 付き）");
+    assert_eq!(read_content(&client, &bom).await?, "1\ta");
+
+    windows.reopen(&window.label, Charset::WINDOWS_1252)?;
+
+    assert_eq!(read_content(&client, &bom).await?, "1\tï»¿a");
+    assert_eq!(encoding_shown(&windows, &window.label), "windows-1252");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_152_reopening_with_the_same_encoding_reads_the_file_again() -> anyhow::Result<()> {
+    use with_editor_core::text::Charset;
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "abc\n")?;
+    let windows = DocumentWindows::new().without_watching();
+    let client = server.connect().await?;
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    // 監視の知らせが届く前に、ファイルが変わっている。
+    fs::write(&a, "def\n")?;
+
+    windows.reopen(&window.label, Charset::UTF_8)?;
+
+    assert_eq!(read_content(&client, &a).await?, "1\tdef");
+    assert!(!dirty(&windows, &window.label));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn app_070_app_071_choices_are_in_order_and_only_the_current_encoding_is_checked()
+-> anyhow::Result<()> {
+    use with_editor_core::text::Charset;
+    let server = TestServer::start().await?;
+    let a = server.write("a.txt", "abc\n")?;
+    let s = server.dir().join("s.txt");
+    fs::write(&s, SHORT_SJIS)?;
+    let windows = DocumentWindows::new().without_watching();
+    let a_window = FakeWindow::open(&windows, &server, &a)?;
+    let s_window = FakeWindow::open(&windows, &server, &s)?;
+
+    assert_eq!(encoding_shown(&windows, &a_window.label), "UTF-8");
+    assert_eq!(
+        shown_choices(current_charset(&windows, &a_window.label)),
+        [
+            "✓UTF-8",
+            "UTF-16 LE",
+            "UTF-16 BE",
+            "Shift_JIS",
+            "EUC-JP",
+            "ISO-2022-JP",
+            "|",
+            "windows-1252",
+            "GBK",
+            "Big5",
+            "EUC-KR"
+        ]
+    );
+    // 推測で windows-1250 になった文書では、どの項目にも ✓ が付かない。
+    assert_eq!(encoding_shown(&windows, &s_window.label), "windows-1250");
+    assert!(
+        !shown_choices(current_charset(&windows, &s_window.label))
+            .iter()
+            .any(|c| c.starts_with('✓'))
+    );
+    // 選んでいるタブの文書の文字コードに ✓（開き直したあとの文字コード）。
+    windows.reopen(&s_window.label, Charset::SHIFT_JIS)?;
+    let shown = shown_choices(current_charset(&windows, &s_window.label));
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|c| c.starts_with('✓'))
+            .collect::<Vec<_>>(),
+        ["✓Shift_JIS"]
+    );
+    // 前に文書のウィンドウがないとき（一覧は ✓ なし）。
+    assert!(!shown_choices(None).iter().any(|c| c.starts_with('✓')));
+    server.stop().await
+}
