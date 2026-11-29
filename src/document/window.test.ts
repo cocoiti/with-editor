@@ -889,6 +889,31 @@ describe("プレビュー", () => {
     expect(commentTarget).toHaveBeenLastCalledWith(true);
   });
 
+  it("「プレビューだけ」で「エージェントの編集」の一覧の行を押しても、エディタの選択を変えない（PREVIEW-007）", async () => {
+    const { win, menu, backends } = await setupTabs({
+      "doc-1": "一行目\n二行目\n三行目\n",
+      "doc-2": "",
+    });
+    menu.send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
+    const edit = agentEdit(backends.get("doc-1")!.doc.getText("content"), 8, 3, "参行目", {
+      tool: "replace_text",
+    });
+    await flush();
+    menu.send(AGENT_EDIT_ADDED, { ...edit, documentId: "doc-1" });
+    const view = win.editor.view;
+    view.dispatch({ selection: { anchor: 4, head: 6 } });
+
+    menu.send(MENU_PREVIEW_ONLY);
+    win.layout.side.querySelector<HTMLElement>(".agent-edits-row")!.click();
+    expect(view.state.selection.main.from).toBe(4);
+    expect(view.state.selection.main.to).toBe(6);
+    expect(document.activeElement).not.toBe(view.contentDOM);
+
+    menu.send(MENU_PREVIEW_ONLY);
+    expect(view.state.selection.main.from).toBe(4);
+    expect(view.state.selection.main.to).toBe(6);
+  });
+
   it("「プレビューを横に表示」と「プレビューだけを表示」の間は直接移る", async () => {
     const { win, menu } = await setupTabs({ "doc-1": "# a\n", "doc-2": "" });
     menu.send(MENU_PREVIEW_SPLIT);

@@ -283,19 +283,22 @@ export async function mountDocumentTab({
   if (info.restored) notify(RESTORED_MESSAGE, RESTORED_NOTICE_MS);
   let tableView: TableView | null = null;
   let mode: ViewMode | null = null;
+  /** プレビューだけを表示しているか（プレビューを作ったら決まる）。 */
+  let previewHidesEditor = () => false;
   const agentEditsUi = createAgentEditsUi(parts, doc, {
     listen,
     backend: agentEdits,
-    // 表で表示しているときは、一覧の行を押すと範囲の始まりを含むセルを選ぶ。
     selectRange: (from) => {
+      // プレビューだけを表示しているときは、隠れたエディタのカーソル・選択範囲を変えない
+      // （docs/spec/preview.md の「プレビューだけ」）。
+      if (mode !== "table" && previewHidesEditor()) return true;
+      // 表で表示しているときは、一覧の行を押すと範囲の始まりを含むセルを選ぶ。
       if (mode !== "table" || !tableView) return false;
       tableView.selectAt(from);
       tableView.activate();
       return true;
     },
   });
-  /** プレビューだけを表示しているか（プレビューを作ったら決まる）。 */
-  let previewHidesEditor = () => false;
   const commentsUi = createCommentsUi(parts.comments, doc, ytext, {
     listen,
     backend: comments,
