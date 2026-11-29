@@ -1,0 +1,378 @@
+import type { Page } from "@playwright/test";
+import { toBase64 } from "lib0/buffer";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+import type { AgentEditRecord } from "./fake-canonical";
+import { emitEvent, mockIpc } from "./mock-ipc";
+
+/** 本体が文書のウィンドウに送るタブの並び（イベント `document-tabs` と `document_window_tabs` の戻り値）。 */
+export interface TabsPayload {
+  revision: number;
+  tabs: { documentId: string; name: string; path: string; dirty: boolean }[];
+  selected: string;
+}
+
+/** 開いておくファイル。 */
+export interface FakeFile {
+  name: string;
+  /** 絶対パス（省略すると `/Users/u/{name}`）。 */
+  path?: string;
+  content: string;
+}
+
+/** 画面から届いた更新を正本に入れるときの出どころ（送り返さない）。 */
+const FROM_WINDOW = "fake-tabs:window";
+
+/** 1 つの文書の正本（Yjs の `Doc`、共有の文字列の名前は `content`）。 */
+class FakeDocument {
+  readonly doc = new Y.Doc();
+  readonly text: Y.Text;
+  dirty = false;
+  /** 真のあいだ、画面→本体の送信をすべて失敗させる。 */
+  failing = false;
+  failures = 0;
+  connects = 0;
+  /** 本体につないだときに画面に渡すエージェントの記録とセッション（`agent_edits_connect`）。 */
+  snapshot: { sessions: unknown[]; edits: AgentEditRecord[] } = { sessions: [], edits: [] };
+
+  constructor(
+    readonly id: string,
+    readonly name: string,
+    readonly path: string,
+    content: string,
+    clientId: number,
+  ) {
+    this.doc.clientID = clientId;
+    this.text = this.doc.getText("content");
+    this.text.insert(0, content);
+  }
+
+  content(): string {
+    return this.text.toString();
+  }
+}
+
+/**
+ * タブのある文書のウィンドウ（ラベル `window-1`）の本体を Node の側で模したもの（docs/spec/app.md の「タブ」・
+ * docs/adr/2026-11-29-tabs-address-documents-by-id.md）。
+ *
+ * - タブの並びと選んでいるタブを持ち、変えたら `document-tabs` を送る。画面からの `tab_select`・`tab_select_number`・
+ *   `tab_step`・`tab_close` は SPEC の「選ぶ・切り替える」「閉じる」のとおりに並びを変える
+ * - 文書ごとに正本を持ち、`document_sync_connect`（引数 `documentId`）の Channel と `document_sync`（ヘッダ
+ *   `document-id`）で y-sync のメッセージをやりとりする。画面から人間の変更が届いたらその文書を未保存にする
+ * - 呼ばれたコマンドは window.__IPC_CALLS__ に残る
+ */
+export class FakeTabs {
+  private readonly docs = new Map<string, FakeDocument>();
+  private order: string[] = [];
+  private selectedId: string;
+  private revision = 1;
+  private nextId = 1;
+  private page: Page | null = null;
+  private outgoing: Promise<void> = Promise.resolve();
+
+  /** `files` をこの順にタブにし、`selected` 番目（0 から。省略するといちばん右）を選ぶ。 */
+  constructor(files: FakeFile[], selected = files.length - 1) {
+    for (const file of files) this.add(file);
+    this.selectedId = this.order[selected];
+  }
+
+  /** 文書の ID（左から `doc-1`・`doc-2`…）。 */
+  ids(): string[] {
+    return [...this.order];
+  }
+
+  selected(): string {
+    return this.selectedId;
+  }
+
+  /** 文書 `id` の正本の内容（MCP の `read_document` が読むもの）。 */
+  content(id: string): string {
+    return this.doc(id).content();
+  }
+
+  doc(id: string): FakeDocument {
+    const doc = this.docs.get(id);
+    if (!doc) throw new Error(`文書 ${id} はない`);
+    return doc;
+  }
+
+  /** 今のタブの並び。 */
+  payload(): TabsPayload {
+    return {
+      revision: this.revision,
+      tabs: this.order.map((id) => {
+        const d = this.doc(id);
+        return { documentId: id, name: d.name, path: d.path, dirty: d.dirty };
+      }),
+      selected: this.selectedId,
+    };
+  }
+
+  /** `page` を、この本体の文書のウィンドウ（ラベル `window-1`）としてつなぐ（`page.goto` の前に呼ぶ）。 */
+  async attach(page: Page): Promise<void> {
+    this.page = page;
+    await page.exposeFunction("__fakeTabs", (cmd: string, args: unknown) => this.handle(cmd, args));
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      const channels: Record<string, { onmessage: (m: number[]) => void }> = {};
+      w.__tabChannels = channels;
+      w.__callTabs = async (cmd: string, args: unknown) => {
+        const result = (await (
+          w.__fakeTabs as (c: string, a: unknown) => Promise<{ value?: unknown; error?: string }>
+        )(cmd, args)) as { value?: unknown; error?: string };
+        // Tauri と同じく、失敗は文字列で投げる。
+        if (result.error !== undefined) throw result.error;
+        return result.value;
+      };
+      w.__deliverToTab = (id: string, bytes: number[]) => {
+        channels[id]?.onmessage(bytes);
+      };
+    });
+    const call = (cmd: string) =>
+      `(args) => window.__callTabs(${JSON.stringify(cmd)}, args === undefined ? null : args)`;
+    await mockIpc(
+      page,
+      {
+        document_window_tabs: new Function(`return ${call("tabs")}`)(),
+        tab_select: new Function(`return ${call("select")}`)(),
+        tab_select_number: new Function(`return ${call("selectNumber")}`)(),
+        tab_step: new Function(`return ${call("step")}`)(),
+        tab_close: new Function(`return ${call("close")}`)(),
+        agent_edits_connect: new Function(`return ${call("agentEdits")}`)(),
+        document_flushed: new Function(`return ${call("flushed")}`)(),
+        document_save_in_place: () => null,
+        document_save_as: () => null,
+        document_sync_connect: (args) => {
+          const w = window as unknown as Record<string, unknown>;
+          const { documentId, channel } = args as { documentId: string; channel: unknown };
+          (w.__tabChannels as Record<string, unknown>)[documentId] = channel;
+          return (w.__callTabs as (c: string, a: unknown) => Promise<unknown>)("connect", {
+            documentId,
+          });
+        },
+        document_sync: (args, options) => {
+          const w = window as unknown as Record<string, unknown>;
+          const headers = (options as { headers?: unknown } | undefined)?.headers;
+          const documentId =
+            headers instanceof Headers
+              ? headers.get("document-id")
+              : Array.isArray(headers)
+                ? (headers.find((h: [string, string]) => h[0] === "document-id") ?? [])[1]
+                : (headers as Record<string, string> | undefined)?.["document-id"];
+          const bytes = Array.from(args as Uint8Array);
+          return (w.__callTabs as (c: string, a: unknown) => Promise<unknown>)("sync", {
+            documentId,
+            bytes,
+          });
+        },
+      },
+      { label: "window-1" },
+    );
+  }
+
+  /** 新しいファイルを、選んでいるタブのすぐ右に開いて選ぶ（Cmd+O）。文書の ID を返す。 */
+  async open(file: FakeFile): Promise<string> {
+    const id = this.add(file, this.order.indexOf(this.selectedId) + 1);
+    this.selectedId = id;
+    await this.changed();
+    return id;
+  }
+
+  /** 本体の側でタブを選んだ（メニューの「次のタブを表示」・すでに開いているファイルを開き直す）。 */
+  async select(id: string): Promise<void> {
+    this.doc(id);
+    this.selectedId = id;
+    await this.changed();
+  }
+
+  /** 本体の側でタブを閉じた（Cmd+W）。 */
+  async close(id: string): Promise<void> {
+    this.closeTab(id);
+    await this.changed();
+  }
+
+  /** 文書 `id` の保存の状態（未保存の印）を変える。 */
+  async setDirty(id: string, dirty: boolean): Promise<void> {
+    this.doc(id).dirty = dirty;
+    await this.changed();
+  }
+
+  /** エージェントが文書 `id` の正本の `index`（UTF-16）に `text` を入れたことにする（記録は送らない）。 */
+  agentInsert(id: string, text: string, index?: number): void {
+    const d = this.doc(id);
+    d.doc.transact(() => d.text.insert(index ?? d.text.length, text), "agent");
+  }
+
+  /**
+   * エージェントが文書 `id` の正本の `index` から `remove` 文字を消して `insert` を入れたことにし、本体が送る
+   * 記録のイベント `agent-edit-added`（`documentId` 付き）を送る。範囲の符号化は e2e/support/fake-canonical.ts と同じ。
+   */
+  async agentEdit(
+    id: string,
+    index: number,
+    remove: number,
+    insert: string,
+    record: {
+      editId: string;
+      sessionId: string | null;
+      agentName: string;
+      tool: string;
+      at: string;
+    },
+  ): Promise<AgentEditRecord> {
+    const d = this.doc(id);
+    const deletedText = d.content().slice(index, index + remove);
+    d.doc.transact(() => {
+      if (remove > 0) d.text.delete(index, remove);
+      if (insert) d.text.insert(index, insert);
+    }, record.editId);
+    const encode = (at: number, assoc: number) =>
+      toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(d.text, at, assoc)));
+    const start = encode(index, 0);
+    const end = insert === "" ? start : encode(index + insert.length, -1);
+    const edit: AgentEditRecord = { ...record, deletedText, insertedText: insert, start, end };
+    await this.outgoing;
+    await emitEvent(this.requirePage(), "agent-edit-added", { documentId: id, ...edit });
+    return edit;
+  }
+
+  private add(file: FakeFile, at = this.order.length): string {
+    const id = `doc-${this.nextId}`;
+    const d = new FakeDocument(
+      id,
+      file.name,
+      file.path ?? `/Users/u/${file.name}`,
+      file.content,
+      this.nextId,
+    );
+    this.nextId += 1;
+    d.doc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin === FROM_WINDOW) return;
+      const encoder = encoding.createEncoder();
+      syncProtocol.writeUpdate(encoder, update);
+      this.send(id, encoding.toUint8Array(encoder));
+    });
+    this.docs.set(id, d);
+    this.order.splice(at, 0, id);
+    return id;
+  }
+
+  private closeTab(id: string): void {
+    const index = this.order.indexOf(id);
+    if (index < 0) return;
+    this.order.splice(index, 1);
+    if (this.selectedId === id && this.order.length > 0) {
+      this.selectedId = this.order[Math.min(index, this.order.length - 1)];
+    }
+  }
+
+  private async changed(): Promise<void> {
+    this.revision += 1;
+    if (this.page) await emitEvent(this.page, "document-tabs", this.payload());
+  }
+
+  private requirePage(): Page {
+    if (!this.page) throw new Error("ページにつないでいない");
+    return this.page;
+  }
+
+  private async handle(cmd: string, args: unknown): Promise<{ value?: unknown; error?: string }> {
+    const a = (args ?? {}) as Record<string, unknown>;
+    switch (cmd) {
+      case "tabs":
+        return { value: this.payload() };
+      case "select": {
+        const id = String(a.documentId);
+        if (!this.order.includes(id)) return { error: `タブ ${id} はない` };
+        if (id !== this.selectedId) {
+          this.selectedId = id;
+          void this.changed();
+        }
+        return { value: null };
+      }
+      case "selectNumber": {
+        const n = Number(a.number);
+        const index = n === 9 ? this.order.length - 1 : n - 1;
+        const id = this.order[index];
+        if (n >= 1 && n <= 9 && id !== undefined && id !== this.selectedId) {
+          this.selectedId = id;
+          void this.changed();
+        }
+        return { value: null };
+      }
+      case "step": {
+        if (this.order.length > 1) {
+          const i = this.order.indexOf(this.selectedId);
+          const next = (i + (a.forward ? 1 : -1) + this.order.length) % this.order.length;
+          this.selectedId = this.order[next];
+          void this.changed();
+        }
+        return { value: null };
+      }
+      case "close": {
+        this.closeTab(String(a.documentId));
+        void this.changed();
+        return { value: null };
+      }
+      case "agentEdits":
+        return { value: this.doc(String(a.documentId)).snapshot };
+      case "flushed":
+        return { value: null };
+      case "connect": {
+        const d = this.doc(String(a.documentId));
+        d.connects += 1;
+        return {
+          value: { name: d.name, path: d.path, saveError: null, missing: false, notUtf8: false },
+        };
+      }
+      case "sync":
+        return this.sync(String(a.documentId), a.bytes as number[]);
+      default:
+        return { error: `模していないコマンド: ${cmd}` };
+    }
+  }
+
+  private async sync(id: string, bytes: number[]): Promise<{ value?: unknown; error?: string }> {
+    const d = this.docs.get(id);
+    if (!d) return { error: `文書 ${id} はない` };
+    if (d.failing) {
+      d.failures += 1;
+      return { error: "本体に送れません" };
+    }
+    const before = d.content();
+    const decoder = decoding.createDecoder(Uint8Array.from(bytes));
+    const reply = encoding.createEncoder();
+    const type = syncProtocol.readSyncMessage(decoder, reply, d.doc, FROM_WINDOW);
+    if (encoding.length(reply) > 0) this.send(id, encoding.toUint8Array(reply));
+    if (type === syncProtocol.messageYjsSyncStep1) {
+      const step1 = encoding.createEncoder();
+      syncProtocol.writeSyncStep1(step1, d.doc);
+      this.send(id, encoding.toUint8Array(step1));
+    }
+    await this.outgoing;
+    // 人間の変更が届いたら、書き終わるまで未保存（本体はタブの印を document-tabs で送る）。
+    if (d.content() !== before && !d.dirty) {
+      d.dirty = true;
+      void this.changed();
+    }
+    return { value: null };
+  }
+
+  private send(id: string, message: Uint8Array): void {
+    const page = this.page;
+    if (!page) return;
+    const bytes = Array.from(message);
+    this.outgoing = this.outgoing.then(() =>
+      page.evaluate(
+        ([i, b]) => {
+          const w = window as unknown as { __deliverToTab: (id: string, m: number[]) => void };
+          w.__deliverToTab(i as string, b as number[]);
+        },
+        [id, bytes] as const,
+      ),
+    );
+  }
+}

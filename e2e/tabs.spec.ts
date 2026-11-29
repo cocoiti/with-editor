@@ -1,0 +1,794 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { type FakeFile, FakeTabs } from "./support/fake-tabs";
+import { emitEvent } from "./support/mock-ipc";
+
+// 文書のウィンドウのタブ（docs/spec/app.md の「タブ」）と、タブで読み替える editor.md・files.md・sync.md・
+// agent-edits.md の条件の、画面の側の受け入れテスト。
+// 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `window-1`）、本体（タブの並び・文書ごとの正本と同期）は
+// e2e/support/fake-tabs.ts で模す。タブの並びを変えるのは本体なので、Cmd+O・メニューの Cmd+W は本体の側で
+// タブを変えて `document-tabs` を送ることに読み替える。メニューの「取り消す」（Cmd+Z）は本体がウィンドウに送る
+// `menu-undo`、「エージェントの編集」は `menu-agent-edits` で模す。
+// 本体の側（並びの規則・閉じる・終了・ファイルへの書き込み）は crates/with-editor-core/tests/acceptance/tabs.rs で、
+// OS のウィンドウ・ネイティブのダイアログ・メニュー・ウィンドウの題名は docs/manual-tests/app.md で確かめる。
+// 待ちは要素の状態で待ち、実時間では待たない（つなぎ直しの 1 秒は時計を差し替えて進める）。
+
+const WIDTH = 800;
+const HEIGHT = 600;
+test.use({ viewport: { width: WIDTH, height: HEIGHT } });
+
+const BLUE = "#2563eb";
+const RED = "#dc2626";
+const GREEN = "#16a34a";
+
+function rgb(hex: string, alpha?: number): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return alpha === undefined ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 文書のウィンドウを開き、選んでいるタブの文書の内容が出るまで待つ。 */
+async function openTabs(page: Page, files: FakeFile[], selected?: number): Promise<FakeTabs> {
+  const fake = new FakeTabs(files, selected);
+  await fake.attach(page);
+  await page.goto("/");
+  await expect(page.getByRole("tablist")).toBeVisible();
+  const shown = files[selected ?? files.length - 1];
+  await expect(editor(page)).toContainText(shown.content.split("\n")[0]);
+  return fake;
+}
+
+const editor = (page: Page): Locator => page.locator(".cm-content");
+const tabs = (page: Page): Locator => page.getByRole("tablist").getByRole("tab");
+
+/** 読み上げの名前が `name` で始まるタブ（`a.md` と `a.md 未保存` の両方）。 */
+function tab(page: Page, name: string): Locator {
+  return page.getByRole("tab", { name: new RegExp(`^${escapeRegExp(name)}( |$)`) });
+}
+
+function closeButton(page: Page, name: string): Locator {
+  return page.getByRole("button", { name: `${name} を閉じる`, exact: true });
+}
+
+/** 目に見えているか（不透明度 0・visibility: hidden も見えていないとする）。 */
+function shown(locator: Locator): Promise<boolean> {
+  return locator.evaluate((el) =>
+    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+  );
+}
+
+/** 左から順の、タブの読み上げの名前。 */
+function tabNames(page: Page): Promise<string[]> {
+  return tabs(page).evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") ?? ""));
+}
+
+/** 選んでいるタブ（aria-selected=true）の読み上げの名前。 */
+function selectedTabs(page: Page): Promise<string[]> {
+  return tabs(page).evaluateAll((els) =>
+    els
+      .filter((el) => el.getAttribute("aria-selected") === "true")
+      .map((el) => el.getAttribute("aria-label") ?? ""),
+  );
+}
+
+function ipcCalls(page: Page, cmd: string): Promise<unknown[]> {
+  return page.evaluate(
+    (c) =>
+      (window as unknown as { __IPC_CALLS__: { cmd: string; args: unknown }[] }).__IPC_CALLS__
+        .filter((call) => call.cmd === c)
+        .map((call) => call.args),
+    cmd,
+  );
+}
+
+/** タブを押して、その文書がエディタに出るまで待つ。 */
+async function selectTab(page: Page, name: string, firstLine: string): Promise<void> {
+  await tab(page, name).click();
+  await expect(tab(page, name)).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toContainText(firstLine);
+}
+
+/** エディタの見える範囲に上端から下端まで収まっている行の内容。 */
+function visibleLines(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const scroller = document.querySelector(".cm-scroller")!;
+    const view = scroller.getBoundingClientRect();
+    return Array.from(document.querySelectorAll(".cm-line"))
+      .filter((line) => {
+        const rect = line.getBoundingClientRect();
+        return rect.height > 0 && rect.top >= view.top && rect.bottom <= view.bottom;
+      })
+      .map((line) => line.textContent ?? "");
+  });
+}
+
+/** 100 行目あたりがエディタの上端に来るまでスクロールする。 */
+async function scrollToAbout100(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".cm-scroller")!;
+    const line = document.querySelector(".cm-line")!;
+    scroller.scrollTop = line.getBoundingClientRect().height * 97;
+  });
+  await expect.poll(async () => (await visibleLines(page)).includes("元の105行目")).toBe(true);
+}
+
+const lines200 = Array.from({ length: 200 }, (_, i) => `元の${i + 1}行目`).join("\n") + "\n";
+
+function session(sessionId: string, name: string, minute: number) {
+  return {
+    sessionId,
+    name,
+    startedAt: `2026-11-28T00:${String(minute).padStart(2, "0")}:00.000Z`,
+  };
+}
+
+const statusBar = (page: Page): Locator => page.locator(".document-status");
+function presenceMark(page: Page, name: string): Locator {
+  return statusBar(page)
+    .locator("span", { has: page.getByText(name, { exact: true }) })
+    .getByText("●", { exact: true });
+}
+function highlight(page: Page, text: string): Locator {
+  return editor(page)
+    .locator("span")
+    .filter({ hasText: new RegExp(`^${text}$`) })
+    .first();
+}
+const side = (page: Page): Locator => page.getByLabel("エージェントの編集");
+const agentRecord = (editId: string, agentName = "claude-code") => ({
+  editId,
+  sessionId: "s1",
+  agentName,
+  tool: "replace_text",
+  at: "2026-11-28T00:05:00.000Z",
+});
+
+// ---------------------------------------------------------------------------------------------
+
+test("APP-037: a.md のウィンドウで b.md を開くと、タブの列に a.md・b.md がこの順に並び、b.md のタブが選ばれて b.md が出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [{ name: "a.md", content: "エーの本文\n" }]);
+  await expect(tabs(page)).toHaveCount(1);
+
+  await fake.open({ name: "b.md", content: "ビーの本文\n" });
+
+  await expect.poll(() => tabNames(page)).toEqual(["a.md", "b.md"]);
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-selected", "false");
+  await expect(editor(page)).toContainText("ビーの本文");
+  await expect(editor(page)).not.toContainText("エーの本文");
+});
+
+test("APP-038: a.md の 5 行目にカーソルを置いてスクロールし、b.md を選んでから a.md に戻ると、カーソルとスクロールの位置が元のとおりになる", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: lines200 },
+      { name: "b.md", content: "ビーの本文\n" },
+    ],
+    0,
+  );
+  await editor(page)
+    .locator(".cm-line", { hasText: /^元の5行目$/ })
+    .click();
+  await page.keyboard.press("Home");
+  // エディタの上でホイールを回してスクロールする。
+  await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+  await page.mouse.wheel(0, 1500);
+  const scrollTop = () => page.evaluate(() => document.querySelector(".cm-scroller")!.scrollTop);
+  await expect.poll(scrollTop).toBeGreaterThan(1000);
+  const before = await scrollTop();
+  const linesBefore = await visibleLines(page);
+
+  await selectTab(page, "b.md", "ビーの本文");
+  await selectTab(page, "a.md", "元の");
+
+  await expect.poll(scrollTop).toBeCloseTo(before, 0);
+  await expect.poll(() => visibleLines(page)).toEqual(linesBefore);
+  // カーソルは 5 行目の行頭のまま（エディタに入力を戻して打つと、そこに入る）。
+  await editor(page).focus();
+  await page.keyboard.insertText("X");
+  await expect.poll(() => fake.content("doc-1").split("\n")[4]).toBe("X元の5行目");
+});
+
+test("APP-039: タブ a.md・b.md・c.md で b.md を閉じると c.md が選ばれて出る。続けて c.md を閉じると a.md が選ばれて出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+      { name: "c.md", content: "シー\n" },
+    ],
+    1,
+  );
+  const [, b, c] = fake.ids();
+
+  await fake.close(b);
+  await expect.poll(() => tabNames(page)).toEqual(["a.md", "c.md"]);
+  await expect.poll(() => selectedTabs(page)).toEqual(["c.md"]);
+  await expect(editor(page)).toContainText("シー");
+
+  await fake.close(c);
+  await expect.poll(() => tabNames(page)).toEqual(["a.md"]);
+  await expect.poll(() => selectedTabs(page)).toEqual(["a.md"]);
+  await expect(editor(page)).toContainText("エー");
+});
+
+test("APP-042: Cmd+Shift+] で右へ・Cmd+Shift+[ で左へ移り、Cmd+1 で 1 つ目、Cmd+9 でいちばん右のタブが選ばれ、Cmd+5 では変わらない", async ({
+  page,
+}) => {
+  await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+      { name: "c.md", content: "シー\n" },
+    ],
+    0,
+  );
+  await editor(page).click();
+  const expectSelected = async (name: string, text: string) => {
+    await expect.poll(() => selectedTabs(page)).toEqual([name]);
+    await expect(editor(page)).toContainText(text);
+  };
+
+  await page.keyboard.press("Meta+Shift+BracketRight");
+  await expectSelected("b.md", "ビー");
+  await page.keyboard.press("Meta+Shift+BracketRight");
+  await expectSelected("c.md", "シー");
+  await page.keyboard.press("Meta+Shift+BracketRight");
+  await expectSelected("a.md", "エー");
+  await page.keyboard.press("Meta+Shift+BracketLeft");
+  await expectSelected("c.md", "シー");
+  await page.keyboard.press("Meta+Shift+BracketLeft");
+  await expectSelected("b.md", "ビー");
+  await page.keyboard.press("Meta+1");
+  await expectSelected("a.md", "エー");
+  await page.keyboard.press("Meta+9");
+  await expectSelected("c.md", "シー");
+  await page.keyboard.press("Meta+5");
+  // Cmd+5 を受けた（本体に頼んだか、何もしなかった）あとも c.md のまま。
+  await expect.poll(async () => (await ipcCalls(page, "tab_select_number")).length).toBe(3);
+  await expectSelected("c.md", "シー");
+  // 打った文字としてエディタに入らない。
+  await expect(editor(page)).not.toContainText("]");
+  await expect(editor(page)).not.toContainText("5");
+});
+
+test("APP-043: x/a.md と y/a.md のタブは「a.md — x」「a.md — y」と出て、フォルダの名前は薄い色になる", async ({
+  page,
+}) => {
+  await openTabs(page, [
+    { name: "a.md", path: "/Users/u/x/a.md", content: "エックス\n" },
+    { name: "a.md", path: "/Users/u/y/a.md", content: "ワイ\n" },
+  ]);
+
+  await expect(tabs(page)).toHaveCount(2);
+  // タブに出る名前（読み上げの名前も同じ）。
+  await expect(tabs(page).nth(0).getByText("a.md — x", { exact: true })).toBeVisible();
+  await expect(tabs(page).nth(1).getByText("a.md — y", { exact: true })).toBeVisible();
+  await expect.poll(() => tabNames(page)).toEqual(["a.md — x", "a.md — y"]);
+  const folder = tabs(page)
+    .nth(0)
+    .getByText(/^\s*—\s*x$/);
+  expect(Number(await folder.evaluate((el) => getComputedStyle(el).opacity))).toBeCloseTo(0.6);
+  const name = tabs(page).nth(0).getByText("a.md", { exact: true });
+  expect(Number(await name.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
+});
+
+test("APP-044: a.md に打った直後に a.md のタブの × の位置に ● が出て、書き終えたら消える。選んでいない b.md のタブにはポインタを置いたときだけ × が出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  const [a] = fake.ids();
+  const mark = (name: string, text: string) => tab(page, name).getByText(text, { exact: true });
+  await expect.poll(() => shown(mark("a.md", "×"))).toBe(true);
+
+  await editor(page).click();
+  await page.keyboard.insertText("追記");
+  await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+  await expect.poll(() => shown(mark("a.md", "●"))).toBe(true);
+  expect(await shown(mark("a.md", "×"))).toBe(false);
+  // ● は × と同じ位置に出る。
+  const button = await closeButton(page, "a.md").boundingBox();
+  const dot = await mark("a.md", "●").boundingBox();
+  expect(dot!.x).toBeGreaterThanOrEqual(button!.x - 1);
+  expect(dot!.x + dot!.width).toBeLessThanOrEqual(button!.x + button!.width + 1);
+
+  await fake.setDirty(a, false);
+  await expect.poll(() => shown(mark("a.md", "●"))).toBe(false);
+  await expect.poll(() => shown(mark("a.md", "×"))).toBe(true);
+
+  // 選んでいない b.md: ポインタを置いたときだけ × が出る。
+  expect(await shown(mark("b.md", "×"))).toBe(false);
+  await tab(page, "b.md").hover();
+  await expect.poll(() => shown(mark("b.md", "×"))).toBe(true);
+  await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+  await expect.poll(() => shown(mark("b.md", "×"))).toBe(false);
+});
+
+test("APP-045: b.md を選んでいる間に a.md に入ったエージェントの編集は、a.md を選ぶと強調され、右の欄の編集の一覧に出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [
+    { name: "a.md", content: "古い文\n" },
+    { name: "b.md", content: "ビー\n" },
+  ]);
+  const [a] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+
+  await fake.agentEdit(a, 0, 3, "新しい文", agentRecord("e1"));
+  // b.md を選んでいる間は b.md が出たまま。
+  await expect(editor(page)).toContainText("ビー");
+  await expect(editor(page)).not.toContainText("新しい文");
+
+  await selectTab(page, "a.md", "新しい文");
+  await expect(highlight(page, "新しい文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await emitEvent(page, "menu-agent-edits", null);
+  await expect(side(page).getByRole("listitem").filter({ hasText: "新しい文" })).toHaveCount(1);
+});
+
+test("APP-046: a.md・b.md の両方に打ってから a.md を選んで Cmd+Z を押すと、a.md で打った文字だけが消え、b.md は変わらない", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  const [a, b] = fake.ids();
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("あ");
+  await expect.poll(() => fake.content(a)).toBe("エー\nあ");
+  await selectTab(page, "b.md", "ビー");
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("い");
+  await expect.poll(() => fake.content(b)).toBe("ビー\nい");
+
+  await selectTab(page, "a.md", "エー");
+  await emitEvent(page, "menu-undo", null);
+
+  await expect.poll(() => fake.content(a)).toBe("エー\n");
+  await expect(editor(page)).not.toContainText("あ");
+  expect(fake.content(b)).toBe("ビー\nい");
+});
+
+test("EDIT-013: a.md に あいう と打ってから b.md を選んで Cmd+Z を押しても a.md の あいう は消えず、a.md に戻って Cmd+Z を押すと消える", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  const [a, b] = fake.ids();
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("あいう");
+  await expect.poll(() => fake.content(a)).toBe("エー\nあいう");
+
+  await selectTab(page, "b.md", "ビー");
+  await emitEvent(page, "menu-undo", null);
+  // Cmd+Z を受けたあとも、a.md の あいう は残り、b.md も変わらない。
+  await expect(editor(page)).toContainText("ビー");
+  expect(fake.content(a)).toBe("エー\nあいう");
+  expect(fake.content(b)).toBe("ビー\n");
+
+  await selectTab(page, "a.md", "あいう");
+  await emitEvent(page, "menu-undo", null);
+  await expect.poll(() => fake.content(a)).toBe("エー\n");
+  await expect(editor(page)).not.toContainText("あいう");
+});
+
+test("APP-029: 選んでいるタブの文書で あいう と打ち、「取り消す」で消え「やり直す」で戻る。エージェントの編集は戻らず、ほかのタブの文書は変わらない", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [
+    { name: "a.md", content: "エー\n" },
+    { name: "b.md", content: "\n" },
+  ]);
+  const [a, b] = fake.ids();
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.insertText("あいう");
+  await expect.poll(() => fake.content(b)).toBe("あいう\n");
+
+  await emitEvent(page, "menu-undo", null);
+  await expect.poll(() => fake.content(b)).toBe("\n");
+  await emitEvent(page, "menu-redo", null);
+  await expect.poll(() => fake.content(b)).toBe("あいう\n");
+
+  fake.agentInsert(b, "AGENT");
+  await expect(editor(page)).toContainText("AGENT");
+  await emitEvent(page, "menu-undo", null);
+  await expect.poll(() => fake.content(b)).toBe("\nAGENT");
+  await emitEvent(page, "menu-undo", null);
+  await expect(editor(page)).toContainText("AGENT");
+  expect(fake.content(b)).toBe("\nAGENT");
+  expect(fake.content(a)).toBe("エー\n");
+});
+
+test("APP-047: 文書のウィンドウを開いたとき、上端の高さ 36px のタブの列に a.md のタブが 1 つ出る", async ({
+  page,
+}) => {
+  await openTabs(page, [{ name: "a.md", content: "エー\n" }]);
+
+  await expect(tabs(page)).toHaveCount(1);
+  await expect.poll(() => tabNames(page)).toEqual(["a.md"]);
+  // 上端から 36px がタブの列（下の境の線を含む）で、エディタはその直下から始まる。
+  const bar = await page.getByRole("tablist").boundingBox();
+  expect(bar!.y).toBe(0);
+  expect(bar!.height).toBeGreaterThanOrEqual(35);
+  expect(bar!.height).toBeLessThanOrEqual(36);
+  expect((await page.locator(".cm-editor").boundingBox())!.y).toBe(36);
+  // 1 つだけのときも閉じるボタンがある。
+  await expect.poll(() => shown(closeButton(page, "a.md"))).toBe(true);
+});
+
+test("APP-050: 右の欄を出してから b.md のタブを選ぶと、右の欄は出たままで b.md の編集の一覧が出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エーの文\n" },
+      { name: "b.md", content: "ビーの文\n" },
+    ],
+    0,
+  );
+  const [a, b] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 0, 0, "エーの編集", agentRecord("ea"));
+  await fake.agentEdit(b, 0, 0, "ビーの編集", agentRecord("eb"));
+  await emitEvent(page, "menu-agent-edits", null);
+  await expect(side(page)).toBeVisible();
+  await expect(side(page).getByRole("listitem").filter({ hasText: "エーの編集" })).toHaveCount(1);
+
+  await selectTab(page, "b.md", "ビーの文");
+
+  await expect(side(page)).toBeVisible();
+  await expect(side(page).getByRole("listitem").filter({ hasText: "ビーの編集" })).toHaveCount(1);
+  await expect(side(page).getByRole("listitem").filter({ hasText: "エーの編集" })).toHaveCount(0);
+
+  // 隠して a.md に戻っても隠れたまま。
+  await emitEvent(page, "menu-agent-edits", null);
+  await expect(side(page)).toBeHidden();
+  await selectTab(page, "a.md", "エーの文");
+  await expect(side(page)).toBeHidden();
+});
+
+test("APP-052: b.md を選んでいるときに a.md のタブの閉じるボタンを押すと a.md のタブが閉じ、選んでいるタブは b.md のまま", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+      { name: "c.md", content: "シー\n" },
+    ],
+    1,
+  );
+  const [a] = fake.ids();
+  await tab(page, "a.md").hover();
+
+  await closeButton(page, "a.md").click();
+
+  await expect.poll(() => ipcCalls(page, "tab_close")).toEqual([{ documentId: a }]);
+  await expect.poll(() => tabNames(page)).toEqual(["b.md", "c.md"]);
+  await expect.poll(() => selectedTabs(page)).toEqual(["b.md"]);
+  await expect(editor(page)).toContainText("ビー");
+  // 閉じるボタンを押しても、閉じるタブを選び直さない。
+  expect(await ipcCalls(page, "tab_select")).toEqual([]);
+});
+
+test("APP-053: a.md で Cmd+F の検索の欄に りんご を入れて b.md を選ぶと検索の欄は出ず、a.md に戻ると りんご の入ったまま出る", async ({
+  page,
+}) => {
+  await openTabs(
+    page,
+    [
+      { name: "a.md", content: "りんご と みかん\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+f");
+  const search = page.getByPlaceholder("検索", { exact: true });
+  await expect(search).toBeVisible();
+  await search.fill("りんご");
+
+  await selectTab(page, "b.md", "ビー");
+  await expect(search).toHaveCount(0);
+
+  await selectTab(page, "a.md", "りんご");
+  await expect(search).toBeVisible();
+  await expect(search).toHaveValue("りんご");
+});
+
+test("APP-054: タブの列は tablist・タブは tab で選んでいるタブだけ aria-selected=true。未保存のタブの名前に 未保存 が入り、閉じるボタンは a.md を閉じる。ツールチップに絶対パスが出る", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  const [a] = fake.ids();
+  await expect(page.getByRole("tablist")).toHaveCount(1);
+  await expect(tabs(page)).toHaveCount(2);
+  await expect(tab(page, "a.md")).toHaveAttribute("aria-selected", "true");
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "false");
+
+  await fake.setDirty(a, true);
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/a\.md.*未保存/);
+  await expect(tab(page, "b.md")).not.toHaveAccessibleName(/未保存/);
+  await expect(closeButton(page, "a.md")).toHaveCount(1);
+  await tab(page, "b.md").hover();
+  await expect(closeButton(page, "b.md")).toHaveCount(1);
+
+  // ツールチップ（ポインタを置くと出る title）に絶対パス。
+  await tab(page, "a.md").hover();
+  await expect(tab(page, "a.md")).toHaveAttribute("title", "/Users/u/a.md");
+  await expect(tab(page, "b.md")).toHaveAttribute("title", "/Users/u/b.md");
+});
+
+test("APP-055: 60 文字の名前のタブは幅 240px で末尾が … で切れ、b.md のタブは幅 120px。入りきらないタブの列は横にスクロールでき、選んだタブが見える位置に出る", async ({
+  page,
+}) => {
+  const longName = `${"n".repeat(57)}.md`;
+  expect(longName).toHaveLength(60);
+  const fake = await openTabs(
+    page,
+    [
+      { name: longName, content: "長い名前\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    1,
+  );
+  const width = async (name: string) => (await tab(page, name).boundingBox())!.width;
+  await expect.poll(() => width(longName)).toBeCloseTo(240, 0);
+  await expect.poll(() => width("b.md")).toBeCloseTo(120, 0);
+  // 名前の末尾が … で切れている（全部は入っていない）。
+  const nameEl = tab(page, longName).getByText(longName, { exact: true });
+  // 名前（またはそれを包む要素）が … で切る指定で、名前が入りきっていない。
+  const clipped = await nameEl.evaluate((el) => {
+    for (let e: Element | null = el; e && e.getAttribute("role") !== "tab"; e = e.parentElement) {
+      if (getComputedStyle(e).textOverflow === "ellipsis" && e.scrollWidth > e.clientWidth) {
+        return true;
+      }
+    }
+    return false;
+  });
+  expect(clipped).toBe(true);
+
+  // 入りきらないほど開く（120px 以上のタブが 12 個で 800px を超える）。
+  for (let i = 1; i <= 12; i++) {
+    await fake.open({ name: `tab-${String(i).padStart(2, "0")}.md`, content: `本文${i}\n` });
+  }
+  await expect(tabs(page)).toHaveCount(14);
+  const bar = page.getByRole("tablist");
+  const scroll = () =>
+    bar.evaluate((el) => ({
+      overflow: getComputedStyle(el).overflowX,
+      scrollable: el.scrollWidth > el.clientWidth,
+    }));
+  await expect.poll(scroll).toMatchObject({ scrollable: true });
+  expect(["auto", "scroll"]).toContain((await scroll()).overflow);
+  // ページは横にはみ出さない。
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(WIDTH);
+
+  const inView = (name: string) =>
+    tab(page, name).evaluate((el) => {
+      const list = el.closest("[role=tablist]")!.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return r.left >= list.left - 1 && r.right <= list.right + 1;
+    });
+  // いちばん右のタブ（いま選んでいる）が見える。
+  await expect.poll(() => inView("tab-12.md")).toBe(true);
+  // 左端のタブを選ぶと、列がそこまで戻る。
+  await fake.select(fake.ids()[0]);
+  await expect(editor(page)).toContainText("長い名前");
+  await expect.poll(() => inView(longName)).toBe(true);
+  expect(await inView("tab-12.md")).toBe(false);
+});
+
+test("AGENT-013: エージェントの編集がある文書のタブを閉じて同じファイルを開き直したとき、強調と編集の一覧は出ない", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [
+    { name: "b.md", content: "ビー\n" },
+    { name: "a.md", content: "一\n" },
+  ]);
+  const [, a] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 2, 0, "追加の文", agentRecord("e1"));
+  await expect(highlight(page, "追加の文")).toBeVisible();
+
+  // a.md のタブを閉じ、同じファイルを開き直す（本体の記録は文書を閉じたときに消える）。
+  await fake.close(a);
+  await expect.poll(() => tabNames(page)).toEqual(["b.md"]);
+  const content = fake.content(a);
+  await fake.open({ name: "a.md", content });
+
+  await expect(editor(page)).toContainText("追加の文");
+  await expect(highlight(page, "追加の文")).toHaveCount(0);
+  await emitEvent(page, "menu-agent-edits", null);
+  await expect(
+    side(page).getByText("エージェントの編集はまだありません", { exact: true }),
+  ).toBeVisible();
+});
+
+test("AGENT-029・AGENT-015: タブ a.md・b.md を開いた後にセッション A・B を始めると、どちらのタブでも A に #2563eb、B に #dc2626 が付く。B が終わって同じ名前の C を始めると C には #16a34a が付く", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  const [a, b] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+  await emitEvent(page, "agent-session-started", session("sa", "agent-a", 1));
+  await emitEvent(page, "agent-session-started", session("sb", "agent-b", 2));
+  await fake.agentEdit(a, 0, 0, "エーの文", { ...agentRecord("ea", "agent-a"), sessionId: "sa" });
+  await fake.agentEdit(b, 0, 0, "ビーの文", { ...agentRecord("eb", "agent-b"), sessionId: "sb" });
+
+  await expect(presenceMark(page, "agent-a")).toHaveCSS("color", rgb(BLUE));
+  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(RED));
+  await expect(highlight(page, "エーの文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+
+  await selectTab(page, "b.md", "ビー");
+  await expect(presenceMark(page, "agent-a")).toHaveCSS("color", rgb(BLUE));
+  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(RED));
+  await expect(highlight(page, "ビーの文")).toHaveCSS("background-color", rgb(RED, 0.18));
+
+  // AGENT-015: 終わったセッションの色は使い直さない。
+  await emitEvent(page, "agent-session-ended", session("sb", "agent-b", 2));
+  await expect(statusBar(page).getByText("agent-b", { exact: true })).toHaveCount(0);
+  await emitEvent(page, "agent-session-started", session("sc", "agent-b", 3));
+  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(GREEN));
+  await selectTab(page, "a.md", "エー");
+  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(GREEN));
+  await expect(presenceMark(page, "agent-a")).toHaveCSS("color", rgb(BLUE));
+});
+
+test("SYNC-012: a.md の 100 行目あたりを見てから b.md を選び、a.md の先頭に 30 行が入ったあとに a.md に戻ると、見えている行が b.md を選ぶ前と同じになる", async ({
+  page,
+}) => {
+  const fake = await openTabs(
+    page,
+    [
+      { name: "a.md", content: lines200 },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  const [a] = fake.ids();
+  await scrollToAbout100(page);
+  const before = await visibleLines(page);
+
+  await selectTab(page, "b.md", "ビー");
+  fake.agentInsert(a, Array.from({ length: 30 }, (_, i) => `挿入${i + 1}`).join("\n") + "\n", 0);
+  await expect.poll(() => fake.content(a).startsWith("挿入1\n")).toBe(true);
+  await selectTab(page, "a.md", "元の");
+
+  await expect.poll(() => visibleLines(page)).toEqual(before);
+});
+
+test("SYNC-007: タブのウィンドウで 100 行目あたりを見ているときに先頭に 30 行が入っても、見えている行の内容が変わらない", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [
+    { name: "b.md", content: "ビー\n" },
+    { name: "a.md", content: lines200 },
+  ]);
+  const [, a] = fake.ids();
+  await scrollToAbout100(page);
+  const before = await visibleLines(page);
+  const scrollHeight = () =>
+    page.evaluate(() => document.querySelector(".cm-scroller")!.scrollHeight);
+  const heightBefore = await scrollHeight();
+
+  fake.agentInsert(a, Array.from({ length: 30 }, (_, i) => `挿入${i + 1}`).join("\n") + "\n", 0);
+  await expect.poll(scrollHeight).toBeGreaterThan(heightBefore);
+
+  await expect.poll(() => visibleLines(page)).toEqual(before);
+});
+
+test("SYNC-013: a.md の同期だけが続けて失敗して帯が出ているとき、b.md を選ぶと帯は出ず b.md に打った文字は正本に入る。a.md に戻ると帯が出る", async ({
+  page,
+}) => {
+  const SYNC_TROUBLE = "本体と同期できません。つなぎ直しています";
+  await page.clock.install();
+  const fake = new FakeTabs(
+    [
+      { name: "a.md", content: "エー\n" },
+      { name: "b.md", content: "ビー\n" },
+    ],
+    0,
+  );
+  await fake.attach(page);
+  await page.goto("/");
+  await expect(editor(page)).toContainText("エー");
+  await page.clock.pauseAt(Date.now() + 60_000);
+  const [a, b] = fake.ids();
+  const banner = page.getByText(SYNC_TROUBLE);
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  fake.doc(a).failing = true;
+
+  // a.md の送信を続けて 3 回まで失敗させる（打って、つなぎ直しの 1 秒を進める）。
+  for (const ch of ["か", "き", "く", "け", "こ"]) {
+    if (fake.doc(a).failures >= 3) break;
+    const before = fake.doc(a).failures;
+    await page.keyboard.insertText(ch);
+    await page.clock.runFor(1000);
+    await expect.poll(() => fake.doc(a).failures).toBeGreaterThan(before);
+  }
+  await expect(banner).toBeVisible();
+
+  await selectTab(page, "b.md", "ビー");
+  await expect(banner).toBeHidden();
+  await editor(page).click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("び");
+  await expect.poll(() => fake.content(b)).toBe("ビー\nび");
+  await expect(banner).toBeHidden();
+
+  await selectTab(page, "a.md", "エー");
+  await expect(banner).toBeVisible();
+  expect(fake.content(a)).toBe("エー\n");
+});
+
+test("FILE-060: b.md を選んでいるときにエージェントが a.md を編集した直後、a.md のタブに ● が出て、b.md のタブには出ない", async ({
+  page,
+}) => {
+  const fake = await openTabs(page, [
+    { name: "a.md", content: "エー\n" },
+    { name: "b.md", content: "ビー\n" },
+  ]);
+  const [a] = fake.ids();
+  await page.mouse.move(WIDTH / 2, HEIGHT / 2);
+
+  fake.agentInsert(a, "追加");
+  await fake.setDirty(a, true);
+
+  const mark = (name: string) => tab(page, name).getByText("●", { exact: true });
+  await expect.poll(() => shown(mark("a.md"))).toBe(true);
+  expect(await shown(mark("b.md"))).toBe(false);
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toContainText("ビー");
+});

@@ -577,9 +577,11 @@ test.describe("文書のウィンドウの枠", () => {
 
     const editor = await page.locator(".cm-editor").boundingBox();
     expect(editor).not.toBeNull();
-    // 上端の 36px はタブの列。
+    // 上端の 36px はタブの列（tablist と、その下の境の線）。
     const tabBar = await page.getByRole("tablist").boundingBox();
-    expect(tabBar).toMatchObject({ y: 0, height: 36 });
+    expect(tabBar!.y).toBe(0);
+    expect(tabBar!.height).toBeGreaterThanOrEqual(35);
+    expect(tabBar!.height).toBeLessThanOrEqual(36);
     expect(editor!.y).toBe(36);
     expect(editor!.x).toBe(0);
     // 右の欄は出ていない（エディタが右端まで届く）。
