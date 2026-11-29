@@ -537,7 +537,7 @@ async fn app_023_invalid_port_shows_the_reason_and_keeps_the_url() -> anyhow::Re
 /// 確かめのシートで「作り直す」を選んだあとの本体の動き。シート（題名・本文・ボタン・「キャンセル」）は
 /// `docs/manual-tests/app.md` と e2e で確かめる（「キャンセル」では本体の作り直しを呼ばない）。
 #[tokio::test]
-async fn app_120_confirmed_regeneration_reaches_every_window_and_cuts_connections()
+async fn app_121_confirmed_regeneration_reaches_every_window_and_cuts_connections()
 -> anyhow::Result<()> {
     let port = free_port();
     let app_dir = tempfile::tempdir()?;
@@ -582,10 +582,10 @@ async fn app_120_confirmed_regeneration_reaches_every_window_and_cuts_connection
     Ok(())
 }
 
-/// APP-120 の確かめの中身: 題名・本文・ボタン（「キャンセル」と「作り直す」）。シートの出し方とボタンの並び・既定は
+/// APP-121 の確かめの中身: 題名・本文・ボタン（「キャンセル」と「作り直す」）。シートの出し方とボタンの並び・既定は
 /// `docs/manual-tests/app.md` で確かめる。
 #[test]
-fn app_120_confirmation_has_the_title_body_and_buttons() {
+fn app_121_confirmation_has_the_title_body_and_buttons() {
     let confirmation = with_editor_core::settings::regenerate_confirmation();
     assert_eq!(confirmation.title, "トークンを作り直しますか？");
     assert_eq!(
@@ -596,13 +596,13 @@ fn app_120_confirmation_has_the_title_body_and_buttons() {
     assert_eq!(confirmation.reopen, "作り直す");
 }
 
-/// APP-120・APP-121 の「キャンセル」（Return・Esc も既定の「キャンセル」）と、シートを出せずに答えが来ないとき: 答えを
+/// APP-121・APP-122 の「キャンセル」（Return・Esc も既定の「キャンセル」）と、シートを出せずに答えが来ないとき: 答えを
 /// 待ってから「作り直す」のときだけ作り直す本体の処理（`regenerate_token_if_confirmed`。Tauri のコマンドが呼ぶ）に
 /// 答えを渡し、トークン・設定ファイル・それまでのセッション・`/events` の接続がそのままなことを確かめる。答えを返す前
 /// （シートが出ている間）にも何も変わっていないことを確かめる。`/events` が切れていなかったことは、そのあと
 /// 「作り直す」を選んだときに切れることで確かめる（実時間で待たない）。
 #[tokio::test]
-async fn app_120_121_cancelled_confirmation_keeps_token_sessions_and_events() -> anyhow::Result<()>
+async fn app_121_121_cancelled_confirmation_keeps_token_sessions_and_events() -> anyhow::Result<()>
 {
     let port = free_port();
     let app_dir = tempfile::tempdir()?;

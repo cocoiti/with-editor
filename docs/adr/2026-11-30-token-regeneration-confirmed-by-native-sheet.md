@@ -8,7 +8,7 @@ related: [docs/spec/app.md, src-tauri/src/commands/app.rs, src-tauri/src/alert.r
 # トークンの作り直しの確かめは、本体のシートで regenerate_token の中で行う
 
 ## 背景
-- Issue #64 で、設定のウィンドウの「トークンを作り直す」を押したら、設定のウィンドウのシートで確かめてから作り直すことにした（APP-120・APP-121）。作り直すと MCP のセッション・`/events`・フックのスクリプトの接続が切れ、元に戻せない
+- Issue #64 で、設定のウィンドウの「トークンを作り直す」を押したら、設定のウィンドウのシートで確かめてから作り直すことにした（APP-121・APP-122）。作り直すと MCP のセッション・`/events`・フックのスクリプトの接続が切れ、元に戻せない
 - 題名・本文・ボタンの並び（右に既定の「キャンセル」、Return・Esc はキャンセル）は、最後に保存した版に戻す・文字コードを指定して開き直すときの確かめと同じ形（`src-tauri/src/alert.rs` の `confirm_reopen`。NSAlert をウィンドウのシートで出す）
 - 設定のウィンドウの画面は、e2e では IPC を模して動かす
 
@@ -23,5 +23,5 @@ related: [docs/spec/app.md, src-tauri/src/commands/app.rs, src-tauri/src/alert.r
 - `window.confirm`: 題名とボタンの名前を決められない
 
 ## 影響
-- APP-007・APP-013・APP-120・APP-121。シートそのものは `docs/manual-tests/app.md` で確かめる
+- APP-007・APP-013・APP-121・APP-122。シートそのものは `docs/manual-tests/app.md` で確かめる
 - `regenerate_token` の戻り値は `ConnectionInfo | null` になる（`src/app/backend.ts`）

@@ -1411,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn app_116_アプリのメニューは_hig_の順に並ぶ() {
+    fn app_117_アプリのメニューは_hig_の順に並ぶ() {
         let items: Vec<_> = APP_ITEMS.iter().map(|item| item.label()).collect();
         assert_eq!(
             items,

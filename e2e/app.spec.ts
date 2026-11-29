@@ -7,7 +7,7 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 // 「ポートの変更」「トークンの作り直し」の振る舞いをまね、接続情報が変わったら開いているすべてのウィンドウ
 // （ページ）に connection-info-changed を送る。本体そのものの振る舞いは
 // crates/with-editor-core/tests/acceptance/app.rs で確かめる。
-// アプリのメニュー・ウィンドウの数・Dock・トークンを作り直す前の確かめのシート（APP-027・APP-030・APP-116〜APP-121 の
+// アプリのメニュー・ウィンドウの数・Dock・トークンを作り直す前の確かめのシート（APP-027・APP-030・APP-117〜APP-122 の
 // シートとキー）と、設定ファイル・実際の接続（APP-001・APP-002・
 // APP-004・APP-006・APP-007 の本体の側）は docs/manual-tests/app.md で手で確かめる。
 
@@ -442,7 +442,7 @@ test("APP-023: ポートに 80 を入れて保存すると理由が出て欄も 
   await expect(valueOf(start, "URL")).toHaveText("http://127.0.0.1:40001/mcp");
 });
 
-test("APP-120: 3 つのウィンドウを開いて「トークンを作り直す」を押すと確かめが出て、「キャンセル」では変わらず、「作り直す」で 3 つのトークンとコマンドが同じ新しいトークンになる", async ({
+test("APP-121: 3 つのウィンドウを開いて「トークンを作り直す」を押すと確かめが出て、「キャンセル」では変わらず、「作り直す」で 3 つのトークンとコマンドが同じ新しいトークンになる", async ({
   context,
 }) => {
   const backend = new FakeBackend();
