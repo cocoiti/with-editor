@@ -17,8 +17,8 @@ related: [docs/spec/files.md, docs/spec/app.md, docs/spec/sync.md, docs/spec/age
 - ファイルに書くのは、メニューの「保存」（Cmd+S）、閉じる・終了の確かめの「保存」「すべて保存」、`ファイルが見つかりません` の帯の「元の場所に保存」「別の場所に保存」のときだけ。人間の編集・エージェントの編集・外部の変更の取り込み・時間の経過では書かない。書く前に画面の未送信の変更を送り切る（最長 2 秒）
 - 未保存は、本体で文書の本文（LF）と「最後に書いた内容」を比べて決める。人間の編集とエージェントの編集を分けない。取り消しで同じに戻れば未保存でなくなる
 - 閉じる（タブ・ウィンドウ）・終了で未保存の文書があれば、ウィンドウのシートで「保存（すべて保存）／保存しない／キャンセル」を確かめる（macOS の HIG・TextEdit・VS Code にならう）
-- Dock の「終了」・ログアウト・再起動も Cmd+Q と同じ手順にする。tao・Tauri の終了の要求（`RunEvent::ExitRequested` の `prevent_exit`）で止められなければ、`NSApplicationDelegate` の `applicationShouldTerminate:` で `NSTerminateLater` を返し、手順が終わったら `replyToApplicationShouldTerminate:` で返す
-- 確かめのダイアログは tauri-plugin-dialog の 3 つのボタンのメッセージで出し、文言・並び・キーが出せないときは本体から `NSAlert` を直接出す（[ファイルのダイアログ](2026-11-28-file-dialogs-from-rust.md)の「本体から出す」に沿う）
+- Dock の「終了」・ログアウト・再起動も Cmd+Q と同じ手順にする。tao（0.37）のアプリの delegate は `applicationShouldTerminate:` を持たず、この要求では `RunEvent::ExitRequested` が来ない（`RunEvent::Exit` は止められない）ので、起動のときに tao の delegate のクラスに `applicationShouldTerminate:` を足して `NSTerminateLater` を返し、手順が終わったら `replyToApplicationShouldTerminate:` で返す
+- 確かめのダイアログは、macOS では本体から `NSAlert` を直接ウィンドウのシートで出す。tauri-plugin-dialog（rfd）の 3 つのボタンのメッセージでは、ボタンにキー（Return・Esc・Cmd+D）を割り当てられず、日本語の「キャンセル」「保存しない」にキーが付くかが OS の言語の設定に任されるため。macOS 以外は tauri-plugin-dialog の 3 つのボタンで出す（[ファイルのダイアログ](2026-11-28-file-dialogs-from-rust.md)の「本体から出す」に沿う）
 - 人間の決定（2026-11-29）
 
 ## 却下した案
