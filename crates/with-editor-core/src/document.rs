@@ -627,6 +627,16 @@ impl Registry {
 
     /// `path` のファイルを開いて登録する。同じパスがすでに開いていれば、その文書を返す。
     pub fn open(&self, path: impl AsRef<Path>) -> Result<(Arc<Document>, Opened), OpenError> {
+        self.open_preferring(path, None)
+    }
+
+    /// [`Registry::open`] と同じだが、ファイルが文字コード `preferred` として正しく読めればそれで読み、読めなければ
+    /// 推測する（[`decode_preferring`]。起動のときにウィンドウを開き直すタブ。`docs/spec/app.md` の「開き直す」）。
+    pub fn open_preferring(
+        &self,
+        path: impl AsRef<Path>,
+        preferred: Option<Charset>,
+    ) -> Result<(Arc<Document>, Opened), OpenError> {
         let path = path.as_ref();
         let io_error = |source| OpenError::Io {
             path: path.to_owned(),
@@ -637,12 +647,16 @@ impl Registry {
             return Ok((document, Opened::AlreadyOpen));
         }
         let bytes = fs::read(&resolved).map_err(io_error)?;
+        let decoded = match preferred {
+            Some(charset) => decode_preferring(bytes, charset),
+            None => text::decode(bytes),
+        };
         let Decoded {
             content,
             line_ending,
             charset,
             bom,
-        } = text::decode(bytes).map_err(|reason| OpenError::not_text(path, reason))?;
+        } = decoded.map_err(|reason| OpenError::not_text(path, reason))?;
 
         let mut documents = self.documents();
         // 読んでいる間にほかから同じパスが開かれていれば、そちらを返す。
@@ -721,7 +735,7 @@ impl Registry {
                     line_ending,
                     charset,
                     bom,
-                } = decode_backup(bytes, backup.charset())
+                } = decode_preferring(bytes, backup.charset())
                     .map_err(|reason| OpenError::not_text(&path, reason))?;
                 if disk == *mine {
                     (
@@ -802,11 +816,11 @@ impl Registry {
     }
 }
 
-/// 控えから復元するときに、ファイルの中身 `bytes` を読む（`docs/spec/files.md` の「復元」）。控えの文字コード
-/// `charset` として正しく読めればそれで読み（[`text::decode_with`]。文字コードを指定して開き直した文書を推測し直して
-/// 文字化けさせない）、読めなければ「開く」と同じに推測する。バイナリの判定は推測の前にし、`charset` が UTF-16 なら
-/// しない。
-fn decode_backup(bytes: Vec<u8>, charset: Charset) -> Result<Decoded, NotText> {
+/// 控えから復元するとき・ウィンドウを開き直すときに、ファイルの中身 `bytes` を読む（`docs/spec/files.md` の「復元」・
+/// `docs/spec/app.md` の「開き直す」）。控え・記録の文字コード `charset` として正しく読めればそれで読み
+/// （[`text::decode_with`]。文字コードを指定して開き直した文書を推測し直して文字化けさせない）、読めなければ「開く」と
+/// 同じに推測する。バイナリの判定は推測の前にし、`charset` が UTF-16 ならしない。
+fn decode_preferring(bytes: Vec<u8>, charset: Charset) -> Result<Decoded, NotText> {
     if !charset.is_utf16() && text::is_binary(&bytes) {
         return Err(NotText::Binary);
     }
@@ -1461,22 +1475,22 @@ mod tests {
     fn decode_backup_reads_with_the_backup_encoding_and_guesses_only_if_invalid() {
         // 推測なら windows-1250 になる短い Shift_JIS を、控えの Shift_JIS で読む。
         let short = b"\x93\xFA\x96\x7B\x8C\xEA\n".to_vec();
-        let decoded = decode_backup(short.clone(), Charset::SHIFT_JIS).unwrap();
+        let decoded = decode_preferring(short.clone(), Charset::SHIFT_JIS).unwrap();
         assert_eq!(
             (decoded.content.as_str(), decoded.charset),
             ("日本語\n", Charset::SHIFT_JIS)
         );
         // 控えの文字コードで読めなければ推測する。
-        let guessed = decode_backup("あ".as_bytes().to_vec(), Charset::SHIFT_JIS).unwrap();
+        let guessed = decode_preferring("あ".as_bytes().to_vec(), Charset::SHIFT_JIS).unwrap();
         assert_eq!(guessed.charset, Charset::UTF_8);
         // BOM は控えの文字コードの BOM があるかで決める。
-        let bom = decode_backup(b"\xEF\xBB\xBFa".to_vec(), Charset::UTF_8).unwrap();
+        let bom = decode_preferring(b"\xEF\xBB\xBFa".to_vec(), Charset::UTF_8).unwrap();
         assert_eq!((bom.content.as_str(), bom.bom), ("a", true));
         // UTF-16 の控えならバイナリの判定をしない。ほかの控えではする。
-        let le = decode_backup(b"a\0".to_vec(), Charset::UTF_16_LE).unwrap();
+        let le = decode_preferring(b"a\0".to_vec(), Charset::UTF_16_LE).unwrap();
         assert_eq!((le.content.as_str(), le.bom), ("a", false));
         assert_eq!(
-            decode_backup(b"a\0".to_vec(), Charset::UTF_8),
+            decode_preferring(b"a\0".to_vec(), Charset::UTF_8),
             Err(NotText::Binary)
         );
     }

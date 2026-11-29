@@ -196,6 +196,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 ## APP-009: 起動し直しても前回のファイルを開かない
 
 準備
+- システム設定の「デスクトップと Dock」の「アプリケーションを終了するときにウィンドウを閉じる」が入っている（macOS の既定）ことを確かめる
 - `printf '一\n' > /tmp/we-app-009.md` を実行する
 
 操作
@@ -204,6 +205,55 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 期待する結果
 - 手順 2: 開始ウィンドウだけが出て、`we-app-009.md` のウィンドウは開かない。Claude Code から `list_documents` を呼ぶと空の一覧が返る
+
+## APP-072・APP-073・APP-074: ウィンドウを残す設定と Option+Cmd+Q で開き直す
+
+準備
+- `printf '一\n' > /tmp/we-a.md && printf '二\n' > /tmp/we-b.md` を実行する
+- 記録のファイルは `~/Library/Application Support/local.with-editor.app/session.json`（以下 `session.json`）
+
+操作
+1. システム設定の「デスクトップと Dock」の「アプリケーションを終了するときにウィンドウを閉じる」を切る（`defaults read -g NSQuitAlwaysKeepsWindows` が `1` になる）
+2. アプリで `we-a.md`・`we-b.md` を開いて `we-b.md` のタブを選び、ウィンドウを画面の左上寄り（位置 (100, 80) 付近）に動かし、右下の角で大きさを変える。Cmd+Q で終わる
+3. `cat session.json` と `stat -f %Lp session.json` を実行する
+4. `npm run tauri dev` で起動し直す。Claude Code から `list_documents` を呼ぶ
+5. 「with-editor」のメニューを開いて Option を押し、出た項目の名前を見る。Option+Cmd+Q で終わり、起動し直す
+6. 手順 1 の設定を入れ直す（`defaults read -g NSQuitAlwaysKeepsWindows` が `0` か値なし）。`we-a.md` を開いたまま「with-editor」のメニューを開いて Option を押し、出た項目の名前を見る。Option+Cmd+Q で終わり、起動し直す
+7. Cmd+Q で終わり、`ls session.json` を実行してから起動し直す
+
+期待する結果
+- 手順 3: `keepWindows` が `true`、`windows` の 1 つ目の `tabs` が `/tmp/we-a.md`（シンボリックリンクを解いた `/private/tmp/we-a.md`）・`we-b.md` の順、`selected` が `1`、`frame` が手順 2 で置いた位置と大きさ。権限は `600`
+- 手順 4: 開始ウィンドウは出ず、手順 2 と同じ位置と大きさのウィンドウに `we-a.md`・`we-b.md` のタブがこの順で開いて `we-b.md` が選ばれている。`list_documents` は `we-a.md`（`doc-1`）・`we-b.md`（`doc-2`）の順で、どちらも `unsaved` が `false`
+- 手順 5: 「with-editor を終了」の代わりに「終了してすべてのウィンドウを閉じる」（Option+Cmd+Q）が出る。起動し直すと開始ウィンドウだけが出る
+- 手順 6: 「終了してウィンドウを保持」（Option+Cmd+Q）が出る。起動し直すと `we-a.md` のタブの文書のウィンドウが開く
+- 手順 7: `session.json` はない（`No such file or directory`）。起動し直すと開始ウィンドウだけが出る
+
+## APP-078: 強制終了したあとの開き直し
+
+準備
+- `printf '一\n' > /tmp/we-a.md` を実行する
+
+操作
+1. ウィンドウを残す設定を「残す」にし（APP-072 の手順 1）、アプリで `we-a.md` を開いて 2 秒待ち、`pkill -9 -f with-editor` でアプリのプロセスを強制終了する。起動し直す
+2. 開いたウィンドウを Cmd+Q で閉じずに、ウィンドウを残す設定を「閉じる」に戻してから、もう一度 2 秒待って強制終了する。起動し直し、`ls ~/Library/Application\ Support/local.with-editor.app/session.json` を実行する
+
+期待する結果
+- 手順 1: 復元のダイアログは出ず（未保存の変更はない）、`we-a.md` のタブの文書のウィンドウが開く
+- 手順 2: 開始ウィンドウだけが出て、`session.json` はない
+
+## APP-080: 画面の外の位置と、複数の画面での開き直し
+
+準備
+- `printf '一\n' > /tmp/we-a.md` を実行し、ウィンドウを残す設定を「残す」にする（APP-072 の手順 1）
+- 外付けの画面をつなげるときは、つないだ状態で始める
+
+操作
+1. アプリで `we-a.md` を開き、Cmd+Q で終わる。`session.json` の 1 つ目のウィンドウの `frame` を `{"x": 20000, "y": 20000, "width": 800, "height": 600}` に書き換えて起動し直す
+2. （外付けの画面があるとき）ウィンドウを外付けの画面に動かして Cmd+Q で終わり、起動し直す。終わってから外付けの画面を外し、もう一度起動し直す
+
+期待する結果
+- 手順 1: ウィンドウは大きさ 960×720 で主の画面の中央に開く
+- 手順 2: 1 回目は外付けの画面の同じ位置に開く。外したあとは、大きさ 960×720 で主の画面の中央に開く
 
 ## APP-057・APP-058: 2 個以上の文書・書けない文書があるときの終了
 

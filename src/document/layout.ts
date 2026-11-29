@@ -85,6 +85,8 @@ export interface DocumentLayout {
    * `mode` に切り替え、`mode` を出していれば隠す。
    */
   toggleSide(mode: SideMode): void;
+  /** 右の欄を出す・隠す・切り替えるたびに `listener` を呼ぶ（ウィンドウの記録に書く）。 */
+  onSideChange(listener: () => void): void;
 }
 
 const part = (className: string) => {
@@ -150,6 +152,8 @@ export function createDocumentLayout(): DocumentLayout {
   element.append(tabBar, side, statusBar);
   let current: TabParts | null = null;
   let mode: SideMode = "agent-edits";
+  const sideListeners: (() => void)[] = [];
+  const sideChanged = () => sideListeners.forEach((listener) => listener());
   const empty = part("document-editor document-empty");
   const emptyMessage = document.createElement("p");
   emptyMessage.className = "document-empty-message";
@@ -191,8 +195,10 @@ export function createDocumentLayout(): DocumentLayout {
     }
   };
   function setSideMode(next: SideMode) {
+    const changed = mode !== next;
     mode = next;
     applyMode();
+    if (changed) sideChanged();
   }
   applyMode();
 
@@ -239,6 +245,7 @@ export function createDocumentLayout(): DocumentLayout {
     },
     setSideVisible(visible) {
       side.hidden = !visible;
+      sideChanged();
     },
     get sideMode() {
       return mode;
@@ -247,14 +254,20 @@ export function createDocumentLayout(): DocumentLayout {
     showSide(next) {
       setSideMode(next);
       side.hidden = false;
+      sideChanged();
     },
     toggleSide(next) {
       if (!side.hidden && mode === next) {
         side.hidden = true;
+        sideChanged();
         return;
       }
       setSideMode(next);
       side.hidden = false;
+      sideChanged();
+    },
+    onSideChange(listener) {
+      sideListeners.push(listener);
     },
   };
 }

@@ -190,3 +190,59 @@ export function tauriSyncTransport(documentId: string): SyncTransport {
     },
   };
 }
+
+/** 本体のコマンドの名前（src-tauri/src/commands/relaunch.rs）。 */
+export const WINDOW_SESSION_STATE = "window_session_state";
+export const WINDOW_RESTORE_STATE = "window_restore_state";
+
+/**
+ * タブの中身の出し方（本体の `with_editor_core::relaunch::TabView`）。Markdown の文書は `"editor"`・`"split"`・
+ * `"preview"`、表の文書は `"table"`・`"text"`、それ以外の文書は `"editor"`。
+ */
+export type TabSessionView = "editor" | "split" | "preview" | "table" | "text";
+
+/** ウィンドウの記録に書く・開き直したときに戻す、1 つのタブの表示の状態（docs/spec/app.md の「ウィンドウの記録」）。 */
+export interface TabSessionState {
+  documentId: string;
+  /** カーソルの行と列（どちらも 1 から。列は行の先頭からの文字の数に 1 を足したもの）。 */
+  cursorLine: number;
+  cursorColumn: number;
+  /** エディタの見えている範囲の一番上の行（1 から）。 */
+  topLine: number;
+  view: TabSessionView;
+}
+
+/** 右の欄に出している方（本体の `RightPane`）。隠していれば `null`。 */
+export type RightPane = "agentEdits" | "comments" | null;
+
+/** 画面が本体に知らせる、文書のウィンドウの表示の状態。 */
+export interface WindowSessionState {
+  tabs: TabSessionState[];
+  rightPane: RightPane;
+  /** フォルダのウィンドウのサイドバーの幅（px）。フォルダのウィンドウでなければ `null`。 */
+  sidebarWidth: number | null;
+}
+
+/** 起動のときに開き直したウィンドウで、画面に戻す表示の状態（本体の `WindowRestore`）。 */
+export interface WindowRestoreState {
+  tabs: TabSessionState[];
+  rightPane: RightPane;
+  sidebarWidth: number | null;
+  /** 開く行のフォルダの絶対パス。 */
+  expanded: string[];
+}
+
+/** ウィンドウの記録のために本体とやりとりする。単体テストでは模したものを渡す。 */
+export interface WindowSessionBackend {
+  /** このウィンドウの今の表示の状態を知らせる（本体が 1 秒後に記録に書く）。 */
+  report(state: WindowSessionState): Promise<void>;
+  /** このウィンドウを開き直したなら、戻す表示の状態（1 回だけ）。開き直したのでなければ `null`。 */
+  restore(): Promise<WindowRestoreState | null>;
+}
+
+export const tauriWindowSession: WindowSessionBackend = {
+  async report(state) {
+    await invoke(WINDOW_SESSION_STATE, { ...state });
+  },
+  restore: () => invoke<WindowRestoreState | null>(WINDOW_RESTORE_STATE),
+};

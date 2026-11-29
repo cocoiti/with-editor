@@ -964,38 +964,6 @@ async fn app_066_clean_quit_removes_backups_and_the_next_launch_does_not_ask() -
     app.quit(Answer::Save).await
 }
 
-#[tokio::test]
-async fn app_009_a_file_opened_and_closed_is_not_reopened_after_quitting_and_relaunching()
--> anyhow::Result<()> {
-    let data = Data::new()?;
-    let app = App::launch(&data).await?;
-    let a = data.write("a.md", "一\n")?;
-    // 打って 2 秒待ち（控えができたあと）、閉じる（確かめでは「保存」）。
-    let window = FakeWindow::open(&app.windows, &app.server, &a)?;
-    window.type_at_end(&app.windows, "二")?;
-    app.wait(TWO_SECONDS);
-    assert!(eventually(WITHIN, || data.backup_of(&a).is_some()).await);
-    let mut closer = Closer::new(&app.windows, &app.server.registry, &[&window.label]);
-    assert!(matches!(closer.next(), Step::Confirm { .. }));
-    closer.confirm(Answer::Save);
-    assert_eq!(closer.next(), Step::Close);
-    assert!(app.windows.is_empty());
-    app.quit(Answer::Save).await?;
-
-    let app = App::launch(&data).await?;
-    assert!(app.offered().is_empty(), "復元のダイアログは出ない");
-    assert!(app.windows.is_empty(), "開始ウィンドウだけが出る");
-    let client = app.server.connect().await?;
-    assert_eq!(
-        without_versions_and_selection(structured(
-            &call(&client, "list_documents", json!({})).await?
-        )),
-        json!({"documents": []})
-    );
-    client.cancel().await?;
-    app.quit(Answer::Save).await
-}
-
 /// 復元した文書を開けないとき（ファイルがフォルダになっていた）も、その控えを残してほかの控えを開き続ける
 /// （FILE-131 と同じ扱いの、読めないとき）。
 #[tokio::test]

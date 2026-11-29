@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-recovery-prompt-before-reopening-windows
 domain: files
 summary: 未保存の文書は最後の変更から 1 秒後に本文・最後に書いた内容・改行・BOM だけを JSON でアプリのデータのフォルダの recovery/ に控え（CRDT の状態と編集の記録は控えない）、正しい終了・保存・閉じるで消し、控えが残った次の起動で尋ねて、控えの変更をファイルの今の内容の上に重ならなければ入れ、重なれば外部の変更の帯にする
 related: [docs/spec/files.md, docs/spec/app.md, crates/with-editor-core/src/recovery.rs, crates/with-editor-core/src/save.rs, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/sync.rs, crates/with-editor-core/src/clock.rs, src-tauri/src/recovery.rs, src-tauri/src/alert.rs, src-tauri/src/lib.rs, src-tauri/src/terminate.rs]

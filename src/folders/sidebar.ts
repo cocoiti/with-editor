@@ -44,6 +44,15 @@ export interface FolderSidebarOptions {
   folder: FolderInfo;
   /** 本体に頼むこと。 */
   backend: FolderBackend;
+  /** 初めの幅（px。開き直したウィンドウ。160〜480px に収める）。省けば既定の幅。 */
+  initialWidth?: number | null;
+  /**
+   * 初めに開く行のフォルダの絶対パス（開き直したウィンドウ）。開いたフォルダの中を読み終えたら、浅いものから順に開く。
+   * 今はない・読めないフォルダは開かない。
+   */
+  initialExpanded?: readonly string[];
+  /** 幅を変えたとき（ウィンドウの記録に書く）。 */
+  onWidthChange?(width: number): void;
 }
 
 export interface FolderSidebar {
@@ -81,7 +90,13 @@ let nextId = 0;
  * 本体に知らせて監視してもらう。キーボードの操作は WAI-ARIA の Tree View のパターンで、フォーカスは一覧の要素に
  * 置いたまま `aria-activedescendant` で行を指す。
  */
-export function createFolderSidebar({ folder, backend }: FolderSidebarOptions): FolderSidebar {
+export function createFolderSidebar({
+  folder,
+  backend,
+  initialWidth,
+  initialExpanded = [],
+  onWidthChange,
+}: FolderSidebarOptions): FolderSidebar {
   const uid = `folder-tree-${(nextId += 1)}`;
   const model = new FolderTree(folder.path);
   const element = document.createElement("aside");
@@ -126,12 +141,17 @@ export function createFolderSidebar({ folder, backend }: FolderSidebarOptions): 
   const loads = new Map<string, number>();
   let loadCount = 0;
 
-  const setWidth = (next: number) => {
+  const applyWidth = (next: number) => {
     width = clampWidth(next);
     element.style.width = `${width}px`;
     separator.setAttribute("aria-valuenow", String(width));
   };
-  setWidth(SIDEBAR_DEFAULT_WIDTH);
+  const setWidth = (next: number) => {
+    const before = width;
+    applyWidth(next);
+    if (width !== before) onWidthChange?.(width);
+  };
+  applyWidth(initialWidth ?? SIDEBAR_DEFAULT_WIDTH);
 
   const navigable = (rows: readonly TreeRow[]) => rows.filter((row) => row.kind !== "error");
   const indexOf = (rows: readonly TreeRow[], path: string | null) =>
@@ -439,10 +459,34 @@ export function createFolderSidebar({ folder, backend }: FolderSidebarOptions): 
     render();
   };
 
-  const ready = load(model.root).then(() => {
-    render();
-    reportWatch();
-  });
+  /** 開き直したウィンドウの開いた行を、浅いものから順に開く。今はない・読めないフォルダは閉じたままにする。 */
+  const expandInitial = async () => {
+    const targets = initialExpanded
+      .map((path) => pathsTo(model.root, path))
+      .filter((paths): paths is string[] => paths !== null && paths.length > 0)
+      .sort((a, b) => a.length - b.length);
+    for (const paths of targets) {
+      const path = paths[paths.length - 1];
+      // 親の行が開いていない（親がなかった）なら、その中は見えないので開かない。
+      if (!paths.slice(0, -1).every((ancestor) => model.isExpanded(ancestor))) continue;
+      if (model.isExpanded(path)) continue;
+      try {
+        const entries = await backend.list(path);
+        if (destroyed) return;
+        model.setExpanded(path, true);
+        model.setEntries(path, entries);
+      } catch {
+        // 今はない・読めないフォルダの行は開かない。
+      }
+    }
+  };
+
+  const ready = load(model.root)
+    .then(() => (replaced === null ? expandInitial() : undefined))
+    .then(() => {
+      render();
+      reportWatch();
+    });
 
   return {
     element,

@@ -227,6 +227,10 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
         let _ = app.emit_to(label, DOCUMENT_TABS, payload);
     }
     update_menu(app, front_document_label(app).as_deref());
+    // タブの並び・選んでいるタブ・パスが変わったら、ウィンドウの記録を書き直す（docs/spec/app.md の「書く時点」）。
+    if let Some(state) = app.try_state::<crate::relaunch::SessionState>() {
+        state.touch();
+    }
 }
 
 /// 「次のタブを表示」「前のタブを表示」は、前にある文書のウィンドウ `front` にタブが 2 つ以上あるときだけ押せる。

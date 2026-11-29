@@ -4,11 +4,13 @@
 //! 控えの読み書きと、控えから文書を開くことは `with_editor_core::recovery` と `DocumentWindows::restore` に置き、
 //! ここは起動のときにダイアログを出し、開いた文書をタブに置く。
 
+use std::{collections::HashMap, path::PathBuf};
+
 use tauri::{AppHandle, Manager, Runtime};
 use with_editor_core::{
     document::Registry,
     recovery::{self, Backup},
-    sync::{DocumentWindows, OpenedWindow},
+    sync::DocumentWindows,
 };
 
 use crate::{commands::document::present, files::show_notice, tabs};
@@ -43,21 +45,32 @@ pub fn offer<R: Runtime>(app: &AppHandle<R>) {
 /// 控え `found`（新しい順）を 1 つずつ開いてタブに置き、いちばん新しい控えの文書のタブを選ぶ。開けない控えは
 /// `開けません` のダイアログで知らせて残す。
 fn restore_all<R: Runtime>(app: &AppHandle<R>, found: &[Backup]) {
-    let document_windows = app.state::<DocumentWindows>();
-    let registry = app.state::<Registry>();
-    let mut opened: Vec<OpenedWindow> = Vec::new();
-    for backup in found {
-        match document_windows.restore(&registry, backup) {
-            Ok(window) => opened.push(window),
-            Err(e) => show_notice(app, &e.notice()),
-        }
+    restore_rest(app, found, &HashMap::new());
+}
+
+/// [`restore_all`] と同じだが、`in_place`（控えのパスから文書の ID）の控えは、起動のときに開き直したタブの文書に
+/// すでに入れたものとして開かない（`crate::relaunch::reopen_on_launch`）。ほかの控えは最後に前面にあった文書の
+/// ウィンドウに新しいタブで開き、いちばん新しい控えの文書のタブを選んでそのウィンドウを前に出す。どれを開くかは
+/// `recovery::restore_backups` が決める。
+pub fn restore_rest<R: Runtime>(
+    app: &AppHandle<R>,
+    found: &[Backup],
+    in_place: &HashMap<PathBuf, String>,
+) {
+    let restored = recovery::restore_backups(
+        &app.state::<DocumentWindows>(),
+        &app.state::<Registry>(),
+        found,
+        in_place,
+    );
+    for (_, e) in &restored.failed {
+        show_notice(app, &e.notice());
     }
-    let Some(newest) = opened.first().map(|w| w.label.clone()) else {
+    let Some(newest) = restored.newest else {
         return;
     };
-    // 知らせは、選ぶタブの画面が初めてつないだときに出す。
-    document_windows.mark_restored(&newest);
-    for window in &opened {
+    // 知らせは、選ぶタブの画面が初めてつないだときに出す（`recovery::restore_backups` が印を付ける）。
+    for window in &restored.opened {
         if let Err(e) = present(app, window) {
             eprintln!("{} を出せない: {e}", window.document.path().display());
         }

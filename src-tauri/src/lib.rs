@@ -9,6 +9,7 @@ mod folder_panel;
 mod folders;
 mod menu;
 mod recovery;
+mod relaunch;
 mod reopen;
 mod tabs;
 mod terminate;
@@ -97,6 +98,8 @@ pub fn run() {
             commands::comments::comment_reopen,
             commands::comments::comment_target,
             commands::comments::editor_context_menu,
+            commands::relaunch::window_session_state,
+            commands::relaunch::window_restore_state,
         ])
         .on_window_event(|window, event| {
             let app = window.app_handle();
@@ -107,8 +110,12 @@ pub fn run() {
                 let front = is_document_label(label).then_some(label);
                 if let Some(front) = front {
                     app.state::<TabState>().lock().focused(front);
+                    // 前面のウィンドウが変わったら、ウィンドウの記録の並びも変わる。
+                    app.state::<relaunch::SessionState>().touch();
                 }
                 tabs::update_menu(app, front);
+                // ウィンドウを残す設定はアプリの外で変わるので、前に戻ってきたら Option+Cmd+Q の項目の名前を合わせ直す。
+                menu::update_alternate_quit(app);
             }
             // チャットのウィンドウは、次に開くときのために閉じるときの位置と大きさを覚える（docs/spec/chat.md）。
             if label == AppWindow::Chat.label()
@@ -120,6 +127,13 @@ pub fn run() {
                 return;
             }
             match event {
+                // 動かした・大きさを変えたら、ウィンドウの記録の位置と大きさを覚え直す（docs/spec/app.md の「書く時点」）。
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if let Some(window) = app.get_webview_window(label) {
+                        app.state::<relaunch::SessionState>()
+                            .remember_frame(&window);
+                    }
+                }
                 // 閉じるボタンは「ウィンドウを閉じる」と同じく、すべてのタブの文書の未保存を確かめてから閉じる
                 // （docs/spec/files.md の「閉じる」）。
                 WindowEvent::CloseRequested { api, .. } => {
@@ -146,6 +160,7 @@ pub fn run() {
                     // フォルダのウィンドウを閉じたら、そのフォルダの監視をやめ、サイドバーの状態を忘れる。
                     app.state::<folders::FolderWatches>().remove(label);
                     app.state::<folders::SidebarHidden>().remove(label);
+                    app.state::<relaunch::SessionState>().remove(label);
                     let no_windows = app.state::<TabState>().lock().is_empty();
                     if no_windows
                         && !app.state::<Exiting>().0.load(Ordering::SeqCst)
@@ -202,12 +217,22 @@ pub fn run() {
             app.manage(closing::Flushes::default());
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());
+            app.manage(relaunch::SessionState::default());
             terminate::install(app.handle());
-            AppWindow::Start.show(app.handle())?;
-            // 前回正しく終わらずに控えが残っていれば、開始ウィンドウを出したあとに復元を尋ねる。
+            // ウィンドウを残す設定と前回の終わり方で、前回のウィンドウを開き直すかを決める（docs/spec/app.md の
+            // 「起動と終了」）。開き直すときは、控えがあればウィンドウを開く前に復元を尋ねる。開き直さないときは、
+            // 開始ウィンドウを出したあとに尋ねる。
             let handle = app.handle().clone();
-            app.handle()
-                .run_on_main_thread(move || recovery::offer(&handle))?;
+            match relaunch::start(app.handle(), &data_dir) {
+                Some(record) => app
+                    .handle()
+                    .run_on_main_thread(move || relaunch::reopen_on_launch(&handle, record))?,
+                None => {
+                    AppWindow::Start.show(app.handle())?;
+                    app.handle()
+                        .run_on_main_thread(move || recovery::offer(&handle))?;
+                }
+            }
             #[cfg(debug_assertions)]
             if let Some(path) = std::env::var_os(OPEN_ON_START_ENV)
                 && let Err(notice) =
@@ -232,7 +257,9 @@ pub fn run() {
             }
             // 終了（Cmd+Q・Dock のメニューの「終了」・ログアウト）は、未保存を確かめてからここに来る
             // （closing::request_quit・terminate）。MCP サーバを止める。
+            RunEvent::Ready => menu::update_alternate_quit(app),
             RunEvent::Exit => {
+                relaunch::finish(app);
                 recovery::finish(app);
                 if let Some(controller) = app.try_state::<McpServerController>() {
                     tauri::async_runtime::block_on(controller.shutdown());

@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
 /// `applicationShouldTerminate:` に `NSTerminateLater` を返し、返事を待たせている。
 static PENDING: AtomicBool = AtomicBool::new(false);
@@ -28,7 +28,11 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
 pub fn finish<R: Runtime>(app: &AppHandle<R>, quit: bool) {
     // 正しい終了なので、この起動で開いた文書の控えを消す（docs/spec/app.md の「起動と終了」）。
     if quit {
+        // ウィンドウを閉じる前に、次の起動で開き直すかを決めて記録を書くか消す（docs/spec/app.md の「書く時点」）。
+        crate::relaunch::finish(app);
         crate::recovery::finish(app);
+    } else if let Some(state) = app.try_state::<crate::relaunch::SessionState>() {
+        state.cancel_quit();
     }
     if PENDING.swap(false, Ordering::SeqCst) {
         #[cfg(target_os = "macos")]

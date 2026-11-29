@@ -14,6 +14,7 @@ mod folders;
 mod mcp;
 mod preview;
 mod recovery;
+mod relaunch;
 mod relocate;
 mod save_all;
 mod save_as;

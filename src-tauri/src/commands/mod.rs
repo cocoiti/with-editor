@@ -9,5 +9,6 @@ pub mod document;
 pub mod files;
 pub mod folders;
 pub mod preview;
+pub mod relaunch;
 pub mod table;
 pub mod tabs;
