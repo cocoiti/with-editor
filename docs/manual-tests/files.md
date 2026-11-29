@@ -26,22 +26,22 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 期待する結果
 - ウィンドウは増えない。`list_documents` の結果が手順の前と同じ
 
-## FILE-002・FILE-020・FILE-021・FILE-022・APP-032: 同じファイル・同じ名前・シンボリックリンク・最小化・ウィンドウの位置
+## FILE-002・FILE-021・FILE-022・APP-043・APP-047: 同じファイル・同じ名前・シンボリックリンク・最小化・ウィンドウの大きさ
 
 準備
-- `ln -s /tmp/we-files/a.md /tmp/we-files/link.md` を実行する。`a.md` だけを開いている状態にする
+- `ln -s /tmp/we-files/a.md /tmp/we-files/link.md` を実行する。文書のウィンドウを閉じ、`a.md` だけを開いている状態にする
 
 操作
-1. `a.md` のウィンドウの大きさを見る（`osascript -e 'tell application "System Events" to get size of windows of process "with-editor"'` でもよい）
+1. `a.md` のウィンドウの大きさとタブの列を見る（`osascript -e 'tell application "System Events" to get size of windows of process "with-editor"'` でもよい）
 2. Cmd+O で `x/a.md` を、続けて `y/a.md` を開く
 3. Cmd+O で `link.md` を開く
-4. `a.md` のウィンドウを最小化（Cmd+M）し、Cmd+O でもう一度 `a.md` を開く
+4. ウィンドウを最小化（Cmd+M）し、Cmd+O でもう一度 `a.md` を開く
 
 期待する結果
-- 手順 1: 大きさが 960×720
-- 手順 2: 2 つのウィンドウが開き、どちらの題名も `a.md`。それぞれ前のウィンドウから右下にずれていて、同じ位置に重ならない
-- 手順 3: ウィンドウは増えず、最初の `a.md` のウィンドウが前に出る。`list_documents` の `/tmp/we-files/a.md`（`/private/tmp/...`）は 1 件のまま
-- 手順 4: 最小化した `a.md` のウィンドウが戻って前に出る。ウィンドウは増えない
+- 手順 1: 大きさが 960×720 で、上端の高さ 36px のタブの列に `a.md` のタブが 1 つ出る（APP-047）
+- 手順 2: ウィンドウは増えず、タブが `a.md`・`a.md — x`・`a.md — y` の 3 つになる。題名は `a.md`（APP-043）
+- 手順 3: ウィンドウもタブも増えず、最初の `a.md` のタブが選ばれてウィンドウが前に出る。`list_documents` の `/tmp/we-files/a.md`（`/private/tmp/...`）は 1 件のまま
+- 手順 4: 最小化したウィンドウが戻って前に出て、`a.md` のタブが選ばれる。ウィンドウもタブも増えない
 
 ## FILE-003・FILE-023: 開けないファイル
 
@@ -102,7 +102,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 期待する結果
 - アプリは終了せず、開始ウィンドウが出る。`list_documents` が空の一覧を返す
 
-## FILE-040・FILE-004・FILE-032・FILE-037: 「ファイル」のメニュー・未保存の印・保存
+## FILE-059・FILE-004・FILE-032・FILE-037: 「ファイル」のメニュー・未保存の印・保存
 
 準備
 - `printf '一\n二\n' > /tmp/we-files/save.md` を実行し、アプリで `save.md` を開く
@@ -113,7 +113,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 3. `stat -f %m /tmp/we-files/save.md` を実行してから、何も打たずに Cmd+S を押し、もう一度 `stat -f %m` と `cat` を実行する
 
 期待する結果
-- 手順 1: 「新規作成」（⌘N）・「開く…」（⌘O）のあとに区切りがあり、「閉じる」（⌘W）・「保存」（⌘S）がこの順で並ぶ
+- 手順 1: 「新規作成」（⌘N）・「開く…」（⌘O）のあとに区切りがあり、「タブを閉じる」（⌘W）・「ウィンドウを閉じる」（⇧⌘W）・「保存」（⌘S）がこの順で並ぶ
 - 手順 2: 打っている間と書き終わるまでの間、題名が `save.md ●` になり、打ち終わってから 2 秒以内に `save.md` に戻る。`tail -c 7 /tmp/we-files/save.md` が `追記` になる（FILE-004）
 - 手順 3: 更新日時の数が手順の前より大きくなり、中身は変わらない
 

@@ -5,6 +5,7 @@ mod closing;
 mod commands;
 mod files;
 mod menu;
+mod tabs;
 mod windows;
 
 use std::sync::{
@@ -12,18 +13,19 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use with_editor_core::{
-    autosave::{SaveStatus, window_title},
-    document::Registry,
-    server::McpServerController,
-    settings::FILE_NAME,
+    autosave::SaveStatus, document::Registry, server::McpServerController, settings::FILE_NAME,
     sync::DocumentWindows,
 };
 
-use crate::windows::{AppWindow, is_document_label};
+use crate::{
+    tabs::TabState,
+    windows::{AppWindow, is_document_label},
+};
 
-/// デバッグのビルドだけ、起動のときにこのパスの文書のウィンドウを開く（手の確かめ用）。
+/// デバッグのビルドだけ、起動のときにこのパスの文書を開く（手の確かめ用）。
 #[cfg(debug_assertions)]
 const OPEN_ON_START_ENV: &str = "WITH_EDITOR_OPEN";
 
@@ -50,32 +52,52 @@ pub fn run() {
             commands::document::document_save_in_place,
             commands::document::document_save_as,
             commands::agent_edits::agent_edits_connect,
+            commands::tabs::document_window_tabs,
+            commands::tabs::tab_select,
+            commands::tabs::tab_select_number,
+            commands::tabs::tab_step,
+            commands::tabs::tab_close,
         ])
         .on_window_event(|window, event| {
-            if !is_document_label(window.label()) {
+            let app = window.app_handle();
+            let label = window.label();
+            // 「次のタブを表示」「前のタブを表示」は前のウィンドウで押せるかが決まる。前に出た文書のウィンドウは、
+            // 次に開く文書の開く先になる（docs/spec/app.md の「開く先」）。
+            if let WindowEvent::Focused(true) = event {
+                let front = is_document_label(label).then_some(label);
+                if let Some(front) = front {
+                    app.state::<TabState>().lock().focused(front);
+                }
+                tabs::update_menu(app, front);
+            }
+            if !is_document_label(label) {
                 return;
             }
             match event {
-                // 閉じるボタンも、メニューの「閉じる」と同じく、書いてから閉じる（docs/spec/files.md の「閉じる」）。
+                // 閉じるボタンは「ウィンドウを閉じる」と同じく、すべてのタブの文書を書いてから閉じる
+                // （docs/spec/files.md の「閉じる」）。
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    closing::request_close(window.app_handle(), window.label().to_owned());
+                    closing::request_close_window(app, label.to_owned());
                 }
-                // 文書のウィンドウを閉じたら、同期の窓口を外し、文書を登録簿から閉じる。閉じる・終了の手順を経ずに
-                // 壊れたときも失わないよう、まだ書いていない自動保存があれば書いてみる。
+                // 文書のウィンドウを閉じたら、残っているタブの文書の同期の窓口を外し、登録簿から閉じる。閉じる・終了の
+                // 手順を経ずに壊れたときも失わないよう、まだ書いていない自動保存があれば書いてみる。
                 // 文書のウィンドウがすべて閉じたら開始ウィンドウを出す（終了するときを除く）。
                 WindowEvent::Destroyed => {
-                    let app = window.app_handle();
-                    let label = window.label();
                     let document_windows = app.state::<DocumentWindows>();
                     let registry = app.state::<Registry>();
-                    if let Err(e) = document_windows.close_saving(&registry, label) {
-                        eprintln!("閉じた {label} を保存できない: {e}");
-                        document_windows.close(&registry, label);
+                    let documents = app.state::<TabState>().lock().remove_window(label);
+                    for document in documents {
+                        if let Err(e) = document_windows.close_saving(&registry, &document) {
+                            eprintln!("閉じた {label} の {document} を保存できない: {e}");
+                            document_windows.close(&registry, &document);
+                        }
+                        app.state::<closing::Flushes>().done(&document);
+                        app.state::<closing::Closing>().closed(&document);
                     }
-                    app.state::<closing::Flushes>().done(label);
                     app.state::<closing::Closing>().closed(label);
-                    if document_windows.is_empty()
+                    let no_windows = app.state::<TabState>().lock().is_empty();
+                    if no_windows
                         && !app.state::<Exiting>().0.load(Ordering::SeqCst)
                         && !app.state::<closing::Closing>().quitting()
                         && let Err(e) = AppWindow::Start.show(app)
@@ -105,6 +127,7 @@ pub fn run() {
                 ))
                 .with_imported_listener(imported_listener(app.handle().clone())),
             );
+            app.manage(TabState::default());
             app.manage(closing::Flushes::default());
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());
@@ -155,25 +178,52 @@ pub fn run() {
         });
 }
 
-/// 保存の状態が変わったら、文書のウィンドウの題名に未保存の印を付け外しし、画面に状態を送る（帯を出し入れする）。
+/// [`closing::DOCUMENT_SAVE_STATUS`] の中身。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentSaveStatus {
+    document_id: String,
+    /// 文書の（今の）ファイル名。
+    name: String,
+    #[serde(flatten)]
+    status: SaveStatus,
+}
+
+/// 保存の状態が変わったら、その文書のタブがあるウィンドウの画面に状態を送り（帯とタブの未保存の印を出し入れする）、
+/// main thread でタブと題名を出し直す（題名には選んでいるタブの文書の印だけを付ける）。
+///
+/// 知らせは文書のロックの中から来るので、ここでは文書の登録（`DocumentWindows`）を触らない。
 fn save_status_listener<R: Runtime>(
     app: AppHandle<R>,
 ) -> with_editor_core::sync::SaveStatusListener {
-    Arc::new(move |label: &str, name: &str, status: &SaveStatus| {
-        if let Some(window) = app.get_webview_window(label)
-            && let Err(e) = window.set_title(&window_title(name, status.dirty))
-        {
-            eprintln!("{label} の題名を変えられない: {e}");
-        }
+    Arc::new(move |document: &str, name: &str, status: &SaveStatus| {
+        let Some(window) = app.state::<TabState>().window_of(document) else {
+            return;
+        };
+        let event = DocumentSaveStatus {
+            document_id: document.to_owned(),
+            name: name.to_owned(),
+            status: status.clone(),
+        };
         // 送れないのはウィンドウがないときだけで、つなぎ直すときに今の状態を取り直す。
-        let _ = app.emit_to(label, closing::DOCUMENT_SAVE_STATUS, status.clone());
+        let _ = app.emit_to(window.as_str(), closing::DOCUMENT_SAVE_STATUS, event);
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || tabs::refresh(&handle, &window)) {
+            eprintln!("タブを出し直せない: {e}");
+        }
     })
 }
 
-/// 外部の変更を取り込んだら、文書のウィンドウに知らせる（画面が右下に知らせを出す）。
+/// 外部の変更を取り込んだら、その文書のタブがあるウィンドウに知らせる（選んでいるタブなら画面が右下に知らせを出す）。
 fn imported_listener<R: Runtime>(app: AppHandle<R>) -> with_editor_core::sync::ImportedListener {
-    Arc::new(move |label: &str| {
+    Arc::new(move |document: &str| {
+        let Some(window) = app.state::<TabState>().window_of(document) else {
+            return;
+        };
+        let event = closing::DocumentRef {
+            document_id: document.to_owned(),
+        };
         // 送れないのはウィンドウがないときだけ。
-        let _ = app.emit_to(label, closing::DOCUMENT_IMPORTED, ());
+        let _ = app.emit_to(window.as_str(), closing::DOCUMENT_IMPORTED, event);
     })
 }

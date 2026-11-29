@@ -486,7 +486,7 @@ test("APP-028: ポートの欄で Cmd+A・Cmd+C で値をコピーし Cmd+V で�
 test("APP-029: 文書のウィンドウで あいう と打ち、メニューの「取り消す」で消え「やり直す」で戻る。エージェントの編集は「取り消す」で戻らない", async ({
   page,
 }) => {
-  await mockIpc(page, {}, { label: "doc-1" });
+  await mockIpc(page, {}, { label: "window-1" });
   await page.goto("/e2e/fixtures/document.html?name=a.md&content=");
   await expect(page.locator("#editor")).toHaveAttribute("data-ready", "true");
   const text = () => page.evaluate(() => window.__editor!.text());
@@ -544,6 +544,7 @@ test.describe("文書のウィンドウの枠", () => {
       };
       const layout = window.__documentWindow!.layout;
       return {
+        tabBar: rect(layout.tabBar),
         banners: rect(layout.banners),
         bannerItems: Array.from(layout.banners.children).map(rect),
         editor: rect(layout.editor),
@@ -560,23 +561,26 @@ test.describe("文書のウィンドウの枠", () => {
 
   async function openFixture(page: Page): Promise<void> {
     const canonical = new FakeCanonical("一\n二\n");
-    await canonical.attach(page, "doc-1");
+    await canonical.attach(page, "window-1");
     await page.goto("/e2e/fixtures/document-window.html");
     await expect(page.locator("#app")).toHaveAttribute("data-ready", "true");
     await expect(page.locator(".cm-content")).toContainText("一");
   }
 
-  test("APP-031: 帯のない文書のウィンドウ（本番の入口）では、エディタが上端から下端の欄（24px）の上までを横いっぱいに使う", async ({
+  test("APP-049: 帯のない文書のウィンドウ（本番の入口）では、エディタがタブの列（36px）の直下から下端の欄（24px）の上までを横いっぱいに使う", async ({
     page,
   }) => {
     const canonical = new FakeCanonical("一\n二\n");
-    await canonical.attach(page, "doc-1");
+    await canonical.attach(page, "window-1");
     await page.goto("/");
     await expect(page.locator(".cm-content")).toContainText("一");
 
     const editor = await page.locator(".cm-editor").boundingBox();
     expect(editor).not.toBeNull();
-    expect(editor!.y).toBe(0);
+    // 上端の 36px はタブの列。
+    const tabBar = await page.getByRole("tablist").boundingBox();
+    expect(tabBar).toMatchObject({ y: 0, height: 36 });
+    expect(editor!.y).toBe(36);
     expect(editor!.x).toBe(0);
     // 右の欄は出ていない（エディタが右端まで届く）。
     expect(editor!.x + editor!.width).toBe(WIDTH);
@@ -589,15 +593,18 @@ test.describe("文書のウィンドウの枠", () => {
     expect(scroll).toEqual({ height: HEIGHT, width: WIDTH });
   });
 
-  test("APP-031: 帯のない文書のウィンドウでは、エディタが上端から始まり、右の欄は出ず、最下段に高さ 24px の下端の欄がある", async ({
+  test("APP-049: 帯のない文書のウィンドウでは、上端に高さ 36px のタブの列があり、エディタがその直下から始まり、右の欄は出ず、最下段に高さ 24px の下端の欄がある", async ({
     page,
   }) => {
     await openFixture(page);
     const r = await layoutRects(page);
 
+    expect(r.tabBar.top).toBe(0);
+    expect(r.tabBar.height).toBe(36);
+    expect(r.tabBar.width).toBe(WIDTH);
     expect(r.banners.height).toBe(0);
-    expect(r.editor.top).toBe(0);
-    expect(r.cmEditor.top).toBe(0);
+    expect(r.editor.top).toBe(36);
+    expect(r.cmEditor.top).toBe(36);
     expect(r.sideVisible).toBe(false);
     expect(r.editor.right).toBe(WIDTH);
     expect(r.statusBarVisible).toBe(true);
@@ -612,7 +619,7 @@ test.describe("文書のウィンドウの枠", () => {
     });
   });
 
-  test("APP-031: 帯を 2 つ出すと、2 つの帯がエディタの上に縦に並び、エディタはその下から始まる", async ({
+  test("APP-049: 帯を 2 つ出すと、2 つの帯がタブの列とエディタの間に縦に並び、エディタはその下から始まる", async ({
     page,
   }) => {
     await openFixture(page);
@@ -633,8 +640,8 @@ test.describe("文書のウィンドウの枠", () => {
 
     const r = await layoutRects(page);
     expect(r.bannerItems).toHaveLength(2);
-    expect(r.banners.top).toBe(0);
-    expect(r.bannerItems[0].top).toBe(0);
+    expect(r.banners.top).toBe(36);
+    expect(r.bannerItems[0].top).toBe(36);
     expect(r.bannerItems[1].top).toBeGreaterThanOrEqual(r.bannerItems[0].bottom);
     // エディタは帯の下から始まる。
     expect(r.editor.top).toBeGreaterThanOrEqual(r.bannerItems[1].bottom);

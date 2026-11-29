@@ -14,8 +14,8 @@ declare global {
 
 const root = document.getElementById("app");
 if (root) {
-  // 本番の入口で文書のウィンドウ（ラベル doc-1）の #app に付く印と同じものを付ける。
-  root.dataset.window = "doc-1";
+  // 本番の入口で文書のウィンドウ（ラベル window-1）の #app に付く印と同じものを付ける。
+  root.dataset.window = "window-1";
   root.dataset.kind = "document";
   void mountDocumentWindow(root).then((documentWindow) => {
     window.__documentWindow = documentWindow;

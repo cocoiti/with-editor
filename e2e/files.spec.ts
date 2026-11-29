@@ -74,7 +74,7 @@ test("FILE-016: 開始ウィンドウの「新規作成」を押すと保存先�
 });
 
 // ---- 自動保存・閉じる（docs/spec/files.md の「自動保存」「閉じる」）の文書のウィンドウの側 ----
-// 文書のウィンドウ（入口は本番と同じ `/`、ラベル `doc-1`）を開き、本体の正本と同期の窓口は
+// 文書のウィンドウ（入口は本番と同じ `/`、ラベル `window-1`）を開き、本体の正本と同期の窓口は
 // e2e/support/fake-canonical.ts で模す。保存の状態は本体が送るイベント `document-save-status`、閉じる・終了の前に
 // 送り切らせるのはイベント `document-flush` で、画面はそれに `document_flushed` で答える。
 // ファイルへの書き込み・題名の ● ・閉じるかどうかは本体の側（crates/with-editor-core/tests/acceptance/files.rs）で確かめる。
@@ -85,7 +85,7 @@ const NO_PERMISSION = "保存できません: 書き込みの権限がありま�
 
 async function openDocumentWindow(page: Page, canonical: FakeCanonical): Promise<void> {
   await page.clock.install();
-  await canonical.attach(page, "doc-1");
+  await canonical.attach(page, "window-1");
   await page.goto("/");
   await expect(page.locator(".cm-content")).toContainText("既存の行");
   await page.clock.pauseAt(Date.now() + 60_000);
@@ -178,7 +178,7 @@ const SAVE_AS = "document_save_as";
 /** 3 行の文書のウィンドウを開く。帯のボタンが呼ぶ保存のコマンドも模す。 */
 async function openThreeLineWindow(page: Page, canonical: FakeCanonical): Promise<void> {
   await page.clock.install();
-  await canonical.attach(page, "doc-1", {
+  await canonical.attach(page, "window-1", {
     document_save_in_place: () => null,
     document_save_as: () => null,
   });

@@ -1,92 +1,187 @@
-import * as Y from "yjs";
-import { createAgentEditsUi } from "../agent-edits/agent-edits";
-import { type AgentEditsBackend, tauriAgentEditsBackend } from "../agent-edits/backend";
-import { connectEditMenu, listenOnCurrentWindow, type WindowListen } from "../editor/edit-menu";
-import { type EditorHandle, mountEditor } from "../editor/editor";
-import { notifyFlushed, tauriFileActions, tauriSyncTransport } from "./backend";
-import { createDocumentLayout, type DocumentLayout } from "./layout";
-import { createDocumentSync, type DocumentWindowInfo, type SyncTransport } from "./sync";
+import {
+  type AgentEditsBackend,
+  MENU_AGENT_EDITS,
+  tauriAgentEditsBackend,
+} from "../agent-edits/backend";
+import {
+  listenOnCurrentWindow,
+  MENU_REDO,
+  MENU_UNDO,
+  type WindowListen,
+} from "../editor/edit-menu";
+import {
+  type FileActions,
+  notifyFlushed,
+  type TabInfo,
+  type TabsBackend,
+  type TabsState,
+  tauriFileActions,
+  tauriSyncTransport,
+  tauriTabsBackend,
+} from "./backend";
+import { createDocumentLayout, type DocumentLayout, type TabParts } from "./layout";
+import type { SyncTransport } from "./sync";
+import { type DocumentTab, mountDocumentTab } from "./tab";
+import { createTabBar, type TabBar } from "./tab-bar";
 import { createToast } from "./toast";
 
-/** 文書の内容を入れる `Y.Text` の名前（本体の `with_editor_core::document::CONTENT`）。 */
-export const CONTENT = "content";
+export {
+  CONTENT,
+  DOCUMENT_FLUSH,
+  DOCUMENT_IMPORTED,
+  DOCUMENT_SAVE_STATUS,
+  IMPORTED_MESSAGE,
+  IMPORTED_NOTICE_MS,
+  MISSING_BANNER_ID,
+  MISSING_MESSAGE,
+  NOT_UTF8_BANNER_ID,
+  NOT_UTF8_MESSAGE,
+  SAVE_AS_LABEL,
+  SAVE_BANNER_ID,
+  SAVE_IN_PLACE_LABEL,
+  type SaveStatus,
+  SYNC_BANNER_ID,
+  SYNC_TROUBLE_MESSAGE,
+} from "./tab";
+export type { FileActions } from "./backend";
 
-/** 同期できないときの帯（docs/spec/sync.md）。 */
-export const SYNC_BANNER_ID = "sync";
-export const SYNC_TROUBLE_MESSAGE = "本体と同期できません。つなぎ直しています";
+/** 本体がタブの並びと選んでいるタブを送るイベント（src-tauri/src/tabs.rs）。 */
+export const DOCUMENT_TABS = "document-tabs";
 
-/** 保存できないときの帯（docs/spec/files.md の「自動保存」）。文言は本体が作る（`保存できません: {理由}`）。 */
-export const SAVE_BANNER_ID = "save";
-
-/** ファイルがなくなったときの帯（docs/spec/files.md の「ファイルがなくなったとき」）。 */
-export const MISSING_BANNER_ID = "missing";
-export const MISSING_MESSAGE = "ファイルが見つかりません";
-export const SAVE_IN_PLACE_LABEL = "元の場所に保存";
-export const SAVE_AS_LABEL = "別の場所に保存";
-
-/** アプリの外で UTF-8 でない内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
-export const NOT_UTF8_BANNER_ID = "not-utf8";
-export const NOT_UTF8_MESSAGE = "アプリの外で UTF-8 でない内容に変わったため、取り込みませんでした";
-
-/** 外部の変更を取り込んだときの知らせ（docs/spec/files.md の「外部の変更」）。 */
-export const IMPORTED_MESSAGE = "アプリの外での変更を取り込みました";
-export const IMPORTED_NOTICE_MS = 3000;
-
-/** 本体が外部の変更を取り込んだことを知らせるイベント（src-tauri/src/closing.rs）。 */
-export const DOCUMENT_IMPORTED = "document-imported";
-
-/** 閉じる・保存・終了の前に、本体が送り切らせるイベント（src-tauri/src/closing.rs）。 */
-export const DOCUMENT_FLUSH = "document-flush";
-
-/** 本体が保存の状態を送るイベント（src-tauri/src/closing.rs）。 */
-export const DOCUMENT_SAVE_STATUS = "document-save-status";
-
-/** 本体の保存の状態（`with_editor_core::autosave::SaveStatus`）。題名の未保存の印は本体が付ける。 */
-export interface SaveStatus {
-  dirty: boolean;
-  /** 帯の文言（`保存できません: {理由}`）。書けていれば `null`。 */
-  error: string | null;
-  /** ファイルがなくなっている。 */
-  missing?: boolean;
-  /** アプリの外で UTF-8 でない内容に変わった。 */
-  notUtf8?: boolean;
-}
-
-/** 帯の「元の場所に保存」「別の場所に保存」で本体に頼むこと。 */
-export interface FileActions {
-  saveInPlace(): Promise<void>;
-  saveAs(): Promise<void>;
-}
+/** 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」）。 */
+const TO_SELECTED_TAB = new Set([MENU_UNDO, MENU_REDO]);
 
 export interface DocumentWindowOptions {
-  transport?: SyncTransport;
-  /** 本体からのイベント（メニューの「取り消す」「やり直す」・送り切らせる・保存の状態）を受け取る。単体テストでは模したものを渡す。 */
+  /** 文書の同期の相手。単体テストでは模したものを渡す。 */
+  transport?: (documentId: string) => SyncTransport;
+  /** 本体からこのウィンドウへのイベントを受け取る。単体テストでは模したものを渡す。 */
   listen?: WindowListen;
-  /** 送り切ったことを本体に知らせる。単体テストでは模したものを渡す。 */
-  flushed?: () => Promise<void>;
+  /** 文書を送り切ったことを本体に知らせる。単体テストでは模したものを渡す。 */
+  flushed?: (documentId: string) => Promise<void>;
   /** 帯のボタンで本体に頼む。単体テストでは模したものを渡す。 */
-  fileActions?: FileActions;
+  fileActions?: (documentId: string) => FileActions;
   /** エージェントの編集の見え方のために本体とやりとりする。単体テストでは模したものを渡す。 */
-  agentEdits?: AgentEditsBackend;
+  agentEdits?: (documentId: string) => AgentEditsBackend;
+  /** タブの操作を本体に頼む。単体テストでは模したものを渡す。 */
+  tabs?: TabsBackend;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
 
+/**
+ * 選んでいるタブの部品を通して見た、文書のウィンドウの枠。`banners`・`editor`・`showBanner`・`hideBanner` は
+ * 選んでいるタブのもの、ほかはウィンドウのもの。
+ */
+export interface DocumentWindowLayout extends Omit<TabParts, "side" | "statusBar"> {
+  readonly element: HTMLElement;
+  readonly tabBar: HTMLElement;
+  readonly side: HTMLElement;
+  readonly statusBar: HTMLElement;
+  setSideVisible(visible: boolean): void;
+}
+
 export interface DocumentWindow {
-  readonly doc: Y.Doc;
-  readonly layout: DocumentLayout;
-  readonly info: DocumentWindowInfo;
-  readonly editor: EditorHandle;
-  /** 本体から正本の内容が初めて届いたら解決する。 */
+  readonly layout: DocumentWindowLayout;
+  readonly tabBar: TabBar;
+  /** タブの文書。左から順（作りかけのものは入らない）。 */
+  readonly tabs: readonly DocumentTab[];
+  /** 選んでいるタブの文書。 */
+  readonly selected: DocumentTab;
+  /** 選んでいるタブの文書の `Y.Doc`・情報・エディタ。 */
+  readonly doc: DocumentTab["doc"];
+  readonly info: DocumentTab["info"];
+  readonly editor: DocumentTab["editor"];
+  /** 最初に選んでいたタブの文書に、本体から正本の内容が初めて届いたら解決する。 */
   readonly synced: Promise<void>;
+  /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
+  applyTabs(state: TabsState): Promise<void>;
   destroy(): void;
 }
 
+/** ペイロードが特定の文書あてなら、その文書の ID。 */
+function documentIdOf(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const id = (payload as { documentId?: unknown }).documentId;
+  return typeof id === "string" ? id : null;
+}
+
 /**
- * 文書のウィンドウを root の中に作る。枠（docs/spec/app.md）を出し、本体の正本と同期を始め
- * （docs/spec/sync.md）、エディタ（docs/spec/editor.md）とメニューの「取り消す」「やり直す」をつなぐ。
- * 下端の欄・右の欄・エディタに、エージェントの編集の見え方（docs/spec/agent-edits.md）を入れる。
- * 画面の `Y.Doc` の client ID は Yjs の既定の乱数にする（本体とは別）。
+ * このウィンドウあてのイベントを、タブの文書ごとに振り分ける。ペイロードに `documentId` がある
+ * イベントはその文書のタブだけに、「取り消す」「やり直す」は選んでいるタブだけに、ほか（セッションの変化など）は
+ * すべてのタブに届ける。イベントごとに本体からは 1 回だけ受け取る。
+ */
+function createEventRouter(listen: WindowListen, selected: () => string | null) {
+  const handlers = new Map<string, Map<string, Set<(payload: unknown) => void>>>();
+  const subscriptions = new Map<string, Promise<() => void>>();
+  let stopped = false;
+  const stops: (() => void)[] = [];
+  const deliver = (event: string, payload: unknown) => {
+    const byDocument = handlers.get(event);
+    if (!byDocument) return;
+    const target = TO_SELECTED_TAB.has(event) ? selected() : documentIdOf(payload);
+    for (const [documentId, set] of byDocument) {
+      if (target !== null && documentId !== target) continue;
+      for (const handler of [...set]) handler(payload);
+    }
+  };
+  return {
+    /** 文書 `documentId` のタブが使う受け取り口。 */
+    forDocument(documentId: string): WindowListen {
+      return async (event, handler) => {
+        let byDocument = handlers.get(event);
+        if (!byDocument) {
+          byDocument = new Map();
+          handlers.set(event, byDocument);
+        }
+        let set = byDocument.get(documentId);
+        if (!set) {
+          set = new Set();
+          byDocument.set(documentId, set);
+        }
+        set.add(handler);
+        let subscription = subscriptions.get(event);
+        if (!subscription) {
+          subscription = listen(event, (payload) => deliver(event, payload));
+          subscriptions.set(event, subscription);
+          void subscription.then((stop) => (stopped ? stop() : stops.push(stop)));
+        }
+        await subscription;
+        return () => {
+          set.delete(handler);
+          if (set.size === 0) byDocument.delete(documentId);
+        };
+      };
+    },
+    destroy() {
+      stopped = true;
+      stops.splice(0).forEach((stop) => stop());
+      subscriptions.clear();
+      handlers.clear();
+    },
+  };
+}
+
+/** Cmd+1〜Cmd+9（番号のタブ）・Cmd+Shift+]・Cmd+Shift+[（右・左のタブ）を本体への頼みにする。該当しなければ null。 */
+export function tabShortcut(
+  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "key" | "code">,
+): { number: number } | { forward: boolean } | null {
+  if (!event.metaKey || event.ctrlKey || event.altKey) return null;
+  if (event.shiftKey) {
+    if (event.code === "BracketRight" || event.key === "]" || event.key === "}")
+      return { forward: true };
+    if (event.code === "BracketLeft" || event.key === "[" || event.key === "{")
+      return { forward: false };
+    return null;
+  }
+  const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? /^[1-9]$/.exec(event.key)?.[0];
+  return digit ? { number: Number(digit) } : null;
+}
+
+/**
+ * 文書のウィンドウを root の中に作る（docs/spec/app.md の「ウィンドウ」「タブ」）。上端にタブの列を出し、
+ * タブの文書ごとに本体の正本と同期する（docs/spec/sync.md）。タブの並びと選んでいるタブは本体が持ち、イベント
+ * `document-tabs` で届いたら、増えたタブの文書を作り、なくなったタブの文書を捨て、選んでいるタブの文書を枠に入れる。
+ * 右の欄の出す・隠すはウィンドウごとに保つ。
  */
 export async function mountDocumentWindow(
   root: HTMLElement,
@@ -96,106 +191,175 @@ export async function mountDocumentWindow(
     flushed = notifyFlushed,
     fileActions = tauriFileActions,
     agentEdits = tauriAgentEditsBackend,
+    tabs: tabsBackend = tauriTabsBackend,
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
-  const layout = createDocumentLayout();
+  const layout: DocumentLayout = createDocumentLayout();
   root.append(layout.element);
-
-  const doc = new Y.Doc();
-  const ytext = doc.getText(CONTENT);
-  let markSynced: () => void = () => {};
-  const synced = new Promise<void>((resolve) => {
-    markSynced = resolve;
-  });
   const toast = createToast(setTimer);
   layout.element.append(toast.element);
-  const ask = (action: () => Promise<void>) => () => {
-    action().catch((error: unknown) => console.error("保存を本体に頼めません", error));
+  const request = (action: Promise<void>) => {
+    action.catch((error: unknown) => console.error("タブの操作を本体に頼めません", error));
   };
-  const missingBanner = () => {
-    const content = document.createDocumentFragment();
-    const text = document.createElement("span");
-    text.textContent = MISSING_MESSAGE;
-    content.append(text);
-    for (const [label, action] of [
-      [SAVE_IN_PLACE_LABEL, fileActions.saveInPlace],
-      [SAVE_AS_LABEL, fileActions.saveAs],
-    ] as const) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.addEventListener("click", ask(action));
-      content.append(button);
-    }
-    return content;
-  };
-  const showStatus = ({
-    error,
-    missing,
-    notUtf8,
-  }: {
-    error?: string | null;
-    missing?: boolean;
-    notUtf8?: boolean;
-  }) => {
-    if (error) layout.showBanner(SAVE_BANNER_ID, error, "error");
-    else layout.hideBanner(SAVE_BANNER_ID);
-    // ボタンを押している間に作り直さないよう、出ていないときだけ作る。
-    if (!missing) layout.hideBanner(MISSING_BANNER_ID);
-    else if (!layout.banners.querySelector(`[data-banner="${MISSING_BANNER_ID}"]`))
-      layout.showBanner(MISSING_BANNER_ID, missingBanner(), "warning");
-    if (notUtf8) layout.showBanner(NOT_UTF8_BANNER_ID, NOT_UTF8_MESSAGE, "warning");
-    else layout.hideBanner(NOT_UTF8_BANNER_ID);
-  };
-  const sync = createDocumentSync(doc, transport, {
-    setTimer,
-    onSynced: () => markSynced(),
-    // つなぎ直したときも、本体の今の状態に合わせる。
-    onConnected: (connected) => showStatus({ ...connected, error: connected.saveError }),
-    onTrouble: (troubled) => {
-      if (troubled) layout.showBanner(SYNC_BANNER_ID, SYNC_TROUBLE_MESSAGE, "error");
-      else layout.hideBanner(SYNC_BANNER_ID);
-    },
+  const tabBar = createTabBar({
+    onSelect: (documentId) => request(tabsBackend.select(documentId)),
+    onClose: (documentId) => request(tabsBackend.close(documentId)),
   });
+  layout.tabBar.append(tabBar.element);
 
-  const info = await sync.start();
-  const agentEditsUi = createAgentEditsUi(layout, doc, { listen, backend: agentEdits });
-  const editor = mountEditor(layout.editor, {
-    ytext,
-    fileName: info.name,
-    extensions: [agentEditsUi.extension],
-  });
-  const disconnectMenu = await connectEditMenu(editor, listen);
-  const disconnectAgentEdits = await agentEditsUi.connect(editor.view, {
-    ytext,
-    undoManager: editor.undoManager,
-  });
+  /** 作った（作っている）タブの文書。 */
+  const entries = new Map<string, { promise: Promise<DocumentTab>; tab: DocumentTab | null }>();
+  let order: TabInfo[] = [];
+  /** 本体が選んでいるタブ。 */
+  let wanted: string | null = null;
+  /** 枠に入れているタブ。 */
+  let shown: DocumentTab | null = null;
+  let revision = -1;
+  let destroyed = false;
+  const router = createEventRouter(listen, () => shown?.documentId ?? null);
+
+  const createTab = (documentId: string) => {
+    const promise = mountDocumentTab({
+      documentId,
+      transport: transport(documentId),
+      listen: router.forDocument(documentId),
+      flushed: () => flushed(documentId),
+      fileActions: fileActions(documentId),
+      agentEdits: agentEdits(documentId),
+      notify: (message, ms) => toast.show(message, ms),
+      isSelected: () => shown?.documentId === documentId,
+      setTimer,
+    });
+    const entry = { promise, tab: null as DocumentTab | null };
+    entries.set(documentId, entry);
+    void promise.then(
+      (tab) => {
+        if (entries.get(documentId) !== entry || destroyed) {
+          tab.destroy();
+          return;
+        }
+        entry.tab = tab;
+      },
+      (error: unknown) => console.error(`タブの文書 ${documentId} を開けません`, error),
+    );
+    return entry;
+  };
+
+  const show = (tab: DocumentTab) => {
+    if (shown === tab) return;
+    shown?.deactivate();
+    layout.showTab(tab.parts);
+    shown = tab;
+    tab.activate();
+  };
+
+  const apply = async (state: TabsState) => {
+    if (destroyed || state.revision < revision) return;
+    revision = state.revision;
+    order = state.tabs;
+    wanted = state.selected;
+    tabBar.render(order, state.selected);
+    const ids = new Set(order.map((tab) => tab.documentId));
+    for (const [documentId, entry] of entries) {
+      if (ids.has(documentId)) continue;
+      entries.delete(documentId);
+      if (shown && shown.documentId === documentId) shown = null;
+      entry.tab?.destroy();
+    }
+    for (const documentId of ids) {
+      if (!entries.has(documentId)) createTab(documentId);
+    }
+    const entry = entries.get(state.selected);
+    if (!entry) return;
+    const tab = await entry.promise;
+    // 待っている間に別のタブが選ばれたり閉じたりしたら、そちらに任せる。
+    if (destroyed || wanted !== state.selected || entries.get(state.selected) !== entry) return;
+    show(tab);
+  };
+
+  // 本体から届いた順に当てる。
+  let applying: Promise<void> = Promise.resolve();
+  const enqueue = (state: TabsState) => {
+    applying = applying
+      .then(() => apply(state))
+      .catch((error: unknown) => {
+        console.error("タブを出せません", error);
+      });
+    return applying;
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const shortcut = tabShortcut(event);
+    if (!shortcut) return;
+    event.preventDefault();
+    event.stopPropagation();
+    request(
+      "number" in shortcut
+        ? tabsBackend.selectNumber(shortcut.number)
+        : tabsBackend.step(shortcut.forward),
+    );
+  };
+  window.addEventListener("keydown", onKeyDown, true);
+
   const unlisten = await Promise.all([
-    listen(DOCUMENT_FLUSH, () => {
-      void sync
-        .flush()
-        .then(flushed)
-        .catch((error: unknown) => console.error("送り切ったことを本体に知らせられません", error));
-    }),
-    listen(DOCUMENT_SAVE_STATUS, (payload) => showStatus(payload as SaveStatus)),
-    listen(DOCUMENT_IMPORTED, () => toast.show(IMPORTED_MESSAGE, IMPORTED_NOTICE_MS)),
+    listen(DOCUMENT_TABS, (payload) => void enqueue(payload as TabsState)),
+    listen(MENU_AGENT_EDITS, () => layout.setSideVisible(layout.side.hidden !== false)),
   ]);
-  editor.view.focus();
+  const initial = await tabsBackend.current();
+  await enqueue(initial);
+  const first = entries.get(initial.selected);
+  const synced = first ? first.promise.then((tab) => tab.synced) : Promise.resolve();
+
+  const selected = () => {
+    if (!shown) throw new Error("選んでいるタブの文書がまだありません");
+    return shown;
+  };
+  const windowLayout: DocumentWindowLayout = {
+    element: layout.element,
+    tabBar: layout.tabBar,
+    side: layout.side,
+    statusBar: layout.statusBar,
+    get banners() {
+      return selected().parts.banners;
+    },
+    get editor() {
+      return selected().parts.editor;
+    },
+    showBanner: (id, content, kind) => selected().parts.showBanner(id, content, kind),
+    hideBanner: (id) => selected().parts.hideBanner(id),
+    setSideVisible: (visible) => layout.setSideVisible(visible),
+  };
 
   return {
-    doc,
-    layout,
-    info,
-    editor,
+    layout: windowLayout,
+    tabBar,
+    get tabs() {
+      return order
+        .map((info) => entries.get(info.documentId)?.tab)
+        .filter((tab): tab is DocumentTab => tab != null);
+    },
+    get selected() {
+      return selected();
+    },
+    get doc() {
+      return selected().doc;
+    },
+    get info() {
+      return selected().info;
+    },
+    get editor() {
+      return selected().editor;
+    },
     synced,
+    applyTabs: enqueue,
     destroy() {
-      disconnectMenu();
-      disconnectAgentEdits();
+      destroyed = true;
+      window.removeEventListener("keydown", onKeyDown, true);
       unlisten.forEach((stop) => stop());
-      sync.destroy();
-      editor.destroy();
-      doc.destroy();
+      for (const entry of entries.values()) entry.tab?.destroy();
+      entries.clear();
+      router.destroy();
     },
   };
 }

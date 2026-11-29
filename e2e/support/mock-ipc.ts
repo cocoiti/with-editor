@@ -1,7 +1,10 @@
 import type { Page } from "@playwright/test";
 
-/** 本体のコマンドの名前から、模した応答を返す関数への対応。 */
-export type IpcHandlers = Record<string, (args: unknown) => unknown>;
+/**
+ * 本体のコマンドの名前から、模した応答を返す関数への対応。2 つ目の引数は `invoke` の options（ヘッダなど）。
+ * `document_sync` の文書の ID はヘッダ `document-id` に入る。
+ */
+export type IpcHandlers = Record<string, (args: unknown, options?: unknown) => unknown>;
 
 export interface MockIpcOptions {
   /** 今のウィンドウのラベル（既定 `main`、開始ウィンドウ）。画面はこれで出すものを振り分ける。 */
@@ -24,12 +27,12 @@ export async function mockIpc(
   );
   await page.addInitScript(
     ({ handlerSources, label }: { handlerSources: Record<string, string>; label: string }) => {
-      const calls: { cmd: string; args: unknown }[] = [];
+      const calls: { cmd: string; args: unknown; options?: unknown }[] = [];
       const handlers = Object.fromEntries(
         Object.entries(handlerSources).map(([cmd, src]) => [
           cmd,
           // テストのコードから渡した関数を、ページの中で作り直す。
-          new Function(`return (${src})`)() as (args: unknown) => unknown,
+          new Function(`return (${src})`)() as (args: unknown, options?: unknown) => unknown,
         ]),
       );
       const callbacks = new Map<number, (payload: unknown) => void>();
@@ -52,8 +55,8 @@ export async function mockIpc(
             return id;
           },
           unregisterCallback: (id: number) => callbacks.delete(id),
-          invoke: async (cmd: string, args: unknown) => {
-            calls.push({ cmd, args });
+          invoke: async (cmd: string, args: unknown, options?: unknown) => {
+            calls.push({ cmd, args, options });
             if (cmd === "plugin:event|listen") {
               const { event, handler } = args as { event: string; handler: number };
               const ids = listeners.get(event) ?? new Set<number>();
@@ -70,7 +73,7 @@ export async function mockIpc(
             if (!handler) {
               throw new Error(`模していないコマンド: ${cmd}`);
             }
-            return handler(args);
+            return handler(args, options);
           },
         },
         __TAURI_EVENT_PLUGIN_INTERNALS__: {

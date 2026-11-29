@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mountApp } from "./app";
 import { connectionInfo, fakeBackend } from "./app/test-support";
-import { fakeSyncBackend } from "./document/test-support";
+import { fakeSyncBackend, fakeTabsBackend } from "./document/test-support";
 
 describe("mountApp", () => {
   it("ルートの要素を作り直して、準備ができた印を付ける", async () => {
@@ -20,15 +20,22 @@ describe("mountApp", () => {
     const listen = async () => () => {};
 
     await mountApp(root, {
-      label: "doc-1",
+      label: "window-1",
       backend: fakeBackend().backend,
-      syncTransport: sync.transport,
-      listen,
+      documentWindow: {
+        transport: () => sync.transport,
+        listen,
+        agentEdits: () => ({ connect: async () => ({ sessions: [], edits: [] }) }),
+        tabs: fakeTabsBackend().backend,
+      },
     });
 
     expect(root.dataset.kind).toBe("document");
     expect(root.dataset.ready).toBe("true");
     expect(root.querySelector(".document-editor .cm-content")!.textContent).toBe("本文");
+    expect(root.querySelector('[role="tablist"] [role="tab"]')?.getAttribute("aria-label")).toBe(
+      "a.md",
+    );
     expect(root.querySelector(".connection-info")).toBeNull();
   });
 

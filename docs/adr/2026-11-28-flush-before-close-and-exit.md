@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-tabs-address-documents-by-id
 domain: cross
 summary: 閉じる・保存・Cmd+Q は本体が閉じる・終了の要求を止め、画面にイベントで未送信の変更を送り切らせて返事（最長 2 秒）を待ってから書き、止められない Dock の「終了」は RunEvent::Exit で書けるものだけ書く
 related: [docs/spec/files.md, docs/spec/app.md, src-tauri/src/closing.rs, src-tauri/src/lib.rs, src/document/window.ts, src/document/sync.ts, crates/with-editor-core/src/autosave.rs]

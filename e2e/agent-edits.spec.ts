@@ -4,7 +4,7 @@ import { emitEvent } from "./support/mock-ipc";
 
 // エージェントの編集の見え方（docs/spec/agent-edits.md の「エージェントの色」「接続中のエージェント」「カーソル」
 // 「強調」「編集の一覧」）の、文書のウィンドウの側の受け入れテスト。
-// 画面を Vite で起動し、入口は e2e/fixtures/document-window.html（ラベル doc-1）。本体の正本と同期は
+// 画面を Vite で起動し、入口は e2e/fixtures/document-window.html（ラベル window-1）。本体の正本と同期は
 // e2e/support/fake-canonical.ts で模し、エージェントの編集は正本に入れた変更（FakeCanonical の agentEdit）と、
 // 本体が送るイベント（記録・セッションの始まりと終わり）で模す（docs/adr/2026-11-28-agent-edit-events-to-window.md）。
 // メニューの「表示」の「エージェントの編集」（Cmd+Shift+E）は本体のメニューなので、本体がウィンドウに送るイベントで模す。
@@ -71,7 +71,7 @@ async function openWindow(
   await page.addInitScript((s) => {
     (window as unknown as Record<string, unknown>).__AGENT_SNAPSHOT__ = s;
   }, snapshot);
-  await canonical.attach(page, "doc-1", {
+  await canonical.attach(page, "window-1", {
     agent_edits_connect: () => (window as unknown as Record<string, unknown>).__AGENT_SNAPSHOT__,
   });
   await page.goto("/e2e/fixtures/document-window.html");

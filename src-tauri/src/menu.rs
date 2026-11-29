@@ -4,21 +4,28 @@
 //! 組み立ての関数（`file_menu` など）に項目を足し、[`handle_menu_event`] に選ばれたときの処理を足す。
 //!
 //! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウに [`MENU_UNDO`]・
-//! [`MENU_REDO`] を送る。OS の取り消しは画面の `Y.UndoManager`（人間の編集だけを戻す）を通らないため。
+//! [`MENU_REDO`] を送る。OS の取り消しは画面の `Y.UndoManager`（人間の編集だけを戻す）を通らないため。画面は
+//! 受け取ったイベントを選んでいるタブの文書に効かせる。「ファイル」の「タブを閉じる」「保存」も選んでいるタブの
+//! 文書に、「ウィンドウを閉じる」はウィンドウのすべてのタブに効く。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
 
 use tauri::{
-    AppHandle, Emitter, Runtime,
+    AppHandle, Emitter, Manager, Runtime,
     menu::{Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder},
 };
 
-use crate::{closing::front_document_label, windows::AppWindow};
+use crate::{
+    closing::{front_document, front_document_label},
+    tabs::{self, TabState},
+    windows::AppWindow,
+};
 
 /// 項目の ID。
 pub mod id {
     pub const NEW_FILE: &str = "new-file";
     pub const OPEN_FILE: &str = "open-file";
-    pub const CLOSE: &str = "close";
+    pub const CLOSE_TAB: &str = "close-tab";
+    pub const CLOSE_WINDOW: &str = "close-window";
     pub const SAVE: &str = "save";
     pub const SETTINGS: &str = "settings";
     pub const CONNECTION: &str = "connection";
@@ -26,6 +33,8 @@ pub mod id {
     pub const UNDO: &str = "undo";
     pub const REDO: &str = "redo";
     pub const AGENT_EDITS: &str = "agent-edits";
+    pub const NEXT_TAB: &str = "next-tab";
+    pub const PREVIOUS_TAB: &str = "previous-tab";
 }
 
 /// 前にある文書のウィンドウに送る、「取り消す」が選ばれたことのイベント。
@@ -83,13 +92,21 @@ pub const FILE_ITEMS: [(&str, &str, &str); 2] = [
 ];
 
 /// 「ファイル」の、区切りのあとの文書の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md）。
-/// 前にある文書のウィンドウに効く。
-pub const DOCUMENT_ITEMS: [(&str, &str, &str); 2] = [
-    ("閉じる", id::CLOSE, "CmdOrCtrl+W"),
+/// 前にある文書のウィンドウ（「タブを閉じる」「保存」はその選んでいるタブの文書）に効く。
+pub const DOCUMENT_ITEMS: [(&str, &str, &str); 3] = [
+    ("タブを閉じる", id::CLOSE_TAB, "CmdOrCtrl+W"),
+    ("ウィンドウを閉じる", id::CLOSE_WINDOW, "CmdOrCtrl+Shift+W"),
     ("保存", id::SAVE, "CmdOrCtrl+S"),
 ];
 
-/// 「新規作成」「開く…」・区切り・「閉じる」「保存」の順に置く（docs/spec/files.md）。
+/// 「ウィンドウ」の先頭のタブの項目（名前, ID, ショートカット）。この順に並べる（docs/spec/app.md の「メニュー」）。
+/// Cmd+Shift+]・Cmd+Shift+[ でも同じ動きにする（画面がキーを受け取る）。
+pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
+    ("次のタブを表示", id::NEXT_TAB, "Ctrl+Tab"),
+    ("前のタブを表示", id::PREVIOUS_TAB, "Ctrl+Shift+Tab"),
+];
+
+/// 「新規作成」「開く…」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」の順に置く（docs/spec/files.md）。
 fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let item = |(text, item_id, accelerator): (&str, &str, &str)| {
         MenuItemBuilder::with_id(item_id, text)
@@ -140,8 +157,19 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
     menu.build()
 }
 
+/// 先頭に「次のタブを表示」「前のタブを表示」、区切りのあとに macOS の既定の項目を置く。タブの項目は、前にある
+/// 文書のウィンドウにタブが 2 つ以上あるときだけ押せる（[`set_tab_items_enabled`]）。開いたときは押せない。
 fn window_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
-    SubmenuBuilder::new(app, name)
+    let mut menu = SubmenuBuilder::new(app, name);
+    for (text, item_id, accelerator) in TAB_ITEMS {
+        menu = menu.item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .enabled(false)
+                .build(app)?,
+        );
+    }
+    menu.separator()
         .item(&PredefinedMenuItem::minimize(app, Some("しまう"))?)
         .item(&PredefinedMenuItem::maximize(app, Some("拡大／縮小"))?)
         .separator()
@@ -164,16 +192,23 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::UNDO => send_to_front_document(app, MENU_UNDO),
         id::REDO => send_to_front_document(app, MENU_REDO),
         id::AGENT_EDITS => send_to_front_document(app, MENU_AGENT_EDITS),
-        id::CLOSE => {
+        id::CLOSE_TAB => {
+            if let Some(document) = front_document(app) {
+                crate::closing::request_close_tab(app, document);
+            }
+        }
+        id::CLOSE_WINDOW => {
             if let Some(label) = front_document_label(app) {
-                crate::closing::request_close(app, label);
+                crate::closing::request_close_window(app, label);
             }
         }
         id::SAVE => {
-            if let Some(label) = front_document_label(app) {
-                crate::closing::save(app, label);
+            if let Some(document) = front_document(app) {
+                crate::closing::save(app, document);
             }
         }
+        id::NEXT_TAB => step_tab(app, true),
+        id::PREVIOUS_TAB => step_tab(app, false),
         _ => {}
     }
 }
@@ -181,6 +216,38 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
 fn show<R: Runtime>(app: &AppHandle<R>, window: AppWindow) {
     if let Err(e) = window.show(app) {
         eprintln!("{} のウィンドウを開けない: {e}", window.label());
+    }
+}
+
+/// 前にある文書のウィンドウで、右（`forward`）・左のタブを選ぶ。
+fn step_tab<R: Runtime>(app: &AppHandle<R>, forward: bool) {
+    let Some(label) = front_document_label(app) else {
+        return;
+    };
+    // ロックは選び直すまでにして、出し直す（ロックを取り直す）前に外す。
+    let stepped = app.state::<TabState>().lock().step(&label, forward);
+    if stepped {
+        tabs::refresh(app, &label);
+    }
+}
+
+/// 「次のタブを表示」「前のタブを表示」を押せるようにする・押せなくする。
+pub fn set_tab_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        for (_, item_id, _) in TAB_ITEMS {
+            if let Some(item) = submenu.get(item_id)
+                && let Some(item) = item.as_menuitem()
+                && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
     }
 }
 
@@ -213,9 +280,28 @@ mod tests {
     }
 
     #[test]
-    fn 開くのあとに区切りと閉じると保存が並ぶ() {
+    fn 開くのあとに区切りとタブを閉じる_ウィンドウを閉じる_保存が並ぶ() {
         let items: Vec<_> = DOCUMENT_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
-        assert_eq!(items, [("閉じる", "CmdOrCtrl+W"), ("保存", "CmdOrCtrl+S")]);
+        assert_eq!(
+            items,
+            [
+                ("タブを閉じる", "CmdOrCtrl+W"),
+                ("ウィンドウを閉じる", "CmdOrCtrl+Shift+W"),
+                ("保存", "CmdOrCtrl+S")
+            ]
+        );
+    }
+
+    #[test]
+    fn ウィンドウの先頭は次のタブと前のタブ() {
+        let items: Vec<_> = TAB_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        assert_eq!(
+            items,
+            [
+                ("次のタブを表示", "Ctrl+Tab"),
+                ("前のタブを表示", "Ctrl+Shift+Tab")
+            ]
+        );
     }
 
     #[test]
@@ -229,7 +315,8 @@ mod tests {
         let ids = [
             id::NEW_FILE,
             id::OPEN_FILE,
-            id::CLOSE,
+            id::CLOSE_TAB,
+            id::CLOSE_WINDOW,
             id::SAVE,
             id::SETTINGS,
             id::CONNECTION,
@@ -237,6 +324,8 @@ mod tests {
             id::UNDO,
             id::REDO,
             id::AGENT_EDITS,
+            id::NEXT_TAB,
+            id::PREVIOUS_TAB,
         ];
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len());
