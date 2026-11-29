@@ -24,6 +24,7 @@ use with_editor_core::{
 
 use crate::{
     closing::front_document_label,
+    commands::comments::CommentTargets,
     menu::{self, ViewMode},
 };
 
@@ -174,12 +175,15 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// 「次のタブを表示」「前のタブを表示」は、前にある文書のウィンドウ `front` にタブが 2 つ以上あるときだけ押せる。
-/// 「表で表示」「テキストで表示」は `front` の選んでいるタブの出し方に合わせる。
+/// 「表で表示」「テキストで表示」は `front` の選んでいるタブの出し方に合わせる。「コメントを追加」は `front` の
+/// 選んでいるタブで文字を選んでいるときだけ押せる。
 pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     let enabled = front.is_some_and(|label| app.state::<TabState>().lock().can_step(label));
     menu::set_tab_items_enabled(app, enabled);
     let mode = front.and_then(|label| app.state::<ViewModes>().get(label));
     menu::set_view_mode_items(app, mode);
+    let can_comment = front.is_some_and(|label| app.state::<CommentTargets>().get(label));
+    menu::set_add_comment_enabled(app, can_comment);
 }
 
 /// 文書 `document` のタブを選び、そのウィンドウを最小化から戻して前に出す（閉じられないときのダイアログの前など）。

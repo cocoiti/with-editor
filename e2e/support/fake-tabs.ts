@@ -152,6 +152,10 @@ export class FakeTabs {
         // 表の行の番号・列の見出しのメニュー。項目は window.__IPC_CALLS__ に残り、選んだことはイベント
         // `table-context-menu` で送る。
         table_context_menu: () => null,
+        // コメント（docs/spec/comments.md の「画面」）。スレッドはないものとし、呼んだことは window.__IPC_CALLS__ に残る。
+        comments_connect: () => [],
+        comment_target: () => null,
+        editor_context_menu: () => null,
         document_sync_connect: (args) => {
           const w = window as unknown as Record<string, unknown>;
           const { documentId, channel } = args as { documentId: string; channel: unknown };

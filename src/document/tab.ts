@@ -3,6 +3,8 @@ import { EditorView } from "@codemirror/view";
 import * as Y from "yjs";
 import { type AgentEditsUi, createAgentEditsUi } from "../agent-edits/agent-edits";
 import type { AgentEditsBackend } from "../agent-edits/backend";
+import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../comments/backend";
+import { type CommentsUi, createCommentsUi } from "../comments/comments";
 import { connectEditMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
 import { type ShowContextMenu, TABLE_CONTEXT_MENU } from "../table/context-menu";
@@ -96,6 +98,14 @@ export interface DocumentTabOptions {
   fileActions: FileActions;
   /** エージェントの編集の見え方のために本体とやりとりする。 */
   agentEdits: AgentEditsBackend;
+  /** コメントのスレッドについて本体とやりとりする。 */
+  comments: CommentsBackend;
+  /** エディタのコンテキストメニューを出す。選ばれた「コメントを追加」はイベント `menu-add-comment` で届く。 */
+  editorMenu?: ShowEditorMenu;
+  /** 右の欄を「コメント」にして出す（このタブを選んでいるときだけ効く）。 */
+  revealComments?(): void;
+  /** 「コメントを追加」できるか（{@link DocumentTab.canAddComment}）が変わったかもしれないとき。 */
+  onCommentTargetChange?(): void;
   /** 表の行の番号・列の見出しのメニューを出す。選ばれた項目はイベント `table-context-menu` で届く。 */
   contextMenu?: ShowContextMenu;
   /** 知らせを出す（外部の変更の取り込みは選んでいるタブのときだけ、復元は本体が知らせたときに呼ぶ）。 */
@@ -117,6 +127,9 @@ export interface DocumentTab {
   readonly info: DocumentWindowInfo;
   readonly editor: EditorHandle;
   readonly agentEdits: AgentEditsUi;
+  readonly comments: CommentsUi;
+  /** 今の選択に「コメントを追加」できるか（文字を選んでいて、表で表示していない）。 */
+  canAddComment(): boolean;
   /** 表の文書なら、表で表示かテキストで表示か。表の文書でなければ `null`。 */
   readonly viewMode: ViewMode | null;
   /** 表の文書の表（表の文書になったことがなければ `null`）。 */
@@ -148,6 +161,10 @@ export async function mountDocumentTab({
   unsent,
   fileActions,
   agentEdits,
+  comments,
+  editorMenu,
+  revealComments,
+  onCommentTargetChange,
   contextMenu,
   notify,
   isSelected,
@@ -248,15 +265,44 @@ export async function mountDocumentTab({
       return true;
     },
   });
+  const commentsUi = createCommentsUi(parts.comments, doc, ytext, {
+    listen,
+    backend: comments,
+    reveal: () => {
+      if (isSelected()) revealComments?.();
+    },
+    isTable: () => mode === "table",
+    flush: () => sync.flush(),
+  });
   // 選んでいない間のスクロールの位置。変更が入るたびに位置をずらす（docs/spec/sync.md の SYNC-012）。
   let scroll: StateEffect<unknown> | null = null;
   const editor = mountEditor(parts.editor, {
     ytext,
     fileName: info.name,
     extensions: [
+      // コメントの強調はエージェントの編集の強調より内側に描く（docs/spec/comments.md の「範囲の強調」）。
+      commentsUi.extension,
       agentEditsUi.extension,
       EditorView.updateListener.of((update) => {
         if (scroll && update.docChanged) scroll = scroll.map(update.changes) ?? null;
+        if (update.selectionSet || update.docChanged) onCommentTargetChange?.();
+      }),
+      // 右クリック（Control+クリック）では選択を変えず、macOS の標準のコンテキストメニューを出す
+      // （docs/spec/comments.md の「付ける」）。
+      EditorView.domEventHandlers({
+        mousedown(event) {
+          if (event.button !== 2 && !(event.button === 0 && event.ctrlKey)) return false;
+          event.preventDefault();
+          return true;
+        },
+        contextmenu(event, view) {
+          event.preventDefault();
+          view.focus();
+          editorMenu?.(commentsUi.canAdd()).catch((error: unknown) =>
+            console.error("エディタのメニューを出せません", error),
+          );
+          return true;
+        },
       }),
     ],
   });
@@ -372,6 +418,7 @@ export async function mountDocumentTab({
     ytext,
     undoManager: editor.undoManager,
   });
+  const disconnectComments = await commentsUi.connect(editor.view);
   const unlisten = await Promise.all([
     listen(DOCUMENT_FLUSH, () => {
       void sync
@@ -385,6 +432,7 @@ export async function mountDocumentTab({
     }),
     listen(MENU_VIEW_TABLE, () => setViewMode("table")),
     listen(MENU_VIEW_TEXT, () => setViewMode("text")),
+    listen(MENU_ADD_COMMENT, () => commentsUi.startNew()),
     listen(TABLE_CONTEXT_MENU, (payload) => {
       const id = (payload as { id?: unknown } | null)?.id;
       if (mode === "table" && typeof id === "string") tableView?.chooseContextMenuItem(id);
@@ -398,6 +446,8 @@ export async function mountDocumentTab({
     info,
     editor,
     agentEdits: agentEditsUi,
+    comments: commentsUi,
+    canAddComment: () => commentsUi.canAdd(),
     synced,
     get viewMode() {
       return mode;
@@ -428,6 +478,7 @@ export async function mountDocumentTab({
     destroy() {
       disconnectMenu();
       disconnectAgentEdits();
+      disconnectComments();
       unlisten.forEach((stop) => stop());
       tableView?.destroy();
       sync.destroy();

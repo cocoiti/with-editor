@@ -47,7 +47,8 @@ async function openTabs(page: Page, files: FakeFile[], selected?: number): Promi
 }
 
 const editor = (page: Page): Locator => page.locator(".cm-content");
-const tabs = (page: Page): Locator => page.getByRole("tablist").getByRole("tab");
+// 右の欄の切り替え（tablist）と分けるため、タブの列の中だけを見る。
+const tabs = (page: Page): Locator => page.locator(".document-tab-bar").getByRole("tab");
 
 /** 読み上げの名前が `name` で始まるタブ（`a.md` と `a.md 未保存` の両方）。 */
 function tab(page: Page, name: string): Locator {

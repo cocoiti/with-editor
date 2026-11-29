@@ -21,6 +21,7 @@
 | [agent-edits.md](agent-edits.md) | エージェントの編集の見え方 |
 | [table.md](table.md) | 表の文書 |
 | [chat.md](chat.md) | チャットのウィンドウ |
+| [comments.md](comments.md) | コメント |
 
 ## アプリの起動
 

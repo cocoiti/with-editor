@@ -12,6 +12,10 @@
 //! 操作の入口は [`Comments`]。番号（`thread-{番号}`・`comment-{番号}`）はアプリを起動してから文書をまたいで振る。
 //! 操作は文書のロックの中で行うので、本文の変更と同じ順序で 1 つずつ扱う。人の操作（`*_human`）だけを
 //! イベントの流れ（[`Chat::publish`]）に出す。
+//!
+//! 文書のウィンドウ（`docs/spec/comments.md` の「画面」）には、スレッドを [`ThreadPayload`]（範囲の始まり・終わりを
+//! Yjs の `RelativePosition` の符号化にしたもの）で送り、画面からは選んだ範囲を同じ符号化で受け取る
+//! （[`Comments::add_human_at`]。`docs/adr/2026-11-29-comment-ranges-as-relative-positions.md`）。
 
 use std::{
     fmt,
@@ -26,9 +30,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::broadcast;
-use yrs::{Assoc, GetString, IndexedSequence, Observable, ReadTxn, StickyIndex, TextRef, Transact};
+use yrs::{
+    Assoc, GetString, IndexedSequence, Observable, ReadTxn, StickyIndex, TextRef, Transact,
+    updates::{decoder::Decode, encoder::Encode},
+};
 
 use crate::{
+    agent_edits::base64,
     chat::{Author, Chat},
     clock::rfc3339,
     document::{CONTENT, Document, DocumentState, Registry},
@@ -150,6 +158,20 @@ pub struct Thread {
     pub created_at: String,
     /// 解決した時刻（RFC 3339）。解決済みでなければ null。
     pub resolved_at: Option<String>,
+}
+
+/// 文書のウィンドウ（画面）に送るスレッド: [`Thread`] に、今の範囲の始まり・終わりを足したもの。始まり・終わりは
+/// `StickyIndex` を Yjs の `RelativePosition` と同じ形（`encode_v1`）で符号化して base64 にしたもので、画面は
+/// 自分の `Y.Doc` で位置に直し、本文の変更に合わせて強調を動かす（エージェントの編集の記録と同じ形）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPayload {
+    #[serde(flatten)]
+    pub thread: Thread,
+    /// 範囲の始まり（最初の文字に付く）。
+    pub start: String,
+    /// 範囲の終わり（最後の文字に付く）。
+    pub end: String,
 }
 
 /// スレッドの操作のエラー。どれも何も変えない。文は MCP のツールのエラーと人の操作で同じ。
@@ -325,7 +347,7 @@ fn views(
     document: &Document,
     state: &DocumentState,
     include: impl Fn(&StoredThread) -> bool,
-) -> Vec<Thread> {
+) -> Vec<ThreadPayload> {
     let document_id = document.id().unwrap_or_default().to_owned();
     let path = document.path().display().to_string();
     let doc = state.doc();
@@ -356,7 +378,7 @@ fn views(
     }
     let flat: Vec<u32> = chosen.iter().flat_map(|(_, r)| [r.start, r.end]).collect();
     let bytes = byte_offsets(&content, &flat);
-    let mut placed: Vec<(bool, u32, usize, Thread)> = chosen
+    let mut placed: Vec<(bool, u32, usize, ThreadPayload)> = chosen
         .iter()
         .enumerate()
         .map(|(i, (index, range))| {
@@ -368,7 +390,7 @@ fn views(
             } else {
                 content[byte_range].to_owned()
             };
-            let view = Thread {
+            let thread_view = Thread {
                 thread_id: thread.thread_id.clone(),
                 document_id: document_id.clone(),
                 path: path.clone(),
@@ -381,6 +403,11 @@ fn views(
                 comments: thread.comments.clone(),
                 created_at: thread.created_at.clone(),
                 resolved_at: thread.resolved_at.clone(),
+            };
+            let view = ThreadPayload {
+                thread: thread_view,
+                start: base64(&thread.anchor.start.encode_v1()),
+                end: base64(&thread.anchor.end.encode_v1()),
             };
             (thread.range_deleted, range.start, *index, view)
         })
@@ -396,7 +423,7 @@ fn views(
 }
 
 /// 1 つのスレッドの今の形。
-fn view(document: &Document, state: &DocumentState, thread_id: &str) -> Thread {
+fn view(document: &Document, state: &DocumentState, thread_id: &str) -> ThreadPayload {
     views(document, state, |t| t.thread_id == thread_id)
         .pop()
         .expect("スレッドがある")
@@ -415,7 +442,7 @@ pub struct Added {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentNotice {
     /// スレッドが作られた・返信された・解決された・開き直された（人とエージェントのどちらの操作も）。
-    Changed(Thread),
+    Changed(ThreadPayload),
 }
 
 /// 操作した側。
@@ -483,9 +510,10 @@ impl Comments {
         &self,
         actor: &Actor,
         kind: &'static str,
-        thread: &Thread,
+        payload: &ThreadPayload,
         comment_id: Option<&str>,
     ) {
+        let thread = &payload.thread;
         if *actor == Actor::Human {
             self.inner.chat.publish(kind, |event_id| {
                 json!({
@@ -500,7 +528,7 @@ impl Comments {
         let _ = self
             .inner
             .notices
-            .send(CommentNotice::Changed(thread.clone()));
+            .send(CommentNotice::Changed(payload.clone()));
     }
 
     /// `document` のスレッド、`None` なら開いているすべての文書のスレッド（`list_comments`）。`include_resolved` が
@@ -517,7 +545,21 @@ impl Comments {
                 let state = document.lock();
                 views(document, &state, include)
             })
+            .map(|payload| payload.thread)
             .collect()
+    }
+
+    /// 文書 `document` のすべてのスレッド（解決済みを含む）を、画面に送る形で返す。並びは [`Comments::list`] と同じ。
+    pub fn payloads(&self, document: &Arc<Document>) -> Vec<ThreadPayload> {
+        let state = document.lock();
+        views(document, &state, |_| true)
+    }
+
+    /// `thread_id` のスレッドを、画面に送る形で返す。ないときは [`CommentError::ThreadNotFound`]。
+    pub fn payload(&self, thread_id: &str) -> Result<ThreadPayload, CommentError> {
+        self.with_thread(thread_id, |document, state| {
+            Ok(view(document, state, thread_id))
+        })
     }
 
     /// エージェント `name` が `document` の本文で `anchor_text` にちょうど 1 か所一致した範囲に、`text` を最初の
@@ -559,6 +601,37 @@ impl Comments {
             return Err(CommentError::EmptyRange);
         }
         let state = document.lock();
+        self.add(document, &state, range, text, &Actor::Human)
+    }
+
+    /// 人が文書のウィンドウで選んだ範囲に、`text` を最初のコメントとしてスレッドを作る。範囲の始まり・終わりは、
+    /// 画面の `Y.Doc` で作った Yjs の `RelativePosition` の符号化（`encodeRelativePosition`）。位置の番号ではなく
+    /// 本文の文字に付いた参照で受け取るので、画面で選んでから本体に届くまでに本文が変わっても同じ文字の間に付く。
+    /// 今の本文で辿れないときは [`CommentError::RangeOutside`]、範囲の文字がなくなっていれば
+    /// [`CommentError::EmptyRange`]。`comment.added` を出す。
+    pub fn add_human_at(
+        &self,
+        document: &Arc<Document>,
+        start: &[u8],
+        end: &[u8],
+        text: &str,
+    ) -> Result<Added, CommentError> {
+        let text = normalize_text(text)?;
+        let (Ok(start), Ok(end)) = (StickyIndex::decode_v1(start), StickyIndex::decode_v1(end))
+        else {
+            return Err(CommentError::RangeOutside);
+        };
+        let state = document.lock();
+        let range = {
+            let txn = state.doc().transact();
+            match (start.get_offset(&txn), end.get_offset(&txn)) {
+                (Some(start), Some(end)) => start.index..end.index,
+                _ => return Err(CommentError::RangeOutside),
+            }
+        };
+        if range.start >= range.end {
+            return Err(CommentError::EmptyRange);
+        }
         self.add(document, &state, range, text, &Actor::Human)
     }
 
@@ -615,9 +688,12 @@ impl Comments {
             created_at,
             resolved_at: None,
         });
-        let thread = view(document, state, &thread_id);
-        self.changed(actor, COMMENT_ADDED_EVENT, &thread, Some(&comment_id));
-        Ok(Added { thread, comment_id })
+        let payload = view(document, state, &thread_id);
+        self.changed(actor, COMMENT_ADDED_EVENT, &payload, Some(&comment_id));
+        Ok(Added {
+            thread: payload.thread,
+            comment_id,
+        })
     }
 
     /// `thread_id` のスレッドの文書のロックを取って `f` を呼ぶ。ないときは [`CommentError::ThreadNotFound`]。
@@ -673,9 +749,12 @@ impl Comments {
                 thread.resolved_at = None;
                 comment_id
             };
-            let thread = view(document, state, thread_id);
-            self.changed(actor, COMMENT_REPLIED_EVENT, &thread, Some(&comment_id));
-            Ok(Added { thread, comment_id })
+            let payload = view(document, state, thread_id);
+            self.changed(actor, COMMENT_REPLIED_EVENT, &payload, Some(&comment_id));
+            Ok(Added {
+                thread: payload.thread,
+                comment_id,
+            })
         })
     }
 
@@ -722,15 +801,15 @@ impl Comments {
                 }
                 changed
             };
-            let thread = view(document, state, thread_id);
+            let payload = view(document, state, thread_id);
             if changed {
                 let kind = match to {
                     ThreadState::Resolved => COMMENT_RESOLVED_EVENT,
                     ThreadState::Open => COMMENT_REOPENED_EVENT,
                 };
-                self.changed(actor, kind, &thread, None);
+                self.changed(actor, kind, &payload, None);
             }
-            Ok(thread)
+            Ok(payload.thread)
         })
     }
 }
@@ -1153,5 +1232,81 @@ mod tests {
         let other = CommentStore::default();
         other.restore(back);
         assert_eq!(other.threads(), stored);
+    }
+
+    /// 本文の UTF-16 の位置 `range` を、画面が送るのと同じ `RelativePosition` の符号化にする。
+    fn encoded(document: &Document, range: Range<u32>) -> (Vec<u8>, Vec<u8>) {
+        let state = document.lock();
+        let text = state.doc().get_or_insert_text(CONTENT);
+        let txn = state.doc().transact();
+        let start = text.sticky_index(&txn, range.start, Assoc::After).unwrap();
+        let end = text.sticky_index(&txn, range.end, Assoc::Before).unwrap();
+        (start.encode_v1(), end.encode_v1())
+    }
+
+    #[test]
+    fn add_human_at_follows_edits_made_after_the_range_was_chosen() {
+        let f = Fixture::new();
+        let document = f.open("a.md", "一\n古い文\n三\n");
+        let (start, end) = encoded(&document, 2..5);
+        // 画面で選んでから本体に届くまでに、前に文字が入った。
+        edit(&document, |text, txn| text.insert(txn, 0, "x\n"));
+        let added = f
+            .comments
+            .add_human_at(&document, &start, &end, "言い換えたい")
+            .unwrap();
+        assert_eq!(added.thread.quoted_text, "古い文");
+        assert_eq!((added.thread.start_line, added.thread.end_line), (3, 3));
+        assert_eq!(added.thread.comments[0].author, Author::Human);
+    }
+
+    #[test]
+    fn add_human_at_rejects_a_vanished_or_unreadable_range() {
+        let f = Fixture::new();
+        let document = f.open("a.md", "一\n古い文\n");
+        let (start, end) = encoded(&document, 2..5);
+        edit(&document, |text, txn| text.remove_range(txn, 2, 3));
+        assert_eq!(
+            f.comments.add_human_at(&document, &start, &end, "直して"),
+            Err(CommentError::EmptyRange)
+        );
+        assert_eq!(
+            f.comments
+                .add_human_at(&document, &[0xff], &[0xff], "直して"),
+            Err(CommentError::RangeOutside)
+        );
+        assert_eq!(
+            f.comments.add_human_at(&document, &start, &end, " "),
+            Err(CommentError::Text)
+        );
+        assert!(document.lock().comments().is_empty());
+    }
+
+    #[tokio::test]
+    async fn payloads_carry_the_range_as_relative_positions() {
+        let f = Fixture::new();
+        let document = f.open("a.md", "一\n古い文\n");
+        let mut notices = f.comments.subscribe();
+        let added = f.comments.add_agent(&document, "古い文", "x", "a").unwrap();
+        let Ok(CommentNotice::Changed(notice)) = notices.recv().await else {
+            panic!("知らせが届く");
+        };
+        assert_eq!(notice.thread, added.thread);
+        let (start, end) = encoded(&document, 2..5);
+        assert_eq!(notice.start, base64(&start));
+        assert_eq!(notice.end, base64(&end));
+        let id = added.thread.thread_id.clone();
+        f.comments.resolve_agent(&id, "a").unwrap();
+        let payloads = f.comments.payloads(&document);
+        assert_eq!(payloads.len(), 1, "解決済みも含む");
+        assert_eq!(payloads[0].thread.state, ThreadState::Resolved);
+        assert_eq!(f.comments.payload(&id).unwrap(), payloads[0]);
+        let json = serde_json::to_value(&payloads[0]).unwrap();
+        assert_eq!(json["threadId"], id.as_str());
+        assert_eq!(json["start"], notice.start.as_str());
+        assert_eq!(
+            f.comments.payload("thread-99"),
+            Err(CommentError::ThreadNotFound("thread-99".into()))
+        );
     }
 }

@@ -8,6 +8,10 @@
   --border: #d0d7de;
   --error: #cf222e;
   --ok: #1a7f37;
+  /* macOS の system yellow・system red（docs/spec/comments.md の「範囲の強調」「右の欄のコメント」）。 */
+  --system-yellow-rgb: 255, 204, 0;
+  --system-red: #ff3b30;
+  --secondary-label: rgba(60, 60, 67, 0.6);
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
   font-size: 14px;
 }
@@ -21,6 +25,9 @@
     --border: #30363d;
     --error: #ff7b72;
     --ok: #3fb950;
+    --system-yellow-rgb: 255, 214, 10;
+    --system-red: #ff453a;
+    --secondary-label: rgba(235, 235, 245, 0.6);
   }
 }
 
@@ -172,9 +179,48 @@ html:has(#app[data-kind="document"]) body,
   grid-row: 3;
   width: 320px;
   min-height: 0;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
   border-left: 1px solid var(--border);
   background: var(--panel);
+}
+
+/* 右の欄の上端の切り替え（macOS のセグメントコントロール。docs/spec/app.md の「ウィンドウ」）。 */
+.document-side-switcher {
+  flex: none;
+  display: flex;
+  margin: 8px 8px 0;
+  padding: 2px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.document-side-tab {
+  flex: 1 1 0;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.document-side-tab[aria-selected="true"] {
+  background: var(--bg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+}
+
+.document-side-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.document-side-content[hidden],
+.document-side-comments[hidden] {
+  display: none;
 }
 
 .document-side[hidden] {
@@ -839,4 +885,189 @@ html:has(#app[data-kind="chat"]) body,
   /* macOS の system red（WebKit）。使えないときは前の行の色。 */
   color: var(--error);
   color: -apple-system-red;
+}
+
+/* コメントの範囲の強調（docs/spec/comments.md の「範囲の強調」）: system yellow の背景と 2px の下線。 */
+.comment-highlight {
+  background-color: rgba(var(--system-yellow-rgb), 0.25);
+  box-shadow: inset 0 -2px 0 rgb(var(--system-yellow-rgb));
+  cursor: pointer;
+}
+
+.comment-highlight-selected {
+  background-color: rgba(var(--system-yellow-rgb), 0.45);
+}
+
+/* エージェントの編集の強調と重なるところは、エージェントの編集の背景の上に下線だけを重ねる。 */
+.agent-edit-highlight .comment-highlight {
+  background-color: transparent;
+}
+
+/* 右の欄の「コメント」（docs/spec/comments.md の「右の欄のコメント」）。 */
+.comments-panel {
+  padding: 8px;
+  font-size: 12px;
+}
+
+.comments-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comments-list[hidden],
+.comments-empty[hidden],
+.comment-composer[hidden],
+.comments-resolved-toggle[hidden],
+.comment-range-deleted[hidden],
+.comment-counter[hidden],
+.comment-error[hidden] {
+  display: none;
+}
+
+.comments-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.comment-composer,
+.comment-card {
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.comment-card {
+  cursor: pointer;
+}
+
+.comment-card.selected {
+  border-color: rgb(var(--system-yellow-rgb));
+  box-shadow: 0 0 0 1px rgb(var(--system-yellow-rgb));
+}
+
+.comment-card:focus-visible {
+  outline: 2px solid -webkit-focus-ring-color;
+  outline-offset: 1px;
+}
+
+.comment-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.comment-quote {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: 6px;
+  border-left: 3px solid rgb(var(--system-yellow-rgb));
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.comment-composer .comment-quote {
+  margin-bottom: 6px;
+}
+
+.comment-state-button {
+  flex: none;
+  font: inherit;
+  font-size: 11px;
+}
+
+.comment-range-deleted {
+  margin: 4px 0 0;
+  color: var(--secondary-label);
+}
+
+.comment-items {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comment-item + .comment-item {
+  margin-top: 6px;
+}
+
+.comment-author {
+  font-weight: 600;
+}
+
+.comment-time {
+  margin-left: 6px;
+  color: var(--muted);
+}
+
+.comment-text {
+  margin-top: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comment-field {
+  margin-top: 6px;
+  cursor: auto;
+}
+
+.comment-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.6em;
+  max-height: 12em;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  resize: vertical;
+}
+
+.comment-counter {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  text-align: right;
+}
+
+.comment-counter.over,
+.comment-error {
+  color: var(--system-red);
+}
+
+.comment-error {
+  margin: 4px 0 0;
+}
+
+.comment-field-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.comments-resolved-toggle {
+  display: block;
+  width: 100%;
+  margin: 4px 0 8px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.comments-resolved-toggle::before {
+  content: "▸ ";
+}
+
+.comments-resolved-toggle[aria-expanded="true"]::before {
+  content: "▾ ";
 }

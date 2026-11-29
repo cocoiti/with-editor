@@ -76,6 +76,13 @@ pub fn run() {
             commands::chat::chat_presence,
             commands::chat::chat_draft,
             commands::chat::chat_set_draft,
+            commands::comments::comments_connect,
+            commands::comments::comment_add,
+            commands::comments::comment_reply,
+            commands::comments::comment_resolve,
+            commands::comments::comment_reopen,
+            commands::comments::comment_target,
+            commands::comments::editor_context_menu,
         ])
         .on_window_event(|window, event| {
             let app = window.app_handle();
@@ -119,6 +126,8 @@ pub fn run() {
                     }
                     app.state::<closing::Closing>().closed(label);
                     app.state::<tabs::ViewModes>().remove(label);
+                    app.state::<commands::comments::CommentTargets>()
+                        .remove(label);
                     let no_windows = app.state::<TabState>().lock().is_empty();
                     if no_windows
                         && !app.state::<Exiting>().0.load(Ordering::SeqCst)
@@ -143,6 +152,7 @@ pub fn run() {
             commands::app::forward_connection_info(app.handle().clone(), &controller);
             commands::agent_edits::forward_sessions(app.handle().clone(), &controller);
             commands::chat::forward_chat(app.handle().clone(), &controller);
+            commands::comments::forward_comments(app.handle().clone(), &controller);
             app.manage(commands::agent_edits::AgentEditForwards::default());
             app.manage(registry);
             app.manage(controller);
@@ -165,6 +175,7 @@ pub fn run() {
                 .mcp()
                 .set_selection_source(tabs::selection_source(app.handle().clone()));
             app.manage(tabs::ViewModes::default());
+            app.manage(commands::comments::CommentTargets::default());
             app.manage(windows::ChatPlacement::default());
             app.manage(commands::chat::ChatDraft::default());
             app.manage(closing::Flushes::default());
