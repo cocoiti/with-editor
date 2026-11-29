@@ -306,9 +306,9 @@ fn replace_cell_in_window(
 }
 
 #[tokio::test]
-async fn table_012_cell_edit_from_window_reaches_read_document_and_file() -> anyhow::Result<()> {
+async fn table_012_cell_edit_reaches_read_document_and_file_on_save() -> anyhow::Result<()> {
     // 画面の側（B2 に 5 と打って Enter で B3 が選ばれ、正本が 名前,数\nりんご,5\n になる）は e2e/table.spec.ts で
-    // 確かめる。ここでは、画面が送ったセルの置き換えを本体が受けて、read_document とファイルに入ることを確かめる。
+    // 確かめる。ここでは、画面が送ったセルの置き換えを本体が受けて read_document に入り、Cmd+S で保存したときファイルに入ることを確かめる。
     let server = TestServer::start().await?;
     let a = server.write("a.csv", FRUITS)?;
     let windows = DocumentWindows::new();
@@ -324,12 +324,11 @@ async fn table_012_cell_edit_from_window_reaches_read_document_and_file() -> any
         structured(&read),
         json!({"path": path_str(&a), "lineCount": 2, "content": "1\t名前,数\n2\tりんご,5"})
     );
-    let expected = "名前,数\nりんご,5\n";
-    assert!(
-        eventually(WITHIN, || fs::read_to_string(&a).unwrap() == expected).await,
-        "{:?}",
-        fs::read_to_string(&a)?
-    );
+    // Cmd+S で保存するまでは、ファイルは変わらない（docs/spec/files.md）。
+    assert_eq!(fs::read_to_string(&a)?, FRUITS);
+    // Cmd+S。
+    windows.save(&window.label)?;
+    assert_eq!(fs::read_to_string(&a)?, "名前,数\nりんご,5\n");
     client.cancel().await?;
     server.stop().await
 }
