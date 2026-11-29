@@ -2722,3 +2722,300 @@ async fn mcp_084_output_schema_and_description_have_active_and_focused() -> anyh
     client.cancel().await?;
     server.stop().await
 }
+
+/// `list_documents` の `documents`。
+async fn listed_documents(client: &Client) -> anyhow::Result<Vec<serde_json::Value>> {
+    let listed = structured(&call(client, "list_documents", json!({})).await?);
+    Ok(listed["documents"].as_array().expect("documents").clone())
+}
+
+/// `list_documents` の `path` の文書の `documentId`。
+async fn document_id_of(client: &Client, path: &std::path::Path) -> anyhow::Result<String> {
+    let documents = listed_documents(client).await?;
+    let document = documents
+        .iter()
+        .find(|d| d["path"] == path_str(path))
+        .unwrap_or_else(|| panic!("{} が一覧にある", path.display()));
+    Ok(document["documentId"]
+        .as_str()
+        .expect("documentId は文字列")
+        .to_owned())
+}
+
+#[tokio::test]
+async fn mcp_085_document_ids_are_numbered_in_opened_order_and_not_reused() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "a\n")?;
+    let b = server.open("b.md", "b\n")?;
+    let client = server.connect().await?;
+
+    let first = listed_documents(&client).await?;
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0]["path"], path_str(&a));
+    assert_eq!(first[0]["documentId"], "doc-1");
+    assert_eq!(first[1]["path"], path_str(&b));
+    assert_eq!(first[1]["documentId"], "doc-2");
+
+    assert!(server.registry.close(&b));
+    server.registry.open(&b)?;
+
+    let again = listed_documents(&client).await?;
+    let id = |path: &std::path::Path| {
+        again
+            .iter()
+            .find(|d| d["path"] == path_str(path))
+            .map(|d| d["documentId"].clone())
+    };
+    assert_eq!(id(&a), Some(json!("doc-1")));
+    assert_eq!(id(&b), Some(json!("doc-3")));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_086_read_document_and_insert_text_accept_document_id() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n二\n三\n")?;
+    let client = server.connect().await?;
+
+    let by_path = structured(&call(&client, "read_document", json!({"path": path_str(&a)})).await?);
+    let by_id = structured(&call(&client, "read_document", json!({"documentId": "doc-1"})).await?);
+
+    assert_eq!(by_id["content"], by_path["content"]);
+    assert_eq!(by_id["lineCount"], by_path["lineCount"]);
+    assert_eq!(by_id["lineCount"], 3);
+    assert_eq!(by_id["documentId"], "doc-1");
+    assert_eq!(by_id["path"], path_str(&a));
+    assert_eq!(by_path["documentId"], "doc-1");
+
+    let inserted = call(
+        &client,
+        "insert_text",
+        json!({"documentId": "doc-1", "at": "end", "text": "四\n"}),
+    )
+    .await?;
+    structured(&inserted);
+    assert_eq!(content(&server, &a), "一\n二\n三\n四\n");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_088_path_and_document_id_must_be_exactly_one_and_id_a_nonempty_string()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n")?;
+    let client = server.connect().await?;
+
+    let both = error_text(
+        &call(
+            &client,
+            "read_document",
+            json!({"path": path_str(&a), "documentId": "doc-1"}),
+        )
+        .await?,
+    );
+    let neither = error_text(&call(&client, "read_document", json!({})).await?);
+    let empty = error_text(&call(&client, "read_document", json!({"documentId": ""})).await?);
+    let number = error_text(&call(&client, "read_document", json!({"documentId": 1})).await?);
+
+    assert!(
+        both.starts_with("INVALID_ARGUMENT: path と documentId を同時に指定できません。"),
+        "{both}"
+    );
+    assert_eq!(
+        neither,
+        "INVALID_ARGUMENT: path か documentId のどちらかを指定してください。"
+    );
+    for message in [&empty, &number] {
+        assert_eq!(
+            message,
+            "INVALID_ARGUMENT: documentId は list_documents が返した文字列で指定してください。"
+        );
+    }
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_089_closed_or_unknown_document_id_is_not_open_and_changes_nothing()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n")?;
+    let b = server.open("b.md", "一\n")?;
+    let client = server.connect().await?;
+    let d = document_id_of(&client, &b).await?;
+    assert!(server.registry.close(&b));
+
+    let closed = error_text(
+        &call(
+            &client,
+            "replace_text",
+            json!({"documentId": d, "oldText": "一", "newText": "壱"}),
+        )
+        .await?,
+    );
+    let unknown = error_text(
+        &call(
+            &client,
+            "replace_text",
+            json!({"documentId": "x-1", "oldText": "一", "newText": "壱"}),
+        )
+        .await?,
+    );
+
+    assert!(
+        closed.starts_with(&format!("NOT_OPEN: {d} はアプリで開いていません。")),
+        "{closed}"
+    );
+    assert!(unknown.starts_with("NOT_OPEN: "), "{unknown}");
+    assert_eq!(content(&server, &a), "一\n");
+    assert!(edit_ids(&server, &a).is_empty());
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_090_schemas_have_document_id_and_optional_path_or_document_id() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+
+    let tools = client.list_all_tools().await?;
+    let tool = |name: &str| tools.iter().find(|t| t.name == name).expect(name);
+    let output = |name: &str| {
+        serde_json::Value::Object(tool(name).output_schema.as_deref().unwrap().clone())
+    };
+    let requires = |object: &serde_json::Value, field: &str| {
+        object["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!(field)))
+    };
+    let types = |property: &serde_json::Value| -> Vec<String> {
+        match &property["type"] {
+            serde_json::Value::String(t) => vec![t.clone()],
+            serde_json::Value::Array(ts) => ts
+                .iter()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+                .collect(),
+            _ => vec![],
+        }
+    };
+
+    let documents = output("list_documents");
+    let item = &documents["properties"]["documents"]["items"];
+    let item = match item["$ref"].as_str() {
+        Some(reference) => documents
+            .pointer(reference.trim_start_matches('#'))
+            .expect("documents の要素の定義"),
+        None => item,
+    };
+    assert_eq!(item["properties"]["documentId"]["type"], "string");
+    assert!(
+        requires(item, "documentId"),
+        "list_documents の要素の documentId は必須"
+    );
+    let read = output("read_document");
+    assert_eq!(read["properties"]["documentId"]["type"], "string");
+    assert!(
+        requires(&read, "documentId"),
+        "read_document の documentId は必須"
+    );
+
+    for name in [
+        "read_document",
+        "get_outline",
+        "replace_text",
+        "insert_text",
+        "replace_section",
+        "read_table",
+        "set_cells",
+        "insert_rows",
+        "delete_rows",
+        "insert_columns",
+        "delete_columns",
+        "list_comments",
+        "add_comment",
+    ] {
+        let input = serde_json::Value::Object((*tool(name).input_schema).clone());
+        for field in ["path", "documentId"] {
+            let property = &input["properties"][field];
+            assert!(
+                types(property).iter().any(|t| t == "string"),
+                "{name} の {field}: {property}"
+            );
+            assert!(!requires(&input, field), "{name} の {field} は必須でない");
+        }
+    }
+    let description = tool("list_documents")
+        .description
+        .as_deref()
+        .unwrap_or_default();
+    assert!(description.contains("documentId"), "{description}");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_091_comment_tools_accept_document_id_and_reject_both_or_neither() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n古い文\n三\n")?;
+    let b = server.open("b.md", "別の文\n")?;
+    let client = server.connect().await?;
+    let d = document_id_of(&client, &a).await?;
+    // b.md にもスレッドを置き、documentId で絞れることを見る。
+    structured(
+        &call(
+            &client,
+            "add_comment",
+            json!({"path": path_str(&b), "anchorText": "別の文", "text": "b のコメント"}),
+        )
+        .await?,
+    );
+
+    let added = structured(
+        &call(
+            &client,
+            "add_comment",
+            json!({"documentId": d, "anchorText": "古い文", "text": "言い換えたい"}),
+        )
+        .await?,
+    );
+    let listed = structured(&call(&client, "list_comments", json!({"documentId": d})).await?);
+
+    let threads = listed["threads"].as_array().expect("threads");
+    assert_eq!(threads.len(), 1, "{listed}");
+    assert_eq!(threads[0]["threadId"], added["threadId"]);
+    assert_eq!(threads[0]["documentId"], json!(d));
+    assert_eq!(threads[0]["path"], path_str(&a));
+
+    let both = error_text(
+        &call(
+            &client,
+            "list_comments",
+            json!({"path": path_str(&a), "documentId": d}),
+        )
+        .await?,
+    );
+    let neither = error_text(
+        &call(
+            &client,
+            "add_comment",
+            json!({"anchorText": "古い文", "text": "もう一つ"}),
+        )
+        .await?,
+    );
+
+    assert!(
+        both.starts_with("INVALID_ARGUMENT: path と documentId を同時に指定できません。"),
+        "{both}"
+    );
+    assert_eq!(
+        neither,
+        "INVALID_ARGUMENT: path か documentId のどちらかを指定してください。"
+    );
+    let all = structured(&call(&client, "list_comments", json!({"includeResolved": true})).await?);
+    assert_eq!(all["threads"].as_array().map(Vec::len), Some(2), "{all}");
+    client.cancel().await?;
+    server.stop().await
+}

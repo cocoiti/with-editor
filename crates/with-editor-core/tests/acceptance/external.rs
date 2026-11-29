@@ -1346,3 +1346,40 @@ async fn mcp_035_external_edit_ids_are_counted_apart_from_mcp_edit_ids() -> anyh
     client.cancel().await?;
     clean.server.stop().await
 }
+
+#[tokio::test]
+async fn mcp_087_document_id_stays_after_save_as_moves_the_document() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    fs::create_dir(server.dir().join("x"))?;
+    fs::create_dir(server.dir().join("y"))?;
+    let a = server.write("x/a.md", "一\n")?;
+    let b = server.dir().join("y/b.md");
+    let observed = Observed::default();
+    let windows = observed.windows();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    let before = list_documents(&client).await?;
+    let d = before[0]["documentId"]
+        .as_str()
+        .expect("documentId は文字列")
+        .to_owned();
+    tokio::time::sleep(WATCH_STARTS).await;
+    fs::remove_file(&a)?;
+    assert!(wait_missing(&observed).await);
+
+    windows.save_as(&server.registry, &window.label, &b)?;
+
+    let read = structured(&call(&client, "read_document", json!({"documentId": d})).await?);
+    assert_eq!(read["documentId"], json!(d));
+    assert_eq!(read["path"], path_str(&b));
+    let after = list_documents(&client).await?;
+    let moved = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|document| document["path"] == path_str(&b))
+        .expect("y/b.md が一覧にある");
+    assert_eq!(moved["documentId"], json!(d));
+    client.cancel().await?;
+    server.stop().await
+}
