@@ -19,10 +19,10 @@ export function isMarkdownDocument(fileName: string, untitled = false): boolean 
   return untitled || isMarkdownFileName(fileName);
 }
 
-/** リンクの色。 */
-export const LINK_COLOR = "#2563eb";
-/** リストの印の色。本文と違う色にする。 */
-export const LIST_MARK_COLOR = "#d97706";
+/** リンクの色（src/app/style.css の --link。docs/spec/editor.md の「色」）。 */
+export const LINK_COLOR = "var(--link)";
+/** リストの印の色。薄い文字の色（src/app/style.css の --secondary-label）にする。 */
+export const LIST_MARK_COLOR = "var(--secondary-label)";
 /** コードの薄い背景。 */
 export const CODE_BACKGROUND = "rgba(127,127,127,0.12)";
 const MONOSPACE = "ui-monospace, Menlo, monospace";

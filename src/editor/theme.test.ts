@@ -59,3 +59,31 @@ describe("createAppearanceTheme", () => {
     expect(state.facet(EditorView.darkTheme)).toBe(true);
   });
 });
+
+/** 今の文書に入っている CSS の規則の文字列。 */
+function mountedCss(): string {
+  const sheets = [...document.adoptedStyleSheets, ...document.styleSheets];
+  return sheets.flatMap((sheet) => [...sheet.cssRules].map((rule) => rule.cssText)).join("\n");
+}
+
+describe("エディタの色（docs/spec/editor.md の「色」）", () => {
+  it("背景・文字・行番号・区切りの線・フォーカスの輪の色は、画面の色の変数を使う", () => {
+    mockColorScheme(false);
+    const appearance = createAppearanceTheme();
+    const view = new EditorView({
+      state: EditorState.create({ extensions: appearance.extension }),
+      parent: document.body,
+    });
+    const text = mountedCss();
+    expect(text).toContain("var(--fg)");
+    expect(text).toContain("var(--bg)");
+    expect(text).toContain("var(--secondary-label)");
+    expect(text).toContain("var(--border)");
+    expect(text).toContain("var(--focus-ring)");
+    // 選択の背景は、システムの色を使えないときはエディタの既定の色になる。
+    expect(text).toMatch(/var\(--selection, #d7d4f0\)/);
+    expect(text).toMatch(/var\(--selection-unemphasized, #d9d9d9\)/);
+    expect(text).not.toMatch(/#1f2328|#0d1117|#ffffff/);
+    view.destroy();
+  });
+});

@@ -28,6 +28,8 @@ export function createSettingsView(backend: AppBackend): SettingsView {
   input.spellcheck = false;
   const save = document.createElement("button");
   save.type = "submit";
+  // 既定のボタン（強調の色。docs/spec/editor.md の「色」）。
+  save.className = "default-button";
   save.textContent = "保存";
   const error = document.createElement("p");
   error.className = "port-error";

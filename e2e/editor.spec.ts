@@ -366,3 +366,83 @@ test("EDIT-035: ab\\n の a の後ろで Tab を押すと a\\tb\\n になりフ�
   await expect.poll(() => canonical.content()).toBe("\t\n");
   expect(await editorHasFocus(page)).toBe(true);
 });
+
+// 色（docs/spec/editor.md の「色」）。Chromium は CSS のシステムの色（`-apple-system-*`）を受け付けないので、
+// 「システムの色を使えないとき」の色で出る。入口は本番と同じ `/`（ラベル `window-1`）にして、画面全体の色の
+// 決まりのもとで確かめる。macOS の外観は prefers-color-scheme（page.emulateMedia）で模す。
+// エディタの背景は、エディタ（`.cm-editor`）から外側へたどって最初に透明でない背景とする。
+
+interface EditorColors {
+  background: string;
+  text: string;
+  link: string;
+  linkUnderline: boolean;
+}
+
+async function editorColors(page: Page): Promise<EditorColors> {
+  return page.evaluate(() => {
+    const transparent = (c: string) => c === "transparent" || c === "rgba(0, 0, 0, 0)";
+    let background = "<背景がない>";
+    for (let el: Element | null = document.querySelector(".cm-editor"); el; el = el.parentElement) {
+      const bg = getComputedStyle(el).backgroundColor;
+      if (!transparent(bg)) {
+        background = bg;
+        break;
+      }
+    }
+    const content = document.querySelector(".cm-content");
+    if (!content) throw new Error("エディタの本文が見つからない");
+    const innermost = (needle: string): Element => {
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent?.includes(needle) && node.parentElement) return node.parentElement;
+      }
+      throw new Error(`表示の中に見つからない: ${needle}`);
+    };
+    const body = innermost("本文の行");
+    const link = innermost("リンク");
+    let linkUnderline = false;
+    for (let el: Element | null = link; el && el !== content; el = el.parentElement) {
+      if (getComputedStyle(el).textDecorationLine.includes("underline")) linkUnderline = true;
+    }
+    return {
+      background,
+      text: getComputedStyle(body).color,
+      link: getComputedStyle(link).color,
+      linkUnderline,
+    };
+  });
+}
+
+test("EDIT-036: Chromium で [リンク](https://example.com) を含む a.md を開くと、リンクは #2563eb で下線付き、背景 #ffffff・本文 #1f2328。ダークにすると開き直さずに背景 #0d1117・本文 #e6edf3 になり、リンクは #2563eb のまま", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  const tabs = new FakeTabs([
+    { name: "a.md", content: "本文の行\n\n[リンク](https://example.com)\n" },
+  ]);
+  await tabs.attach(page);
+  await page.goto("/");
+  await expect(page.locator(".cm-content")).toContainText("[リンク](https://example.com)");
+
+  await expect
+    .poll(() => editorColors(page))
+    .toEqual({
+      background: "rgb(255, 255, 255)",
+      text: "rgb(31, 35, 40)",
+      link: "rgb(37, 99, 235)",
+      linkUnderline: true,
+    });
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect
+    .poll(() => editorColors(page))
+    .toEqual({
+      background: "rgb(13, 17, 23)",
+      text: "rgb(230, 237, 243)",
+      link: "rgb(37, 99, 235)",
+      linkUnderline: true,
+    });
+  // 開き直していない（文書は同じまま出ている）。
+  await expect(page.locator(".cm-content")).toContainText("本文の行");
+});
