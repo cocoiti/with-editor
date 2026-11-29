@@ -194,6 +194,25 @@ describe("一覧のキーボード", () => {
     expect(items().map((i) => i.tabIndex)).toEqual([-1, 0]);
   });
 
+  it("Tab で止まる行の中のボタンは、Tab で入る行のものだけ", () => {
+    const { items, store } = two();
+    const buttons = (item: HTMLElement) =>
+      Array.from(item.querySelectorAll<HTMLButtonElement>(".agent-edit-buttons button")).map(
+        (b) => b.tabIndex,
+      );
+
+    expect(buttons(items()[0])).toEqual([0, 0]);
+    expect(buttons(items()[1])).toEqual([-1, -1]);
+    items()[1].focus();
+    expect(buttons(items()[0])).toEqual([-1, -1]);
+    expect(buttons(items()[1])).toEqual([0, 0]);
+    // 出し直したあとも、Tab で入る行のボタンだけ。
+    (document.activeElement as HTMLElement).blur();
+    store.confirm(store.edits()[0].editId);
+    expect(buttons(items()[0]).every((i) => i === -1)).toBe(true);
+    expect(buttons(items()[1])).toEqual([0, 0]);
+  });
+
   it("最初の行にフォーカスを移す。行がなければ移さない", () => {
     const empty = setup();
     expect(empty.panel.focusFirst()).toBe(false);

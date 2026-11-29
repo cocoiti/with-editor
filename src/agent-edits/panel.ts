@@ -60,7 +60,14 @@ export function createAgentEditsPanel({
   /** `item` を Tab で入る行にする。 */
   const activate = (item: HTMLElement) => {
     active = item.dataset.editId ?? null;
-    for (const other of items()) other.tabIndex = other === item ? 0 : -1;
+    for (const other of items()) {
+      const index = other === item ? 0 : -1;
+      other.tabIndex = index;
+      // 行の中のボタン（確認済みにする・取り消す）も、Tab で入る行のものだけを Tab で止める。
+      for (const button of other.querySelectorAll<HTMLElement>(".agent-edit-buttons button")) {
+        button.tabIndex = index;
+      }
+    }
   };
   const focusItem = (item: HTMLElement | undefined) => {
     if (!item) return;
