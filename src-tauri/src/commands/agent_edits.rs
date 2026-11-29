@@ -7,13 +7,15 @@
 //! - 文書のウィンドウがタブの文書の ID で [`agent_edits_connect`] を呼んだら、今の接続中のセッションとその文書の
 //!   今までの記録を返し、この後に足される記録を、その文書のタブがあるウィンドウに [`AGENT_EDIT_ADDED`]（文書の ID
 //!   を付ける）で送り続ける。記録は正本の更新を同期で送ったあとに足されるので、イベントはその編集の更新より後に届く
+//! - 文書のウィンドウは、選んでいるタブでメニューの「編集」の「エージェントの編集」の項目を押せるか（エディタの
+//!   カーソルの編集の状態など）を [`agent_edit_target`] で知らせる。メニューは前にある文書のウィンドウのものに合わせる
 
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 use tokio::sync::broadcast::error::RecvError;
 use with_editor_core::{
@@ -23,7 +25,10 @@ use with_editor_core::{
     sync::DocumentWindows,
 };
 
-use crate::tabs::TabState;
+use crate::{
+    closing::front_document_label,
+    tabs::{self, TabState},
+};
 
 /// セッションが始まったときに、すべてのウィンドウに送るイベント。中身は [`AgentSessionPayload`]。
 pub const AGENT_SESSION_STARTED: &str = "agent-session-started";
@@ -70,6 +75,58 @@ impl AgentEditForwards {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(label);
+    }
+}
+
+/// 選んでいるタブで、メニューの「編集」の「エージェントの編集」の項目を押せるか（画面が [`agent_edit_target`] で
+/// 知らせる。docs/spec/agent-edits.md の「メニューとキー」）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct AgentEditTarget {
+    /// 「次のエージェントの編集」「前のエージェントの編集」（移る先がある）。
+    pub next: bool,
+    /// 「確認済みにする」（カーソルの編集が `未確認`）。
+    pub confirm: bool,
+    /// 「取り消す」（カーソルの編集が `未確認` か `確認済み`）。
+    pub revert: bool,
+}
+
+/// 文書のウィンドウごとの [`AgentEditTarget`]。
+#[derive(Debug, Default)]
+pub struct AgentEditTargets(Mutex<HashMap<String, AgentEditTarget>>);
+
+impl AgentEditTargets {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, AgentEditTarget>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// ウィンドウ `label` で押せるかを `target` にする。
+    pub fn set(&self, label: &str, target: AgentEditTarget) {
+        self.lock().insert(label.to_owned(), target);
+    }
+
+    /// ウィンドウ `label` で押せるか。知らされていなければどれも押せない。
+    pub fn get(&self, label: &str) -> AgentEditTarget {
+        self.lock().get(label).copied().unwrap_or_default()
+    }
+
+    /// 閉じたウィンドウ `label` を忘れる。
+    pub fn remove(&self, label: &str) {
+        self.lock().remove(label);
+    }
+}
+
+/// 呼んだウィンドウの選んでいるタブで「エージェントの編集」の項目を押せるか（`target`）を受け取る。前にある文書の
+/// ウィンドウなら、メニューをそれに合わせる。
+#[tauri::command]
+pub fn agent_edit_target<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
+    target: AgentEditTarget,
+) {
+    app.state::<AgentEditTargets>().set(window.label(), target);
+    let front = front_document_label(&app);
+    if front.as_deref() == Some(window.label()) {
+        tabs::update_menu(&app, front.as_deref());
     }
 }
 
@@ -152,4 +209,25 @@ pub fn forward_sessions<R: Runtime>(app: AppHandle<R>, controller: &McpServerCon
             let _ = app.emit(event, AgentSessionPayload::from(&session));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 押せるかはウィンドウごとで_知らされていなければどれも押せない() {
+        let targets = AgentEditTargets::default();
+        assert_eq!(targets.get("window-1"), AgentEditTarget::default());
+        let target = AgentEditTarget {
+            next: true,
+            confirm: false,
+            revert: true,
+        };
+        targets.set("window-1", target);
+        assert_eq!(targets.get("window-1"), target);
+        assert_eq!(targets.get("window-2"), AgentEditTarget::default());
+        targets.remove("window-1");
+        assert_eq!(targets.get("window-1"), AgentEditTarget::default());
+    }
 }

@@ -9,7 +9,17 @@ import {
   AGENT_SESSION_STARTED,
   type AgentEditsBackend,
 } from "./backend";
+import { REVERT_BLOCKED_MESSAGE } from "./actions";
 import { agentEditsExtension } from "./decorations";
+import {
+  type AgentEditCommand,
+  type AgentEditMenuState,
+  agentEditMenuState,
+  CONFIRMED_ANNOUNCEMENT,
+  cursorEdit,
+  navigationTarget,
+  REVERTED_ANNOUNCEMENT,
+} from "./keyboard";
 import { createAgentEditsPanel } from "./panel";
 import { createAgentPresence } from "./presence";
 import { type AgentEditReverter, createAgentEditReverter } from "./revert";
@@ -34,8 +44,21 @@ export interface AgentEditsUi {
   readonly store: AgentEditsStore;
   /** エディタに入れる拡張（強調・カーソル・浮かぶ枠）。 */
   readonly extension: Extension;
-  /** 編集を取り消す（浮かぶ枠の「取り消す」。表で表示しているときの表の浮かぶ枠も使う）。 */
-  revert(editId: string): void;
+  /**
+   * 編集を取り消す（浮かぶ枠の「取り消す」。表で表示しているときの表の浮かぶ枠も使う）。取り消したら読み上げに
+   * `取り消しました` を入れて true を返す。
+   */
+  revert(editId: string): boolean;
+  /** `未確認` の編集を確認済みにし、読み上げに `確認済みにしました` を入れる。 */
+  confirm(editId: string): void;
+  /** 一覧の最初の行にフォーカスを移す。行がなければ何もせず false。 */
+  focusList(): boolean;
+  /** エディタのカーソルでの、メニューの「エージェントの編集」の項目を押せるか。 */
+  menuState(): AgentEditMenuState;
+  /** メニューの「エージェントの編集」の項目（docs/spec/agent-edits.md の「メニューとキー」）をエディタのカーソルに効かせる。 */
+  run(command: AgentEditCommand): void;
+  /** 編集の範囲の始まりの行（1 から。読み上げに使う）。範囲を辿れなければ `null`。 */
+  lineOf(edit: AgentEdit): number | null;
   /**
    * 本体からのイベントを受け取り、本体につないで今の状態を受け取る。取り消しは `ytext`（エディタがつないでいる
    * 文書の内容）に入れ、`undoManager`（人間の取り消しの履歴）に積む。戻り値で受け取るのをやめる。
@@ -57,9 +80,15 @@ export function createAgentEditsUi(
     listen,
     backend,
     selectRange,
+    announce = () => {},
+    focusEditor,
   }: {
     listen: WindowListen;
     backend: AgentEditsBackend;
+    /** 読み上げの要素に文を入れる（docs/spec/agent-edits.md の「読み上げ」）。 */
+    announce?: (message: string) => void;
+    /** 一覧で Esc を押したときに、エディタ（表で表示しているなら表）にフォーカスを戻す。 */
+    focusEditor?: () => void;
     /**
      * 一覧の行を押したときに、エディタの代わりに範囲を選ぶ（表で表示しているときの表。docs/spec/table.md）。
      * 選んだら true を返す。false ならエディタで選ぶ。
@@ -71,11 +100,17 @@ export function createAgentEditsUi(
   let view: EditorView | null = null;
   let reverter: AgentEditReverter | null = null;
   const revert = (editId: string) => {
-    reverter?.revert(editId);
+    const reverted = reverter?.revert(editId) ?? false;
+    if (reverted) announce(REVERTED_ANNOUNCEMENT);
+    return reverted;
   };
-  const select = (edit: AgentEdit) => {
-    const range = store.range(edit);
-    if (!range || selectRange?.(range.from, range.to)) return;
+  const confirm = (editId: string) => {
+    if (store.edits().find((edit) => edit.editId === editId)?.status !== "未確認") return;
+    store.confirm(editId);
+    announce(CONFIRMED_ANNOUNCEMENT);
+  };
+  /** エディタで範囲を選び、その範囲までスクロールしてエディタにフォーカスを置く。 */
+  const selectInEditor = (range: { from: number; to: number }) => {
     if (!view) return;
     view.dispatch({
       selection: EditorSelection.single(range.from, range.to),
@@ -83,12 +118,20 @@ export function createAgentEditsUi(
     });
     view.focus();
   };
+  const select = (edit: AgentEdit) => {
+    const range = store.range(edit);
+    if (!range || selectRange?.(range.from, range.to)) return;
+    selectInEditor(range);
+  };
+  /** エディタのカーソル（選択の始まり）。 */
+  const cursor = () => view?.state.selection.main.from ?? null;
   const presence = createAgentPresence();
   const panel = createAgentEditsPanel({
     onSelect: select,
     onConfirmAll: () => store.confirmAll(),
-    onConfirm: (edit) => store.confirm(edit.editId),
+    onConfirm: (edit) => confirm(edit.editId),
     onRevert: (edit) => revert(edit.editId),
+    onEscape: () => (focusEditor ? focusEditor() : view?.focus()),
   });
   host.statusBar.append(presence.element);
   host.side.append(panel.element);
@@ -99,8 +142,36 @@ export function createAgentEditsUi(
 
   return {
     store,
-    extension: agentEditsExtension(store, doc, { revert }),
+    extension: agentEditsExtension(store, doc, { confirm, revert }),
     revert,
+    confirm,
+    focusList: () => panel.focusFirst(),
+    menuState() {
+      const at = cursor();
+      return at === null
+        ? { next: false, confirm: false, revert: false }
+        : agentEditMenuState(store, at);
+    },
+    run(command) {
+      const at = cursor();
+      if (at === null) return;
+      if (command === "next" || command === "previous") {
+        const target = navigationTarget(store, at, command === "next");
+        if (target) selectInEditor(target.range);
+        return;
+      }
+      const edit = cursorEdit(store, at);
+      if (!edit) return;
+      if (command === "confirm") confirm(edit.editId);
+      else if (edit.status === "変更済み") announce(REVERT_BLOCKED_MESSAGE);
+      else revert(edit.editId);
+    },
+    lineOf(edit) {
+      const range = store.range(edit);
+      if (!range || !view) return null;
+      const doc = view.state.doc;
+      return doc.lineAt(Math.min(range.from, doc.length)).number;
+    },
     async connect(editorView, { ytext, undoManager }) {
       view = editorView;
       reverter = createAgentEditReverter(store, ytext, undoManager);

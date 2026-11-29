@@ -39,7 +39,8 @@ async function setup(
   side.hidden = true;
   const statusBar = document.createElement("div");
   const host = { side, statusBar };
-  const ui = createAgentEditsUi(host, doc, { listen, backend: { connect } });
+  const announce = vi.fn<(message: string) => void>();
+  const ui = createAgentEditsUi(host, doc, { listen, backend: { connect }, announce });
   const root = document.createElement("div");
   document.body.append(root, statusBar, side);
   const editor: EditorHandle = mountEditor(root, {
@@ -59,7 +60,7 @@ async function setup(
     handlers.get(event)?.(payload);
     await flush();
   };
-  return { text, doc, ui, editor, view: editor.view, side, statusBar, send, handlers };
+  return { text, doc, ui, editor, view: editor.view, side, statusBar, send, handlers, announce };
 }
 
 const highlights = (view: EditorView) =>
@@ -319,5 +320,134 @@ describe("createAgentEditsUi", () => {
     await flush();
     expect(side.querySelector(".agent-edits-status")!.textContent).toBe("未確認");
     expect(side.querySelector(".agent-edit-note")).toBeNull();
+  });
+});
+
+describe("キーボードと読み上げ", () => {
+  const cursorAt = (view: EditorView, pos: number) => view.dispatch({ selection: { anchor: pos } });
+
+  it("カーソルの編集を確認済みにして読ませ、続けては何もしないが取り消しはできる（AGENT-044）", async () => {
+    const { text, view, send, ui, announce } = await setup("一\n");
+    await send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 2, 0, "追加の文"));
+    cursorAt(view, 4);
+
+    expect(ui.menuState()).toEqual({ next: true, confirm: true, revert: true });
+    ui.run("confirm");
+    await flush();
+    expect(ui.store.edits()[0].status).toBe("確認済み");
+    expect(highlights(view)).toEqual([]);
+    expect(announce).toHaveBeenLastCalledWith("確認済みにしました");
+    expect(ui.menuState()).toEqual({ next: false, confirm: false, revert: true });
+
+    ui.run("confirm");
+    expect(announce).toHaveBeenCalledTimes(1);
+    ui.run("revert");
+    await flush();
+    expect(view.state.doc.toString()).toBe("一\n");
+    expect(announce).toHaveBeenLastCalledWith("取り消しました");
+  });
+
+  it("取り消して読ませ、Cmd+Z で戻すと未確認に戻る（AGENT-045）", async () => {
+    const { text, view, send, ui, editor, announce } = await setup("前古い文後");
+    await send(AGENT_SESSION_STARTED, session("s1"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 1, 3, "新しい文", { tool: "replace_text" }));
+    cursorAt(view, 2);
+
+    ui.run("revert");
+    await flush();
+    expect(view.state.doc.toString()).toBe("前古い文後");
+    expect(ui.store.edits()[0].status).toBe("取り消し済み");
+    expect(announce).toHaveBeenLastCalledWith("取り消しました");
+
+    editor.undo();
+    await flush();
+    expect(view.state.doc.toString()).toBe("前新しい文後");
+    expect(ui.store.edits()[0].status).toBe("未確認");
+  });
+
+  it("変更済みの編集は取り消さずに理由を読ませ、範囲の外ではどちらも押せない（AGENT-047）", async () => {
+    const { text, view, send, ui, announce } = await setup("前古い文後\n次の行");
+    await send(AGENT_SESSION_STARTED, session("s1"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 1, 3, "新しい文", { tool: "replace_text" }));
+    view.dispatch({ changes: { from: 3, insert: "とても" } });
+    await flush();
+    cursorAt(view, 4);
+
+    expect(ui.menuState()).toMatchObject({ confirm: false, revert: false });
+    ui.run("revert");
+    expect(view.state.doc.toString()).toBe("前新しとてもい文後\n次の行");
+    expect(announce).toHaveBeenLastCalledWith(REVERT_BLOCKED_MESSAGE);
+    cursorAt(view, view.state.doc.length);
+    expect(ui.menuState()).toMatchObject({ confirm: false, revert: false });
+  });
+
+  it("重なった編集は新しい方だけを取り消す（AGENT-048）", async () => {
+    const { text, view, send, ui } = await setup("");
+    await send(AGENT_SESSION_STARTED, session("s1", "claude-code"));
+    await send(AGENT_SESSION_STARTED, session("s2", "codex"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 0, 0, "一二三四"));
+    await send(
+      AGENT_EDIT_ADDED,
+      agentEdit(text, 1, 2, "五六", { sessionId: "s2", agentName: "codex", tool: "replace_text" }),
+    );
+    cursorAt(view, 2);
+
+    ui.run("revert");
+    await flush();
+
+    expect(view.state.doc.toString()).toBe("一二三四");
+    expect(ui.store.edits().map((e) => [e.agentName, e.status])).toEqual([
+      ["codex", "取り消し済み"],
+      ["claude-code", "未確認"],
+    ]);
+  });
+
+  it("次・前のエージェントの編集の範囲を選び、エディタにフォーカスを置く（AGENT-046）", async () => {
+    const { text, view, send, ui } = await setup("一\n二\n三\n四\n");
+    await send(AGENT_SESSION_STARTED, session("s1"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 4, 0, "甲"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 9, 0, "乙"));
+    cursorAt(view, 0);
+
+    ui.run("next");
+    expect(view.state.selection.main).toMatchObject({ from: 4, to: 5 });
+    expect(view.hasFocus).toBe(true);
+    ui.run("next");
+    expect(view.state.selection.main).toMatchObject({ from: 9, to: 10 });
+    ui.run("next");
+    expect(view.state.selection.main).toMatchObject({ from: 4, to: 5 });
+    cursorAt(view, 0);
+    ui.run("previous");
+    expect(view.state.selection.main).toMatchObject({ from: 9, to: 10 });
+  });
+
+  it("一覧と浮かぶ枠のボタンでも読ませ、浮かぶ枠は行と同じ名前の group にする（AGENT-051・AGENT-053）", async () => {
+    const { text, send, side, ui, announce } = await setup("");
+    await send(AGENT_SESSION_STARTED, session("s1"));
+    const at = new Date(2026, 10, 28, 9, 5).toISOString();
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 0, 0, "追加の文", { at }));
+    const [edit] = ui.store.edits();
+    const tooltip = createTooltipContent(edit, { onConfirm: () => {}, onRevert: () => {} });
+    expect(tooltip.dom.getAttribute("role")).toBe("group");
+    expect(tooltip.dom.getAttribute("aria-label")).toBe("claude-code、09:05、insert_text、未確認");
+
+    const button = (label: string) =>
+      Array.from(side.querySelectorAll<HTMLButtonElement>(".agent-edit-buttons button")).find(
+        (b) => b.textContent === label,
+      )!;
+    button("確認済みにする").click();
+    expect(announce).toHaveBeenLastCalledWith("確認済みにしました");
+    button("取り消す").click();
+    await flush();
+    expect(announce).toHaveBeenLastCalledWith("取り消しました");
+  });
+
+  it("編集の範囲の始まりの行を数える", async () => {
+    const { text, send, ui } = await setup("一\n二\n三\n四\n");
+    await send(AGENT_SESSION_STARTED, session("s1"));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 8, 0, "五"));
+
+    expect(ui.lineOf(ui.store.edits()[0])).toBe(5);
   });
 });

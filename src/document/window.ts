@@ -1,8 +1,16 @@
+import { createEditAnnouncer, createLiveRegion, type LiveRegion } from "../agent-edits/announcer";
 import {
   type AgentEditsBackend,
   MENU_AGENT_EDITS,
   tauriAgentEditsBackend,
+  tauriAgentEditTarget,
 } from "../agent-edits/backend";
+import {
+  AGENT_EDIT_MENU_EVENTS,
+  type AgentEditMenuState,
+  agentEditShortcut,
+  NO_AGENT_EDIT_MENU,
+} from "../agent-edits/keyboard";
 import {
   listenOnCurrentWindow,
   MENU_FIND,
@@ -63,6 +71,7 @@ import {
   type ViewMode,
 } from "./tab";
 import { agentEditMark, createTabBar, type TabBar } from "./tab-bar";
+import { nextPane, type Pane, paneShortcut } from "./panes";
 import { openRenameDialog, type RenameDialog } from "./rename-dialog";
 import { createPrintRoot, MENU_PRINT, tauriPrintWindow } from "./print";
 import { createToast } from "./toast";
@@ -107,7 +116,8 @@ export const DOCUMENT_TABS = "document-tabs";
 
 /**
  * 選んでいるタブの文書にだけ届けるイベント（メニューの「取り消す」「やり直す」「表で表示」「テキストで表示」
- * 「プレビューを横に表示」「プレビューだけを表示」「コメントを追加」「検索」の項目、表の行・列のメニュー）。
+ * 「プレビューを横に表示」「プレビューだけを表示」「コメントを追加」「検索」「エージェントの編集」の項目、表の行・列の
+ * メニュー）。
  */
 const TO_SELECTED_TAB = new Set([
   MENU_UNDO,
@@ -123,6 +133,7 @@ const TO_SELECTED_TAB = new Set([
   MENU_PREVIEW_ONLY,
   TABLE_CONTEXT_MENU,
   MENU_ADD_COMMENT,
+  ...AGENT_EDIT_MENU_EVENTS.map(([event]) => event),
 ]);
 
 export interface DocumentWindowOptions {
@@ -145,6 +156,11 @@ export interface DocumentWindowOptions {
    * もらう。単体テストでは模したものを渡す。
    */
   commentTarget?: (enabled: boolean) => Promise<void>;
+  /**
+   * 選んでいるタブでメニューの「編集」の「エージェントの編集」の項目を押せるかを本体に知らせ、メニューを合わせてもらう。
+   * 単体テストでは模したものを渡す。
+   */
+  agentEditTarget?: (target: AgentEditMenuState) => Promise<void>;
   /** エディタのコンテキストメニューを出す。単体テストでは模したものを渡す。 */
   editorMenu?: ShowEditorMenu;
   /** タブの操作を本体に頼む。単体テストでは模したものを渡す。 */
@@ -217,6 +233,8 @@ export interface DocumentWindow {
   readonly renameDialog: RenameDialog | null;
   /** 印刷の中身を入れる要素（`@media print` でだけ出る）。 */
   readonly printRoot: HTMLElement;
+  /** 見えない読み上げの要素（docs/spec/agent-edits.md の「読み上げ」）。 */
+  readonly liveRegion: HTMLElement;
   /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
   applyTabs(state: TabsState): Promise<void>;
   destroy(): void;
@@ -333,6 +351,7 @@ export async function mountDocumentWindow(
     agentEdits = tauriAgentEditsBackend,
     comments = tauriCommentsBackend,
     commentTarget = tauriCommentTarget,
+    agentEditTarget = tauriAgentEditTarget,
     editorMenu = tauriEditorContextMenu,
     tabs: tabsBackend = tauriTabsBackend,
     viewMenu = tauriViewMenu,
@@ -353,6 +372,9 @@ export async function mountDocumentWindow(
   root.append(layout.element);
   const toast = createToast(setTimer);
   layout.element.append(toast.element);
+  // 読み上げの要素（docs/spec/agent-edits.md の「読み上げ」）。ウィンドウに 1 つ置き、すべてのタブが使う。
+  const live: LiveRegion = createLiveRegion();
+  layout.element.append(live.element);
   // 印刷の中身（docs/spec/editor.md の「プリント」）。`@media print` では、文書のウィンドウの中でこれだけを出す。
   const printRoot = createPrintRoot();
   root.append(printRoot.element);
@@ -400,6 +422,24 @@ export async function mountDocumentWindow(
       console.error("コメントを追加できるかを本体に知らせられません", error),
     );
   };
+
+  /** 本体に知らせた「エージェントの編集」の項目を押せるか。 */
+  let reportedAgentEditTarget: string | null = null;
+  const reportAgentEditTarget = () => {
+    const target = shown?.agentEditMenuState() ?? NO_AGENT_EDIT_MENU;
+    const key = JSON.stringify(target);
+    if (key === reportedAgentEditTarget) return;
+    reportedAgentEditTarget = key;
+    agentEditTarget(target).catch((error: unknown) =>
+      console.error("エージェントの編集の項目を押せるかを本体に知らせられません", error),
+    );
+  };
+  // 選んでいるタブの文書に入った編集を読ませる（docs/spec/agent-edits.md の「読み上げ」）。
+  const announcer = createEditAnnouncer({
+    say: (message) => live.say(message),
+    setTimer,
+    lineOf: (documentId, edit) => entries.get(documentId)?.tab?.agentEdits.lineOf(edit) ?? null,
+  });
 
   /** 開き直したタブの、まだ当てていない表示の状態。 */
   const restoreTabs = new Map<string, TabSessionState>();
@@ -452,11 +492,17 @@ export async function mountDocumentWindow(
       // ウィンドウが前面にあるかに依らず、本体が選んでいるタブには出さない。
       onAgentEdit: (edit) => {
         if (wanted !== documentId) tabBar.setMark(documentId, agentEditMark(edit));
+        else announcer.added(documentId, edit);
+      },
+      announce: (message) => live.say(message),
+      onAgentEditTargetChange: () => {
+        if (shown?.documentId === documentId) reportAgentEditTarget();
       },
       onViewModeChange: () => {
         if (shown?.documentId === documentId) {
           reportViewMode(shown);
           reportCommentTarget();
+          reportAgentEditTarget();
         }
         scheduleReport();
       },
@@ -491,6 +537,7 @@ export async function mountDocumentWindow(
     tab.activate();
     reportViewMode(tab);
     reportCommentTarget();
+    reportAgentEditTarget();
   };
 
   /** サイドバーに当てた、選んでいるタブの文書。 */
@@ -509,6 +556,8 @@ export async function mountDocumentWindow(
     if (destroyed || state.revision < revision) return;
     revision = state.revision;
     order = state.tabs;
+    // 待っている間にほかのタブを選んだら、待っていた分は読ませない。
+    if (wanted !== state.selected) announcer.reset();
     wanted = state.selected;
     // タブを選んだら、そのタブの印を消す。
     if (state.selected !== null) tabBar.setMark(state.selected, null);
@@ -536,6 +585,7 @@ export async function mountDocumentWindow(
       layout.showEmpty();
       reportViewMode(null);
       reportCommentTarget();
+      reportAgentEditTarget();
       return;
     }
     const entry = entries.get(state.selected);
@@ -557,9 +607,82 @@ export async function mountDocumentWindow(
     return applying;
   };
 
+  /** F6 で移る欄（docs/spec/app.md の「欄を移る（F6）」）。今の配置で出している欄だけを、この順に並べる。 */
+  const panes = (): Pane[] => {
+    const list: Pane[] = [];
+    const add = (name: string, container: HTMLElement, target: HTMLElement | null | undefined) => {
+      if (target) list.push({ name, container, focus: () => target.focus() });
+    };
+    /**
+     * ふだんはフォーカスしない要素（タブ・ボタンのない帯）にフォーカスを置く。押したときにフォーカスを取らないよう、
+     * フォーカスが離れたら tabindex を外す。
+     */
+    const addUnfocusable = (
+      name: string,
+      container: HTMLElement,
+      target: HTMLElement | undefined,
+    ) => {
+      if (!target) return;
+      list.push({
+        name,
+        container,
+        focus: () => {
+          if (!target.hasAttribute("tabindex")) {
+            target.tabIndex = -1;
+            target.addEventListener("blur", () => target.removeAttribute("tabindex"), {
+              once: true,
+            });
+          }
+          target.focus();
+        },
+      });
+    };
+    if (sidebar?.visible) add("sidebar", sidebar.element, sidebar.tree);
+    const tab = shown;
+    if (tab && wanted !== null) addUnfocusable("tabs", layout.tabBar, tabBar.tab(tab.documentId));
+    if (tab) {
+      const banner = tab.parts.banners.querySelector<HTMLElement>(".banner") ?? undefined;
+      const button = banner?.querySelector<HTMLElement>("button");
+      if (button) add("banners", tab.parts.banners, button);
+      else addUnfocusable("banners", tab.parts.banners, banner);
+      const editorPane = tab.editorPane;
+      if (editorPane)
+        list.push({ name: "editor", container: editorPane, focus: () => tab.focus() });
+      const previewPane = tab.previewPane;
+      if (previewPane) add("preview", previewPane, previewPane);
+    }
+    if (!layout.side.hidden)
+      add(
+        "side",
+        layout.side,
+        layout.switcher.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'),
+      );
+    if (tab) add("status", layout.statusBar, tab.encoding.element);
+    return list;
+  };
+  /** シート・ダイアログを出しているか（その間は F6 が効かない）。 */
+  const dialogShown = () =>
+    renameDialog !== null || document.querySelector('dialog[open], [role="dialog"]') !== null;
+
+  const onPaneKey = (event: KeyboardEvent) => {
+    const forward = paneShortcut(event);
+    if (forward === null || dialogShown()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    nextPane(panes(), document.activeElement, forward)?.focus();
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
-    // 名称変更の枠が出ている間は、タブの列を操作できない。
+    // 名称変更の枠が出ている間は、タブの列と選んでいるタブの文書を操作できない。
     if (renameDialog) return;
+    const command = agentEditShortcut(event);
+    if (command) {
+      // メニューの項目を押せないときもここに届く。本文は変えない（Option+Delete・Cmd+Delete とは別のキー）。
+      event.preventDefault();
+      event.stopPropagation();
+      shown?.runAgentEdit(command);
+      return;
+    }
     const shortcut = tabShortcut(event);
     if (!shortcut) return;
     event.preventDefault();
@@ -608,6 +731,17 @@ export async function mountDocumentWindow(
     });
   };
 
+  /**
+   * メニューの「表示」の「エージェントの編集」: 一覧を出したら最初の行に（行がなければ動かさない）、右の欄を隠したら
+   * エディタにフォーカスを移す（docs/spec/agent-edits.md の「編集の一覧」）。
+   */
+  const toggleAgentEdits = () => {
+    layout.toggleSide("agent-edits");
+    if (!shown) return;
+    if (layout.side.hidden) shown.focus();
+    else shown.agentEdits.focusList();
+  };
+
   const [initial, restored] = await Promise.all([tabsBackend.current(), restoring]);
   for (const tab of restored?.tabs ?? []) restoreTabs.set(tab.documentId, tab);
   const restoredPane = RIGHT_PANES.find(([, name]) => name === restored?.rightPane)?.[0];
@@ -623,9 +757,11 @@ export async function mountDocumentWindow(
       })
     : null;
   if (sidebar) layout.setSidebar(sidebar.element);
+  // 欄にはサイドバーが入るので、サイドバーを作ってから受け取る。
+  window.addEventListener("keydown", onPaneKey, true);
   const unlisten = await Promise.all([
     listen(DOCUMENT_TABS, (payload) => void enqueue(payload as TabsState)),
-    listen(MENU_AGENT_EDITS, () => layout.toggleSide("agent-edits")),
+    listen(MENU_AGENT_EDITS, () => toggleAgentEdits()),
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
     listen(MENU_RENAME, (payload) => openRename(documentIdOf(payload))),
     listen(MENU_PRINT, (payload) => startPrint(documentIdOf(payload))),
@@ -705,11 +841,13 @@ export async function mountDocumentWindow(
       return renameDialog;
     },
     printRoot: printRoot.element,
+    liveRegion: live.element,
     applyTabs: enqueue,
     destroy() {
       destroyed = true;
       renameDialog?.close();
       window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keydown", onPaneKey, true);
       unlisten.forEach((stop) => stop());
       for (const entry of entries.values()) entry.tab?.destroy();
       entries.clear();

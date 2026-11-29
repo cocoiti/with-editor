@@ -12,7 +12,7 @@ import {
 import type * as Y from "yjs";
 import { createEditActions, type EditActionHandlers } from "./actions";
 import { HIGHLIGHT_ALPHA, withAlpha } from "./colors";
-import { tooltipTitle } from "./format";
+import { rowLabel, tooltipTitle } from "./format";
 import type { AgentEdit, AgentEditsStore } from "./store";
 
 /** 範囲の位置を正本（Yjs）から読み直す。 */
@@ -85,6 +85,8 @@ export function createTooltipContent(
 ): { dom: HTMLElement; render(): void } {
   const dom = document.createElement("div");
   dom.className = "agent-edit-tooltip";
+  // 読み上げでは、一覧の行と同じ名前のまとまりにする（docs/spec/agent-edits.md の「強調」）。
+  dom.setAttribute("role", "group");
   const title = document.createElement("div");
   title.className = "agent-edit-tooltip-title";
   title.textContent = tooltipTitle(edit);
@@ -96,6 +98,7 @@ export function createTooltipContent(
     // 押している間に作り直さないよう、状態が変わったときだけ作り直す。
     if (shown === edit.status) return;
     shown = edit.status;
+    dom.setAttribute("aria-label", rowLabel(edit));
     const content = createEditActions(edit, handlers);
     actions.replaceChildren(...(content ? [content] : []));
   };
@@ -111,7 +114,7 @@ export function createTooltipContent(
 export function agentEditsExtension(
   store: AgentEditsStore,
   doc: Y.Doc,
-  { revert }: { revert(editId: string): void },
+  { confirm, revert }: { confirm(editId: string): void; revert(editId: string): void },
 ): Extension {
   const build = (length: number): DecorationSet => {
     const ranges = store.highlighted().flatMap((edit) => {
@@ -207,7 +210,7 @@ export function agentEditsExtension(
         const close = () => view.dispatch({ effects: closeHoverTooltips });
         const content = createTooltipContent(edit, {
           onConfirm: () => {
-            store.confirm(edit.editId);
+            confirm(edit.editId);
             close();
           },
           onRevert: () => {

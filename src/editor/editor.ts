@@ -1,5 +1,5 @@
 import { defaultKeymap } from "@codemirror/commands";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension, type StateCommand } from "@codemirror/state";
 import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import * as Y from "yjs";
@@ -37,6 +37,17 @@ export interface EditorHandle {
 }
 
 /**
+ * Tab: カーソルの位置にタブの文字を 1 つ入れる（選択があれば選択をタブの文字に置き換える）。フォーカスをエディタの外へ
+ * 移さない（docs/spec/editor.md の「入力」。エディタから出るには F6）。
+ */
+export const insertTabCharacter: StateCommand = ({ state, dispatch }) => {
+  dispatch(
+    state.update(state.replaceSelection("\t"), { scrollIntoView: true, userEvent: "input.type" }),
+  );
+  return true;
+};
+
+/**
  * 人間の取り消しの履歴。追う出どころは、このエディタの入力（`yCollab` が付ける出どころ）だけにする。
  * Yjs の既定は出どころのない更新（`null`）も追うので、空の集合から始める。
  * `yCollab` がエディタの出どころを、`Y.UndoManager` が自身（取り消し・やり直しの更新）を足す。
@@ -69,7 +80,7 @@ export function mountEditor(
       EditorView.lineWrapping,
       language.of(languageForFileName(fileName, untitled)),
       editorSearch({ stopCapturing: () => undoManager.stopCapturing() }),
-      keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
+      keymap.of([...yUndoManagerKeymap, { key: "Tab", run: insertTabCharacter }, ...defaultKeymap]),
       yCollab(ytext, null, { undoManager }),
       appearance.extension,
       ...extensions,

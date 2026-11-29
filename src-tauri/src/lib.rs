@@ -88,6 +88,7 @@ pub fn run() {
             commands::document::document_reopen,
             commands::document::window_print,
             commands::agent_edits::agent_edits_connect,
+            commands::agent_edits::agent_edit_target,
             commands::tabs::document_window_tabs,
             commands::tabs::tab_select,
             commands::tabs::tab_select_number,
@@ -172,6 +173,8 @@ pub fn run() {
                     app.state::<tabs::PreviewModes>().remove(label);
                     app.state::<commands::comments::CommentTargets>()
                         .remove(label);
+                    app.state::<commands::agent_edits::AgentEditTargets>()
+                        .remove(label);
                     // フォルダのウィンドウを閉じたら、そのフォルダの監視をやめ、サイドバーの状態を忘れる。
                     app.state::<folders::FolderWatches>().remove(label);
                     app.state::<folders::SidebarHidden>().remove(label);
@@ -226,6 +229,7 @@ pub fn run() {
             app.manage(tabs::ViewModes::default());
             app.manage(tabs::PreviewModes::default());
             app.manage(commands::comments::CommentTargets::default());
+            app.manage(commands::agent_edits::AgentEditTargets::default());
             app.manage(folders::FolderWatches::default());
             app.manage(folders::SidebarHidden::default());
             app.manage(windows::ChatPlacement::default());

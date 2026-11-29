@@ -3,6 +3,12 @@ import { EditorView } from "@codemirror/view";
 import * as Y from "yjs";
 import { type AgentEditsUi, createAgentEditsUi } from "../agent-edits/agent-edits";
 import type { AgentEditsBackend } from "../agent-edits/backend";
+import {
+  AGENT_EDIT_MENU_EVENTS,
+  type AgentEditCommand,
+  type AgentEditMenuState,
+  NO_AGENT_EDIT_MENU,
+} from "../agent-edits/keyboard";
 import type { AgentEdit } from "../agent-edits/store";
 import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../comments/backend";
 import { type CommentsUi, createCommentsUi } from "../comments/comments";
@@ -166,8 +172,12 @@ export interface DocumentTabOptions {
   notify(message: string, ms: number): void;
   /** このタブを選んでいるか。 */
   isSelected(): boolean;
-  /** この文書のエージェントの編集の記録が増えた（選んでいないタブの印。docs/spec/agent-edits.md）。 */
+  /** この文書のエージェントの編集の記録が増えた（選んでいないタブの印と読み上げ。docs/spec/agent-edits.md）。 */
   onAgentEdit?(edit: AgentEdit): void;
+  /** 読み上げの要素に文を入れる（docs/spec/agent-edits.md の「読み上げ」）。 */
+  announce?(message: string): void;
+  /** メニューの「エージェントの編集」の項目を押せるか（{@link DocumentTab.agentEditMenuState}）が変わったかもしれないとき。 */
+  onAgentEditTargetChange?(): void;
   /**
    * 表で表示かテキストで表示か（{@link DocumentTab.viewMode}）、またはプレビューの出し方・出せるか
    * （{@link DocumentTab.previewMode}）が変わったとき。
@@ -198,6 +208,17 @@ export interface DocumentTab {
   readonly encoding: EncodingStatus;
   /** 今の選択に「コメントを追加」できるか（文字を選んでいて、表で表示していない）。 */
   canAddComment(): boolean;
+  /**
+   * メニューの「編集」の「エージェントの編集」の項目を押せるか。表で表示している・「プレビューだけ」のときは
+   * どれも押せない（docs/spec/agent-edits.md の「メニューとキー」）。
+   */
+  agentEditMenuState(): AgentEditMenuState;
+  /** メニューの「エージェントの編集」の項目をエディタのカーソルに効かせる（押せないときは何もしない）。 */
+  runAgentEdit(command: AgentEditCommand): void;
+  /** F6 で移る「エディタ」の欄（表で表示しているなら表、「プレビューだけ」なら `null`。docs/spec/app.md の「欄を移る」）。 */
+  readonly editorPane: HTMLElement | null;
+  /** F6 で移る「プレビュー」の欄（プレビューを出していなければ `null`）。 */
+  readonly previewPane: HTMLElement | null;
   /** 表の文書なら、表で表示かテキストで表示か。表の文書でなければ `null`。 */
   readonly viewMode: ViewMode | null;
   /** 表の文書の表（表の文書になったことがなければ `null`）。 */
@@ -259,6 +280,8 @@ export async function mountDocumentTab({
   notify,
   isSelected,
   onAgentEdit,
+  announce,
+  onAgentEditTargetChange,
   onViewModeChange,
   restore,
   onSessionChange,
@@ -387,6 +410,8 @@ export async function mountDocumentTab({
   const agentEditsUi = createAgentEditsUi(parts, doc, {
     listen,
     backend: agentEdits,
+    announce,
+    focusEditor: () => focusTab(),
     selectRange: (from) => {
       // プレビューだけを表示しているときは、隠れたエディタのカーソル・選択範囲を変えない
       // （docs/spec/preview.md の「プレビューだけ」）。
@@ -399,6 +424,7 @@ export async function mountDocumentTab({
     },
   });
   const stopAgentEdits = agentEditsUi.store.onEditAdded((edit) => onAgentEdit?.(edit));
+  const stopAgentEditTarget = agentEditsUi.store.subscribe(() => onAgentEditTargetChange?.());
   // 接続中のエージェント（残りの幅）の右に、行と列・改行コード・文字コードの順に置く。
   parts.statusBar.append(cursorStatus.element, lineEndingStatus.element, encodingStatus.element);
   const commentsUi = createCommentsUi(parts.comments, doc, ytext, {
@@ -444,6 +470,7 @@ export async function mountDocumentTab({
           restoreTopAt = update.changes.mapPos(restoreTopAt);
         if (update.selectionSet || update.docChanged) {
           onCommentTargetChange?.();
+          onAgentEditTargetChange?.();
           showCursor();
         }
         if (update.selectionSet) onSessionChange?.();
@@ -552,7 +579,11 @@ export async function mountDocumentTab({
       onUnclosedQuoteChange: showUnclosedBanner,
       onSelectedChange: () => showCursor(),
       showContextMenu: contextMenu,
-      agentEdits: { store: agentEditsUi.store, revert: agentEditsUi.revert },
+      agentEdits: {
+        store: agentEditsUi.store,
+        revert: agentEditsUi.revert,
+        confirm: agentEditsUi.confirm,
+      },
     });
     parts.editor.append(tableView.element);
     return tableView;
@@ -684,6 +715,7 @@ export async function mountDocumentTab({
     listen(MENU_PREVIEW_SPLIT, () => choosePreview("split")),
     listen(MENU_PREVIEW_ONLY, () => choosePreview("only")),
     listen(MENU_ADD_COMMENT, () => commentsUi.startNew()),
+    ...AGENT_EDIT_MENU_EVENTS.map(([event, command]) => listen(event, () => runAgentEdit(command))),
     listen(TABLE_CONTEXT_MENU, (payload) => {
       const id = (payload as { id?: unknown } | null)?.id;
       if (mode === "table" && typeof id === "string") tableView?.chooseContextMenuItem(id);
@@ -700,6 +732,20 @@ export async function mountDocumentTab({
       // 選んでいない間はエディタを枠から外しているので、選んだときにスクロールする。
       else restoreTopAt = scrollTo;
     });
+  }
+
+  /** エディタのカーソルが見えている（表で表示していない・「プレビューだけ」でない）か。 */
+  const editorShown = () => mode !== "table" && !previewHidesEditor();
+  function runAgentEdit(command: AgentEditCommand) {
+    if (editorShown()) agentEditsUi.run(command);
+  }
+  /** エディタ（表で表示しているなら表、プレビューだけならプレビューの欄）にフォーカスを戻す。 */
+  function focusTab() {
+    if (mode === "table" && tableView) {
+      // 今のスクロールの位置を覚えてから戻し、フォーカスだけを置く。
+      tableView.deactivate();
+      tableView.activate();
+    } else focusContent();
   }
 
   const sessionView = (): TabSessionView => {
@@ -719,6 +765,15 @@ export async function mountDocumentTab({
     comments: commentsUi,
     encoding: encodingStatus,
     canAddComment: () => commentsUi.canAdd(),
+    agentEditMenuState: () => (editorShown() ? agentEditsUi.menuState() : NO_AGENT_EDIT_MENU),
+    runAgentEdit,
+    get editorPane() {
+      if (mode === "table" && tableView) return tableView.element;
+      return previewHidesEditor() ? null : editor.view.dom;
+    },
+    get previewPane() {
+      return markdown && preview.mode !== "editor" ? preview.pane : null;
+    },
     synced,
     get viewMode() {
       return mode;
@@ -779,19 +834,14 @@ export async function mountDocumentTab({
       if (mode === "table" && tableView) tableView.activate();
       else focusContent();
     },
-    focus() {
-      if (mode === "table" && tableView) {
-        // 今のスクロールの位置を覚えてから戻し、フォーカスだけを置く。
-        tableView.deactivate();
-        tableView.activate();
-      } else focusContent();
-    },
+    focus: focusTab,
     destroy() {
       editor.view.scrollDOM.removeEventListener("scroll", onScroll);
       disconnectMenu();
       disconnectFind();
       disconnectAgentEdits();
       stopAgentEdits();
+      stopAgentEditTarget();
       disconnectComments();
       unlisten.forEach((stop) => stop());
       tableView?.destroy();

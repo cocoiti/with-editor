@@ -191,6 +191,7 @@ export class FakeTabs {
         // コメント（docs/spec/comments.md の「画面」）。スレッドはないものとし、呼んだことは window.__IPC_CALLS__ に残る。
         comments_connect: () => [],
         comment_target: () => null,
+        agent_edit_target: () => null,
         editor_context_menu: () => null,
         ...extra,
         document_sync_connect: (args) => {

@@ -12,6 +12,8 @@
   --system-yellow-rgb: 255, 204, 0;
   --system-red: #ff3b30;
   --secondary-label: rgba(60, 60, 67, 0.6);
+  /* キーボードでフォーカスを移した要素の輪（docs/spec/app.md の「欄を移る（F6）」）。 */
+  --focus-ring: #2563eb;
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
   font-size: 14px;
 }
@@ -1753,4 +1755,40 @@ html:has(#app[data-kind="chat"]) body,
   .print-table tr {
     break-inside: avoid;
   }
+}
+
+/* 見えないが読み上げられる要素（docs/spec/agent-edits.md の「読み上げ」の要素）。 */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/*
+ * キーボードでフォーカスを移した要素の輪（docs/spec/app.md の「欄を移る（F6）」）。エディタの本文はカーソルが見えるので
+ * 輪を出さない。サイドバーの行・境目・コメントの札は、それぞれの決まりのまま。
+ */
+.document-window .tab:focus-visible,
+.document-window .banner:focus-visible,
+.document-window .banner button:focus-visible,
+.agent-edits-item:focus-visible,
+.agent-edit-actions button:focus-visible,
+.agent-edits-confirm-all:focus-visible,
+.document-side-tab:focus-visible,
+.encoding-status:focus-visible,
+.preview-pane:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* エディタの本文はカーソルが見えるので、CodeMirror の既定の点線の輪も出さない。 */
+.document-window .cm-editor.cm-focused,
+.document-window .cm-content:focus-visible {
+  outline: none;
 }

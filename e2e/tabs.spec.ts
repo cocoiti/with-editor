@@ -1180,3 +1180,53 @@ test("AGENT-043: a.md の 1 行目に打って未保存にしてから b.md を�
   expect(dot!.x).toBeGreaterThanOrEqual(nameBox!.x + nameBox!.width - 1);
   expect(dot!.x + dot!.width).toBeLessThanOrEqual(tabBox!.x + tabBox!.width + 1);
 });
+
+// ---- 読み上げ（docs/spec/agent-edits.md の「キーボードと読み上げ」の「読み上げ」。AGENT-050 の画面の側） ----
+// 読み上げの要素（見えない aria-live="polite" の status）に入った文は、要素の変化を見張って控える。
+// 2 秒の待ちはページの時計を止めて進め、実時間では待たない。
+
+test("AGENT-050: b.md を選んでいる間に a.md に入った編集は 2 秒たっても読まない。b.md の 2 行目のアプリの外の編集は 2 秒後に アプリの外 が 2 行目を編集しました を入れる", async ({
+  page,
+}) => {
+  const fake = new FakeTabs([
+    { name: "a.md", content: "エー\n" },
+    { name: "b.md", content: "一\n二\n三\n" },
+  ]);
+  await fake.attach(page);
+  await page.clock.install();
+  await page.goto("/");
+  await expect(page.getByRole("tablist").first()).toBeVisible();
+  await expect(editor(page)).toContainText("一");
+  const [a, b] = fake.ids();
+  await expect.poll(() => ipcCalls(page, "agent_edits_connect").then((c) => c.length)).toBe(2);
+  await expect(tab(page, "b.md")).toHaveAttribute("aria-selected", "true");
+  await page.clock.pauseAt(Date.now() + 60_000);
+
+  const live = page.locator('[role="status"][aria-live="polite"]');
+  await expect(live).toHaveCount(1);
+  await live.evaluate((el) => {
+    const w = window as unknown as { __LIVE_LOG__: string[] };
+    w.__LIVE_LOG__ = [];
+    new MutationObserver(() => {
+      const now = el.textContent ?? "";
+      if (now !== "") w.__LIVE_LOG__.push(now);
+    }).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  const log = () =>
+    page.evaluate(() => (window as unknown as { __LIVE_LOG__: string[] }).__LIVE_LOG__);
+
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 0, 0, "追加", editRecord("e1", "s1", "claude-code"));
+  await expect(tab(page, "a.md")).toHaveAccessibleName(/エージェントの編集あり/);
+  await page.clock.runFor(5_000);
+  expect(await log()).toEqual([]);
+  await expect(live).toHaveText("");
+
+  await fake.agentEdit(b, "一\n".length, 1, "変更済み", externalRecord("ext-1"));
+  await expect(editor(page)).toContainText("変更済み");
+  await page.clock.runFor(1_999);
+  expect(await log()).toEqual([]);
+  await page.clock.runFor(1);
+  await expect.poll(log).toEqual(["アプリの外 が 2 行目を編集しました"]);
+  await expect(live).toHaveText("アプリの外 が 2 行目を編集しました");
+});

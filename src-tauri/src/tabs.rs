@@ -26,7 +26,7 @@ use with_editor_core::{
 
 use crate::{
     closing::front_document_label,
-    commands::comments::CommentTargets,
+    commands::{agent_edits::AgentEditTargets, comments::CommentTargets},
     menu::{self, PreviewMode, ViewMode},
 };
 
@@ -253,6 +253,9 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     menu::set_preview_mode_items(app, preview);
     let can_comment = front.is_some_and(|label| app.state::<CommentTargets>().get(label));
     menu::set_add_comment_enabled(app, can_comment);
+    // 「エージェントの編集」の項目は、前にある文書のウィンドウが知らせたとおりに押せる（docs/spec/agent-edits.md）。
+    let agent_edit = front.map(|label| app.state::<AgentEditTargets>().get(label));
+    menu::set_agent_edit_items(app, menu::agent_edit_item_states(agent_edit));
     menu::set_reopen_items(app, front.and_then(|label| reopenable(app, label)));
     // タブが 0 個のフォルダのウィンドウが前にあるときは、文書の表示の項目を押せない（docs/spec/folders.md）。
     let empty = front.is_some_and(|label| {
