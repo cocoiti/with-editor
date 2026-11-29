@@ -365,6 +365,8 @@ test("EDIT-035: ab\\n の a の後ろで Tab を押すと a\\tb\\n になりフ�
   await page.keyboard.press("Tab");
   await expect.poll(() => canonical.content()).toBe("\t\n");
   expect(await editorHasFocus(page)).toBe(true);
+});
+
 // 色（docs/spec/editor.md の「色」）。Chromium は CSS のシステムの色（`-apple-system-*`）を受け付けないので、
 // 「システムの色を使えないとき」の色で出る。入口は本番と同じ `/`（ラベル `window-1`）にして、画面全体の色の
 // 決まりのもとで確かめる。macOS の外観は prefers-color-scheme（page.emulateMedia）で模す。

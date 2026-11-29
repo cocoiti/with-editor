@@ -25,6 +25,6 @@ related: [docs/spec/editor.md, docs/spec/app.md, docs/spec/preview.md, docs/spec
 - Tauri（本体）から NSColor の値を取って画面に渡す: 外観・アクセントカラーの変化を本体で見張って IPC で送る仕組みが要り、1 秒以内の切り替えと前面かどうかの選択の色を自前で作ることになる。WebKit はシステムの色を自分で変えるので要らない
 
 ## 影響
-- EDIT-035〜038、PREVIEW-001、APP-043（タブの親フォルダの名前は不透明度ではなく薄い文字の色）、表の選んでいるセルの枠
+- EDIT-036〜039、PREVIEW-001、APP-043（タブの親フォルダの名前は不透明度ではなく薄い文字の色）、表の選んでいるセルの枠
 - 新しい色は `:root` に変数を足し、システムの色があれば `@supports` の中で差し替える。src/app/style.test.ts が、`@supports` の外に `-apple-system-` がないこと・強調の色を規則に直接書いていないことを確かめる
 - 変えない色: エージェントの 8 色とアプリの外の灰色（src/agent-edits/colors.ts）、コメントの system yellow、コードの薄い背景、Mermaid のテーマ、印刷の黒と白

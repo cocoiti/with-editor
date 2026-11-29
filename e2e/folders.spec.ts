@@ -460,8 +460,10 @@ test("FOLDER-020: 読む権限のない locked の行を開くと、子の行の
     getComputedStyle(el).color,
     Number(getComputedStyle(el).opacity),
   ]);
-  const [r, g, b] = (color.match(/[\d.]+/g) ?? []).map(Number);
-  const gray = Math.max(r, g, b) - Math.min(r, g, b) < 24 && (opacity < 1 || (r > 60 && r < 200));
+  // 色は不透明度付き（薄い文字の色 rgba(60, 60, 67, 0.6) など）のこともある。
+  const [r, g, b, alpha = 1] = (color.match(/[\d.]+/g) ?? []).map(Number);
+  const translucent = opacity < 1 || alpha < 1;
+  const gray = Math.max(r, g, b) - Math.min(r, g, b) < 24 && (translucent || (r > 60 && r < 200));
   expect(gray, `${color} / ${opacity}`).toBe(true);
 });
 
