@@ -21,6 +21,7 @@ use std::{
 use serde_json::{Value, json};
 use with_editor_core::{
     closing::{Answer, Step},
+    data_dir,
     document::Registry,
     server::{
         ConnectionInfo, EditorSettingsChange, EditorSettingsError, McpServerController,
@@ -122,7 +123,15 @@ async fn connect(port: u16, token: &str, name: &str) -> anyhow::Result<Client> {
 #[tokio::test]
 async fn app_001_missing_settings_creates_default_port_and_token() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("local.with-editor.desktop").join(FILE_NAME);
+    // 設定ファイルはアプリのデータのフォルダ local.with-editor.desktop（アプリの ID の名前）の settings.json。
+    let tauri_conf: Value =
+        serde_json::from_str(include_str!("../../../../src-tauri/tauri.conf.json"))?;
+    assert_eq!(tauri_conf["identifier"], "local.with-editor.desktop");
+    assert_eq!(data_dir::APP_IDENTIFIER, "local.with-editor.desktop");
+    let app_data = dir.path().join("local.with-editor.desktop");
+    let resolved = data_dir::resolve(&app_data, &data_dir::legacy_dir(&app_data));
+    assert_eq!(resolved.path, app_data);
+    let path = resolved.path.join(FILE_NAME);
 
     let loaded = Settings::load(&path)?;
 
@@ -139,6 +148,10 @@ async fn app_001_missing_settings_creates_default_port_and_token() -> anyhow::Re
     assert_eq!(info.url, "http://127.0.0.1:39217/mcp");
     assert!(is_token(&info.token), "{}", info.token);
     assert_eq!(read_json(&path)["token"], info.token);
+    assert_eq!(
+        path,
+        dir.path().join("local.with-editor.desktop/settings.json")
+    );
     Ok(())
 }
 
