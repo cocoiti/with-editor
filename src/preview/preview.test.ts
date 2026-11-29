@@ -1,14 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { fakeTimers } from "../document/test-support";
+import { fakeTimers, flush } from "../document/test-support";
 import {
+  DIAGRAM_FAILED_MESSAGE,
+  DIAGRAM_LABEL,
+  DIAGRAM_LOAD_FAILED_MESSAGE,
+} from "./diagrams/language";
+import type { DiagramRenderer, DiagramResult, DiagramTheme } from "./diagrams/types";
+import { DIAGRAM_ERROR, DIAGRAM_READY } from "./diagrams/view";
+import {
+  type ColorSchemeQuery,
   createPreview,
   DEFAULT_EDITOR_PERCENT,
   nextPreviewMode,
+  type Preview,
   PREVIEW_LABEL,
   SEPARATOR_LABEL,
 } from "./preview";
-import { EMPTY_MESSAGE, SOURCE_LINE_ATTRIBUTE, TOO_LARGE_MESSAGE } from "./render";
+import { DIAGRAM_CLASS, EMPTY_MESSAGE, SOURCE_LINE_ATTRIBUTE, TOO_LARGE_MESSAGE } from "./render";
 import { RENDER_DEBOUNCE_MS } from "./schedule";
 
 function setup(content: string) {
@@ -196,5 +205,220 @@ describe("createPreview", () => {
     expect(heading().getBoundingClientRect().top).toBe(0);
     expect(scrollTop).toBeGreaterThan(0);
     rect.mockRestore();
+  });
+});
+
+describe("図", () => {
+  /** 描くたびに呼ばれた引数を覚え、`resolveAll` で描き終える描き手。 */
+  function fakeRenderer() {
+    const calls: { source: string; theme: DiagramTheme; resolve: (r: DiagramResult) => void }[] =
+      [];
+    const renderer: DiagramRenderer = {
+      languages: ["mermaid"],
+      render: (source, theme) => new Promise((resolve) => calls.push({ source, theme, resolve })),
+      retry: vi.fn(),
+    };
+    const resolveAll = async () => {
+      for (const call of calls.splice(0)) {
+        call.resolve(
+          call.source.includes("-->\n") && !/-->\w/.test(call.source)
+            ? { ok: false, message: "Parse error on line 2:" }
+            : {
+                ok: true,
+                svg: `<svg data-theme="${call.theme}"><text>${call.source}</text></svg>`,
+              },
+        );
+      }
+      await flush();
+    };
+    return { renderer, calls, resolveAll };
+  }
+
+  function fakeScheme(dark = false) {
+    const listeners = new Set<() => void>();
+    const scheme = {
+      matches: dark,
+      addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+    } as unknown as ColorSchemeQuery;
+    const set = (next: boolean) => {
+      (scheme as { matches: boolean }).matches = next;
+      for (const cb of listeners) cb();
+    };
+    return { scheme, set, listeners };
+  }
+
+  function setupDiagrams(content: string) {
+    const doc = new Y.Doc();
+    const ytext = doc.getText("content");
+    ytext.insert(0, content);
+    const host = document.createElement("div");
+    const editor = document.createElement("div");
+    host.append(editor);
+    document.body.append(host);
+    const timers = fakeTimers();
+    const fake = fakeRenderer();
+    const scheme = fakeScheme();
+    const preview = createPreview({
+      host,
+      editor,
+      ytext,
+      setTimer: timers.setTimer,
+      diagramRenderers: [fake.renderer],
+      colorScheme: scheme.scheme,
+    });
+    preview.activate();
+    preview.setMode("split");
+    return { ytext, timers, preview, ...fake, scheme };
+  }
+
+  const diagram = (preview: Preview, i = 0) =>
+    preview.pane.querySelectorAll<HTMLElement>(`.${DIAGRAM_CLASS}`)[i];
+
+  it("描き終わるまではコードブロックを出し、描けたら読み上げで img・名前「Mermaid の図」の SVG にする（PREVIEW-019）", async () => {
+    const { preview, calls, resolveAll } = setupDiagrams("```mermaid\ngraph TD\n  A-->B\n```\n");
+    expect(diagram(preview).querySelector("pre code")?.textContent).toBe("graph TD\n  A-->B\n");
+    expect(calls.map((c) => [c.source, c.theme])).toEqual([["graph TD\n  A-->B\n", "default"]]);
+    await resolveAll();
+    const svg = diagram(preview).querySelector("svg")!;
+    expect(diagram(preview).dataset.state).toBe(DIAGRAM_READY);
+    expect(svg.getAttribute("role")).toBe("img");
+    expect(svg.getAttribute("aria-label")).toBe(DIAGRAM_LABEL);
+    expect(diagram(preview).querySelector("pre")).toBeNull();
+  });
+
+  it("accTitle の <title> があれば、それを読み上げの名前にし、SVG のスクリプトとイベントの属性は除く", async () => {
+    const { preview, calls } = setupDiagrams("```mermaid\ngraph TD\n```\n");
+    calls[0].resolve({
+      ok: true,
+      svg: '<svg onload="window.__z=1"><title>流れ</title><script>window.__z=2</script><a href="javascript:x"><text>A</text></a></svg>',
+    });
+    await flush();
+    const svg = diagram(preview).querySelector("svg")!;
+    expect(svg.getAttribute("aria-label")).toBe("流れ");
+    expect(svg.hasAttribute("onload")).toBe(false);
+    expect(svg.querySelector("script")).toBeNull();
+    expect(svg.querySelector("a")?.hasAttribute("href")).toBe(false);
+  });
+
+  it("描けない図は、理由とコードの枠を出し、後の段落も描く（PREVIEW-020）", async () => {
+    const { preview, resolveAll } = setupDiagrams(
+      "```mermaid\ngraph TD\n  A-->\n```\n\n後の段落\n",
+    );
+    await resolveAll();
+    const el = diagram(preview);
+    expect(el.dataset.state).toBe(DIAGRAM_ERROR);
+    expect(el.querySelector("strong")?.textContent).toBe(DIAGRAM_FAILED_MESSAGE);
+    expect(el.querySelector(".preview-diagram-reason")?.textContent).toBe("Parse error on line 2:");
+    expect(el.querySelector("pre code")?.textContent).toContain("graph TD");
+    expect(preview.pane.querySelector("p:not(.preview-diagram-reason)")?.textContent).toBe(
+      "後の段落",
+    );
+  });
+
+  it("コードとテーマが同じ図は描き直さず、変わった図は描き終わるまで前の図を出しておく（PREVIEW-022）", async () => {
+    const { ytext, timers, preview, calls, resolveAll } = setupDiagrams(
+      "```mermaid\ngraph TD\n  A-->B\n```\n\n本文\n",
+    );
+    await resolveAll();
+    const first = diagram(preview).querySelector("svg");
+
+    ytext.insert(ytext.length, "\n追加\n");
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(calls).toHaveLength(0);
+    expect(diagram(preview).querySelector("svg")).toBe(first);
+
+    const at = ytext.toString().indexOf("A-->B");
+    ytext.delete(at, 5);
+    ytext.insert(at, "A-->C");
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(calls.map((c) => c.source)).toEqual(["graph TD\n  A-->C\n"]);
+    expect(diagram(preview).querySelector("svg")?.textContent).toContain("A-->B");
+    expect(diagram(preview).querySelector("pre")).toBeNull();
+
+    // 描き終わる前にもう一度変わっても、前の図を出したまま。
+    ytext.insert(ytext.length, "\n更に\n");
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(diagram(preview).querySelector("svg")?.textContent).toContain("A-->B");
+    await resolveAll();
+    expect(diagram(preview).querySelector("svg")?.textContent).toContain("A-->C");
+  });
+
+  it("上の図が描き終わって高さが変わっても、上端の段落が上端に残る（PREVIEW-013）", async () => {
+    const paragraphs = Array.from({ length: 100 }, (_, i) => `段落${i + 1}`).join("\n\n");
+    const { preview, resolveAll } = setupDiagrams(
+      `\`\`\`mermaid\ngraph TD\n  A-->B\n\`\`\`\n\n${paragraphs}\n`,
+    );
+    // 要素の上端は元の行の 20px ごとに並び、図を描き終えると図より後の要素が 300px 下がることにする。
+    let scrollTop = 0;
+    Object.defineProperty(preview.pane, "scrollTop", {
+      get: () => scrollTop,
+      set: (value: number) => (scrollTop = value),
+    });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === preview.pane) return { top: 0, bottom: 600 } as DOMRect;
+        const line = Number(this.getAttribute(SOURCE_LINE_ATTRIBUTE) ?? 0);
+        const grown = diagram(preview).dataset.state === DIAGRAM_READY && line > 0 ? 300 : 0;
+        const top = line * 20 + grown - scrollTop;
+        return { top, bottom: top + 20 } as DOMRect;
+      });
+    const paragraph = () =>
+      Array.from(preview.pane.querySelectorAll("p")).find((p) => p.textContent === "段落50")!;
+    scrollTop = paragraph().getBoundingClientRect().top;
+    expect(paragraph().getBoundingClientRect().top).toBe(0);
+
+    await resolveAll();
+    expect(diagram(preview).dataset.state).toBe(DIAGRAM_READY);
+    expect(paragraph().getBoundingClientRect().top).toBe(0);
+    rect.mockRestore();
+  });
+
+  it("本文の反映は図を描き終わるのを待たない（PREVIEW-004）", async () => {
+    const { ytext, timers, preview } = setupDiagrams("```mermaid\ngraph TD\n  A-->B\n```\n");
+    ytext.insert(ytext.length, "\n## 追加\n");
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(preview.pane.querySelector("h2")?.textContent).toBe("追加");
+  });
+
+  it("外観が変わると、開き直さずに図をそのテーマで描き直す（PREVIEW-024）", async () => {
+    const { preview, calls, resolveAll, scheme } = setupDiagrams(
+      "```mermaid\ngraph TD\n  A-->B\n```\n",
+    );
+    await resolveAll();
+    expect(diagram(preview).querySelector("svg")?.getAttribute("data-theme")).toBe("default");
+    scheme.set(true);
+    expect(calls.map((c) => c.theme)).toEqual(["dark"]);
+    expect(diagram(preview).querySelector("svg")?.getAttribute("data-theme")).toBe("default");
+    await resolveAll();
+    expect(diagram(preview).querySelector("svg")?.getAttribute("data-theme")).toBe("dark");
+    preview.destroy();
+    expect(scheme.listeners.size).toBe(0);
+  });
+
+  it("読み込めなかった描き手は、プレビューを出し直したときにもう一度読み込ませる", () => {
+    const { preview, renderer } = setupDiagrams("```mermaid\ngraph TD\n```\n");
+    const retry = vi.mocked(renderer.retry!);
+    retry.mockClear();
+    preview.setMode("only");
+    expect(retry).not.toHaveBeenCalled();
+    preview.setMode("editor");
+    preview.setMode("split");
+    expect(retry).toHaveBeenCalledTimes(1);
+    preview.deactivate();
+    preview.activate();
+    expect(retry).toHaveBeenCalledTimes(2);
+  });
+
+  it("読み込めない失敗の結果は使い回さない", async () => {
+    const { ytext, timers, calls } = setupDiagrams("```mermaid\ngraph TD\n```\n");
+    calls
+      .splice(0)[0]
+      .resolve({ ok: false, message: DIAGRAM_LOAD_FAILED_MESSAGE, transient: true });
+    await flush();
+    ytext.insert(ytext.length, "\n本文\n");
+    await timers.advance(RENDER_DEBOUNCE_MS);
+    expect(calls).toHaveLength(1);
   });
 });

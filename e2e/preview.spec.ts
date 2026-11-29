@@ -585,3 +585,249 @@ test("PREVIEW-018: プレビューを横に出している a.md を別の場所�
   await expect.poll(() => width(editorBox(page))).toBeCloseTo(fullWidth, 0);
   await expect.poll(() => lastPreviewMode(page)).toBe(null);
 });
+
+// 図（docs/spec/preview.md の「図」）。macOS の外観は prefers-color-scheme（page.emulateMedia）で模す。
+// WKWebView での見え方と CSP は docs/manual-tests/preview.md の PREVIEW-019・PREVIEW-024。
+
+const DIAGRAM = "Mermaid の図";
+const CANNOT_DRAW = "図を描けません";
+const NO_PLANTUML = "PlantUML のプレビューには対応していません";
+const TOO_MANY = "図が多いため描きません（50 個まで）";
+/** 図を描く仕組みを初めて読み込むのを待つ時間（遅い CI の Vite の開発サーバでの初回の読み込みを含む）。 */
+const DIAGRAM_LOAD = 30_000;
+
+const diagrams = (page: Page): Locator =>
+  preview(page).getByRole("img", { name: DIAGRAM, exact: true });
+
+/** 図（読み上げで img）の中の文字（箱のラベル）の一覧。 */
+async function diagramLabels(diagram: Locator): Promise<string[]> {
+  return diagram.evaluate((el) => {
+    const svg = el.tagName.toLowerCase() === "svg" ? el : el.querySelector("svg");
+    if (!svg) return [];
+    return Array.from(svg.querySelectorAll(".node"))
+      .map((n) => (n.textContent ?? "").trim())
+      .filter((t) => t !== "");
+  });
+}
+
+/** 図の最初の箱（`.node` の rect などの形）の塗りの色（計算後の値）。 */
+async function firstNodeFill(diagram: Locator): Promise<string> {
+  return diagram.evaluate((el) => {
+    const svg = el.tagName.toLowerCase() === "svg" ? el : el.querySelector("svg");
+    const shape = svg?.querySelector(".node rect, .node polygon, .node path, .node circle");
+    return shape ? getComputedStyle(shape).fill : "<箱がない>";
+  });
+}
+
+test("PREVIEW-019: mermaid のコードブロックの位置に A と B の箱を含む SVG の図が img・名前 Mermaid の図 で出て、外へのリクエストはない", async ({
+  page,
+  baseURL,
+}) => {
+  const urls = recordRequests(page);
+  await openTabs(page, [
+    { name: "a.md", content: "前の段落\n\n```mermaid\ngraph TD\n  A-->B\n```\n\n後の段落\n" },
+  ]);
+  await splitMenu(page);
+  const diagram = diagrams(page);
+  await expect(diagram).toHaveCount(1, { timeout: DIAGRAM_LOAD });
+  await expect(diagram).toBeVisible();
+  // SVG の図である。
+  expect(
+    await diagram.evaluate(
+      (el) => el.tagName.toLowerCase() === "svg" || el.querySelector("svg") !== null,
+    ),
+  ).toBe(true);
+  await expect.poll(() => diagramLabels(diagram)).toEqual(expect.arrayContaining(["A", "B"]));
+  // コードブロックの位置（前の段落と後の段落の間）に出る。
+  const before = (await preview(page).getByText("前の段落", { exact: true }).boundingBox())!;
+  const after = (await preview(page).getByText("後の段落", { exact: true }).boundingBox())!;
+  const box = (await diagram.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(before.y + before.height - 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(after.y + 1);
+  // コードのままのブロックは残らない。
+  await expect(preview(page).locator("pre", { hasText: "A-->B" })).toHaveCount(0);
+  expect(outside(urls, baseURL!)).toEqual([]);
+});
+
+test("PREVIEW-020: 文法の誤りの mermaid では図の代わりに 図を描けません と理由の文と graph TD を含むコードのブロックが出て、後の段落 も段落として出る", async ({
+  page,
+}) => {
+  await openTabs(page, [
+    { name: "a.md", content: "```mermaid\ngraph TD\n  A-->\n```\n\n後の段落\n" },
+  ]);
+  await splitMenu(page);
+  const title = preview(page).getByText(CANNOT_DRAW, { exact: true });
+  await expect(title).toBeVisible({ timeout: DIAGRAM_LOAD });
+  await expect(diagrams(page)).toHaveCount(0);
+  await expect(preview(page).locator("svg")).toHaveCount(0);
+  const code = preview(page).locator("pre", { hasText: "graph TD" });
+  await expect(code).toHaveCount(1);
+  await expect(code).toContainText("A-->");
+  // 失敗の理由の文: 図を描けません とコードの間に、空でない文がある。
+  const reason = await preview(page).evaluate((region) => {
+    const text = (region.textContent ?? "").replace(/\s+/g, " ");
+    const start = text.indexOf("図を描けません");
+    const end = text.indexOf("graph TD", start);
+    if (start < 0 || end < 0) return "";
+    return text.slice(start + "図を描けません".length, end).trim();
+  });
+  expect(reason.length).toBeGreaterThan(0);
+  await expect(preview(page).locator("p", { hasText: /^後の段落$/ })).toHaveCount(1);
+});
+
+for (const lang of ["plantuml", "PUML"]) {
+  test(`PREVIEW-021: 言語が ${lang} のコードブロックは @startuml から @enduml までがコードのまま出て、下に 対応していません が出て、図は出ない`, async ({
+    page,
+    baseURL,
+  }) => {
+    const urls = recordRequests(page);
+    await openTabs(page, [
+      { name: "a.md", content: `\`\`\`${lang}\n@startuml\nA -> B\n@enduml\n\`\`\`\n` },
+    ]);
+    await splitMenu(page);
+    const code = preview(page).locator("pre", { hasText: "@startuml" });
+    await expect(code).toHaveCount(1);
+    expect((await code.innerText()).trim()).toBe("@startuml\nA -> B\n@enduml");
+    const note = preview(page).getByText(NO_PLANTUML, { exact: true });
+    await expect(note).toBeVisible();
+    const c = (await code.boundingBox())!;
+    const n = (await note.boundingBox())!;
+    expect(n.y).toBeGreaterThanOrEqual(c.y + c.height - 1);
+    await expect(preview(page).getByRole("img")).toHaveCount(0);
+    await expect(preview(page).locator("svg")).toHaveCount(0);
+    expect(outside(urls, baseURL!)).toEqual([]);
+  });
+}
+
+test("PREVIEW-022: replace_text で A-->B を A-->C にすると、1 秒以内に図が A と C の箱の図に変わり、その間に図がなくなる時点はない", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const fake = await openTabs(page, [
+    { name: "a.md", content: "```mermaid\ngraph TD\n  A-->B\n```\n" },
+  ]);
+  await splitMenu(page);
+  await expect(diagrams(page)).toHaveCount(1, { timeout: DIAGRAM_LOAD });
+  await expect
+    .poll(() => diagramLabels(diagrams(page)))
+    .toEqual(expect.arrayContaining(["A", "B"]));
+
+  // 欄の中身が変わるたびに、図（読み上げで img の名前 Mermaid の図 の SVG）があるかを控える。
+  await preview(page).evaluate((region) => {
+    const w = window as unknown as { __noDiagram: number; __checks: number };
+    w.__noDiagram = 0;
+    w.__checks = 0;
+    const check = () => {
+      w.__checks += 1;
+      const has = region.querySelector("svg") !== null;
+      if (!has) w.__noDiagram += 1;
+    };
+    new MutationObserver(check).observe(region, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    });
+  });
+  await page.clock.pauseAt(Date.now() + 60_000);
+
+  const id = fake.ids()[0];
+  const d = fake.doc(id);
+  const at = d.content().indexOf("A-->B");
+  d.doc.transact(() => {
+    d.text.delete(at, "A-->B".length);
+    d.text.insert(at, "A-->C");
+  }, "agent");
+  await fake.sent();
+  await expect(editorContent(page)).toContainText("A-->C");
+  await page.clock.runFor(1000);
+  await expect
+    .poll(() => diagramLabels(diagrams(page)))
+    .toEqual(expect.arrayContaining(["A", "C"]));
+  expect(await diagramLabels(diagrams(page))).not.toContain("B");
+  await expect(diagrams(page)).toHaveCount(1);
+  const seen = await page.evaluate(() => {
+    const w = window as unknown as { __noDiagram: number; __checks: number };
+    return { noDiagram: w.__noDiagram, checks: w.__checks };
+  });
+  expect(seen.checks).toBeGreaterThan(0);
+  expect(seen.noDiagram).toBe(0);
+});
+
+test("PREVIEW-023: 51 個の mermaid のコードブロックでは上から 50 個が図になり、51 個目はコードのまま出て下に 図が多いため描きません（50 個まで） が出る @heavy", async ({
+  page,
+}) => {
+  const blocks = Array.from(
+    { length: 51 },
+    (_, i) => `\`\`\`mermaid\ngraph TD\n  A${i + 1}-->B${i + 1}\n\`\`\`\n`,
+  ).join("\n");
+  await openTabs(page, [{ name: "a.md", content: blocks }]);
+  await splitMenu(page);
+  const all = diagrams(page);
+  await expect(all).toHaveCount(50, { timeout: 60_000 });
+  // 上から 50 個（A1〜A50）が図。
+  await expect.poll(() => diagramLabels(all.nth(0)), { timeout: 60_000 }).toContain("A1");
+  await expect.poll(() => diagramLabels(all.nth(49)), { timeout: 60_000 }).toContain("A50");
+  // 51 個目はコードのまま。
+  const code = preview(page).locator("pre", { hasText: "A51-->B51" });
+  await expect(code).toHaveCount(1);
+  await expect(code).toContainText("graph TD");
+  await expect(preview(page).locator("pre", { hasText: "A50-->B50" })).toHaveCount(0);
+  const note = preview(page).getByText(TOO_MANY, { exact: true });
+  await expect(note).toHaveCount(1);
+  const c = (await code.boundingBox())!;
+  const n = (await note.boundingBox())!;
+  expect(n.y).toBeGreaterThanOrEqual(c.y + c.height - 1);
+  // 注記は 51 個目の下にあり、50 個目の図より下。
+  const last = (await all.nth(49).boundingBox())!;
+  expect(c.y).toBeGreaterThanOrEqual(last.y + last.height - 1);
+});
+
+test("PREVIEW-024: 外観をライトからダークに切り替えると、開き直さずに図が描き直され、箱の塗りが #ECECFF から dark のテーマの色に変わる", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await openTabs(page, [{ name: "a.md", content: "```mermaid\ngraph TD\n  A-->B\n```\n" }]);
+  await splitMenu(page);
+  await expect(diagrams(page)).toHaveCount(1, { timeout: DIAGRAM_LOAD });
+  await expect.poll(() => firstNodeFill(diagrams(page))).toBe("rgb(236, 236, 255)");
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect
+    .poll(() => firstNodeFill(diagrams(page)), { timeout: DIAGRAM_LOAD })
+    .not.toBe("rgb(236, 236, 255)");
+  const dark = await firstNodeFill(diagrams(page));
+  expect(dark).not.toBe("<箱がない>");
+  // dark のテーマの箱の塗りは暗い色（各成分の平均が 128 未満）。
+  const rgb = dark
+    .match(/\d+(\.\d+)?/g)!
+    .slice(0, 3)
+    .map(Number);
+  expect(rgb.reduce((a, b) => a + b, 0) / 3).toBeLessThan(128);
+  // 開き直していない（欄はそのまま出ていて、図も 1 つ）。
+  await expect(preview(page)).toBeVisible();
+  await expect(diagrams(page)).toHaveCount(1);
+  await expect
+    .poll(() => diagramLabels(diagrams(page)))
+    .toEqual(expect.arrayContaining(["A", "B"]));
+});
+
+test("PREVIEW-004: 図のある a.md にエージェントが insert_text の at:end で ## 追加 を入れても、0.5 秒以内にプレビューに h2 の 追加 が出る", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const fake = await openTabs(page, [
+    { name: "a.md", content: "# 見出し\n\n```mermaid\ngraph TD\n  A-->B\n```\n\n本文\n" },
+  ]);
+  await splitMenu(page);
+  await expect(preview(page).locator("h1")).toHaveText("見出し");
+  await expect(diagrams(page)).toHaveCount(1, { timeout: DIAGRAM_LOAD });
+  await page.clock.pauseAt(Date.now() + 60_000);
+
+  fake.agentInsert(fake.ids()[0], "\n## 追加\n");
+  await fake.sent();
+  await expect(editorContent(page)).toContainText("## 追加");
+  await page.clock.runFor(500);
+  await expect(preview(page).locator("h2")).toHaveText("追加");
+  await expect(diagrams(page)).toHaveCount(1);
+});

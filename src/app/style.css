@@ -1264,3 +1264,38 @@ html:has(#app[data-kind="chat"]) body,
   font-size: 13px;
   opacity: 0.6;
 }
+
+/* プレビューの図（docs/spec/preview.md の「図」）。内容の幅の中で中央に寄せ、大きい図は縮めて入れる。 */
+.preview-diagram {
+  margin: 0 0 16px;
+}
+
+.preview-diagram[data-state="ready"] {
+  display: flex;
+  justify-content: center;
+}
+
+.preview-diagram[data-state="ready"] > svg {
+  max-width: 100%;
+  height: auto;
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+}
+
+.preview-diagram[data-state="error"] {
+  padding-left: 12px;
+  border-left: 3px solid var(--system-red);
+}
+
+.preview-diagram[data-state="error"] > .preview-diagram-reason {
+  margin: 4px 0 8px;
+}
+
+.preview-diagram[data-state="error"] > pre {
+  margin: 0;
+}
+
+.preview-diagram-note {
+  margin: -8px 0 16px;
+  font-size: 13px;
+  opacity: 0.6;
+}

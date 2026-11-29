@@ -1,4 +1,8 @@
 import type * as Y from "yjs";
+import { DARK_SCHEME_QUERY } from "../editor/theme";
+import { createMermaidRenderer } from "./diagrams/mermaid";
+import type { DiagramRenderer, DiagramTheme } from "./diagrams/types";
+import { createDiagramPainter } from "./diagrams/view";
 import {
   createMarkdownRenderer,
   elementIndexForLine,
@@ -36,6 +40,19 @@ export function nextPreviewMode(current: PreviewMode, chosen: "split" | "only"):
   return current === chosen ? "editor" : chosen;
 }
 
+/** 外観（ダークか）の問い合わせのうち使う部分。 */
+export type ColorSchemeQuery = Pick<
+  MediaQueryList,
+  "matches" | "addEventListener" | "removeEventListener"
+>;
+
+let sharedRenderers: readonly DiagramRenderer[] | null = null;
+/** 図の描き手。mermaid はウィンドウで 1 つを使い回す（読み込むのは初めて描くときだけ）。 */
+const defaultDiagramRenderers = () => (sharedRenderers ??= [createMermaidRenderer()]);
+
+const defaultColorScheme = (): ColorSchemeQuery | null =>
+  typeof window.matchMedia === "function" ? window.matchMedia(DARK_SCHEME_QUERY) : null;
+
 export interface PreviewOptions {
   /** エディタとプレビューの欄を並べる欄（タブの部品の `editor`）。 */
   host: HTMLElement;
@@ -44,6 +61,10 @@ export interface PreviewOptions {
   ytext: Y.Text;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
+  /** 図の描き手（単体テストで差し替える）。 */
+  diagramRenderers?: readonly DiagramRenderer[];
+  /** 外観の問い合わせ（単体テストで差し替える）。 */
+  colorScheme?: ColorSchemeQuery | null;
 }
 
 export interface Preview {
@@ -74,8 +95,17 @@ interface Anchor {
  * 出している間は、文書の内容が変わるたびに間隔をあけて描き直し、描き直す前に上端にあった要素を上端に戻す。
  * 選んでいないタブ・「エディタだけ」のときは描かず、出したときに描く。
  */
-export function createPreview({ host, editor, ytext, setTimer }: PreviewOptions): Preview {
-  const md = createMarkdownRenderer();
+export function createPreview({
+  host,
+  editor,
+  ytext,
+  setTimer,
+  diagramRenderers = defaultDiagramRenderers(),
+  colorScheme = defaultColorScheme(),
+}: PreviewOptions): Preview {
+  const md = createMarkdownRenderer(diagramRenderers.flatMap((r) => r.languages));
+  const painter = createDiagramPainter(diagramRenderers);
+  const theme = (): DiagramTheme => (colorScheme?.matches ? "dark" : "default");
   const separator = document.createElement("div");
   separator.className = "preview-separator";
   separator.setAttribute("role", "separator");
@@ -150,6 +180,13 @@ export function createPreview({ host, editor, ytext, setTimer }: PreviewOptions)
       el.getBoundingClientRect().top - pane.getBoundingClientRect().top + anchor.delta;
   };
 
+  /** 図を後から差し替えるとき、差し替える前に上端にあった要素を、差し替えたあとも上端に戻す。 */
+  const keepAnchor = (replace: () => void) => {
+    const anchor = visible() ? captureAnchor() : null;
+    replace();
+    if (anchor) restoreAnchor(anchor);
+  };
+
   const draw = () => {
     scheduler.cancel();
     const anchor = saved;
@@ -157,7 +194,9 @@ export function createPreview({ host, editor, ytext, setTimer }: PreviewOptions)
     const source = ytext.toString();
     const result = renderPreview(md, source);
     if (result.kind === "html") {
+      const shown = painter.take(content);
       content.innerHTML = result.html;
+      painter.paint(content, result.diagrams, theme(), shown, keepAnchor);
       content.hidden = false;
       message.hidden = true;
       message.textContent = "";
@@ -181,6 +220,13 @@ export function createPreview({ host, editor, ytext, setTimer }: PreviewOptions)
     if (visible()) scheduler.change();
   };
   ytext.observe(observer);
+  // 外観が変わったら、開き直さずに図をその外観のテーマで描き直す（描き終わるまで前の図を出しておく）。
+  const onColorScheme = () => {
+    if (!visible()) return;
+    if (!saved) saved = captureAnchor();
+    draw();
+  };
+  colorScheme?.addEventListener("change", onColorScheme);
 
   const applyPercent = () => {
     host.style.setProperty("--editor-ratio", String(percent / 100));
@@ -271,19 +317,23 @@ export function createPreview({ host, editor, ytext, setTimer }: PreviewOptions)
     },
     setMode(next) {
       if (next === mode) return;
-      if (!saved && visible()) saved = captureAnchor();
+      const wasVisible = visible();
+      if (!saved && wasVisible) saved = captureAnchor();
       mode = next;
       applyMode();
       if (!visible()) {
         scheduler.cancel();
         return;
       }
+      if (!wasVisible) painter.retry();
       draw();
     },
     setPercent,
     activate() {
       active = true;
-      if (visible()) draw();
+      if (!visible()) return;
+      painter.retry();
+      draw();
     },
     deactivate() {
       if (!saved && visible()) saved = captureAnchor();
@@ -293,6 +343,7 @@ export function createPreview({ host, editor, ytext, setTimer }: PreviewOptions)
     destroy() {
       scheduler.cancel();
       ytext.unobserve(observer);
+      colorScheme?.removeEventListener("change", onColorScheme);
       separator.remove();
       pane.remove();
     },
