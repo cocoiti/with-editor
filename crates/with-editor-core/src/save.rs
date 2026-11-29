@@ -1154,6 +1154,10 @@ impl Shared {
                 state.written = disk;
                 if use_disk {
                     state.count(disk_mixed);
+                } else {
+                    // 帯の表示は変えずに、最後に数えた数だけ読んだディスクの内容のものにそろえる（内容の変わらない
+                    // 読み直しで、閉じた帯を出し直さない）。
+                    state.counted = disk_mixed;
                 }
             }
             self.backup(changed);
@@ -2110,6 +2114,24 @@ mod tests {
         saver.use_disk();
         assert_eq!(document.content(), "一\n二\n別の変更\n");
         assert_eq!(saver.status().mixed_line_endings, mixed(2, 1));
+    }
+
+    #[test]
+    fn 閉じてから自分の内容を残しても_同じファイルを読み直して帯を出さない() {
+        let (_dir, path, document) = open(b"a\r\nb\n");
+        let saver = unwatched(&document, Listeners::default());
+        saver.dismiss_mixed_line_endings();
+        append(&document, "c\n");
+        fs::write(&path, b"x\r\nb\r\nd\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Asked);
+
+        saver.keep_mine();
+        assert_eq!(saver.status().mixed_line_endings, None);
+
+        // 内容の変わらない知らせ（同じバイト列の書き直し）では出さない。
+        fs::write(&path, b"x\r\nb\r\nd\n").unwrap();
+        assert_eq!(saver.check_file(), Checked::Unchanged);
+        assert_eq!(saver.status().mixed_line_endings, None);
     }
 
     #[test]
