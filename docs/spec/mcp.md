@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す。読み取りのツールは文書の版（`version`）を返し、テキストの編集のツールに任意の `baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なる書き込みを `CONFLICT` で断る（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -15,6 +15,8 @@
 | 見出し | Markdown の ATX 見出し（行頭の `#`〜`######` と空白に続く文）。フェンス（```` ``` ````・`~~~`）で囲んだコードの中の行は見出しにしない。Setext 見出し（下線の `===`・`---`）は扱わない。細部は下の「見出しの判定」 |
 | 見出しのパス | 見出しを上位の見出しから ` > ` でつないだもの（例 `企画 > リスク`） |
 | 節の本文 | 見出しの次の行から、次の同じかより上のレベルの見出しの手前（なければ文書の末尾）まで |
+| 版（`version`） | 本文の変更の通し番号（1 以上の整数）。アプリを起動してからのすべての文書の本文の変更で 1 つずつ進む。文書の版は、その文書の最後の変更（なければ開いたとき）の番号。細部は下の「版と重なりの確かめ」 |
+| ほかの人の変更 | 編集のツールを呼んだセッションでないもの（人間・ほかのセッション・アプリの外）が入れた本文の変更。細部は下の「版と重なりの確かめ」 |
 
 ## 振る舞い
 
@@ -52,12 +54,12 @@
 
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
-| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind", "unsaved"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。開いた順。開いている文書がなければ `documents` は空の配列 |
-| `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content", "unsaved"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体。`unsaved` は未保存かどうか（下の `unsaved`）で、範囲を指定したときも文書全体の状態 |
-| `get_outline` | `path` | `{"headings": [{"level", "text", "line", "path"}]}`。文書の中の順 |
-| `replace_text` | `path`・`oldText`・`newText` | `{"editId", "startLine", "endLine"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に） |
-| `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ） | 同上（`text` が入った範囲） |
-| `replace_section` | `path`・`heading`・`content` | 同上（`content` が入った範囲） |
+| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind", "unsaved", "version"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。`version` はその文書の版（下の「版と重なりの確かめ」）。開いた順。開いている文書がなければ `documents` は空の配列 |
+| `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content", "unsaved", "version"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体。`unsaved` は未保存かどうか（下の `unsaved`）で、範囲を指定したときも文書全体の状態。`version` も範囲に依らず文書の版 |
+| `get_outline` | `path` | `{"headings": [{"level", "text", "line", "path"}], "version"}`。見出しは文書の中の順。`version` は文書の版 |
+| `replace_text` | `path`・`oldText`・`newText`、任意で `baseVersion` | `{"editId", "startLine", "endLine", "version"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に）と、編集を入れたあとの文書の版 |
+| `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ）、任意で `baseVersion` | 同上（`text` が入った範囲） |
+| `replace_section` | `path`・`heading`・`content`、任意で `baseVersion` | 同上（`content` が入った範囲） |
 | `read_table` | `path`、任意で `startRow`・`endRow`（両端を含む） | `{"path", "rowCount", "columnCount", "startRow", "endRow", "rows", "truncated", "unclosedQuoteLine"}`。表の文書を表として読んだもの。細部は下の「read_table」 |
 | `set_cells` | `path`・`cells`（`[{"row", "column", "oldValue", "value"}]`、1〜1000 個） | `{"editId", "startRow", "endRow"}`。書いたセルの行の最小と最大。細部は下の「表のツールの細部」（以下の 4 つも同じ） |
 | `insert_rows` | `path`・`rows`（行ごとのセルの値の配列を並べた配列、1〜1000 行）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"row", "values"}`）のちょうど 1 つ） | `{"editId", "startRow", "endRow"}`。入れたあとの表での、入れた行の範囲 |
@@ -75,6 +77,7 @@
   - `ファイルが見つかりません` の帯が出ている文書（[files.md](files.md)）も同じ定義で決める。ファイルがないことは返さない
   - `unsaved` が `true` のとき、ディスクのファイルはアプリの内容より古い。エージェントが自分のファイルの読み取り・テスト・git でディスクを読むと、保存前の内容を見ない
 - `list_documents`・`read_document` の `description` には、`unsaved` が `true` のときディスクのファイルはアプリの内容より古いこと、保存は人間が行いエージェントの編集は人間が保存するまでファイルに書かれないことを書く（1〜2 文の規則に収める）。`outputSchema` には `unsaved`（boolean、必須）を入れる
+- `list_documents`（各文書）・`read_document`・`get_outline` と、`replace_text`・`insert_text`・`replace_section` の `outputSchema` には `version`（integer、必須）を入れる。`replace_text`・`insert_text`・`replace_section` の `inputSchema` には任意の `baseVersion`（integer）を入れる
 - 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
@@ -91,9 +94,44 @@
 - `sectionEnd` で入れる位置は、その節の本文の末尾（次の同じかより上のレベルの見出しの行の先頭。なければ文書の末尾）
 - 入れる位置が文書の末尾で、文書が空でなく改行で終わらないとき、`sectionEnd` と `replace_section` は入れるテキストの前に `\n` を 1 つ足す（`## 目的\n本文` に `sectionEnd: "目的"`・`text: "追加\n"` なら `## 目的\n本文\n追加\n`）。`at: "end"` は足さない
 - 見出しの指定（`heading`・`sectionEnd`）は ` > ` で部分に区切り、各部分の前後の空白を除く。指定の部分の並びが、見出しのパスの末尾の部分の並びと部分ごとに完全に一致する見出しに当たる（`リスク`・`企画 > リスク` は `企画 > リスク` に当たり、`スク` は当たらない）。空の部分があるとき（`企画 > ` など）は `INVALID_ARGUMENT`。見出しは「見出しの判定」の規則で判定する
-- 1 回の呼び出しは、文書ごとに 1 つずつ順に行う。今の本文で位置を探してから変更を入れるまでの間に、ほかの変更は割り込まない（[sync.md](sync.md)）。同じ文書への呼び出しが同時に来たときは受け取った順に行い、後の呼び出しは前の呼び出しの後の本文で位置を探す
+- 1 回の呼び出しは、文書ごとに 1 つずつ順に行う。今の本文で位置を探し、重なりを確かめ（下の「版と重なりの確かめ」）、変更を入れるまでの間に、ほかの変更は割り込まない（[sync.md](sync.md)）。同じ文書への呼び出しが同時に来たときは受け取った順に行い、後の呼び出しは前の呼び出しの後の本文で位置を探す
 - `editId` は `edit-{番号}`（例 `edit-1`）。番号はアプリを起動してからの成功した編集の通し番号で、文書をまたいで 1 から振る
 - `startLine` は入れたテキストの最初の文字の行、`endLine` は最後の文字の行。入れたテキストが `\n` で終わるときは、その `\n` を除いた最後の文字の行にする（`一\n二\n` に `at: "end"`・`text: "追加\n"` なら `startLine`・`endLine` はどちらも 3）。入れたテキストが空なら、消した位置の行を両方に入れる。上の規則で足した `\n` は、ここでは入れたテキストに含めない
+- 判定の順: エラーは次の順に調べ、最初に当たったもので返す: 入力の形の `INVALID_ARGUMENT`（`oldText` が空、位置が 0 個か 2 個以上、`baseVersion` が 1 以上の整数でない、など）→ `NOT_OPEN` → `UNSUPPORTED_DOCUMENT` → `baseVersion` が大きすぎる `INVALID_ARGUMENT` → `NOT_FOUND`・`AMBIGUOUS`・`HEADING_NOT_FOUND`・`HEADING_AMBIGUOUS` → `CONFLICT`
+
+### 版と重なりの確かめ
+読み取りのツールは文書の版を返し、テキストの編集のツール（`replace_text`・`insert_text`・`replace_section`）は任意の `baseVersion` を受ける。`baseVersion` を渡すと、その版のあとにほかの人が変えた範囲が、今の本文の上で書く範囲に重なるときだけ、何も書かずに `CONFLICT` を返す。版が古いだけでは断らない（人間が別の所を打ち続けていても書ける）。`baseVersion` を渡さないときは確かめない（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。
+
+版:
+- 版は 1 以上の整数で、アプリを起動してからの、すべての文書の本文の変更の通し番号。本文を変えた 1 回の変更（人間の同期の 1 回分・エージェントの編集の 1 回・外部の変更の取り込み・エージェントの編集の取り消し・人間の取り消し・外部の変更の帯と上書きの確かめの「ディスクの内容にする」（[files.md](files.md)））ごとに 1 つ進める。本文を変えない変更（`oldText` と `newText` が同じ `replace_text` など）では進めない
+- 文書を開いたとき（新しく作ったときを含む）に新しい番号を 1 つ振り、それをその文書の開いたときの版にする。文書の版は、その文書の最後の変更の番号（変更がなければ開いたときの版）
+- 読み取りのツール（`list_documents`・`read_document`・`get_outline`）の `version` は、呼ばれた時点の正本での文書の版。編集のツールの結果の `version` は、その編集を入れたあとの文書の版で、続けて編集するときの `baseVersion` に使える
+- 画面からまだ本体に送れていない人間の変更は版に入らない（`unsaved` と同じ）
+- チャットのメッセージの `openDocuments`（[chat.md](chat.md)）には版を入れない。送った時点の写しで今の版ではないため。`baseVersion` には読み取りのツールか編集のツールの結果の `version` を使う
+
+ほかの人の変更の記録:
+- 文書ごとに、本文を変えた変更ごとに、版の番号・誰（人間・エージェントのセッション・アプリの外）・変えた範囲を記録する。範囲は入れたテキストの始まりから終わりまでで、後の変更でずれないよう追い続ける（エージェントの編集の範囲と同じ）。消しただけの変更は消した位置の 1 点。1 回の変更で離れた複数か所を変えたら、か所ごとに範囲を持つ
+- 誰: 画面からの同期は人間（人間がエージェントの編集を取り消したものも人間）、エージェントの編集はそれを呼んだセッション、外部の変更の取り込みと「ディスクの内容にする」はアプリの外
+- 呼び出したセッション自身の変更は、ほかの人の変更に入れない（重なっても断らない）
+- 記録は文書ごとに新しいものから 10000 件まで持ち、超えたら古いものから捨てる。文書を閉じたら消える
+
+書く範囲（今の本文の上で、位置を探したあとに決める）:
+- `replace_text`: `oldText` に一致した範囲
+- `insert_text` の `before`・`after`: アンカーに一致した範囲
+- `insert_text` の `at`: 文書の先頭か末尾の 1 点。`sectionEnd`: 入れる位置の 1 点
+- `replace_section`: 節の本文の範囲（見出しの行は含めない）。本文が空なら、その位置の 1 点
+
+重なり:
+- 両方が 1 文字以上の範囲なら、共通の文字があるとき重なる。端が接するだけ（すぐ前・すぐ後ろに打った）なら重ならない
+- どちらかが 1 点なら、その点がもう一方の範囲の中か端にあるとき重なる。1 点どうしは同じ位置のとき重なる
+- `baseVersion` より大きい版の、ほかの人の変更の範囲のどれか 1 つでも書く範囲に重なれば `CONFLICT` を返す。何も書かず、エージェントの編集として記録せず、版も進めない
+
+`baseVersion` の検査:
+- 1 以上の整数でない（文字列・小数・0・負）ときは `INVALID_ARGUMENT`（入力の形の検査と同じ段）
+- 今のアプリ全体の通し番号より大きいときは、説明に文書の今の版を入れた `INVALID_ARGUMENT`
+- その文書の開いたときの版より小さい（閉じる前の同じパスの文書の版を含む）とき、または `baseVersion` より大きい版の記録が上限で捨てられているときは、確かめられないので `CONFLICT`
+- ほかの文書の版で、その文書の開いたときの版以上のものを渡されたときは見分けられず、その版のあとの変更だけを確かめる。3 つの編集のツールの説明（`description`）に「その文書の読み取りで返った version を渡す」ことを入れる
+- 説明（`description`）: `read_document` には「`version` を編集のツールの `baseVersion` に渡すと、読んだあとに変わった範囲への書き込みを断れる」ことを、`replace_text`・`insert_text`・`replace_section` には「`baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なるときは CONFLICT になる」ことを、1〜2 文の規則に収めて入れる
 
 ### read_table
 - 表の読み方（行・セル・`rowCount`・`columnCount`・閉じない引用符）は [table.md](table.md) の「表の読み方」の規則に従う
@@ -106,7 +144,7 @@
 - 説明（`description`）に「行・列の番号は 1 から数え、1 行目も見出しとして特別に扱わない」ことを入れる
 
 ### 表のツールの細部
-`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を表のツールと呼ぶ。表のツールは、行・列の番号で位置を指し、指した場所の今の値を照合してから書く（[ADR](../adr/2026-11-28-mcp-table-position-value-check.md)）。
+`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を表のツールと呼ぶ。表のツールは、行・列の番号で位置を指し、指した場所の今の値を照合してから書く（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。
 
 - 説明（`description`）は日本語で 1〜2 文にし、「行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要る」ことを入れる。`insert_rows` の説明には「列を足すときは insert_columns を使う」ことを、`insert_columns` の説明には「行を足すときは insert_rows を使う」ことを入れる
 - 番号: ツールを受け取った時点の正本を読んだ表（[table.md](table.md) の「表の読み方」）での番号で、1 以上の整数。1 回の呼び出しの中の番号は、すべて呼び出しの前の表での番号にする（`delete_rows` で 2 行と 3 行を指したら、元の 2 行目と 3 行目を消す）
@@ -183,6 +221,7 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 | `UNSUPPORTED_DOCUMENT` | 文書の種類に合わないツール・入力を使った（表の文書に見出しを扱うツール、表の文書でない文書に `read_table`・表のツール） | 代わりに使うツール |
 | `OUT_OF_RANGE` | 表のツールで、行の番号が `rowCount` より大きい・列の番号が `columnCount` より大きい・0 行の表で列を指した | 今の `rowCount`・`columnCount` と、行・列を足すツール（`insert_rows`・`insert_columns`） |
 | `VALUE_MISMATCH` | 表のツールで、指した場所の今の値が照合に使った値と違う | 最初に外れた場所の番号・今の値・照合に使った値と、`read_table` で読み直すこと |
+| `CONFLICT` | `baseVersion` を渡し、その版のあとにほかの人が書く範囲に重なる変更をした（または確かめられない） | 書く範囲・最初に重なった変更の誰・文書の今の version と、読み直して新しい version で呼び直すこと |
 
 エラーの文の例:
 
@@ -200,6 +239,10 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - `VALUE_MISMATCH: 2 行 3 列の今の値は「みかん」で、oldValue「りんご」と違います。read_table で読み直してください。`（行の照合は `VALUE_MISMATCH: 3 行の今の値は「みかん」「5」で、values「りんご」「3」と違います。read_table で読み直してください。`、列の照合は `VALUE_MISMATCH: 2 列の 1 行目の今の値は「数」で、firstRowValue「色」と違います。read_table で読み直してください。`）
 - `INVALID_ARGUMENT: rows の 1 つ目の行のセルの数（3）が今の columnCount（2）より多いです。列を足すときは insert_columns を使ってください。`
 - `UNSUPPORTED_DOCUMENT: {path} は表の文書のため見出しがありません。read_table を使ってください。`（表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき）
+- `INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。`
+- `INVALID_ARGUMENT: baseVersion（{baseVersion}）が今の version（{version}）より大きいです。read_document で読み直してください。`（`{version}` は文書の今の版）
+- `CONFLICT: oldText に一致した範囲を、version {baseVersion} のあとに人間が変更しました（今の version は {version}）。read_document で今の本文を読み直し、新しい version で呼び直してください。`（範囲の言い方は書く範囲により `oldText に一致した範囲`・`before に一致した範囲`・`after に一致した範囲`・`文書の先頭`・`文書の末尾`・`節「{見出しのパス}」の本文`・`節「{見出しのパス}」の末尾`。誰は `人間`・`エージェント「{エージェントの名前}」`・`アプリの外`で、`baseVersion` より大きい版の重なった変更のうち最も古いもの。`{version}` は文書の今の版）
+- `CONFLICT: version {baseVersion} のあとの変更を確かめられません（今の version は {version}）。read_document で読み直し、新しい version で呼び直してください。`
 
 ## 受け入れ条件
 - **MCP-002**: `Authorization` がない、または違うトークンのリクエストは HTTP 401 になる
@@ -260,3 +303,11 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-062**: `/Users/u/link.md` が開いている `/Users/u/a.md` へのシンボリックリンクのとき、`tool_input.file_path` が `/Users/u/link.md` の `Edit` の問い合わせは止められ、`permissionDecisionReason` が `/Users/u/a.md は` で始まる。`cwd` が `/Users/u` で `tool_input.file_path` が `a.md` のときも止められる。`cwd` がなく `file_path` が `a.md` のときは本文が `{}` になる
 - **MCP-063**: `/hooks/claude-code/pre-tool-use` に、トークンなしで POST したとき HTTP 401・本文 `Unauthorized`、正しいトークンで JSON でない本文を POST したとき HTTP 400・本文 `Bad Request`、正しいトークンで GET したとき HTTP 405・ヘッダ `Allow: POST`・本文 `Method Not Allowed` になる。エージェントが接続していない状態で問い合わせを送ったあとも、文書のウィンドウの下端は「エージェントの接続なし」のまま（[agent-edits.md](agent-edits.md) の AGENT-014）
 - **MCP-064**: `WITH_EDITOR_SETTINGS` に今のポートとトークンを書いた設定ファイルを指して `scripts/claude-code/pre-tool-use.sh` を起動し、MCP-060 の `Edit` の入力を標準入力に渡したとき、標準出力に `permissionDecision` が `deny` の JSON が出て終了コード 0 になる。設定ファイルのポートで何も待ち受けていないとき・設定ファイルがないとき・設定ファイルのトークンが違うときは、標準出力が空で終了コード 0 になる
+- **MCP-065**: 文書に `read_document` を呼んだとき、結果に 1 以上の整数の `version` があり、人間が 1 文字打ったあとの `read_document` の `version` はそれより大きい。同じ時点の `list_documents` のその文書と `get_outline` にも同じ `version` が出る。`tools/list` の `list_documents`（`documents` の各要素）・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section` の `outputSchema` に `version`（`integer`、必須）があり、`replace_text`・`insert_text`・`replace_section` の `inputSchema` に必須でない `baseVersion`（`integer`）がある
+- **MCP-066**: 中身が `一\n古い文\n三\n` の文書で `read_document` の `version` を v とし、人間が 3 行目を `参` に書き換えたあと、`replace_text` を `oldText: "古い文"`・`newText: "新しい文"`・`baseVersion: v` で呼んだとき、成功して 2 行目が `新しい文` になる。結果の `version` は、そのあとの `read_document` の `version` と同じになる
+- **MCP-067**: MCP-066 の文書で v を読んだあと、人間が `古い文` の `古い` と `文` の間に `とても` を打ってから Cmd+Z で消し、本文が `一\n古い文\n三\n` に戻ったあとに、`replace_text` を `oldText: "古い文"`・`newText: "新しい文"`・`baseVersion: v` で呼んだとき、text が `CONFLICT: oldText に一致した範囲を、version {v} のあとに人間が変更しました` で始まるエラーになり、文書は変わらず、編集の一覧（[agent-edits.md](agent-edits.md)）も増えない。同じ呼び出しを `baseVersion` なしで行うと成功する
+- **MCP-068**: MCP-066 の文書で、セッション A が v を読み、`insert_text` を `at: "end"`・`text: "追加\n"`・`baseVersion: v` で呼んで成功したあと、A が同じ v で `replace_text`（`oldText: "追加"`・`newText: "足した"`）を呼ぶと成功する。A の `insert_text` のあとに、別のセッション B が同じ v で同じ `replace_text` を呼ぶと、説明に `エージェント「{A のエージェントの名前}」` を含む `CONFLICT` のエラーになる
+- **MCP-069**: `replace_text` に `baseVersion: 0`・`baseVersion: "3"`・`baseVersion: 1.5` を渡したときは、どれも `INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。` のエラーになる。今の `read_document` の `version` より 1000 大きい値を渡したときは、説明に今の `version` を含む `INVALID_ARGUMENT` のエラーになる。どれも文書は変わらない
+- **MCP-070**: `a.md` を開いて `read_document` の `version` を v とし、`a.md` を閉じて開き直したあとに `replace_text` を `baseVersion: v` で呼んだとき、text が `CONFLICT: version {v} のあとの変更を確かめられません` で始まるエラーになり、文書は変わらない
+- **MCP-071**: MCP-006 の文書で v を読んだあと、人間が `## リスク` の節の本文の `# コード` を `# コード2` に書き換えたとき、`replace_section` を `heading: "目的"`・`content: "新しい目的\n"`・`baseVersion: v` で呼ぶと成功し、`heading: "リスク"`・`content: "なし\n"`・`baseVersion: v` で呼ぶと説明に `節「企画 > リスク」の本文` を含む `CONFLICT` のエラーになり、`リスク` の節は変わらない
+- **MCP-072**: 中身が `一\n古い文\n三\n` の未保存の変更がない文書で v を読んだあと、アプリの外でファイルの 2 行目が `古い本文` に変わって文書に取り込まれた（[files.md](files.md) の「外部の変更」）とき、`replace_text` を `oldText: "古い本文"`・`newText: "新しい文"`・`baseVersion: v` で呼ぶと、説明に `アプリの外` を含む `CONFLICT` のエラーになり、文書は変わらない

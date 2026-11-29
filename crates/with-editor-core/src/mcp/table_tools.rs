@@ -1,7 +1,7 @@
 //! 表のツール（`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`。`docs/spec/mcp.md` の
 //! 「表のツールの細部」）の入力の検査と、今の表での照合と変更の決め方。
 //!
-//! 位置は行・列の番号で指し、指した場所の今の値を照合してから書く（`docs/adr/2026-11-28-mcp-table-position-value-check.md`）。
+//! 位置は行・列の番号で指し、指した場所の今の値を照合してから書く（`docs/adr/2026-11-29-mcp-edit-base-version-conflict.md`）。
 //! 入力の形の検査（`INVALID_ARGUMENT`）は文書を探す前に、`OUT_OF_RANGE` → 今の表に依る `INVALID_ARGUMENT` →
 //! `VALUE_MISMATCH` の順の検査は文書のロックを取ったまま、今の表（[`Table`]）に対して行う。
 //! 変更のテキストへの書き方は [`crate::table`]。

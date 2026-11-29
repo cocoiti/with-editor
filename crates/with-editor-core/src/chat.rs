@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     clock::{Clock, rfc3339},
     document::Registry,
-    mcp::{DocumentSummary, document_summary},
+    mcp::{DocumentKind, DocumentSummary, document_summary},
     sync::DocumentWindows,
     tabs::Tabs,
 };
@@ -65,14 +65,46 @@ pub enum Author {
     },
 }
 
-/// メッセージに付ける、開いている 1 つの文書。`list_documents` の要素に文書の ID を足したもの。
+/// メッセージに付ける、開いている 1 つの文書。`list_documents` の要素から `version` を除き、文書の ID を
+/// 足したもの。送った時点の写しなので、今の版と取り違えて `baseVersion` に渡されないよう版は持たない
+/// （`docs/spec/chat.md` の「メッセージ」）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDocument {
     /// 文書の ID（`doc-{番号}`）。
     pub document_id: String,
-    #[serde(flatten)]
-    pub summary: DocumentSummary,
+    /// 開いている文書のパス（解決した先）。
+    pub path: String,
+    /// ファイル名。
+    pub name: String,
+    /// 行の数。
+    pub line_count: usize,
+    /// 文書の種類。表の文書（.csv・.tsv）なら `table`、それ以外は `text`。
+    pub kind: DocumentKind,
+    /// 未保存か（今の内容が最後にファイルに書いた内容と違う）。
+    pub unsaved: bool,
+}
+
+impl OpenDocument {
+    /// 文書の ID と `list_documents` の要素から作る。`version` は捨てる。
+    pub fn new(document_id: String, summary: DocumentSummary) -> Self {
+        let DocumentSummary {
+            path,
+            name,
+            line_count,
+            kind,
+            unsaved,
+            version: _,
+        } = summary;
+        Self {
+            document_id,
+            path,
+            name,
+            line_count,
+            kind,
+            unsaved,
+        }
+    }
 }
 
 /// 人のメッセージに付ける手がかり（送った時点の写し）。
@@ -96,10 +128,10 @@ impl ChatContext {
             .list()
             .iter()
             .filter_map(|document| {
-                Some(OpenDocument {
-                    document_id: windows.id_of(document)?,
-                    summary: document_summary(document),
-                })
+                Some(OpenDocument::new(
+                    windows.id_of(document)?,
+                    document_summary(document),
+                ))
             })
             .collect();
         let focused_document_id =

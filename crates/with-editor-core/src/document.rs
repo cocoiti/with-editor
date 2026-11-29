@@ -22,6 +22,7 @@ use crate::{
     edit::Edit,
     merge,
     table::Change,
+    versions::{Conflict, VersionLog, Versions},
 };
 
 /// 文書の内容を入れる `Y.Text` の名前。画面の Yjs と同じ名前にする。
@@ -113,6 +114,8 @@ pub struct DocumentState {
     agent_edit_events: broadcast::Sender<AgentEdit>,
     /// アプリの外の編集の `editId` の通し番号（登録簿のものを共有する）。
     external_edit_ids: EditIds,
+    /// 文書の版と、本文の変更の記録（`docs/spec/mcp.md` の「版と重なりの確かめ」）。
+    versions: VersionLog,
 }
 
 impl fmt::Debug for Document {
@@ -130,17 +133,18 @@ impl Document {
         line_ending: LineEnding,
         bom: bool,
         external_edit_ids: EditIds,
+        versions: Versions,
     ) -> Self {
         // Yjs の位置は UTF-16 の単位なので、合わせないと日本語・絵文字で位置がずれる。
         let doc = Doc::with_options(Options {
             offset_kind: OffsetKind::Utf16,
             ..Options::default()
         });
-        {
-            let text = doc.get_or_insert_text(CONTENT);
-            let mut txn = doc.transact_mut();
-            text.insert(&mut txn, 0, content);
-        }
+        let text = doc.get_or_insert_text(CONTENT);
+        text.insert(&mut doc.transact_mut(), 0, content);
+        // 開いたときの内容は変更に数えず、そのあとの変更を記録する。
+        let versions = VersionLog::open(versions);
+        versions.observe(&text);
         Self {
             location: RwLock::new(Location::new(path)),
             state: Mutex::new(DocumentState {
@@ -151,6 +155,7 @@ impl Document {
                 agent_edits: Vec::new(),
                 agent_edit_events: broadcast::channel(AGENT_EDIT_EVENT_CAPACITY).0,
                 external_edit_ids,
+                versions,
             }),
         }
     }
@@ -331,6 +336,30 @@ impl DocumentState {
             .collect()
     }
 
+    /// 文書の版（最後の本文の変更の番号。変更がなければ開いたときの版）。
+    pub fn version(&self) -> u64 {
+        self.versions.version()
+    }
+
+    /// アプリ全体で今までに振った最も大きい版の番号。
+    pub fn current_version_overall(&self) -> u64 {
+        self.versions.current_overall()
+    }
+
+    /// `base` の版のあとに、`caller`（呼んだセッション）以外が変えた範囲が、今の本文の `target`（バイトの範囲。
+    /// 空なら 1 点）に重なるか確かめる。
+    pub fn check_since(
+        &self,
+        base: u64,
+        caller: Option<&str>,
+        target: std::ops::Range<usize>,
+    ) -> Result<(), Conflict> {
+        let content = self.content();
+        let target = utf16_len(&content[..target.start])..utf16_len(&content[..target.end]);
+        self.versions
+            .check(&self.doc.transact(), base, caller, target)
+    }
+
     /// エージェントの編集の記録。受け取った順。
     pub fn agent_edits(&self) -> &[AgentEdit] {
         &self.agent_edits
@@ -379,6 +408,8 @@ impl DocumentState {
         }
         inserted.push_str(&content[cursor..range_end]);
         let text = self.doc.get_or_insert_text(CONTENT);
+        self.versions
+            .expect_agent_edit(&id, editor.clone(), deleted == inserted);
         let (start, end) = {
             let mut txn = self.doc.transact_mut_with(id.as_str());
             // 後ろの変更から入れる（前の位置がずれない）。
@@ -395,6 +426,7 @@ impl DocumentState {
             let start = utf16_len(&content[..range_start]);
             sticky_range(&text, &txn, start, utf16_len(&inserted))
         };
+        self.versions.finish_agent_edit();
         self.record(AgentEdit {
             id,
             path: path.to_owned(),
@@ -448,6 +480,7 @@ pub struct Registry {
     documents: Arc<Mutex<Vec<Arc<Document>>>>,
     edit_ids: EditIds,
     external_edit_ids: EditIds,
+    versions: Versions,
 }
 
 impl Default for Registry {
@@ -456,6 +489,7 @@ impl Default for Registry {
             documents: Arc::default(),
             edit_ids: EditIds::default(),
             external_edit_ids: EditIds::external(),
+            versions: Versions::default(),
         }
     }
 }
@@ -501,6 +535,7 @@ impl Registry {
             line_ending,
             bom,
             self.external_edit_ids.clone(),
+            self.versions.clone(),
         ));
         documents.push(Arc::clone(&document));
         Ok((document, Opened::New))

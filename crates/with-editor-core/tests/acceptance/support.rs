@@ -528,6 +528,28 @@ pub fn error_text(result: &CallToolResult) -> String {
         .clone()
 }
 
+/// 結果の JSON から文書の版（`version`。オブジェクトの中のもの）を除く。版がほかの条件の確かめに関わらないときに、
+/// 残りを丸ごと比べるために使う。除く前に、どの `version` も 1 以上の整数であることを確かめる。
+pub fn without_versions(mut value: Value) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(version) = map.remove("version") {
+                    assert!(
+                        version.as_u64().is_some_and(|v| v >= 1),
+                        "version は 1 以上の整数: {version}"
+                    );
+                }
+                map.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    strip(&mut value);
+    value
+}
+
 /// パスを結果の JSON の文字列と比べる形にする。
 pub fn path_str(path: &Path) -> String {
     path.display().to_string()

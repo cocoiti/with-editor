@@ -124,7 +124,7 @@ pub fn insert_text(content: &str, position: &Position, text: &str) -> Result<Edi
         Position::After(anchor) => find_once(content, anchor, "after")? + anchor.len(),
         Position::Start => 0,
         Position::End => content.len(),
-        Position::SectionEnd(query) => section(content, query)?.end,
+        Position::SectionEnd(query) => section(content, query)?.0.end,
     };
     let mut edit = Edit::new(at, at, text);
     if matches!(position, Position::SectionEnd(_)) {
@@ -139,7 +139,7 @@ pub fn replace_section(
     heading: &HeadingQuery,
     body: &str,
 ) -> Result<Edit, EditError> {
-    let range = section(content, heading)?;
+    let (range, _) = section(content, heading)?;
     let mut insert = body.to_owned();
     if !body.is_empty() && !body.ends_with('\n') && range.end < content.len() {
         insert.push('\n');
@@ -184,8 +184,16 @@ fn find_once(content: &str, needle: &str, input: &'static str) -> Result<usize, 
     }
 }
 
-/// `query` にちょうど 1 つ当たる見出しの、節の本文の範囲（バイト）。
-fn section(content: &str, query: &HeadingQuery) -> Result<std::ops::Range<usize>, EditError> {
+/// `query` にちょうど 1 つ当たる見出しの、見出しのパス（`企画 > リスク` など）。
+pub fn section_path(content: &str, query: &HeadingQuery) -> Result<String, EditError> {
+    section(content, query).map(|(_, path)| path)
+}
+
+/// `query` にちょうど 1 つ当たる見出しの、節の本文の範囲（バイト）と見出しのパス。
+fn section(
+    content: &str,
+    query: &HeadingQuery,
+) -> Result<(std::ops::Range<usize>, String), EditError> {
     let headings = outline::headings(content);
     let found: Vec<usize> = headings
         .iter()
@@ -208,7 +216,7 @@ fn section(content: &str, query: &HeadingQuery) -> Result<std::ops::Range<usize>
         .iter()
         .find(|next| next.level <= heading.level)
         .map_or(content.len(), |next| line_start(content, next.line));
-    Ok(start..end)
+    Ok((start..end, heading.path.clone()))
 }
 
 /// `line` 行目（1 から）の先頭の位置（バイト）。文書の行より後なら文書の末尾。
@@ -369,6 +377,18 @@ mod tests {
         assert_eq!(edit.apply(content), "## 目的\n本文\n追加\n");
         assert_eq!(edit.lines(content), (3, 3));
         assert_eq!(edit.insert, "\n追加\n");
+    }
+
+    #[test]
+    fn section_path_is_the_full_path_of_the_matched_heading() {
+        assert_eq!(
+            section_path(PLAN, &query("リスク")),
+            Ok("企画 > リスク".into())
+        );
+        assert_eq!(
+            section_path(PLAN, &query("スク")),
+            Err(EditError::HeadingNotFound)
+        );
     }
 
     #[test]

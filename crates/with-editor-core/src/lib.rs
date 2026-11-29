@@ -21,4 +21,5 @@ pub mod settings;
 pub mod sync;
 pub mod table;
 pub mod tabs;
+pub mod versions;
 pub mod watch;
