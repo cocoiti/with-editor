@@ -33,9 +33,9 @@ use with_editor_core::{
     clock::ManualClock,
     closing::{Answer, CloseFlow, Step, Target},
     document::Registry,
-    mcp::{McpOptions, McpServer},
+    mcp::{HumanSelection, McpOptions, McpServer},
     sync::{DocumentWindows, Sender},
-    tabs::tab_names,
+    tabs::{Tabs, tab_names},
 };
 use yrs::{
     Doc, GetString, OffsetKind, Options, ReadTxn, StateVector, Text, TextRef, Transact, Update,
@@ -528,9 +528,10 @@ pub fn error_text(result: &CallToolResult) -> String {
         .clone()
 }
 
-/// 結果の JSON から文書の版（`version`。オブジェクトの中のもの）を除く。版がほかの条件の確かめに関わらないときに、
-/// 残りを丸ごと比べるために使う。除く前に、どの `version` も 1 以上の整数であることを確かめる。
-pub fn without_versions(mut value: Value) -> Value {
+/// 結果の JSON から文書の版（`version`）と人間が選んでいるか（`list_documents` の `active`・`focused`）を除く
+/// （オブジェクトの中のもの）。それらがほかの条件の確かめに関わらないときに、残りを丸ごと比べるために使う。除く前に、
+/// どの `version` も 1 以上の整数で、`active`・`focused` が真偽値であることを確かめる。
+pub fn without_versions_and_selection(mut value: Value) -> Value {
     fn strip(value: &mut Value) {
         match value {
             Value::Object(map) => {
@@ -540,6 +541,11 @@ pub fn without_versions(mut value: Value) -> Value {
                         "version は 1 以上の整数: {version}"
                     );
                 }
+                for key in ["active", "focused"] {
+                    if let Some(flag) = map.remove(key) {
+                        assert!(flag.is_boolean(), "{key} は真偽値: {flag}");
+                    }
+                }
                 map.values_mut().for_each(strip);
             }
             Value::Array(items) => items.iter_mut().for_each(strip),
@@ -548,6 +554,19 @@ pub fn without_versions(mut value: Value) -> Value {
     }
     strip(&mut value);
     value
+}
+
+/// 本体のタブの状態（アプリの `TabState` と同じく、ロックして読み書きする）。
+pub type SharedTabs = Arc<Mutex<Tabs>>;
+
+/// `server` の `list_documents` の `active`・`focused` を、呼ばれるたびに `tabs` と `windows` から決めるようにする
+/// （アプリの `src-tauri/src/tabs.rs` の `selection_source` と同じ手順）。
+pub fn watch_selection(server: &TestServer, tabs: &SharedTabs, windows: &DocumentWindows) {
+    let (tabs, windows) = (tabs.clone(), windows.clone());
+    server.mcp.set_selection_source(Arc::new(move || {
+        let selected = tabs.lock().unwrap().selected_documents();
+        HumanSelection::resolve(&selected, &windows)
+    }));
 }
 
 /// パスを結果の JSON の文字列と比べる形にする。

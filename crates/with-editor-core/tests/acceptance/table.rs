@@ -15,11 +15,12 @@ use yrs::{
 };
 
 use crate::support::{
-    Client, FakeWindow, TestServer, call, error_text, path_str, structured, without_versions,
+    Client, FakeWindow, TestServer, call, error_text, path_str, structured,
+    without_versions_and_selection,
 };
 
 async fn list_documents(client: &Client) -> anyhow::Result<Value> {
-    Ok(without_versions(
+    Ok(without_versions_and_selection(
         structured(&call(client, "list_documents", json!({})).await?)["documents"].clone(),
     ))
 }
@@ -83,7 +84,7 @@ async fn table_002_read_table_returns_rows() -> anyhow::Result<()> {
     let a = server.open("a.csv", FRUITS)?;
     let client = server.connect().await?;
 
-    let value = without_versions(read_table(&client, &a, json!({})).await?);
+    let value = without_versions_and_selection(read_table(&client, &a, json!({})).await?);
 
     assert_eq!(
         value,
@@ -325,7 +326,7 @@ async fn table_012_cell_edit_reaches_read_document_and_file_on_save() -> anyhow:
     let read = call(&client, "read_document", json!({"path": path_str(&a)})).await?;
     assert_ne!(read.is_error, Some(true), "{}", error_text(&read));
     assert_eq!(
-        without_versions(structured(&read)),
+        without_versions_and_selection(structured(&read)),
         json!({"path": path_str(&a), "lineCount": 2, "content": "1\t名前,数\n2\tりんご,5", "unsaved": true})
     );
     // Cmd+S で保存するまでは、ファイルは変わらない（docs/spec/files.md）。

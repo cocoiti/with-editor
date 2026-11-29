@@ -30,7 +30,8 @@ use with_editor_core::{
 };
 
 use crate::support::{
-    Closer, FakeWindow, TestServer, call, eventually, path_str, structured, without_versions,
+    Closer, FakeWindow, TestServer, call, eventually, path_str, structured,
+    without_versions_and_selection,
 };
 
 /// 控えのスレッドが書く・消すまで待つ長さ（実時間。時計は差し替えているので、これは処理が届くまでの余裕）。
@@ -484,7 +485,7 @@ async fn file_111_discard_removes_every_backup_and_the_next_launch_does_not_ask(
     assert!(app.windows.is_empty());
     let client = app.server.connect().await?;
     assert_eq!(
-        without_versions(structured(
+        without_versions_and_selection(structured(
             &call(&client, "list_documents", json!({})).await?
         )),
         json!({"documents": []})
@@ -817,7 +818,7 @@ async fn app_009_a_file_opened_and_closed_is_not_reopened_after_quitting_and_rel
     assert!(app.windows.is_empty(), "開始ウィンドウだけが出る");
     let client = app.server.connect().await?;
     assert_eq!(
-        without_versions(structured(
+        without_versions_and_selection(structured(
             &call(&client, "list_documents", json!({})).await?
         )),
         json!({"documents": []})

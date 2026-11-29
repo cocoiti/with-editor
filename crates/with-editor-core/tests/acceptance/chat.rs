@@ -12,7 +12,7 @@
 //!   読み込みを止めて書き込みを失敗させる（本物の RST は本体が読み込みですぐに気づくので、その間を作れない）
 //! - 「1 秒以内」: 1 秒のあいだに届くのを待つ。「届かない」は短い時間（`QUIET`）待って届かないことで確かめる
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::MutexGuard, time::Duration};
 
 use serde_json::{Value, json};
 use with_editor_core::{
@@ -29,8 +29,8 @@ use with_editor_core::{
 };
 
 use crate::support::{
-    Client, Closer, EventStream, FakeWindow, TOKEN, TestServer, call, client_info, connect_url,
-    error_text, eventually, free_port, structured,
+    Client, Closer, EventStream, FakeWindow, SharedTabs, TOKEN, TestServer, call, client_info,
+    connect_url, error_text, eventually, free_port, structured, watch_selection,
 };
 
 /// 「1 秒以内」。
@@ -45,7 +45,7 @@ const START: &str = "2026-11-29T10:15:30+09:00";
 /// 文書のウィンドウとそのタブ（本体の 2 つの状態）。
 struct App {
     windows: DocumentWindows,
-    tabs: Tabs,
+    tabs: SharedTabs,
     opened: Vec<FakeWindow>,
 }
 
@@ -53,15 +53,20 @@ impl App {
     fn new() -> Self {
         Self {
             windows: DocumentWindows::new(),
-            tabs: Tabs::new(),
+            tabs: SharedTabs::default(),
             opened: Vec::new(),
         }
+    }
+
+    fn tabs(&self) -> MutexGuard<'_, Tabs> {
+        self.tabs.lock().unwrap()
     }
 
     /// `path` を開き（Cmd+O）、最後に前面にあった文書のウィンドウのタブに置いて選ぶ。文書の ID を返す。
     fn open(&mut self, server: &TestServer, path: &Path) -> anyhow::Result<String> {
         let window = FakeWindow::open(&self.windows, server, path)?;
-        self.tabs.place(&window.label);
+        watch_selection(server, &self.tabs, &self.windows);
+        self.tabs().place(&window.label);
         let id = window.label.clone();
         self.opened.push(window);
         Ok(id)
@@ -71,7 +76,7 @@ impl App {
     fn close_tab(&mut self, registry: &Registry, document: &str) {
         let step = Closer::new(&self.windows, registry, &[document]).next();
         assert_eq!(step, Step::Close);
-        self.tabs.close(document).expect("タブがある");
+        self.tabs().close(document).expect("タブがある");
     }
 
     /// 人がアプリから `text` を送る（IPC のコマンド `chat_send` と同じ手順）。
@@ -79,7 +84,7 @@ impl App {
         let context = ChatContext::capture(
             &server.registry,
             &self.windows,
-            focused_document(&self.tabs),
+            focused_document(&self.tabs()),
         );
         server.mcp.chat().send_human(text, context)
     }
@@ -139,7 +144,10 @@ async fn chat_001_message_has_text_author_open_documents_focus_and_times() -> an
     let b = server.write("b.md", "# B\n")?;
     let a_id = app.open(&server, &a)?;
     let b_id = app.open(&server, &b)?;
-    assert_eq!(focused_document(&app.tabs).as_deref(), Some(b_id.as_str()));
+    assert_eq!(
+        focused_document(&app.tabs()).as_deref(),
+        Some(b_id.as_str())
+    );
     let client = server.connect().await?;
     let listed = list_documents(&client).await?;
 
@@ -151,19 +159,29 @@ async fn chat_001_message_has_text_author_open_documents_focus_and_times() -> an
     let message = &messages[0];
     assert_eq!(message["text"], "この節を直して");
     assert_eq!(message["author"], json!({"kind": "human"}));
+    // 同じ時点の list_documents は b.md を選んでいる（active・focused）。
+    assert_eq!(listed[0]["active"], false);
+    assert_eq!(listed[0]["focused"], false);
+    assert_eq!(listed[1]["active"], true);
+    assert_eq!(listed[1]["focused"], true);
     let expected: Vec<Value> = listed
         .iter()
         .zip([&a_id, &b_id])
         .map(|(document, id)| {
             let mut document = document.clone();
-            document.as_object_mut().unwrap().remove("version");
+            let object = document.as_object_mut().unwrap();
+            for key in ["version", "active", "focused"] {
+                object.remove(key);
+            }
             document["documentId"] = json!(id);
             document
         })
         .collect();
     assert_eq!(message["openDocuments"], json!(expected));
     for document in message["openDocuments"].as_array().unwrap() {
-        assert!(document.get("version").is_none(), "{document}");
+        for key in ["version", "active", "focused"] {
+            assert!(document.get(key).is_none(), "{key}: {document}");
+        }
     }
     assert_eq!(message["openDocuments"][0]["name"], "a.md");
     assert_eq!(message["openDocuments"][1]["name"], "b.md");
@@ -816,18 +834,18 @@ async fn chat_022_focus_stays_on_the_document_window_while_the_chat_window_is_in
     let a_id = app.open(&server, &a)?;
     let b_id = app.open(&server, &b)?;
     let window = app
-        .tabs
+        .tabs()
         .window_of(&b_id)
         .expect("b.md のタブがある")
         .to_owned();
-    assert_eq!(app.tabs.window_of(&a_id), Some(window.as_str()));
-    app.tabs.focused(&window);
+    assert_eq!(app.tabs().window_of(&a_id), Some(window.as_str()));
+    app.tabs().focused(&window);
     // a.md を選んでから b.md を選ぶ。
-    app.tabs.select(&a_id);
-    app.tabs.select(&b_id);
+    app.tabs().select(&a_id);
+    app.tabs().select(&b_id);
 
     // チャットのウィンドウが前面になる。
-    app.tabs.focused("chat");
+    app.tabs().focused("chat");
     let sent = app.send(&server, "見て").unwrap();
 
     assert_eq!(sent.focused_document_id.as_deref(), Some(b_id.as_str()));
@@ -842,8 +860,8 @@ async fn chat_022_focus_stays_on_the_document_window_while_the_chat_window_is_in
 
     // チャットのウィンドウが前面のまま Cmd+O で c.md を開く。
     let c_id = app.open(&server, &c)?;
-    assert_eq!(app.tabs.window_of(&c_id), Some(window.as_str()));
-    assert_eq!(app.tabs.windows().len(), 1);
+    assert_eq!(app.tabs().window_of(&c_id), Some(window.as_str()));
+    assert_eq!(app.tabs().windows().len(), 1);
     server.stop().await
 }
 
@@ -862,9 +880,9 @@ async fn chat_023_five_open_documents_and_none_are_captured_as_sent() -> anyhow:
         let path = server.write(name, "一\n")?;
         ids.push(app.open(&server, &path)?);
     }
-    let window = app.tabs.window_of(&ids[4]).unwrap().to_owned();
-    app.tabs.focused(&window);
-    app.tabs.select(&ids[4]);
+    let window = app.tabs().window_of(&ids[4]).unwrap().to_owned();
+    app.tabs().focused(&window);
+    app.tabs().select(&ids[4]);
 
     let sent = app.send(&server, "見て").unwrap();
     let names: Vec<&str> = sent

@@ -54,7 +54,7 @@
 
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
-| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind", "unsaved", "version"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。`version` はその文書の版（下の「版と重なりの確かめ」）。開いた順。開いている文書がなければ `documents` は空の配列 |
+| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind", "unsaved", "version", "active", "focused"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。`version` はその文書の版（下の「版と重なりの確かめ」）。`active`・`focused` は人間が選んでいるかどうか（下の「`active` と `focused`」）。開いた順。開いている文書がなければ `documents` は空の配列 |
 | `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content", "unsaved", "version"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体。`unsaved` は未保存かどうか（下の `unsaved`）で、範囲を指定したときも文書全体の状態。`version` も範囲に依らず文書の版 |
 | `get_outline` | `path` | `{"headings": [{"level", "text", "line", "path"}], "version"}`。見出しは文書の中の順。`version` は文書の版 |
 | `replace_text` | `path`・`oldText`・`newText`、任意で `baseVersion` | `{"editId", "startLine", "endLine", "version"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に）と、編集を入れたあとの文書の版 |
@@ -82,6 +82,11 @@
   - `unsaved` が `true` のとき、ディスクのファイルはアプリの内容より古い。エージェントが自分のファイルの読み取り・テスト・git でディスクを読むと、保存前の内容を見ない
 - `list_documents`・`read_document` の `description` には、`unsaved` が `true` のときディスクのファイルはアプリの内容より古いこと、保存は人間が行いエージェントの編集は人間が保存するまでファイルに書かれないことを書く（1〜2 文の規則に収める）。`outputSchema` には `unsaved`（boolean、必須）を入れる
 - `list_documents`（各文書）・`read_document`・`get_outline`・`read_table` と、編集のツール（`replace_text`・`insert_text`・`replace_section` と表のツール `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`）の `outputSchema` には `version`（integer、必須）を入れる。編集のツールの `inputSchema` には任意の `baseVersion`（integer）を入れる
+- `active` と `focused`（真偽値）: 人間がどの文書を見ているかを示す。呼ばれた時点の本体のタブとウィンドウの状態で決める
+  - `active`: その文書のタブが、そのタブのある文書のウィンドウで選んでいるタブ（[app.md](app.md) の「選んでいるタブ」）なら `true`。文書のウィンドウごとにちょうど 1 つの文書が `true` になる
+  - `focused`: その文書が、最後に前面にあった文書のウィンドウ（[app.md](app.md) の用語）の選んでいるタブの文書なら `true`。開いている文書が 1 つ以上あれば、すべての文書のうちちょうど 1 つが `true` になる。チャットのメッセージの `focusedDocumentId`（[chat.md](chat.md) の「人が選んでいる文書」）と同じ文書を指す。`focused` が `true` の文書は `active` も `true`
+  - 人間がタブを選んだ・文書のウィンドウを前面にしたあと 0.5 秒以内に呼んだときも、選んだ・前面にしたあとの値を返す
+  - `list_documents` の `description` には、`focused` が `true` の文書が人間が最後に見ていた文書であることを書く（1〜2 文の規則に収める）。`outputSchema` には `active`・`focused`（boolean、必須）を入れる
 - 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
@@ -337,3 +342,6 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-079**: MCP-045 の `a.csv` に `set_cells`（`cells: [{row: 2, column: 2, oldValue: "3", value: "4"}]`）を `baseVersion: 0`・`baseVersion: "3"` で呼んだときは、どれも `INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。` のエラーになる。今の `read_table` の `version` より 1000 大きい値を渡したときは、説明に今の `version` を含む `INVALID_ARGUMENT` のエラーになる。`a.csv` を閉じて開き直したあとに、閉じる前の `read_table` の `version` を渡したときは、text が `CONFLICT: version {v} のあとの変更を確かめられません` で始まり `read_table` を含むエラーになる。どれも文書は変わらない
 - **MCP-080**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`read_chat_messages`・`post_chat_message`・`list_comments`・`add_comment`・`reply_comment`・`resolve_comment` の 18 個が出て、どれにも説明と `outputSchema` が付く。`read_chat_messages` と `list_comments` の説明に、そのとき待ち受けているポートの `http://127.0.0.1:{ポート}/events` が入り、`list_comments` の説明に `comment.added`、`add_comment` の説明に本文を変えないことが入る
 - **MCP-081**: `add_comment` の `anchorText` が文書にないとき `NOT_FOUND: anchorText に一致する箇所がありません。` で始まるエラー、3 か所にあるとき説明に `3` と `anchorText` を含む `AMBIGUOUS` のエラー、`anchorText: ""` のとき `INVALID_ARGUMENT` のエラーになり、どれも `list_comments` のスレッドは増えず、文書は変わらない
+- **MCP-082**: 1 つの文書のウィンドウのタブ `a.md`・`b.md` で `b.md` を選んでいるとき、`list_documents` が `a.md` に `active: false`・`focused: false`、`b.md` に `active: true`・`focused: true` を返す。`a.md` のタブを選んで 0.5 秒以内に呼ぶと、`a.md` が `active: true`・`focused: true`、`b.md` が `active: false`・`focused: false` になる
+- **MCP-083**: 文書のウィンドウ 1 のタブ `a.md`（選んでいる）・`b.md` と、文書のウィンドウ 2 のタブ `c.md` があり、ウィンドウ 2 を前面にしたとき、`list_documents` で `a.md` と `c.md` が `active: true`、`b.md` が `active: false` になり、`focused` は `c.md` だけが `true` になる。そのあと設定のウィンドウを前面にしても `c.md` だけが `focused: true` のまま。続けてウィンドウ 2 を閉じると、`list_documents` が `a.md`・`b.md` を返し、`a.md` が `focused: true` になる
+- **MCP-084**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に `active`・`focused`（`boolean`、必須）があり、`list_documents` の `description` に `focused` と、それが人間が最後に見ていた文書であることの説明がある。開いている文書が 1 つもないとき、`list_documents` の `documents` は空の配列になる

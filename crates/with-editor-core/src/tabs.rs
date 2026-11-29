@@ -79,6 +79,15 @@ pub struct Closed {
     pub window_closed: bool,
 }
 
+/// 人間が選んでいる文書の ID（[`Tabs::selected_documents`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SelectedDocuments {
+    /// 文書のウィンドウごとの、選んでいるタブの文書。ウィンドウを作った順。
+    pub active: Vec<String>,
+    /// 最後に前面にあった文書のウィンドウの、選んでいるタブの文書。文書のウィンドウがなければ `None`。
+    pub focused: Option<String>,
+}
+
 /// 開いている文書のウィンドウとそのタブ。ウィンドウは作った順に持つ。
 #[derive(Debug, Default)]
 pub struct Tabs {
@@ -163,9 +172,29 @@ impl Tabs {
             .collect()
     }
 
-    /// 最後に前面にあった文書のウィンドウのラベル。
+    /// 最後に前面にあった文書のウィンドウ（`docs/spec/app.md` の用語）のラベル。そのウィンドウを閉じたら、残った
+    /// ウィンドウのうちいちばん最近に前面になったもの。前面になったことのあるウィンドウが残っていなければ、最後に
+    /// 作ったウィンドウ。文書のウィンドウがなければ `None`。
     pub fn last_focused(&self) -> Option<&str> {
-        self.focus.last().map(String::as_str)
+        self.focus
+            .last()
+            .or_else(|| self.windows.last().map(|w| &w.label))
+            .map(String::as_str)
+    }
+
+    /// 人間が選んでいる文書（`docs/spec/mcp.md` の「`active` と `focused`」）。
+    pub fn selected_documents(&self) -> SelectedDocuments {
+        SelectedDocuments {
+            active: self
+                .windows
+                .iter()
+                .map(|w| w.selected().to_owned())
+                .collect(),
+            focused: self
+                .last_focused()
+                .and_then(|label| self.window(label))
+                .map(|w| w.selected().to_owned()),
+        }
     }
 
     /// 文書のウィンドウ `label` が前面になった（キーウィンドウになった）。知らないウィンドウなら何もしない。
@@ -198,6 +227,11 @@ impl Tabs {
             window.selected = at;
             return Placement::Added { window: label };
         }
+        self.new_window(document)
+    }
+
+    /// 文書 `document` のタブを 1 つ持つ新しいウィンドウを作る。新しいウィンドウは前に出して開く。
+    fn new_window(&mut self, document: &str) -> Placement {
         self.next += 1;
         let label = format!("{WINDOW_LABEL_PREFIX}{}", self.next);
         self.windows.push(TabWindow {
@@ -205,9 +239,22 @@ impl Tabs {
             tabs: vec![document.to_owned()],
             selected: 0,
         });
-        // 新しいウィンドウは前に出して開く。
         self.focus.push(label.clone());
         Placement::NewWindow { window: label }
+    }
+
+    /// 文書 `document` のタブを 1 つだけ持つ新しい文書のウィンドウ（ラベル `window-{連番}`）を作り、前に出す。
+    /// すでにタブがあれば、[`Tabs::place`] と同じくそのタブを選ぶ。
+    ///
+    /// 今のアプリの操作では 2 つ目の文書のウィンドウはできない（開く先は最後に前面にあった文書のウィンドウ）。
+    /// 複数の文書のウィンドウでの振る舞いを確かめる受け入れテストが、2 つ目のウィンドウを作るのに使う。
+    pub fn place_in_new_window(&mut self, document: &str) -> Placement {
+        if let Some(window) = self.window_of(document).map(str::to_owned) {
+            self.select(document);
+            return Placement::Selected { window };
+        }
+        self.changed();
+        self.new_window(document)
     }
 
     /// 文書 `document` のタブを選ぶ。そのタブのあるウィンドウのラベルを返す（選び直していなくても返す）。
@@ -597,6 +644,69 @@ mod tests {
         assert!(tabs.is_empty());
         assert_eq!(tabs.window_of("b"), None);
         assert!(tabs.remove_window("window-1").is_empty());
+    }
+
+    #[test]
+    fn 選んでいる文書はウィンドウごとの選んでいるタブと最後に前面にあったウィンドウのもの() {
+        let mut tabs = Tabs::new();
+        assert_eq!(tabs.selected_documents(), SelectedDocuments::default());
+        tabs.place("a");
+        tabs.place("b");
+        tabs.select("a");
+        let second = tabs.place_in_new_window("c");
+        assert_eq!(second.window(), "window-2");
+        assert_eq!(
+            tabs.selected_documents(),
+            SelectedDocuments {
+                active: strings(&["a", "c"]),
+                focused: Some("c".into()),
+            }
+        );
+        // 文書のウィンドウでないウィンドウ（設定のウィンドウ）が前面になっても変わらない。
+        tabs.focused("settings");
+        assert_eq!(tabs.selected_documents().focused.as_deref(), Some("c"));
+        tabs.focused("window-1");
+        assert_eq!(tabs.selected_documents().focused.as_deref(), Some("a"));
+        tabs.focused("window-2");
+        tabs.remove_window("window-2");
+        assert_eq!(
+            tabs.selected_documents(),
+            SelectedDocuments {
+                active: strings(&["a"]),
+                focused: Some("a".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn 前面になったことのあるウィンドウが残っていなければ最後に作ったウィンドウ() {
+        let mut tabs = opened(&["a"]);
+        tabs.windows.push(TabWindow {
+            label: "window-8".into(),
+            tabs: strings(&["b"]),
+            selected: 0,
+        });
+        tabs.windows.push(TabWindow {
+            label: "window-9".into(),
+            tabs: strings(&["c"]),
+            selected: 0,
+        });
+        tabs.remove_window("window-1");
+        assert_eq!(tabs.last_focused(), Some("window-9"));
+        assert_eq!(tabs.selected_documents().focused.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn 新しいウィンドウに置く文書がすでにタブにあればそれを選ぶ() {
+        let mut tabs = opened(&["a", "b"]);
+        assert_eq!(
+            tabs.place_in_new_window("a"),
+            Placement::Selected {
+                window: "window-1".into()
+            }
+        );
+        assert_eq!(tabs.windows().len(), 1);
+        assert_eq!(tabs.window("window-1").unwrap().selected(), "a");
     }
 
     #[test]

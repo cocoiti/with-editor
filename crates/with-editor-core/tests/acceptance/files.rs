@@ -43,11 +43,12 @@ use with_editor_core::{
 };
 
 use crate::support::{
-    Client, Closer, FakeWindow, TestServer, call, path_str, structured, without_versions,
+    Client, Closer, FakeWindow, TestServer, call, path_str, structured,
+    without_versions_and_selection,
 };
 
 async fn list_documents(client: &Client) -> anyhow::Result<Value> {
-    Ok(without_versions(
+    Ok(without_versions_and_selection(
         structured(&call(client, "list_documents", json!({})).await?)["documents"].clone(),
     ))
 }

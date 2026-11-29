@@ -161,6 +161,9 @@ pub fn run() {
                 };
             app.manage(document_windows);
             app.manage(TabState::default());
+            app.state::<McpServerController>()
+                .mcp()
+                .set_selection_source(tabs::selection_source(app.handle().clone()));
             app.manage(tabs::ViewModes::default());
             app.manage(windows::ChatPlacement::default());
             app.manage(commands::chat::ChatDraft::default());

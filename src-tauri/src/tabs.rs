@@ -10,12 +10,17 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use with_editor_core::{save::window_title, sync::DocumentWindows, tabs::Tabs};
+use with_editor_core::{
+    mcp::{HumanSelection, SelectionSource},
+    save::window_title,
+    sync::DocumentWindows,
+    tabs::Tabs,
+};
 
 use crate::{
     closing::front_document_label,
@@ -43,6 +48,23 @@ impl TabState {
     pub fn selected(&self, label: &str) -> Option<String> {
         self.lock().window(label).map(|w| w.selected().to_owned())
     }
+}
+
+/// MCP の `list_documents` の `active`・`focused` を、呼ばれた時点のタブの状態から決める関数
+/// （`docs/spec/mcp.md` の「`active` と `focused`」）。タブを選んだ・文書のウィンドウが前に出たときに [`TabState`] を
+/// その場で変えるので、そのすぐあとに呼ばれても新しい状態を返す。
+pub fn selection_source<R: Runtime>(app: AppHandle<R>) -> SelectionSource {
+    Arc::new(move || {
+        let (Some(tabs), Some(document_windows)) = (
+            app.try_state::<TabState>(),
+            app.try_state::<DocumentWindows>(),
+        ) else {
+            return HumanSelection::default();
+        };
+        // タブのロックは短く持ち、文書の登録を見る前に外す。
+        let selected = tabs.lock().selected_documents();
+        HumanSelection::resolve(&selected, &document_windows)
+    })
 }
 
 /// 文書のウィンドウごとの、選んでいるタブの出し方（画面が `document_view_mode` で知らせる。表の文書でなければ
