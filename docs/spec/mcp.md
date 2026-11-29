@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す。読み取りのツールは文書の版（`version`）を返し、テキストの編集のツールに任意の `baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なる書き込みを `CONFLICT` で断る（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）、本文の範囲に付けるコメントのスレッドの読み取り・作成・返信・解決（[comments.md](comments.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。文書はファイルのパス（`path`）か、パスが変わっても変わらない文書の ID（`documentId`）で指す（[ADR](../adr/2026-11-29-mcp-address-documents-by-id.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し、表のツールは行・列の番号と今の値の照合で指す。読み取りのツールは文書の版（`version`）を返し、テキストの編集のツールに任意の `baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なる書き込みを `CONFLICT` で断る（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）、本文の範囲に付けるコメントのスレッドの読み取り・作成・返信・解決（[comments.md](comments.md)）ができる。同じ待ち受けで、エージェントへの知らせを `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -11,6 +11,7 @@
 | セッション | 1 つのエージェントの MCP の接続（`Mcp-Session-Id` で区別する）。細部は下の「セッション」 |
 | エージェントの名前 | 初期化で送られた `clientInfo.name` の前後の空白を除いたもの。空なら `agent`。同じ名前のセッションが同時にあるときは、後から始まった方に ` #2`・` #3` … を付ける。細部は下の「エージェントの名前」 |
 | `path` | 文書を指すファイルの絶対パス（[files.md](files.md) の「パス」）。シンボリックリンクや `..` を含んでも、解決した先が開いている文書なら同じ文書を指す。解決は、シンボリックリンクをたどれればたどった先、たどれなければ（ファイルが消えた後など）`.`・`..` を字句的に畳んだパスで、開いている文書のパスと比べる |
+| 文書の ID（`documentId`） | 本体が開いた文書に振る `doc-{番号}`（例 `doc-1`）。細部は下の「文書の指し方」 |
 | 行 | 文書を改行（LF）で区切ったもの。末尾の改行の後の空の部分は行に数えない（`一\n二\n三\n` は 3 行、`a` は 1 行、`a\n\n` は 2 行）。空の文書は 1 行（中身が空の 1 行目）と数える |
 | 見出し | Markdown の ATX 見出し（行頭の `#`〜`######` と空白に続く文）。フェンス（```` ``` ````・`~~~`）で囲んだコードの中の行は見出しにしない。Setext 見出し（下線の `===`・`---`）は扱わない。細部は下の「見出しの判定」 |
 | 見出しのパス | 見出しを上位の見出しから ` > ` でつないだもの（例 `企画 > リスク`） |
@@ -46,30 +47,45 @@
 - 始まったときに決めた名前は、そのセッションが終わるまで変えない（ほかのセッションが終わって番号が空いても付け直さない）
 
 ### 文書の範囲
-- ツールで扱えるのは、アプリで開いている文書だけ。開いていないパスを指したら `NOT_OPEN` のエラーにする。エージェントがファイルを開く・作るツールはない（[ADR](../adr/2026-11-28-single-human-local-agents.md)）
+- ツールで扱えるのは、アプリで開いている文書だけ。開いていないパス・文書の ID を指したら `NOT_OPEN` のエラーにする。エージェントがファイルを開く・作るツールはない（[ADR](../adr/2026-11-28-single-human-local-agents.md)）
 - MCP のツールは開いている文書（エディタの中の内容）を操作するもので、ファイルを操作しない。エージェントが文書をファイルに保存するツールはなく、保存は人間が行う（[files.md](files.md) の「保存」、[ADR](../adr/2026-11-29-agent-cannot-save.md)）。エージェントの編集は、人間が保存するまでファイルに書かれない
+
+### 文書の指し方
+文書を受けるツールは、ファイルのパス（`path`）か文書の ID（`documentId`）のどちらかで文書を指す（[ADR](../adr/2026-11-29-mcp-address-documents-by-id.md)）。
+
+- 文書の ID は `doc-{番号}`（例 `doc-1`）。番号はアプリを起動してから文書を開いた（新しく作った・起動のときに控えから復元したを含む）順の通し番号で、1 から振る。画面と本体のやりとりで文書を指す ID と同じ値で、チャットのメッセージの `openDocuments`・`focusedDocumentId`（[chat.md](chat.md)）とコメントのスレッドの `documentId`（[comments.md](comments.md)）も同じ値を使う
+- 文書を閉じても、その番号はほかの文書に振り直さない。同じファイルを閉じて開き直すと、新しい番号になる
+- 文書のパスが変わっても（`ファイルが見つかりません` の帯の「別の場所に保存」など。[files.md](files.md)）、文書の ID は変えない
+- 文書の ID はアプリを終了したら意味を失う。起動し直したあとに前の起動の ID を渡すと、たまたま同じ番号の別の文書を指すことがある
+- 入力に `path` を持つツール（`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`add_comment`）は、`path` か `documentId` のちょうど 1 つを受ける。両方を渡したとき・どちらもないときは `INVALID_ARGUMENT`
+- 任意で文書を絞るツール（`list_comments`）は、`path` か `documentId` のどちらか 1 つを受けられる。両方を渡したときは `INVALID_ARGUMENT`。どちらもなければ絞らない
+- `documentId` は空でない文字列。文字列でない・空のときは `INVALID_ARGUMENT`。文字列なら、形が `doc-{番号}` でないもの・閉じた文書のものも含め、開いている文書の ID でなければ `NOT_OPEN`
+- `inputSchema` では `path` と `documentId`（どちらも string）を両方とも必須にせず、それぞれの説明に「`path` か `documentId` のどちらか 1 つを指定する」ことを書く
+- 結果の `path` は、`documentId` で指したときも、呼ばれた時点の文書のパス（解決した先）
+- 判定の順では、`path` と `documentId` の組み合わせと `documentId` の形の検査は入力の形の `INVALID_ARGUMENT` の段、開いていない ID は `NOT_OPEN` の段で調べる
+- エージェントの編集の記録（[agent-edits.md](agent-edits.md)）に残す文書のパスは、`documentId` で指したときも文書のパス
 
 ### ツール
 ツールの結果は JSON を 1 つの text の内容として返し、同じものを `structuredContent` にも入れる。各ツールは `tools/list` で、日本語で 1〜2 文の説明（`description`）と、成功の結果の形（`outputSchema`）を示す。行番号は 1 から数える。
 
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
-| `list_documents` | なし | `{"documents": [{"path", "name", "lineCount", "kind", "unsaved", "version", "active", "focused"}]}`。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。`version` はその文書の版（下の「版と重なりの確かめ」）。`active`・`focused` は人間が選んでいるかどうか（下の「`active` と `focused`」）。開いた順。開いている文書がなければ `documents` は空の配列 |
-| `read_document` | `path`、任意で `startLine`・`endLine`（両端を含む） | `{"path", "lineCount", "content", "unsaved", "version"}`。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体。`unsaved` は未保存かどうか（下の `unsaved`）で、範囲を指定したときも文書全体の状態。`version` も範囲に依らず文書の版 |
-| `get_outline` | `path` | `{"headings": [{"level", "text", "line", "path"}], "version"}`。見出しは文書の中の順。`version` は文書の版 |
-| `replace_text` | `path`・`oldText`・`newText`、任意で `baseVersion` | `{"editId", "startLine", "endLine", "version"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に）と、編集を入れたあとの文書の版 |
-| `insert_text` | `path`・`text`・位置（下の 5 つのうちちょうど 1 つ）、任意で `baseVersion` | 同上（`text` が入った範囲） |
-| `replace_section` | `path`・`heading`・`content`、任意で `baseVersion` | 同上（`content` が入った範囲） |
-| `read_table` | `path`、任意で `startRow`・`endRow`（両端を含む） | `{"path", "rowCount", "columnCount", "startRow", "endRow", "rows", "truncated", "unclosedQuoteLine", "version"}`。表の文書を表として読んだもの。`version` は範囲に依らず文書の版。細部は下の「read_table」 |
-| `set_cells` | `path`・`cells`（`[{"row", "column", "oldValue", "value"}]`、1〜1000 個）、任意で `baseVersion` | `{"editId", "startRow", "endRow", "version"}`。書いたセルの行の最小と最大と、編集を入れたあとの文書の版。細部は下の「表のツールの細部」（以下の 4 つも同じ） |
-| `insert_rows` | `path`・`rows`（行ごとのセルの値の配列を並べた配列、1〜1000 行）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"row", "values"}`）のちょうど 1 つ）、任意で `baseVersion` | `{"editId", "startRow", "endRow", "version"}`。入れたあとの表での、入れた行の範囲と、編集を入れたあとの文書の版 |
-| `delete_rows` | `path`・`rows`（`[{"row", "values"}]`、1〜1000 個）、任意で `baseVersion` | `{"editId", "deletedCount", "version"}`。`deletedCount` は消した行の数。`version` は編集を入れたあとの文書の版（以下の 2 つも同じ） |
-| `insert_columns` | `path`・`columns`（列ごとの上から下への値の配列を並べた配列、1〜100 列）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"column", "firstRowValue"}`）のちょうど 1 つ）、任意で `baseVersion` | `{"editId", "startColumn", "endColumn", "version"}`。入れたあとの表での、入れた列の範囲 |
-| `delete_columns` | `path`・`columns`（`[{"column", "firstRowValue"}]`、1〜100 個）、任意で `baseVersion` | `{"editId", "deletedCount", "version"}`。`deletedCount` は消した列の数 |
+| `list_documents` | なし | `{"documents": [{"documentId", "path", "name", "lineCount", "kind", "unsaved", "version", "active", "focused"}]}`。`documentId` は文書の ID（上の「文書の指し方」）。`path` は開いている文書のパス（解決した先）、`name` はファイル名。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。`version` はその文書の版（下の「版と重なりの確かめ」）。`active`・`focused` は人間が選んでいるかどうか（下の「`active` と `focused`」）。開いた順。開いている文書がなければ `documents` は空の配列 |
+| `read_document` | `path` か `documentId`、任意で `startLine`・`endLine`（両端を含む） | `{"documentId", "path", "lineCount", "content", "unsaved", "version"}`。`documentId` は文書の ID。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体。`unsaved` は未保存かどうか（下の `unsaved`）で、範囲を指定したときも文書全体の状態。`version` も範囲に依らず文書の版 |
+| `get_outline` | `path` か `documentId` | `{"headings": [{"level", "text", "line", "path"}], "version"}`。見出しは文書の中の順。`version` は文書の版 |
+| `replace_text` | `path` か `documentId`、`oldText`・`newText`、任意で `baseVersion` | `{"editId", "startLine", "endLine", "version"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に）と、編集を入れたあとの文書の版 |
+| `insert_text` | `path` か `documentId`、`text`・位置（下の 5 つのうちちょうど 1 つ）、任意で `baseVersion` | 同上（`text` が入った範囲） |
+| `replace_section` | `path` か `documentId`、`heading`・`content`、任意で `baseVersion` | 同上（`content` が入った範囲） |
+| `read_table` | `path` か `documentId`、任意で `startRow`・`endRow`（両端を含む） | `{"path", "rowCount", "columnCount", "startRow", "endRow", "rows", "truncated", "unclosedQuoteLine", "version"}`。表の文書を表として読んだもの。`version` は範囲に依らず文書の版。細部は下の「read_table」 |
+| `set_cells` | `path` か `documentId`、`cells`（`[{"row", "column", "oldValue", "value"}]`、1〜1000 個）、任意で `baseVersion` | `{"editId", "startRow", "endRow", "version"}`。書いたセルの行の最小と最大と、編集を入れたあとの文書の版。細部は下の「表のツールの細部」（以下の 4 つも同じ） |
+| `insert_rows` | `path` か `documentId`、`rows`（行ごとのセルの値の配列を並べた配列、1〜1000 行）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"row", "values"}`）のちょうど 1 つ）、任意で `baseVersion` | `{"editId", "startRow", "endRow", "version"}`。入れたあとの表での、入れた行の範囲と、編集を入れたあとの文書の版 |
+| `delete_rows` | `path` か `documentId`、`rows`（`[{"row", "values"}]`、1〜1000 個）、任意で `baseVersion` | `{"editId", "deletedCount", "version"}`。`deletedCount` は消した行の数。`version` は編集を入れたあとの文書の版（以下の 2 つも同じ） |
+| `insert_columns` | `path` か `documentId`、`columns`（列ごとの上から下への値の配列を並べた配列、1〜100 列）・位置（`at`（`"start"`・`"end"`）・`before`・`after`（`{"column", "firstRowValue"}`）のちょうど 1 つ）、任意で `baseVersion` | `{"editId", "startColumn", "endColumn", "version"}`。入れたあとの表での、入れた列の範囲 |
+| `delete_columns` | `path` か `documentId`、`columns`（`[{"column", "firstRowValue"}]`、1〜100 個）、任意で `baseVersion` | `{"editId", "deletedCount", "version"}`。`deletedCount` は消した列の数 |
 | `read_chat_messages` | 任意で `includeReceived`（真偽、既定 `false`） | `{"messages", "hasMore"}`。人がアプリから送ったメッセージ。細部は [chat.md](chat.md) の「MCP のツール」 |
 | `post_chat_message` | `text` | `{"messageId", "sentAt"}`。チャットに返事を書く。細部は [chat.md](chat.md) の「MCP のツール」 |
-| `list_comments` | 任意で `path`、任意で `includeResolved`（真偽、既定 `false`） | `{"threads": [スレッド]}`。コメントのスレッド。細部は [comments.md](comments.md) の「MCP のツール」（以下の 3 つも同じ） |
-| `add_comment` | `path`・`anchorText`・`text` | `{"threadId", "commentId", "startLine", "endLine"}`。本文を変えずに、`anchorText` に一致した範囲にスレッドを作る |
+| `list_comments` | 任意で `path` か `documentId`、任意で `includeResolved`（真偽、既定 `false`） | `{"threads": [スレッド]}`。コメントのスレッド。細部は [comments.md](comments.md) の「MCP のツール」（以下の 3 つも同じ） |
+| `add_comment` | `path` か `documentId`、`anchorText`・`text` | `{"threadId", "commentId", "startLine", "endLine"}`。本文を変えずに、`anchorText` に一致した範囲にスレッドを作る |
 | `reply_comment` | `threadId`・`text` | `{"commentId", "state"}`。スレッドに返信する |
 | `resolve_comment` | `threadId` | `{"threadId", "state": "resolved"}`。スレッドを解決する |
 
@@ -87,6 +103,7 @@
   - `focused`: その文書が、最後に前面にあった文書のウィンドウ（[app.md](app.md) の用語）の選んでいるタブの文書なら `true`。開いている文書が 1 つ以上あれば、すべての文書のうちちょうど 1 つが `true` になる。チャットのメッセージの `focusedDocumentId`（[chat.md](chat.md) の「人が選んでいる文書」）と同じ文書を指す。`focused` が `true` の文書は `active` も `true`
   - 人間がタブを選んだ・文書のウィンドウを前面にしたあと 0.5 秒以内に呼んだときも、選んだ・前面にしたあとの値を返す
   - `list_documents` の `description` には、`focused` が `true` の文書が人間が最後に見ていた文書であることを書く（1〜2 文の規則に収める）。`outputSchema` には `active`・`focused`（boolean、必須）を入れる
+- `list_documents` の `description` には、`documentId` は文書のパスが変わっても変わらず、どのツールでも `path` の代わりに使えることを書く（1〜2 文の規則に収める）。`list_documents`（`documents` の各要素）と `read_document` の `outputSchema` には `documentId`（string、必須）を入れる
 - 表の文書にも、`read_document`・`replace_text` と、`insert_text` の `before`・`after`・`at` はほかの文書と同じに使える。表の文書に `get_outline`・`replace_section`・`insert_text` の `sectionEnd` を呼んだとき、表の文書でない文書に `read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns` を呼んだときは `UNSUPPORTED_DOCUMENT` のエラーにする。表の文書かどうかは、呼ばれた時点の文書のパスで決める
 - `replace_text`: 今の本文で `oldText` に完全に一致する箇所を探す。ちょうど 1 か所なら `newText` に置き換える。`oldText` は空にできない。`oldText` と `newText` が同じときも成功にし、エージェントの編集として記録する（文書の内容は変わらない）
 - `insert_text` の位置: `before`（アンカーのテキスト。その直前に入れる）・`after`（その直後に入れる）・`at`（`"start"` で文書の先頭、`"end"` で末尾）・`sectionEnd`（見出しのパス。その節の本文の末尾に入れる）。アンカーはちょうど 1 か所に一致しなければならない
@@ -232,12 +249,12 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 
 | コード | いつ | 説明に入れること |
 |---|---|---|
-| `NOT_OPEN` | `path` が開いている文書でない | `list_documents` で開いている文書を確かめること |
+| `NOT_OPEN` | `path`・`documentId` が開いている文書でない（`documentId` は形の違うもの・閉じた文書のものを含む） | `list_documents` で開いている文書を確かめること |
 | `NOT_FOUND` | `oldText`・アンカーがどこにも一致しない | `read_document` で読み直すこと |
 | `AMBIGUOUS` | `oldText`・アンカーが 2 か所以上に一致する | 一致した数と、前後の文を足して 1 か所にすること |
 | `HEADING_NOT_FOUND` | 見出しが見つからない | `get_outline` で見出しを確かめること |
 | `HEADING_AMBIGUOUS` | 見出しが 2 つ以上に当たる | 当たった見出しのパスの一覧と、親の見出しを足すこと |
-| `INVALID_ARGUMENT` | 入力が足りない・形が違う（`path` が絶対パスでない、`oldText` が空、位置が 0 個か 2 個以上、行の範囲が逆、など） | どの入力がどう違うか |
+| `INVALID_ARGUMENT` | 入力が足りない・形が違う（`path` が絶対パスでない、`path` と `documentId` の両方がある・どちらもない、`documentId` が文字列でない・空、`oldText` が空、位置が 0 個か 2 個以上、行の範囲が逆、など） | どの入力がどう違うか |
 | `UNSUPPORTED_DOCUMENT` | 文書の種類に合わないツール・入力を使った（表の文書に見出しを扱うツール、表の文書でない文書に `read_table`・表のツール） | 代わりに使うツール |
 | `OUT_OF_RANGE` | 表のツールで、行の番号が `rowCount` より大きい・列の番号が `columnCount` より大きい・0 行の表で列を指した | 今の `rowCount`・`columnCount` と、行・列を足すツール（`insert_rows`・`insert_columns`） |
 | `VALUE_MISMATCH` | 表のツールで、指した場所の今の値が照合に使った値と違う | 最初に外れた場所の番号・今の値・照合に使った値と、`read_table` で読み直すこと |
@@ -246,7 +263,10 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 
 エラーの文の例:
 
-- `NOT_OPEN: {path} はアプリで開いていません。list_documents で開いている文書を確かめてください。`
+- `NOT_OPEN: {path} はアプリで開いていません。list_documents で開いている文書を確かめてください。`（`documentId` で指したときは `{path}` の代わりに `{documentId}`）
+- `INVALID_ARGUMENT: path と documentId を同時に指定できません。どちらか 1 つにしてください。`
+- `INVALID_ARGUMENT: path か documentId のどちらかを指定してください。`
+- `INVALID_ARGUMENT: documentId は list_documents が返した文字列で指定してください。`
 - `INVALID_ARGUMENT: path は絶対パスで指定してください: {path}`
 - `INVALID_ARGUMENT: startLine（5）が endLine（3）より大きいです。`
 - `NOT_FOUND: oldText に一致する箇所がありません。read_document で今の本文を読み直してください。`（`oldText` の代わりに、探した入力の名前 `before`・`after` が入る）
@@ -345,3 +365,10 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-082**: 1 つの文書のウィンドウのタブ `a.md`・`b.md` で `b.md` を選んでいるとき、`list_documents` が `a.md` に `active: false`・`focused: false`、`b.md` に `active: true`・`focused: true` を返す。`a.md` のタブを選んで 0.5 秒以内に呼ぶと、`a.md` が `active: true`・`focused: true`、`b.md` が `active: false`・`focused: false` になる
 - **MCP-083**: 文書のウィンドウ 1 のタブ `a.md`（選んでいる）・`b.md` と、文書のウィンドウ 2 のタブ `c.md` があり、ウィンドウ 2 を前面にしたとき、`list_documents` で `a.md` と `c.md` が `active: true`、`b.md` が `active: false` になり、`focused` は `c.md` だけが `true` になる。そのあと設定のウィンドウを前面にしても `c.md` だけが `focused: true` のまま。続けてウィンドウ 2 を閉じると、`list_documents` が `a.md`・`b.md` を返し、`a.md` が `focused: true` になる
 - **MCP-084**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に `active`・`focused`（`boolean`、必須）があり、`list_documents` の `description` に `focused` と、それが人間が最後に見ていた文書であることの説明がある。開いている文書が 1 つもないとき、`list_documents` の `documents` は空の配列になる
+- **MCP-085**: `/Users/u/a.md`・`/Users/u/b.md` をこの順に開いたとき、`list_documents` が `a.md` に `documentId: "doc-1"`、`b.md` に `documentId: "doc-2"` を返す。`b.md` を閉じて開き直すと、`list_documents` の `b.md` は `documentId: "doc-3"` になり、`a.md` は `doc-1` のまま
+- **MCP-086**: 中身が `一\n二\n三\n` の `a.md` だけを開いているとき、`read_document` を `documentId: "doc-1"` で呼ぶと、`path` で呼んだときと同じ `content`・`lineCount` と、`documentId: "doc-1"`・`path: "/Users/u/a.md"` が返る。`insert_text` を `documentId: "doc-1"`・`at: "end"`・`text: "四\n"` で呼ぶと成功し、文書が `一\n二\n三\n四\n` になる
+- **MCP-087**: 開いている `x/a.md` の `documentId` を d とし、`x/a.md` を削除して `ファイルが見つかりません` の帯の「別の場所に保存」で `y/b.md` を決めた（[files.md](files.md) の FILE-072）あと、`read_document` を `documentId: d` で呼ぶと成功し、結果の `documentId` が d、`path` が `y/b.md` のパスになる。`list_documents` の `y/b.md` の `documentId` も d のまま
+- **MCP-088**: `a.md` を開いているとき、`read_document` を `path`（`a.md` のパス）と `documentId: "doc-1"` の両方で呼ぶと、text が `INVALID_ARGUMENT: path と documentId を同時に指定できません。` で始まるエラーになる。どちらも付けずに呼ぶと、text が `INVALID_ARGUMENT: path か documentId のどちらかを指定してください。` のエラーになる。`documentId: ""`・`documentId: 1` で呼ぶと、text が `INVALID_ARGUMENT: documentId は list_documents が返した文字列で指定してください。` のエラーになる
+- **MCP-089**: `a.md`・`b.md` を開き、`b.md` の `documentId` を d として `b.md` を閉じたあと、`replace_text` を `documentId: d`・`oldText: "一"`・`newText: "壱"` で呼ぶと、text が `NOT_OPEN: {d} はアプリで開いていません。` で始まるエラーになり、`a.md` は変わらず、エージェントの編集の一覧（[agent-edits.md](agent-edits.md)）も増えない。`documentId: "x-1"` で呼んだときも `NOT_OPEN` になる
+- **MCP-090**: `tools/list` の `list_documents` の `outputSchema` で `documents` の各要素に、`read_document` の `outputSchema` の最上位に、`documentId`（`string`、必須）がある。`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`list_comments`・`add_comment` の `inputSchema` に、必須でない `path`・`documentId`（どちらも `string`）がある。`list_documents` の `description` に `documentId` の説明がある
+- **MCP-091**: 中身が `一\n古い文\n三\n` の `a.md`（`documentId` を d）と `b.md` を開いているとき、`add_comment` を `documentId: d`・`anchorText: "古い文"`・`text: "言い換えたい"` で呼ぶと成功する。続けて `list_comments` を `documentId: d` で呼ぶと、そのスレッドだけが `documentId` が d・`path` が `a.md` のパスで返る。`list_comments` を `path` と `documentId` の両方で呼ぶと `INVALID_ARGUMENT: path と documentId を同時に指定できません。` で始まるエラー、`add_comment` を `path` も `documentId` も付けずに呼ぶと `INVALID_ARGUMENT: path か documentId のどちらかを指定してください。` のエラーになり、スレッドは増えない

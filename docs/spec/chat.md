@@ -13,7 +13,7 @@ MCP の接続の規則（Host・Origin・トークンの検査）は [mcp.md](mc
 | メッセージ | チャットの 1 件の発言。人のメッセージとエージェントのメッセージがある。形は下の「メッセージ」 |
 | 人のメッセージ | 人間がアプリから送ったメッセージ |
 | エージェントのメッセージ | エージェントが `post_chat_message` で書いたメッセージ |
-| 文書の ID | 本体が開いた文書に振る `doc-{番号}`（例 `doc-1`）。番号はアプリを起動してから文書を開いた順の通し番号で 1 から。文書を閉じても、その番号はほかの文書に振り直さない |
+| 文書の ID | 本体が開いた文書に振る `doc-{番号}`（例 `doc-1`）。MCP のツールの `documentId` と同じ値。細部は [mcp.md](mcp.md) の「文書の指し方」 |
 | 人が選んでいる文書 | [app.md](app.md) の「最後に前面にあった文書のウィンドウ」の、選んでいるタブの文書 |
 | 受け取り済み | 人のメッセージをエージェントが受け取ったこと。細部は下の「受け取り」 |
 | イベントの流れ | `GET http://127.0.0.1:{ポート}/events` の SSE（`text/event-stream`）。本体からエージェントへの知らせを流す。細部は下の「イベントの流れ」 |
@@ -28,7 +28,7 @@ MCP の接続の規則（Host・Origin・トークンの検査）は [mcp.md](mc
   - `author`: 人のメッセージは `{"kind": "human"}`、エージェントのメッセージは `{"kind": "agent", "name": "{エージェントの名前}"}`（[mcp.md](mcp.md) の「エージェントの名前」。書いたセッションの名前）
   - `text`: 下の「メッセージの文」の規則で整えた文
   - `sentAt`: 本体がメッセージを受け取った時刻。RFC 3339 で、ローカルの時差付き・秒まで（例 `2026-11-29T10:15:30+09:00`）
-  - `openDocuments`: 人のメッセージを受け取った時点で開いている文書の一覧。各要素は `list_documents`（[mcp.md](mcp.md)）の `documents` の各要素から `version`・`active`・`focused` を除き、`documentId`（文書の ID）を足したもの（`{"documentId", "path", "name", "lineCount", "kind", "unsaved"}`）で、並びも `list_documents` と同じ（開いた順）。開いている文書がなければ空の配列。エージェントのメッセージは `null`
+  - `openDocuments`: 人のメッセージを受け取った時点で開いている文書の一覧。各要素は `list_documents`（[mcp.md](mcp.md)）の `documents` の各要素から `version`・`active`・`focused` を除いたもの（`{"documentId", "path", "name", "lineCount", "kind", "unsaved"}`）で、並びも `list_documents` と同じ（開いた順）。開いている文書がなければ空の配列。エージェントのメッセージは `null`
   - `focusedDocumentId`: 人のメッセージを受け取った時点の、人が選んでいる文書の ID。開いている文書がなければ `null`。エージェントのメッセージは `null`
   - `receivedAt`: 人のメッセージが受け取り済みになった時刻（`sentAt` と同じ形）。まだなら `null`。エージェントのメッセージは `null`
 - `openDocuments`・`focusedDocumentId` は送った時点の写しで、あとで文書を閉じたり選ぶタブを変えたりしても変わらない
@@ -162,7 +162,7 @@ curl -N -H "Authorization: Bearer {トークン}" http://127.0.0.1:{ポート}/e
 - 帯は `role="status"` にする
 
 ## 受け入れ条件
-- **CHAT-001**: `/Users/u/a.md`・`/Users/u/b.md` をこの順にタブで開いた文書のウィンドウで `b.md` を選んでいるときに、人が `この節を直して` を送ったとき、`read_chat_messages` がそのメッセージを 1 件返し、`text` が `この節を直して`、`author` が `{"kind": "human"}`、`openDocuments` が同じ時点の `list_documents` の `documents` の各要素から `version`・`active`・`focused` を除き `documentId` を足したもの（`a.md`・`b.md` の順。どの要素にも `version`・`active`・`focused` がない）、`focusedDocumentId` が `b.md` の `documentId`、`messageId` が送った入口の返したもの、`sentAt`・`receivedAt` が RFC 3339 の時差付きの時刻になる。続けて呼ぶと `messages` が空の配列・`hasMore: false` になる
+- **CHAT-001**: `/Users/u/a.md`・`/Users/u/b.md` をこの順にタブで開いた文書のウィンドウで `b.md` を選んでいるときに、人が `この節を直して` を送ったとき、`read_chat_messages` がそのメッセージを 1 件返し、`text` が `この節を直して`、`author` が `{"kind": "human"}`、`openDocuments` が同じ時点の `list_documents` の `documents` の各要素から `version`・`active`・`focused` を除いたもの（`a.md`・`b.md` の順。どの要素にも `documentId` があり、`version`・`active`・`focused` がない）、`focusedDocumentId` が `b.md` の `documentId`、`messageId` が送った入口の返したもの、`sentAt`・`receivedAt` が RFC 3339 の時差付きの時刻になる。続けて呼ぶと `messages` が空の配列・`hasMore: false` になる
 - **CHAT-002**: 差し替えた時計が `2026-11-29T10:15:30+09:00` のときに人がメッセージを送り、時計を `2026-11-29T10:16:00+09:00` に進めてから `read_chat_messages` を呼んだとき、そのメッセージの `sentAt` が `2026-11-29T10:15:30+09:00`、`receivedAt` が `2026-11-29T10:16:00+09:00` になる。もう一度 `includeReceived: true` で呼んでも `receivedAt` は変わらない
 - **CHAT-003**: 人がアプリから送る文が `\r\n  直して\r\n` のとき、履歴の `text` が `直して` になる。`  \n ` と 10001 文字の文は受け付けずにエラーになり、`read_chat_messages` を `includeReceived: true` で呼んでもそのメッセージは入っていない
 - **CHAT-004**: 文書を開いていないときに人がメッセージを送ったとき、`openDocuments` が空の配列、`focusedDocumentId` が `null` になる
