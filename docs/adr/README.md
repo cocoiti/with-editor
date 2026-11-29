@@ -64,6 +64,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | app | 5 | [index/app.md](index/app.md) |
 | comments | 2 | [index/comments.md](index/comments.md) |
 | cross | 6 | [index/cross.md](index/cross.md) |
+| editor | 1 | [index/editor.md](index/editor.md) |
 | files | 11 | [index/files.md](index/files.md) |
 | folders | 1 | [index/folders.md](index/folders.md) |
 | mcp | 8 | [index/mcp.md](index/mcp.md) |

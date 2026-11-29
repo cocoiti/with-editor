@@ -22,6 +22,7 @@ import {
   lineStarts,
   mapOffset,
   renderPreview,
+  type DiagramBlock,
 } from "./render";
 import { createRenderScheduler } from "./schedule";
 import {
@@ -108,6 +109,12 @@ export interface Preview {
   readonly percent: number;
   setMode(mode: PreviewMode): void;
   setPercent(percent: number): void;
+  /**
+   * 欄から写した中身 `copy`（印刷の中身）の図を、外観に関わらずライトのテーマ（`default`）で描き直す
+   * （docs/spec/editor.md の「プリント」）。すぐに描き直せたら `null`、まだ描いていない図があれば描き終えて解決する
+   * Promise を返す。
+   */
+  paintLightDiagrams(copy: ParentNode): Promise<void> | null;
   /** タブを選んだ（枠に入れた）あと。出していれば今の内容で描く。 */
   activate(): void;
   /** タブを枠から外す前。上端にある要素を覚える。 */
@@ -182,6 +189,8 @@ export function createPreview({
    * そのあとの変更に合わせて位置をずらす。
    */
   let saved: Anchor | null = null;
+  /** 今描いている中身の図のコードブロック（図の要素と同じ順）。 */
+  let diagramBlocks: readonly DiagramBlock[] = [];
   const visible = () => active && mode !== "editor";
 
   const blocks = () =>
@@ -321,6 +330,7 @@ export function createPreview({
     if (result.kind === "html") {
       const shown = painter.take(content);
       content.innerHTML = result.html;
+      diagramBlocks = result.diagrams;
       painter.paint(content, result.diagrams, theme(), shown, keepAnchor);
       images.paint(content, keepAnchor);
       content.hidden = false;
@@ -336,6 +346,7 @@ export function createPreview({
         if (!keepPane && linked()) alignEditorToPane();
       } else if (!keepPane) alignPaneToEditor();
     } else {
+      diagramBlocks = [];
       content.replaceChildren();
       images.paint(content);
       content.hidden = true;
@@ -526,6 +537,9 @@ export function createPreview({
       if (fromOnly) alignEditorToPane();
     },
     setPercent,
+    paintLightDiagrams(copy) {
+      return painter.paintCopy(copy, diagramBlocks, "default");
+    },
     activate() {
       active = true;
       if (!visible()) return;

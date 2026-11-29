@@ -283,6 +283,8 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
             .is_some_and(|status| status.dirty)
     });
     menu::set_revert_item_enabled(app, can_save_as && !missing && dirty);
+    // 「プリント…」は、前にあるウィンドウが選んでいるタブのある文書のウィンドウのときだけ押せる（docs/spec/app.md）。
+    menu::set_print_item_enabled(app, menu::print_item_enabled(front, empty));
 }
 
 /// ウィンドウ `label` の選んでいるタブの文書を開き直せるなら、その文書の文字コード（`ファイルが見つかりません` の帯が

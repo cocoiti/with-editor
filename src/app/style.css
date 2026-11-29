@@ -1621,3 +1621,85 @@ html:has(#app[data-kind="chat"]) body,
   min-width: 72px;
   font: inherit;
 }
+
+/*
+ * 印刷（docs/spec/editor.md の「プリント」）。画面では隠し、印刷のときは文書のウィンドウの中で印刷の中身
+ * （src/document/print.ts）だけを出す。タブの列・帯・右の欄・下端の欄・サイドバー・エディタ（強調・カーソル・選択・
+ * 検索の欄を含む）は、印刷の中身に入れないので出ない。外観がダークのときも、黒の文字・白の背景にする。
+ */
+.print-root {
+  display: none;
+}
+
+@media print {
+  html:has(#app[data-kind="document"]),
+  html:has(#app[data-kind="document"]) body,
+  #app[data-kind="document"] {
+    height: auto;
+    overflow: visible;
+    color-scheme: light;
+    color: #000000;
+    background: #ffffff;
+  }
+
+  #app[data-kind="document"] > :not(.print-root) {
+    display: none !important;
+  }
+
+  #app[data-kind="document"] > .print-root {
+    display: block;
+    color: #000000;
+    background: #ffffff;
+  }
+
+  .print-root * {
+    color: #000000 !important;
+  }
+
+  /* ソースはエディタと同じ等幅の文字で、長い行は用紙の幅で折り返す。空白とタブはそのまま。 */
+  .print-text {
+    margin: 0;
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 10pt;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* プレビューは見た目のまま、内容の幅を用紙の幅に合わせる。 */
+  .print-preview .preview-content {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .print-preview .preview-content pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .print-preview .preview-message {
+    height: auto;
+  }
+
+  /* 表は罫線のある表にし、列の幅を用紙の幅に分け、セルの値は切らずに折り返す。行はページの途中で切らない。 */
+  .print-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 10pt;
+    line-height: 1.4;
+  }
+
+  .print-table td {
+    padding: 2px 4px;
+    border: 1px solid #999999;
+    vertical-align: top;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .print-table tr {
+    break-inside: avoid;
+  }
+}

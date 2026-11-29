@@ -423,7 +423,7 @@ describe("図", () => {
     return { scheme, set, listeners };
   }
 
-  function setupDiagrams(content: string) {
+  function setupDiagrams(content: string, dark = false) {
     const doc = new Y.Doc();
     const ytext = doc.getText("content");
     ytext.insert(0, content);
@@ -433,7 +433,7 @@ describe("図", () => {
     document.body.append(host);
     const timers = fakeTimers();
     const fake = fakeRenderer();
-    const scheme = fakeScheme();
+    const scheme = fakeScheme(dark);
     const preview = createPreview({
       host,
       editor,
@@ -449,6 +449,40 @@ describe("図", () => {
 
   const diagram = (preview: Preview, i = 0) =>
     preview.pane.querySelectorAll<HTMLElement>(`.${DIAGRAM_CLASS}`)[i];
+
+  it("印刷のために写した中身の図は、ダークの外観でもライトのテーマで描き直し、欄の図は変えない（EDIT-022）", async () => {
+    const { preview, calls, resolveAll } = setupDiagrams(
+      "```mermaid\ngraph TD\n  A-->B\n```\n\n```mermaid\ngraph TD\n  C-->D\n```\n",
+      true,
+    );
+    await resolveAll();
+    expect(diagram(preview).querySelector("svg")?.dataset.theme).toBe("dark");
+    const copy = preview.pane.cloneNode(true) as HTMLElement;
+
+    const waiting = preview.paintLightDiagrams(copy);
+    expect(waiting).not.toBeNull();
+    expect(calls.map((c) => c.theme)).toEqual(["default", "default"]);
+    await resolveAll();
+    await waiting;
+    const svgs = [...copy.querySelectorAll<SVGElement>(`.${DIAGRAM_CLASS} svg`)];
+    expect(svgs.map((svg) => [svg.dataset.theme, svg.textContent])).toEqual([
+      ["default", "graph TD\n  A-->B\n"],
+      ["default", "graph TD\n  C-->D\n"],
+    ]);
+    expect(svgs[0].getAttribute("aria-label")).toBe(DIAGRAM_LABEL);
+    expect(diagram(preview).querySelector("svg")?.dataset.theme).toBe("dark");
+    expect(diagram(preview, 1).querySelector("svg")?.dataset.theme).toBe("dark");
+
+    // ライトの外観で描き終えた図は、待たずにそのまま描き直す。
+    const light = setupDiagrams("```mermaid\ngraph TD\n  A-->B\n```\n");
+    await light.resolveAll();
+    const lightCopy = light.preview.pane.cloneNode(true) as HTMLElement;
+    expect(light.preview.paintLightDiagrams(lightCopy)).toBeNull();
+    expect(light.calls).toEqual([]);
+    expect(lightCopy.querySelector<SVGElement>(`.${DIAGRAM_CLASS} svg`)?.dataset.theme).toBe(
+      "default",
+    );
+  });
 
   it("描き終わるまではコードブロックを出し、描けたら読み上げで img・名前「Mermaid の図」の SVG にする（PREVIEW-019）", async () => {
     const { preview, calls, resolveAll } = setupDiagrams("```mermaid\ngraph TD\n  A-->B\n```\n");

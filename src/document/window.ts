@@ -58,6 +58,7 @@ import {
 } from "./tab";
 import { agentEditMark, createTabBar, type TabBar } from "./tab-bar";
 import { openRenameDialog, type RenameDialog } from "./rename-dialog";
+import { createPrintRoot, MENU_PRINT, tauriPrintWindow } from "./print";
 import { createToast } from "./toast";
 
 export {
@@ -157,6 +158,10 @@ export interface DocumentWindowOptions {
   renameDocument?: (documentId: string, name: string) => Promise<string | null>;
   /** ウィンドウの記録（docs/spec/app.md の「ウィンドウの復元」）のために本体とやりとりする。単体テストでは模したものを渡す。 */
   session?: WindowSessionBackend;
+  /** 印刷の中身を整えたあと、このウィンドウを印刷するよう本体に頼む。単体テストでは模したものを渡す。 */
+  print?: () => Promise<void>;
+  /** 次の描画を待つ（印刷の中身を入れてから頼むまで）。単体テストでは模したものを渡す。 */
+  requestFrame?: (callback: () => void) => unknown;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
 }
@@ -196,6 +201,8 @@ export interface DocumentWindow {
   readonly synced: Promise<void>;
   /** 出ている名称変更の枠（docs/spec/files.md の「名称変更の枠」）。出ていなければ `null`。 */
   readonly renameDialog: RenameDialog | null;
+  /** 印刷の中身を入れる要素（`@media print` でだけ出る）。 */
+  readonly printRoot: HTMLElement;
   /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
   applyTabs(state: TabsState): Promise<void>;
   destroy(): void;
@@ -321,6 +328,8 @@ export async function mountDocumentWindow(
     folders = tauriFolderBackend,
     renameDocument = tauriRenameDocument,
     session = tauriWindowSession,
+    print = tauriPrintWindow,
+    requestFrame = (callback) => window.requestAnimationFrame(callback),
     setTimer,
   }: DocumentWindowOptions = {},
 ): Promise<DocumentWindow> {
@@ -330,6 +339,9 @@ export async function mountDocumentWindow(
   root.append(layout.element);
   const toast = createToast(setTimer);
   layout.element.append(toast.element);
+  // 印刷の中身（docs/spec/editor.md の「プリント」）。`@media print` では、文書のウィンドウの中でこれだけを出す。
+  const printRoot = createPrintRoot();
+  root.append(printRoot.element);
   const request = (action: Promise<void>) => {
     action.catch((error: unknown) => console.error("タブの操作を本体に頼めません", error));
   };
@@ -564,6 +576,23 @@ export async function mountDocumentWindow(
     });
   };
 
+  /**
+   * メニューの「プリント…」: 本体が送り切ったあと、選んでいるタブの今の出し方の中身を印刷の要素に入れ、描き終えてから（プレビューの図はライトのテーマで描き直してから）
+   * 本体に印刷を頼む（docs/spec/editor.md の「プリント」）。ほかのタブあて・名称変更の枠が出ているときは何もしない。
+   */
+  const startPrint = (documentId: string | null) => {
+    const tab = shown;
+    if (renameDialog || destroyed || !tab || (documentId !== null && documentId !== tab.documentId))
+      return;
+    printRoot.show(tab.printSource(), () => {
+      if (destroyed) return;
+      requestFrame(() => {
+        if (destroyed) return;
+        print().catch((error: unknown) => console.error("印刷を本体に頼めません", error));
+      });
+    });
+  };
+
   const [initial, restored] = await Promise.all([tabsBackend.current(), restoring]);
   for (const tab of restored?.tabs ?? []) restoreTabs.set(tab.documentId, tab);
   const restoredPane = RIGHT_PANES.find(([, name]) => name === restored?.rightPane)?.[0];
@@ -584,6 +613,7 @@ export async function mountDocumentWindow(
     listen(MENU_AGENT_EDITS, () => layout.toggleSide("agent-edits")),
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
     listen(MENU_RENAME, (payload) => openRename(documentIdOf(payload))),
+    listen(MENU_PRINT, (payload) => startPrint(documentIdOf(payload))),
     ...(sidebar
       ? [
           listen(FOLDER_CHANGED, (payload) => {
@@ -658,6 +688,7 @@ export async function mountDocumentWindow(
     get renameDialog() {
       return renameDialog;
     },
+    printRoot: printRoot.element,
     applyTabs: enqueue,
     destroy() {
       destroyed = true;
@@ -668,6 +699,7 @@ export async function mountDocumentWindow(
       entries.clear();
       router.destroy();
       sidebar?.destroy();
+      printRoot.element.remove();
     },
   };
 }
