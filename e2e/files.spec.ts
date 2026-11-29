@@ -277,8 +277,37 @@ test("FILE-042: 外部の変更を取り込んだとき、右下に知らせが�
 
   await page.clock.runFor(2_900);
   await expect(toast).toBeVisible();
-  await page.clock.runFor(200);
+  // 3 秒たつと消える。消えるときのフェード（200 ms。docs/spec/app.md の「知らせ」）を終えるまで進める。
+  await page.clock.runFor(300);
   // 消える（画面に見えなくなる）。
+  await expect(toast).toBeHidden();
+});
+
+test("FILE-247: 知らせの上にポインタを置いたまま 5 秒たっても消えず、離してから 2.9 秒では出ていて、3 秒たつと消える", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical(THREE_LINES);
+  await openThreeLineWindow(page, canonical);
+
+  await importLine2(page, canonical);
+  const toast = page.getByText(IMPORTED, { exact: true });
+  await expect(toast).toBeVisible();
+  await toast.hover();
+
+  await page.clock.runFor(5_000);
+  await expect(toast).toBeVisible();
+  expect(
+    await toast.evaluate((el) =>
+      el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+    ),
+  ).toBe(true);
+
+  // ポインタを離す（エディタの左上へ）。
+  await page.mouse.move(5, 5);
+  await page.clock.runFor(2_900);
+  await expect(toast).toBeVisible();
+  // 3 秒たつと消える（消えるフェードの 200 ms を含めて進める）。
+  await page.clock.runFor(300);
   await expect(toast).toBeHidden();
 });
 
@@ -758,7 +787,8 @@ test("FILE-143: 下端の欄で Shift_JIS を選ぶと本体に開き直しを�
   await expect(encodingButton(page, "Shift_JIS")).toHaveText("Shift_JIS");
   const toast = page.getByText("Shift_JIS で開き直しました", { exact: true });
   await expect(toast).toBeVisible();
-  await page.clock.runFor(3_100);
+  // 3 秒と、消えるフェード（200 ms。docs/spec/app.md の「知らせ」）を進める。
+  await page.clock.runFor(3_300);
   await expect(toast).toBeHidden();
   // 開き直したあとの一覧では Shift_JIS に ✓。
   await encodingButton(page, "Shift_JIS").click();
