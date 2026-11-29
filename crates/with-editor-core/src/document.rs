@@ -218,6 +218,11 @@ impl DocumentState {
         &self.last_written
     }
 
+    /// 未保存か（今の内容が最後に書いた内容と違う）。人間の編集とエージェントの編集を分けない。
+    pub fn unsaved(&self) -> bool {
+        self.content() != self.last_written
+    }
+
     /// ファイルに `content`（改行は LF）を書いたことにする（保存で書けたとき）。
     pub(crate) fn set_last_written(&mut self, content: String) {
         self.last_written = content;
@@ -825,6 +830,25 @@ mod tests {
             state.agent_edits().is_empty(),
             "エージェントの編集に入れない"
         );
+    }
+
+    #[test]
+    fn unsaved_while_content_differs_from_last_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir, "a.md", "一\n".as_bytes());
+        let (document, _) = Registry::new().open(&path).unwrap();
+        assert!(!document.lock().unsaved(), "開いたときは保存済み");
+
+        insert_at(&document, 1, "追記");
+        assert!(document.lock().unsaved());
+
+        document.lock().set_last_written("一追記\n".to_owned());
+        assert!(!document.lock().unsaved(), "書いた内容と同じなら保存済み");
+        // 外部の変更を入れたあとも、今の内容と最後に書いた内容で決める。
+        insert_at(&document, 0, "前");
+        document.lock().import_external("一追記\n後\n");
+        assert_eq!(document.content(), "前一追記\n後\n");
+        assert!(document.lock().unsaved());
     }
 
     #[test]

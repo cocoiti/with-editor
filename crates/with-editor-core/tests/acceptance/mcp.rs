@@ -339,8 +339,8 @@ async fn mcp_004_list_documents_returns_documents_in_opened_order() -> anyhow::R
     assert_eq!(
         structured(&result),
         json!({"documents": [
-            {"path": path_str(&a), "name": "a.md", "lineCount": 3, "kind": "text"},
-            {"path": path_str(&b), "name": "b.md", "lineCount": 1, "kind": "text"},
+            {"path": path_str(&a), "name": "a.md", "lineCount": 3, "kind": "text", "unsaved": false},
+            {"path": path_str(&b), "name": "b.md", "lineCount": 1, "kind": "text", "unsaved": false},
         ]})
     );
     client.cancel().await?;
@@ -364,6 +364,7 @@ async fn mcp_005_read_document_returns_numbered_lines_in_range() -> anyhow::Resu
     assert_eq!(value["content"], "2\t二\n3\t三");
     assert_eq!(value["lineCount"], 3);
     assert_eq!(value["path"], path_str(&a));
+    assert_eq!(value["unsaved"], false);
     // 読み取りのツールは記録しない。
     assert!(edit_ids(&server, &a).is_empty());
     client.cancel().await?;
@@ -1375,6 +1376,139 @@ async fn mcp_054_concurrent_human_and_set_cells_edits_converge() -> anyhow::Resu
         canonical,
         "ウィンドウと正本が同じ内容に収束する"
     );
+    client.cancel().await?;
+    server.stop().await
+}
+
+/// `list_documents` の各文書の `unsaved`（開いた順）。
+async fn unsaved_list(client: &crate::support::Client) -> anyhow::Result<Vec<serde_json::Value>> {
+    let listed = call(client, "list_documents", json!({})).await?;
+    Ok(structured(&listed)["documents"]
+        .as_array()
+        .expect("documents")
+        .iter()
+        .map(|document| json!([document["name"], document["unsaved"]]))
+        .collect())
+}
+
+#[tokio::test]
+async fn mcp_055_list_documents_reports_unsaved_until_cmd_s() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n")?;
+    let b = server.write("b.md", "b\n")?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = crate::support::FakeWindow::open(&windows, &server, &a)?;
+    crate::support::FakeWindow::open(&windows, &server, &b)?;
+    let client = server.connect().await?;
+
+    window.type_at_end(&windows, "追記")?;
+
+    assert_eq!(
+        unsaved_list(&client).await?,
+        [json!(["a.md", true]), json!(["b.md", false])]
+    );
+
+    // Cmd+S（保存を書き終えてから戻る）。
+    windows.save(&window.label)?;
+
+    assert_eq!(std::fs::read_to_string(&a)?, "一\n追記");
+    assert_eq!(
+        unsaved_list(&client).await?,
+        [json!(["a.md", false]), json!(["b.md", false])]
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_056_agent_edit_is_unsaved_and_reverting_it_clears_unsaved() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "一\n二\n三\n")?;
+    let windows = with_editor_core::sync::DocumentWindows::new();
+    let window = crate::support::FakeWindow::open(&windows, &server, &a)?;
+    let document = windows.document(&window.label).expect("文書");
+    let (_, mut events) = document.agent_edits_and_subscribe();
+    let client = server.connect().await?;
+    let read_first_line = || {
+        call(
+            &client,
+            "read_document",
+            json!({"path": path_str(&a), "startLine": 1, "endLine": 1}),
+        )
+    };
+
+    call_ok(
+        &client,
+        "replace_text",
+        json!({"path": path_str(&a), "oldText": "三", "newText": "参"}),
+    )
+    .await?;
+    let read = structured(&read_first_line().await?);
+
+    assert_eq!(read["content"], "1\t一");
+    assert_eq!(read["unsaved"], true, "範囲の外の編集でも文書全体の状態");
+    assert_eq!(
+        std::fs::read_to_string(&a)?,
+        "一\n二\n三\n",
+        "ファイルには書かない"
+    );
+
+    // 人間がウィンドウでそのエージェントの編集を取り消す。
+    let payload = events.try_recv()?.payload();
+    window.process(&windows)?;
+    crate::agent_edits::revert_in_window(&window, &windows, &payload)?;
+    window.process(&windows)?;
+
+    assert_eq!(content(&server, &a), "一\n二\n三\n");
+    assert_eq!(structured(&read_first_line().await?)["unsaved"], false);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_057_list_and_read_document_schemas_and_descriptions_have_unsaved() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+
+    let tools = client.list_all_tools().await?;
+    let tool = |name: &str| tools.iter().find(|t| t.name == name).expect(name);
+    let schema = |name: &str| {
+        serde_json::Value::Object(
+            tool(name)
+                .output_schema
+                .as_deref()
+                .expect("outputSchema")
+                .clone(),
+        )
+    };
+
+    let list = schema("list_documents");
+    let item = &list["properties"]["documents"]["items"];
+    // 要素の型は定義への参照のこともある。
+    let item = match item["$ref"].as_str() {
+        Some(reference) => {
+            let pointer = reference.trim_start_matches('#');
+            list.pointer(pointer).expect("documents の要素の定義")
+        }
+        None => item,
+    };
+    let read = schema("read_document");
+    for (name, object) in [("list_documents", item), ("read_document", &read)] {
+        assert_eq!(object["properties"]["unsaved"]["type"], "boolean", "{name}");
+        assert!(
+            object["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!("unsaved"))),
+            "{name} の unsaved は必須"
+        );
+        let description = tool(name).description.as_deref().unwrap_or_default();
+        assert!(description.contains("unsaved"), "{name}: {description}");
+        assert!(
+            description.contains("保存は人間が行う"),
+            "{name}: {description}"
+        );
+    }
     client.cancel().await?;
     server.stop().await
 }

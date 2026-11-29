@@ -193,6 +193,8 @@ pub struct DocumentSummary {
     pub line_count: usize,
     /// 文書の種類。表の文書（.csv・.tsv）なら `table`、それ以外は `text`。
     pub kind: DocumentKind,
+    /// 未保存か（今の内容が最後にファイルに書いた内容と違う）。`true` のとき、ディスクのファイルはアプリの内容より古い。
+    pub unsaved: bool,
 }
 
 /// `list_documents` の結果。
@@ -226,6 +228,9 @@ pub struct ReadDocumentOutput {
     pub line_count: usize,
     /// 各行を `{行番号}\t{行の内容}` にして `\n` でつないだもの。
     pub content: String,
+    /// 文書全体が未保存か（今の内容が最後にファイルに書いた内容と違う）。範囲を指定しても文書全体の状態。
+    /// `true` のとき、ディスクのファイルはアプリの内容より古い。
+    pub unsaved: bool,
 }
 
 /// `get_outline` の入力。
@@ -618,7 +623,7 @@ impl WithEditorServer {
     }
 
     #[tool(
-        description = "アプリで開いている文書の一覧を、開いた順に返します。各文書のパス・ファイル名・行の数と、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）がわかります。",
+        description = "アプリで開いている文書の一覧を開いた順に返し、各文書のパス・ファイル名・行の数、種類（kind。表の文書の .csv・.tsv なら \"table\"、それ以外は \"text\"）と未保存かどうか（unsaved）がわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
         annotations(read_only_hint = true)
     )]
     fn list_documents(&self) -> Result<Json<ListDocumentsOutput>, ToolError> {
@@ -626,25 +631,35 @@ impl WithEditorServer {
             .registry
             .list()
             .iter()
-            .map(|document| DocumentSummary {
-                path: document.path().display().to_string(),
-                name: document.name(),
-                line_count: lines::count(&document.content()),
-                kind: DocumentKind::of(&document.path()),
+            .map(|document| {
+                let (content, unsaved) = {
+                    let state = document.lock();
+                    (state.content(), state.unsaved())
+                };
+                DocumentSummary {
+                    path: document.path().display().to_string(),
+                    name: document.name(),
+                    line_count: lines::count(&content),
+                    kind: DocumentKind::of(&document.path()),
+                    unsaved,
+                }
             })
             .collect();
         Ok(Json(ListDocumentsOutput { documents }))
     }
 
     #[tool(
-        description = "開いている文書の今の内容（保存前の編集を含む）を、各行に行番号を付けて返します。startLine・endLine で読む行の範囲を絞れます。",
+        description = "開いている文書の今の内容（保存前の編集を含む）を各行に行番号を付けて返し、startLine・endLine で読む行の範囲を絞れ、unsaved で文書全体が未保存かどうかがわかります。unsaved が true のときディスクのファイルはアプリの内容より古く、保存は人間が行うため、エージェントの編集は人間が保存するまでファイルに書かれません。",
         input_schema = schema_for_input::<ReadDocumentInput>().expect("read_document の inputSchema"),
         annotations(read_only_hint = true)
     )]
     fn read_document(&self, args: JsonObject) -> Result<Json<ReadDocumentOutput>, ToolError> {
         let args = ReadDocumentArgs::parse(&args)?;
         let document = self.find(&args.path)?;
-        let content = document.content();
+        let (content, unsaved) = {
+            let state = document.lock();
+            (state.content(), state.unsaved())
+        };
         let lines = lines::split(&content);
         let line_count = lines.len();
         let start = args.start_line.unwrap_or(1);
@@ -664,6 +679,7 @@ impl WithEditorServer {
             path: document.path().display().to_string(),
             line_count,
             content,
+            unsaved,
         }))
     }
 
@@ -1191,6 +1207,32 @@ mod tests {
             serde_json::to_string(summary).unwrap().contains("\"kind\""),
             "list_documents の outputSchema に kind"
         );
+        // MCP-057: unsaved は boolean で必須。
+        let list_schema = serde_json::Value::Object(list.output_schema.as_deref().unwrap().clone());
+        let summary_ref = list_schema["properties"]["documents"]["items"]["$ref"]
+            .as_str()
+            .and_then(|r| r.rsplit('/').next())
+            .expect("documents の各要素の $ref");
+        let item = list_schema
+            .get("$defs")
+            .or_else(|| list_schema.get("definitions"))
+            .and_then(|defs| defs.get(summary_ref))
+            .expect("DocumentSummary の定義");
+        assert_eq!(item["properties"]["unsaved"]["type"], "boolean");
+        assert!(
+            item["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("unsaved"))
+        );
+        let read_schema = serde_json::Value::Object(read.output_schema.as_deref().unwrap().clone());
+        assert_eq!(read_schema["properties"]["unsaved"]["type"], "boolean");
+        assert!(
+            read_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("unsaved"))
+        );
         assert_eq!(required("set_cells"), ["cells", "path"]);
         assert_eq!(required("insert_rows"), ["path", "rows"]);
         assert_eq!(required("delete_rows"), ["path", "rows"]);
@@ -1218,6 +1260,14 @@ mod tests {
                     "行・列の番号は read_table で読んだ番号（1 から）で、指した場所の今の値の照合が要る"
                 ),
                 "{name} の説明"
+            );
+        }
+        for name in ["list_documents", "read_document"] {
+            let text = description(name);
+            assert!(text.contains("unsaved"), "{name} の説明に unsaved");
+            assert!(
+                text.contains("保存は人間が行う"),
+                "{name} の説明に保存は人間"
             );
         }
         assert!(description("insert_rows").contains("列を足すときは insert_columns を使う"));
