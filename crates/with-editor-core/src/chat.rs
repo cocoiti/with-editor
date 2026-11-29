@@ -65,8 +65,8 @@ pub enum Author {
     },
 }
 
-/// メッセージに付ける、開いている 1 つの文書。`list_documents` の要素から `version`・`active`・`focused` を除き、
-/// 文書の ID を足したもの。送った時点の写しなので、今の版と取り違えて `baseVersion` に渡されないよう版は持たない。
+/// メッセージに付ける、開いている 1 つの文書。`list_documents` の要素から `version`・`active`・`focused` を除いた
+/// もの。送った時点の写しなので、今の版と取り違えて `baseVersion` に渡されないよう版は持たない。
 /// 送った時点に人が選んでいた文書は [`ChatContext::focused_document_id`] が示す（`docs/spec/chat.md` の「メッセージ」）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -86,9 +86,10 @@ pub struct OpenDocument {
 }
 
 impl OpenDocument {
-    /// 文書の ID と `list_documents` の要素から作る。`version`・`active`・`focused` は捨てる。
-    pub fn new(document_id: String, summary: DocumentSummary) -> Self {
+    /// `list_documents` の要素から作る。`version`・`active`・`focused` は捨てる。
+    pub fn new(summary: DocumentSummary) -> Self {
         let DocumentSummary {
+            document_id,
             path,
             name,
             line_count,
@@ -129,12 +130,10 @@ impl ChatContext {
         let open_documents: Vec<OpenDocument> = registry
             .list()
             .iter()
-            .filter_map(|document| {
-                Some(OpenDocument::new(
-                    windows.id_of(document)?,
-                    // active・focused は捨てるので、選びは見ない。
-                    document_summary(document, &HumanSelection::default()),
-                ))
+            .filter(|document| windows.id_of(document).is_some())
+            // active・focused は捨てるので、選びは見ない。
+            .map(|document| {
+                OpenDocument::new(document_summary(document, &HumanSelection::default()))
             })
             .collect();
         let focused_document_id =

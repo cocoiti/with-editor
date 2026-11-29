@@ -242,6 +242,11 @@ impl EditIds {
         Self::with_prefix("ext")
     }
 
+    /// 文書の ID の番号（`doc-{番号}`。`docs/spec/mcp.md` の「文書の指し方」）。文書を開いた（作った・復元した）順に振る。
+    pub fn documents() -> Self {
+        Self::with_prefix("doc")
+    }
+
     fn with_prefix(prefix: &'static str) -> Self {
         Self {
             prefix,

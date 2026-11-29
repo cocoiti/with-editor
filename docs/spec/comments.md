@@ -5,7 +5,7 @@
 
 スレッドは本体のメモリだけに持ち、ファイルには残さない。タブ（文書）を閉じたら、その文書のスレッドは消える（[ADR](../adr/2026-11-29-comments-in-memory-sticky-range.md)）。範囲は本文の変更（人・エージェント・アプリの外・取り消し）に合わせて動く。人は文書のウィンドウで、選んだ範囲にコメントを付け、右の欄の「コメント」でスレッドを読み、返信し、解決する。この領域は、スレッドと返信の形、範囲の追跡、解決、寿命、MCP のツール、イベント、文書のウィンドウでの見せ方と操作を扱う。
 
-ツールの結果・`description`・`outputSchema`・エラーの形と、`path` の解決・`NOT_OPEN` は [mcp.md](mcp.md) の「ツール」「エラー」「文書の範囲」と同じ。イベントの流れの接続の規則は [chat.md](chat.md) の「イベントの流れ」で扱う。
+ツールの結果・`description`・`outputSchema`・エラーの形と、`path` の解決・`path` か `documentId` での文書の指し方・`NOT_OPEN` は [mcp.md](mcp.md) の「ツール」「エラー」「文書の範囲」「文書の指し方」と同じ。イベントの流れの接続の規則は [chat.md](chat.md) の「イベントの流れ」で扱う。
 
 ## 用語
 | 用語 | 意味 |
@@ -21,7 +21,7 @@
 ### スレッド
 - 形: `{"threadId", "documentId", "path", "state", "rangeDeleted", "startLine", "endLine", "quotedText", "currentText", "comments", "createdAt", "resolvedAt"}`
   - `threadId`: `thread-{番号}`（例 `thread-1`）。番号はアプリを起動してからの通し番号で 1 から、文書をまたいで振る。閉じた文書のスレッドの番号もほかのスレッドに振り直さない
-  - `documentId`: スレッドの付いた文書の ID（[chat.md](chat.md) の用語の「文書の ID」）
+  - `documentId`: スレッドの付いた文書の ID（[mcp.md](mcp.md) の「文書の指し方」の文書の ID）
   - `path`: 文書の今のパス（[mcp.md](mcp.md) の `list_documents` の `path` と同じ）。`ファイルが見つかりません` の帯の「別の場所に保存」（[files.md](files.md) の「ファイルがなくなったとき」）でパスが変われば、変わったあとのもの
   - `state`: `"open"` か `"resolved"`
   - `rangeDeleted`: 範囲の文字がすべて消えたかどうか（下の「範囲」）
@@ -70,13 +70,13 @@
 
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
-| `list_comments` | 任意で `path`、任意で `includeResolved`（真偽、既定 `false`） | `{"threads": [スレッド]}` |
-| `add_comment` | `path`・`anchorText`・`text` | `{"threadId", "commentId", "startLine", "endLine"}` |
+| `list_comments` | 任意で `path` か `documentId`、任意で `includeResolved`（真偽、既定 `false`） | `{"threads": [スレッド]}` |
+| `add_comment` | `path` か `documentId`、`anchorText`・`text` | `{"threadId", "commentId", "startLine", "endLine"}` |
 | `reply_comment` | `threadId`・`text` | `{"commentId", "state"}`。`state` は返信したあとのスレッドの `state`（いつも `"open"`） |
 | `resolve_comment` | `threadId` | `{"threadId", "state": "resolved"}` |
 
 `list_comments`:
-- `path` を指したときはその文書の、指さないときは開いているすべての文書のスレッドを返す。開いている文書がなければ `threads` は空の配列
+- `path` か `documentId` で文書を指したときはその文書の、指さないときは開いているすべての文書のスレッドを返す。開いている文書がなければ `threads` は空の配列
 - `includeResolved` が `false`（または省略）なら解決済みでないスレッドだけ、`true` なら解決済みも含めて返す
 - 並び: 文書の開いた順（`list_documents` の順）。1 つの文書の中は範囲の始まりの順（同じなら作った順）で、`rangeDeleted` が `true` のものはその文書の最後に作った順で並べる
 - `description` は日本語 1〜2 文で、文書の範囲に付いたコメントのスレッドを返すこと、人がアプリでコメントを付けると `http://127.0.0.1:{ポート}/events` の SSE に `comment.added` が届くことを書く。`{ポート}` は `tools/list` に答えたときに待ち受けているポート
@@ -99,8 +99,8 @@
 どのツールも `tools/list` に `outputSchema` を付ける。
 
 エラー（形は [mcp.md](mcp.md) の「エラー」。何も変えない）:
-- `path` が開いている文書でない: `NOT_OPEN`（[mcp.md](mcp.md)）。`path` が絶対パスでない: `INVALID_ARGUMENT: path は絶対パスで指定してください: {path}`
-- `add_comment` の `path` がない: `INVALID_ARGUMENT: path は絶対パスで指定してください: {path}`（`{path}` は空）
+- `path`・`documentId` が開いている文書でない: `NOT_OPEN`（[mcp.md](mcp.md)）。`path` が絶対パスでない: `INVALID_ARGUMENT: path は絶対パスで指定してください: {path}`
+- `path` と `documentId` の両方がある（`list_comments`・`add_comment`）・`add_comment` でどちらもない・`documentId` が文字列でないか空: [mcp.md](mcp.md) の「文書の指し方」と同じ `INVALID_ARGUMENT`
 - `includeResolved` が真偽でない: `INVALID_ARGUMENT: includeResolved は true か false で指定してください。`
 - `text` がない・文字列でない・「コメントの文」に合わない: `INVALID_ARGUMENT: text は空でない 5000 文字までの文字列で指定してください。`
 - `threadId` がない・文字列でない・空: `INVALID_ARGUMENT: threadId は list_comments が返した文字列で指定してください。`
