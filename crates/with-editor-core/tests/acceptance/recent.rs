@@ -167,7 +167,7 @@ async fn file_199_same_names_get_the_parent_folders() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn file_200_choosing_a_deleted_or_binary_file_shows_the_dialog_and_drops_it()
+async fn file_252_choosing_a_deleted_or_binary_file_shows_the_dialog_and_drops_it()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "a\n")?;
@@ -189,20 +189,16 @@ async fn file_200_choosing_a_deleted_or_binary_file_shows_the_dialog_and_drops_i
     fs::remove_file(&a)?;
     let error = choose(&windows, &server, &recent, &a).unwrap_err();
     let notice = error.notice();
-    assert_eq!(notice.title, "開けません");
-    assert!(
-        notice.body.starts_with("開けません: ") && notice.body.len() > "開けません: ".len(),
-        "{}",
-        notice.body
-    );
+    assert_eq!(notice.title, "書類“a.md”を開けませんでした。");
+    assert_eq!(notice.body, "ファイルが見つかりません。");
     assert_eq!(labels(&recent), ["other.md", "bin.md"]);
     assert!(!record_paths(&server).contains(&a_canonical));
 
     fs::write(&bin, b"ab\x00cd")?;
     let error = choose(&windows, &server, &recent, &bin).unwrap_err();
     let notice = error.notice();
-    assert_eq!(notice.title, "開けません");
-    assert_eq!(notice.body, "テキストのファイルではないため開けません");
+    assert_eq!(notice.title, "書類“bin.md”を開けませんでした。");
+    assert_eq!(notice.body, "テキストのファイルではありません。");
     assert_eq!(labels(&recent), ["other.md"]);
     assert!(!record_paths(&server).contains(&bin_canonical));
     Ok(())

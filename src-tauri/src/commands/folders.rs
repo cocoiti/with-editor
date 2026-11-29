@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 use with_editor_core::{
     document::Registry,
+    files::cannot_open_notice,
     folders::{self, Entry},
     sync::DocumentWindows,
 };
@@ -18,10 +19,11 @@ use crate::{
     commands::document::present_in, files::show_notice, folders::FolderWatches, tabs::TabState,
 };
 
-/// フォルダを選ぶ画面を出す（メニューの「フォルダを開く…」と同じ）。
+/// フォルダを選ぶ画面を出す（メニューの「フォルダを開く…」と同じ）。開けなかったことは呼んだウィンドウ（開始
+/// ウィンドウ）のシートで知らせる。
 #[tauri::command]
-pub fn open_folder_dialog<R: Runtime>(app: AppHandle<R>) {
-    crate::folders::open_folder(&app);
+pub fn open_folder_dialog<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>) {
+    crate::folders::open_folder(&app, Some(window.label().to_owned()));
 }
 
 /// [`folder_list`] で読めなかった理由。
@@ -104,7 +106,8 @@ pub fn folder_watch<R: Runtime>(
 }
 
 /// 呼んだフォルダのウィンドウのサイドバーで押したファイル `path`（たどったパス）を、そのウィンドウの新しいタブで
-/// 開く（すでにほかのタブで開いていれば、そのタブを選んでそのウィンドウを前に出す）。開けなければダイアログを出す。
+/// 開く（すでにほかのタブで開いていれば、そのタブを選んでそのウィンドウを前に出す）。開けなければ、そのフォルダの
+/// ウィンドウのシートでダイアログを出す。
 #[tauri::command]
 pub fn folder_open_file<R: Runtime>(
     app: AppHandle<R>,
@@ -119,7 +122,7 @@ pub fn folder_open_file<R: Runtime>(
     {
         Ok(opened) => opened,
         Err(e) => {
-            show_notice(&app, &e.notice());
+            show_notice(&app, Some(window.label()), &e.notice());
             return Ok(());
         }
     };
@@ -127,7 +130,8 @@ pub fn folder_open_file<R: Runtime>(
         Ok(_) => crate::recent::record_document(&app, &opened.document),
         Err(e) => show_notice(
             &app,
-            &folders::open_error_notice(&std::io::Error::other(e.to_string())),
+            Some(window.label()),
+            &cannot_open_notice(&path, e.to_string()),
         ),
     }
     Ok(())

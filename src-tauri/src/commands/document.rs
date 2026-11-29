@@ -15,7 +15,7 @@ use tauri::{
 };
 use with_editor_core::{
     document::{LineEnding, Registry},
-    files::{CANNOT_CREATE_TITLE, CANNOT_OPEN_TITLE, Notice},
+    files::{CANNOT_CREATE_TITLE, Notice, cannot_open_notice},
     sync::{DocumentWindows, OpenedWindow, Relocation, SyncError},
     text::Charset,
 };
@@ -70,7 +70,7 @@ pub fn open_document_window<R: Runtime>(app: AppHandle<R>, path: String) -> Resu
 
 /// [`open_document_window`] の本体。メニューや起動のときからも呼ぶ。開いた（前に出した）ウィンドウを返す。
 /// 開いたパスを最近使った項目の先頭に足す（`crate::recent::record`）。
-/// 開けなかったときは、知らせるダイアログ（題名 `開けません`）を返す。
+/// 開けなかったときは、知らせるダイアログ（題名 `書類“{ファイル名}”を開けませんでした。`）を返す。
 pub fn open_document_window_at<R: Runtime>(
     app: &AppHandle<R>,
     path: &Path,
@@ -79,10 +79,7 @@ pub fn open_document_window_at<R: Runtime>(
         .state::<DocumentWindows>()
         .open(&app.state::<Registry>(), path)
         .map_err(|e| e.notice())?;
-    let window = present(app, &opened).map_err(|e| Notice {
-        title: CANNOT_OPEN_TITLE,
-        body: format!("開けません: {e}"),
-    })?;
+    let window = present(app, &opened).map_err(|e| cannot_open_notice(path, e.to_string()))?;
     crate::recent::record_document(app, &opened.document);
     Ok(window)
 }
@@ -94,10 +91,7 @@ pub fn open_untitled_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWin
     let opened = app
         .state::<DocumentWindows>()
         .open_untitled(&app.state::<Registry>());
-    present(app, &opened).map_err(|e| Notice {
-        title: CANNOT_CREATE_TITLE,
-        body: format!("作れません: {e}"),
-    })
+    present(app, &opened).map_err(|e| Notice::new(CANNOT_CREATE_TITLE, format!("作れません: {e}")))
 }
 
 /// 開いた文書をタブに置いて選び（`docs/spec/app.md` の「開く先」）、そのウィンドウを最小化から戻して前に出す。

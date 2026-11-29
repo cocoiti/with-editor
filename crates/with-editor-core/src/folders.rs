@@ -21,7 +21,7 @@ use notify::{Event, RecursiveMode, Watcher};
 use serde::Serialize;
 
 use crate::{
-    files::{CANNOT_OPEN_TITLE, Notice},
+    files::{Notice, unreadable_reason},
     save::window_title,
     tabs::FOLDER_SEPARATOR,
 };
@@ -156,12 +156,18 @@ pub fn resolve(chosen: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
-/// フォルダを開けなかったことを知らせるダイアログ（題名 `開けません`・本文 `開けません: {理由}`）。
-pub fn open_error_notice(error: &io::Error) -> Notice {
-    Notice {
-        title: CANNOT_OPEN_TITLE,
-        body: format!("開けません: {error}"),
-    }
+/// フォルダの名前 `name` を開けなかったときのダイアログの題名 `フォルダ“{フォルダ名}”を開けませんでした。`。
+pub fn cannot_open_folder_title(name: &str) -> String {
+    format!("フォルダ“{name}”を開けませんでした。")
+}
+
+/// フォルダ `folder`（選んだパス）を開けなかったことを知らせるダイアログ（題名 [`cannot_open_folder_title`]・本文は
+/// 開けない理由 [`unreadable_reason`]。`docs/spec/folders.md` の「フォルダを開く」）。
+pub fn open_error_notice(folder: &Path, error: &io::Error) -> Notice {
+    Notice::new(
+        cannot_open_folder_title(&folder_name(folder)),
+        unreadable_reason(error),
+    )
 }
 
 /// フォルダの名前（ルートなら `/`）。
@@ -509,9 +515,20 @@ mod tests {
         fs::write(&file, "x").unwrap();
         assert!(resolve(&file).is_err());
         let missing = resolve(&dir.path().join("none")).unwrap_err();
-        let notice = open_error_notice(&missing);
-        assert_eq!(notice.title, "開けません");
-        assert!(notice.body.starts_with("開けません: "), "{}", notice.body);
+        let notice = open_error_notice(&dir.path().join("none"), &missing);
+        assert_eq!(notice.title, "フォルダ“none”を開けませんでした。");
+        assert_eq!(notice.body, "ファイルが見つかりません。");
+        let denied = open_error_notice(
+            Path::new("/d/locked"),
+            &io::Error::from(io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(
+            denied,
+            Notice::new(
+                "フォルダ“locked”を開けませんでした。",
+                "読み込む権限がありません。"
+            )
+        );
     }
 
     #[test]

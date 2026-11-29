@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, ipc::Response};
 use with_editor_core::{
     document::{OpenError, Registry},
-    files::{CANNOT_OPEN_TITLE, Notice},
+    files::cannot_open_notice,
     preview::{self, LinkError},
     sync::DocumentWindows,
 };
@@ -90,17 +90,15 @@ pub fn preview_open_link<R: Runtime>(
             });
         }
         Err(e) => {
-            show_notice(&app, &e.notice());
+            show_notice(&app, Some(window.label()), &e.notice());
             return Ok(LinkOutcome::Dialog);
         }
     };
     if let Err(e) = present_in(&app, Some(window.label()), &opened) {
         show_notice(
             &app,
-            &Notice {
-                title: CANNOT_OPEN_TITLE,
-                body: format!("開けません: {e}"),
-            },
+            Some(window.label()),
+            &cannot_open_notice(&file, e.to_string()),
         );
         return Ok(LinkOutcome::Dialog);
     }

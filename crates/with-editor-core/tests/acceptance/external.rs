@@ -642,7 +642,7 @@ async fn file_050_save_as_an_open_document_shows_a_dialog_and_changes_nothing() 
     assert_eq!(
         error.notice(),
         Some(Notice {
-            title: "保存できません",
+            title: "保存できません".into(),
             body: "すでに開いている文書です".into(),
         })
     );

@@ -144,7 +144,8 @@ async fn file_021_symlink_to_an_open_file_returns_its_window() -> anyhow::Result
 
 #[cfg(unix)]
 #[tokio::test]
-async fn file_023_unreadable_file_is_not_opened() -> anyhow::Result<()> {
+async fn file_248_unreadable_file_is_not_opened_and_the_dialog_says_no_read_permission()
+-> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let server = TestServer::start().await?;
@@ -155,13 +156,21 @@ async fn file_023_unreadable_file_is_not_opened() -> anyhow::Result<()> {
 
     let result = windows.open(&server.registry, &noread);
     fs::set_permissions(&noread, fs::Permissions::from_mode(0o644))?;
+    if result.is_ok() {
+        // root で動いていて権限を外しても読める。
+        client.cancel().await?;
+        return server.stop().await;
+    }
 
     let error = result.unwrap_err();
     assert!(matches!(error, OpenError::Io { .. }));
-    let notice = error.notice();
-    assert_eq!(notice.title, "開けません");
-    let reason = notice.body.strip_prefix("開けません: ").unwrap();
-    assert!(!reason.is_empty());
+    assert_eq!(
+        error.notice(),
+        Notice::new(
+            "書類“noread.md”を開けませんでした。",
+            "読み込む権限がありません。"
+        )
+    );
     assert!(windows.is_empty());
     assert_eq!(list_documents(&client).await?, json!([]));
     client.cancel().await?;
@@ -171,12 +180,9 @@ async fn file_023_unreadable_file_is_not_opened() -> anyhow::Result<()> {
 /// PNG の画像の中身（シグネチャと IHDR の長さ。`00` を含む）。
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
 
-/// 開けなかったときのダイアログ（題名 `開けません`）。
-fn cannot_open(body: &str) -> Notice {
-    Notice {
-        title: "開けません",
-        body: body.into(),
-    }
+/// ファイル `name` を開けなかったときのダイアログ（題名 `書類“{name}”を開けませんでした。`）。
+fn cannot_open(name: &str, body: &str) -> Notice {
+    Notice::new(format!("書類“{name}”を開けませんでした。"), body)
 }
 
 #[tokio::test]
@@ -230,7 +236,7 @@ async fn file_120_json_makefile_and_dotfile_open_as_text_and_upper_csv_as_table(
 }
 
 #[tokio::test]
-async fn file_121_png_and_a_text_with_nul_are_not_opened() -> anyhow::Result<()> {
+async fn file_249_png_and_a_text_with_nul_are_not_opened() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let png = server.dir().join("a.png");
     fs::write(&png, PNG)?;
@@ -239,14 +245,36 @@ async fn file_121_png_and_a_text_with_nul_are_not_opened() -> anyhow::Result<()>
     let windows = DocumentWindows::new();
     let client = server.connect().await?;
 
-    for path in [&png, &nul] {
+    for (path, name) in [(&png, "a.png"), (&nul, "a.txt")] {
         let error = windows.open(&server.registry, path).unwrap_err();
         assert!(matches!(error, OpenError::Binary { .. }), "{error}");
         assert_eq!(
             error.notice(),
-            cannot_open("テキストのファイルではないため開けません")
+            cannot_open(name, "テキストのファイルではありません。")
         );
     }
+    assert!(windows.is_empty());
+    assert_eq!(list_documents(&client).await?, json!([]));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn file_250_a_file_whose_charset_cannot_be_determined_is_not_opened() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let odd = server.dir().join("odd.txt");
+    // UTF-16 LE の BOM のあとが奇数の長さ。
+    fs::write(&odd, b"\xff\xfe\x41")?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    let error = windows.open(&server.registry, &odd).unwrap_err();
+
+    assert!(matches!(error, OpenError::Undetermined { .. }), "{error}");
+    assert_eq!(
+        error.notice(),
+        cannot_open("odd.txt", "文字コードを判別できません。")
+    );
     assert!(windows.is_empty());
     assert_eq!(list_documents(&client).await?, json!([]));
     client.cancel().await?;
@@ -1250,7 +1278,7 @@ async fn file_150_unreadable_file_shows_the_cannot_reopen_sheet_with_the_reason(
         fs::set_permissions(&a, fs::Permissions::from_mode(0o644))?;
         return server.stop().await;
     }
-    // 「開く」の `開けません: {理由}` の理由（同じく読めないファイルを開いたとき）。
+    // 「開く」の開けない理由（同じく読めないファイルを開いたとき）。
     let other = server.write("other.txt", "x")?;
     fs::set_permissions(&other, fs::Permissions::from_mode(0o000))?;
     let open_notice = windows.open(&server.registry, &other).unwrap_err().notice();
@@ -1263,12 +1291,8 @@ async fn file_150_unreadable_file_shows_the_cannot_reopen_sheet_with_the_reason(
     assert!(matches!(error, ReopenError::Unreadable(_)), "{error:?}");
     let sheet = error.failure("a.txt").expect("シートが出る");
     assert_eq!(sheet.title, "“a.txt”を開き直せません");
-    let reason = open_notice
-        .body
-        .strip_prefix("開けません: ")
-        .expect("開けません: {理由}");
-    assert!(!sheet.body.is_empty());
-    assert_eq!(sheet.body, reason, "理由は「開く」と同じ文");
+    assert_eq!(sheet.body, "読み込む権限がありません。");
+    assert_eq!(sheet.body, open_notice.body, "理由は「開く」と同じ文");
     assert_eq!(read_content(&client, &a).await?, "1\tabc");
     assert_eq!(encoding_shown(&windows, &window.label), "UTF-8");
     client.cancel().await?;

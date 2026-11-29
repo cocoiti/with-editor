@@ -270,7 +270,8 @@ async fn folder_006_closing_every_tab_keeps_the_folder_window() -> anyhow::Resul
 
 #[cfg(unix)]
 #[test]
-fn folder_009_a_folder_that_cannot_be_read_is_not_opened() -> anyhow::Result<()> {
+fn folder_031_a_folder_that_cannot_be_read_is_not_opened_and_the_dialog_names_it()
+-> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir()?;
     let locked = dir.path().join("locked");
@@ -282,9 +283,9 @@ fn folder_009_a_folder_that_cannot_be_read_is_not_opened() -> anyhow::Result<()>
     let Err(e) = result else {
         return Ok(());
     };
-    let notice = folders::open_error_notice(&e);
-    assert_eq!(notice.title, "開けません");
-    assert_eq!(notice.body, format!("開けません: {e}"));
+    let notice = folders::open_error_notice(&locked, &e);
+    assert_eq!(notice.title, "フォルダ“locked”を開けませんでした。");
+    assert_eq!(notice.body, "読み込む権限がありません。");
     Ok(())
 }
 
@@ -639,7 +640,7 @@ async fn folder_022_a_deleted_file_leaves_the_list_but_its_tab_stays_missing() -
 }
 
 #[tokio::test]
-async fn folder_025_a_binary_file_in_the_sidebar_is_not_opened() -> anyhow::Result<()> {
+async fn folder_032_a_binary_file_in_the_sidebar_is_not_opened() -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let folder = notes(&server)?;
     fs::write(folder.join("img.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?;
@@ -652,8 +653,8 @@ async fn folder_025_a_binary_file_in_the_sidebar_is_not_opened() -> anyhow::Resu
         .open(&server.registry, folder.join("img.png"))
         .unwrap_err();
     let notice = error.notice();
-    assert_eq!(notice.title, "開けません");
-    assert_eq!(notice.body, "テキストのファイルではないため開けません");
+    assert_eq!(notice.title, "書類“img.png”を開けませんでした。");
+    assert_eq!(notice.body, "テキストのファイルではありません。");
     assert!(windows.is_empty());
     assert!(tabs.window(&label).unwrap().tabs().is_empty());
     server.stop().await

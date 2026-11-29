@@ -168,7 +168,7 @@ async fn file_155_choosing_an_open_document_shows_a_dialog_and_changes_nothing()
     assert_eq!(
         error.notice(),
         Some(Notice {
-            title: "保存できません",
+            title: "保存できません".into(),
             body: "すでに開いている文書です".into(),
         })
     );
@@ -187,7 +187,7 @@ async fn file_155_choosing_an_open_document_shows_a_dialog_and_changes_nothing()
     assert_eq!(
         error.notice(),
         Notice {
-            title: "作れません",
+            title: "作れません".into(),
             body: "すでに開いている文書です".into(),
         }
     );
@@ -361,7 +361,7 @@ async fn file_161_unwritable_folder_shows_the_banner_or_the_dialog_and_changes_n
     assert_eq!(
         error.notice(),
         Notice {
-            title: "作れません",
+            title: "作れません".into(),
             body: "作れません: 書き込みの権限がありません".into(),
         }
     );
@@ -429,7 +429,7 @@ async fn file_164_replacing_an_unopened_file_and_an_existing_md_for_a_name_witho
     assert_eq!(
         error.notice(),
         Some(Notice {
-            title: "保存できません",
+            title: "保存できません".into(),
             body: "memo.md は既にあります".into(),
         })
     );

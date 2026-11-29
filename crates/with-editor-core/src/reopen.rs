@@ -64,10 +64,10 @@ impl ReopenError {
                 title: format!("“{file_name}”を {} で開き直せません", charset.name()),
                 body: format!("{} として正しくない部分があります。", charset.name()),
             }),
-            // 理由は「開く」の `開けません: {理由}` と同じ文（`crate::files`）。
+            // 理由は「開く」の開けない理由と同じ文（`crate::files::unreadable_reason`）。
             Self::Unreadable(source) => Some(ReopenFailure {
                 title: format!("“{file_name}”を開き直せません"),
-                body: source.to_string(),
+                body: crate::files::unreadable_reason(source),
             }),
             Self::Missing | Self::Closed => None,
         }
@@ -140,10 +140,7 @@ mod tests {
         let denied = io::Error::from(io::ErrorKind::PermissionDenied);
         let failure = ReopenError::Unreadable(denied).failure("a.txt").unwrap();
         assert_eq!(failure.title, "“a.txt”を開き直せません");
-        assert_eq!(
-            failure.body,
-            io::Error::from(io::ErrorKind::PermissionDenied).to_string()
-        );
+        assert_eq!(failure.body, "読み込む権限がありません。");
         assert_eq!(ReopenError::Missing.failure("a.txt"), None);
         assert_eq!(ReopenError::Closed.failure("a.txt"), None);
     }

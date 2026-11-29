@@ -92,10 +92,7 @@ impl MoveError {
             Self::AlreadyOpen { .. } => ALREADY_OPEN_MESSAGE.to_owned(),
             Self::Io(e) => format!("移動できません: {}", e.reason()),
         };
-        Notice {
-            title: CANNOT_MOVE_TITLE,
-            body,
-        }
+        Notice::new(CANNOT_MOVE_TITLE, body)
     }
 }
 
@@ -121,10 +118,10 @@ impl Relocated {
     pub fn notice(&self) -> Option<Notice> {
         match self {
             Self::Moved => None,
-            Self::OriginalLeft(e) => Some(Notice {
-                title: CANNOT_MOVE_TITLE,
-                body: format!("元のファイルを削除できません: {}", e.reason()),
-            }),
+            Self::OriginalLeft(e) => Some(Notice::new(
+                CANNOT_MOVE_TITLE,
+                format!("元のファイルを削除できません: {}", e.reason()),
+            )),
         }
     }
 }

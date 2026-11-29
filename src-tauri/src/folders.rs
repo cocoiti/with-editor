@@ -129,8 +129,9 @@ impl FolderWatches {
 }
 
 /// OS のフォルダを選ぶ画面を出し（選べるのはフォルダ 1 つだけ）、選んだフォルダをフォルダのウィンドウで開く。
-/// 取り消したら何もしない。
-pub fn open_folder<R: Runtime>(app: &AppHandle<R>) {
+/// 取り消したら何もしない。開けなかったことは操作を始めたウィンドウ `origin`（「フォルダを開く…」を選んだときに前に
+/// あったウィンドウ・開始ウィンドウ）のシートで知らせる。
+pub fn open_folder<R: Runtime>(app: &AppHandle<R>, origin: Option<String>) {
     let handle = app.clone();
     app.dialog()
         .file()
@@ -146,15 +147,18 @@ pub fn open_folder<R: Runtime>(app: &AppHandle<R>) {
                 return;
             };
             let target = handle.clone();
-            crate::closing::on_main(&handle, move |_| open_folder_at(&target, &path));
+            crate::closing::on_main(&handle, move |_| {
+                open_folder_at(&target, &path, origin.as_deref());
+            });
         });
 }
 
 /// `chosen` のフォルダを、新しいフォルダのウィンドウで開く。同じフォルダ（シンボリックリンクを解いた先）をすでに
-/// 開いていれば、そのウィンドウを最小化から戻して前に出す。読めなければ `開けません: {理由}` のダイアログを出す。
-pub fn open_folder_at<R: Runtime>(app: &AppHandle<R>, chosen: &Path) {
+/// 開いていれば、そのウィンドウを最小化から戻して前に出す。読めなければ `フォルダ“{フォルダ名}”を開けませんでした。` の
+/// ダイアログを、ウィンドウ `origin` のシート（なければアプリのダイアログ）で出す。
+pub fn open_folder_at<R: Runtime>(app: &AppHandle<R>, chosen: &Path, origin: Option<&str>) {
     if let Err(e) = folders::resolve(chosen).and_then(|folder| show_folder(app, &folder)) {
-        show_notice(app, &folders::open_error_notice(&e));
+        show_notice(app, origin, &folders::open_error_notice(chosen, &e));
     }
 }
 

@@ -9,7 +9,7 @@
 //! OS のファイルを選ぶ画面・保存先を決める画面とダイアログを出すのは `src-tauri/src/files.rs`。
 
 use std::{
-    fmt,
+    fmt, io,
     path::{Path, PathBuf},
 };
 
@@ -18,8 +18,17 @@ use crate::{document::OpenError, save::SaveError};
 /// 拡張子のない名前に足す拡張子。
 pub const DEFAULT_EXTENSION: &str = "md";
 
-/// 開けないときのダイアログの題名。
-pub const CANNOT_OPEN_TITLE: &str = "開けません";
+/// 読む権限がないときの開けない理由（`docs/spec/files.md` の「知らせのダイアログ」の「開けないときの文」）。
+pub const NO_READ_PERMISSION_REASON: &str = "読み込む権限がありません。";
+
+/// ないとき（選んだあとになくなった、など）の開けない理由。
+pub const NOT_FOUND_REASON: &str = "ファイルが見つかりません。";
+
+/// バイナリのファイルの開けない理由。
+pub const NOT_TEXT_REASON: &str = "テキストのファイルではありません。";
+
+/// 文字コードを判別できないファイルの開けない理由。
+pub const UNDETERMINED_REASON: &str = "文字コードを判別できません。";
 
 /// 作れないときのダイアログの題名。
 pub const CANNOT_CREATE_TITLE: &str = "作れません";
@@ -36,22 +45,68 @@ pub const COPY_SUFFIX: &str = " のコピー";
 /// 開けない・作れないことを知らせる OS の警告のダイアログ（ボタンは「OK」の 1 つ）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    pub title: &'static str,
+    pub title: String,
     pub body: String,
 }
 
-impl OpenError {
-    /// 開けなかったことを知らせるダイアログ。
-    pub fn notice(&self) -> Notice {
-        let body = match self {
-            Self::Binary { .. } => "テキストのファイルではないため開けません".to_owned(),
-            Self::Undetermined { .. } => "文字コードを判別できないため開けません".to_owned(),
-            Self::Io { source, .. } => format!("開けません: {source}"),
-        };
-        Notice {
-            title: CANNOT_OPEN_TITLE,
-            body,
+impl Notice {
+    /// 題名 `title`・本文 `body` の知らせ。
+    pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            body: body.into(),
         }
+    }
+}
+
+/// ファイルを開けないときのダイアログの題名 `書類“{ファイル名}”を開けませんでした。`（ファイル名はパスでなく名前だけ）。
+pub fn cannot_open_title(name: &str) -> String {
+    format!("書類“{name}”を開けませんでした。")
+}
+
+/// パス `path` の名前（ダイアログに出す名前。名前がなければパスのまま）。
+pub fn display_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// 読めないときの開けない理由: 読む権限がなければ `読み込む権限がありません。`、なければ `ファイルが見つかりません。`、
+/// そのほかは OS のエラーの文（`docs/spec/files.md` の「開けないときの文」）。フォルダ・開き直す・戻すも同じ文にする。
+pub fn unreadable_reason(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => NO_READ_PERMISSION_REASON.to_owned(),
+        io::ErrorKind::NotFound => NOT_FOUND_REASON.to_owned(),
+        _ => error.to_string(),
+    }
+}
+
+/// ファイル `path` を理由 `reason` で開けなかったことを知らせるダイアログ（題名 [`cannot_open_title`]）。
+pub fn cannot_open_notice(path: &Path, reason: impl Into<String>) -> Notice {
+    Notice::new(cannot_open_title(&display_name(path)), reason)
+}
+
+impl OpenError {
+    /// 開けなかったファイルのパス。
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Io { path, .. } | Self::Binary { path } | Self::Undetermined { path } => path,
+        }
+    }
+
+    /// 開けない理由。読めるか（権限・ない・そのほか）→ バイナリか → 文字コードの順に決めた結果（[`crate::text`]）。
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Binary { .. } => NOT_TEXT_REASON.to_owned(),
+            Self::Undetermined { .. } => UNDETERMINED_REASON.to_owned(),
+            Self::Io { source, .. } => unreadable_reason(source),
+        }
+    }
+
+    /// 開けなかったことを知らせるダイアログ（題名 `書類“{ファイル名}”を開けませんでした。`・本文は開けない理由）。
+    pub fn notice(&self) -> Notice {
+        cannot_open_notice(self.path(), self.reason())
     }
 }
 
@@ -79,10 +134,7 @@ impl CreateError {
         let body = match self {
             Self::Exists { path } => exists_message(path),
         };
-        Notice {
-            title: CANNOT_CREATE_TITLE,
-            body,
-        }
+        Notice::new(CANNOT_CREATE_TITLE, body)
     }
 }
 
@@ -121,10 +173,7 @@ impl SaveAsError {
     /// `保存できません: {理由}` のこのダイアログで知らせる。
     pub fn first_save_notice(&self) -> Notice {
         match self {
-            Self::Save(e) => Notice {
-                title: CANNOT_SAVE_TITLE,
-                body: e.message(),
-            },
+            Self::Save(e) => Notice::new(CANNOT_SAVE_TITLE, e.message()),
             _ => self
                 .notice()
                 .expect("書けなかったとき以外はダイアログで知らせる"),
@@ -138,10 +187,7 @@ impl SaveAsError {
             Self::AlreadyOpen { .. } => ALREADY_OPEN_MESSAGE.to_owned(),
             Self::Save(_) => return None,
         };
-        Some(Notice {
-            title: CANNOT_SAVE_TITLE,
-            body,
-        })
+        Some(Notice::new(CANNOT_SAVE_TITLE, body))
     }
 }
 
@@ -179,26 +225,17 @@ impl DuplicateError {
     pub fn notice(&self) -> Notice {
         match self {
             Self::Create(e) => e.notice(),
-            Self::AlreadyOpen { .. } => Notice {
-                title: CANNOT_CREATE_TITLE,
-                body: ALREADY_OPEN_MESSAGE.to_owned(),
-            },
-            Self::Save(e) => Notice {
-                title: CANNOT_CREATE_TITLE,
-                body: format!("作れません: {}", e.reason()),
-            },
+            Self::AlreadyOpen { .. } => Notice::new(CANNOT_CREATE_TITLE, ALREADY_OPEN_MESSAGE),
+            Self::Save(e) => {
+                Notice::new(CANNOT_CREATE_TITLE, format!("作れません: {}", e.reason()))
+            }
         }
     }
 }
 
 /// `{ファイル名} は既にあります`。
 fn exists_message(path: &Path) -> String {
-    format!(
-        "{} は既にあります",
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-    )
+    format!("{} は既にあります", display_name(path))
 }
 
 /// 名前 `name` に拡張子があるか（`memo.` の空の拡張子と、`.env` の先頭の `.` は拡張子としない）。
@@ -315,41 +352,55 @@ mod tests {
     }
 
     #[test]
-    fn 開けないときの本文() {
+    fn 開けないときは題名に書類の名前を_本文に理由を書く() {
         let binary = OpenError::Binary {
             path: "/d/a.png".into(),
         };
         assert_eq!(
             binary.notice(),
-            Notice {
-                title: "開けません",
-                body: "テキストのファイルではないため開けません".into(),
-            }
+            Notice::new(
+                "書類“a.png”を開けませんでした。",
+                "テキストのファイルではありません。"
+            )
         );
 
         let undetermined = OpenError::Undetermined {
-            path: "/d/broken.txt".into(),
+            path: "/d/odd.txt".into(),
         };
         assert_eq!(
             undetermined.notice(),
-            Notice {
-                title: "開けません",
-                body: "文字コードを判別できないため開けません".into(),
-            }
+            Notice::new(
+                "書類“odd.txt”を開けませんでした。",
+                "文字コードを判別できません。"
+            )
         );
 
-        let io = OpenError::Io {
+        let denied = OpenError::Io {
             path: "/d/noread.md".into(),
             source: io::Error::from(io::ErrorKind::PermissionDenied),
         };
-        let notice = io.notice();
-        assert_eq!(notice.title, "開けません");
         assert_eq!(
-            notice.body,
-            format!(
-                "開けません: {}",
-                io::Error::from(io::ErrorKind::PermissionDenied)
+            denied.notice(),
+            Notice::new(
+                "書類“noread.md”を開けませんでした。",
+                "読み込む権限がありません。"
             )
+        );
+
+        let missing = OpenError::Io {
+            path: "/d/a.md".into(),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        };
+        assert_eq!(missing.notice().body, "ファイルが見つかりません。");
+    }
+
+    #[test]
+    fn 読めないそのほかの理由は_os_のエラーの文にする() {
+        let other = io::Error::other("Is a directory (os error 21)");
+        assert_eq!(unreadable_reason(&other), "Is a directory (os error 21)");
+        assert_eq!(
+            cannot_open_notice(Path::new("/d/sub/x.md"), "理由"),
+            Notice::new("書類“x.md”を開けませんでした。", "理由")
         );
     }
 
@@ -360,20 +411,14 @@ mod tests {
         };
         assert_eq!(
             open.notice(),
-            Some(Notice {
-                title: "保存できません",
-                body: "すでに開いている文書です".into(),
-            })
+            Some(Notice::new("保存できません", "すでに開いている文書です"))
         );
         let exists = SaveAsError::from(CreateError::Exists {
             path: "/d/memo.md".into(),
         });
         assert_eq!(
             exists.notice(),
-            Some(Notice {
-                title: "保存できません",
-                body: "memo.md は既にあります".into(),
-            })
+            Some(Notice::new("保存できません", "memo.md は既にあります"))
         );
         let save = SaveAsError::Save(SaveError::from(io::Error::from(
             io::ErrorKind::PermissionDenied,
@@ -388,10 +433,10 @@ mod tests {
         )));
         assert_eq!(
             save.first_save_notice(),
-            Notice {
-                title: "保存できません",
-                body: "保存できません: 書き込みの権限がありません".into(),
-            }
+            Notice::new(
+                "保存できません",
+                "保存できません: 書き込みの権限がありません"
+            )
         );
         let open = SaveAsError::AlreadyOpen {
             path: "/d/a.md".into(),
@@ -410,30 +455,21 @@ mod tests {
         };
         assert_eq!(
             open.notice(),
-            Notice {
-                title: "作れません",
-                body: "すでに開いている文書です".into(),
-            }
+            Notice::new("作れません", "すでに開いている文書です")
         );
         let exists = DuplicateError::from(CreateError::Exists {
             path: "/d/memo.md".into(),
         });
         assert_eq!(
             exists.notice(),
-            Notice {
-                title: "作れません",
-                body: "memo.md は既にあります".into(),
-            }
+            Notice::new("作れません", "memo.md は既にあります")
         );
         let save = DuplicateError::Save(SaveError::from(io::Error::from(
             io::ErrorKind::PermissionDenied,
         )));
         assert_eq!(
             save.notice(),
-            Notice {
-                title: "作れません",
-                body: "作れません: 書き込みの権限がありません".into(),
-            }
+            Notice::new("作れません", "作れません: 書き込みの権限がありません")
         );
     }
 

@@ -13,7 +13,7 @@ use tauri::{
 };
 use with_editor_core::{
     document::{Document, Registry},
-    files::{CANNOT_OPEN_TITLE, Notice},
+    files::cannot_open_notice,
     recent::{self, RecentFile, RecentItems},
     sync::DocumentWindows,
 };
@@ -80,8 +80,9 @@ pub fn clear<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// 項目を選んだとき: `path` を「開く…」で選んだときと同じに開いて一覧の先頭に動かす。すでに開いていれば、そのタブを
-/// 選んでウィンドウを前に出す。開けなければ「開く」と同じダイアログを出し、その項目を一覧から消す。
-pub fn open<R: Runtime>(app: &AppHandle<R>, path: &Path) {
+/// 選んでウィンドウを前に出す。開けなければ「開く」と同じダイアログを、選んだときに前にあったウィンドウ `origin` の
+/// シート（なければアプリのダイアログ）で出し、その項目を一覧から消す。
+pub fn open<R: Runtime>(app: &AppHandle<R>, path: &Path, origin: Option<String>) {
     let opened = match app
         .state::<DocumentWindows>()
         .open(&app.state::<Registry>(), path)
@@ -91,7 +92,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, path: &Path) {
             if let Some(recent) = app.try_state::<RecentItems>() {
                 recent.remove(path);
             }
-            crate::files::show_notice(app, &e.notice());
+            crate::files::show_notice(app, origin.as_deref(), &e.notice());
             return;
         }
     };
@@ -99,10 +100,8 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, path: &Path) {
         Ok(_) => record_document(app, &opened.document),
         Err(e) => crate::files::show_notice(
             app,
-            &Notice {
-                title: CANNOT_OPEN_TITLE,
-                body: format!("開けません: {e}"),
-            },
+            origin.as_deref(),
+            &cannot_open_notice(path, e.to_string()),
         ),
     }
 }

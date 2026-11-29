@@ -66,7 +66,7 @@ fn title(windows: &DocumentWindows, label: &str) -> String {
 
 fn notice(body: &str) -> Notice {
     Notice {
-        title: "保存できません",
+        title: "保存できません".into(),
         body: body.into(),
     }
 }
