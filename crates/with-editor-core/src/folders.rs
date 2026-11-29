@@ -1,9 +1,9 @@
 //! フォルダのウィンドウのサイドバー（`docs/spec/folders.md`）のうち、OS の画面に依らない部分: 開くフォルダを
 //! 決めること、フォルダの中身を読んで並べること、題名、見えている開いたフォルダの監視。
 //!
-//! 監視は見えている開いたフォルダだけを、それぞれ中のフォルダを含めずに `notify` で行う
-//! （`docs/adr/2026-11-29-folder-sidebar-watch-expanded-only.md`）。開いたフォルダそのものがなくなった・戻ってきた
-//! ことは、その親のフォルダを（中のフォルダを含めずに）監視して知る。
+//! 監視は見えている開いたフォルダだけを、それぞれ中のフォルダを含めずに行う。macOS は kqueue（[`kqueue`]）、
+//! ほかは `notify`（Linux は inotify）（`docs/adr/2026-11-29-folder-sidebar-watch-kqueue-on-macos.md`）。
+//! 開いたフォルダそのものがなくなった・戻ってきたことは、その親のフォルダを（中のフォルダを含めずに）監視して知る。
 //!
 //! エージェントには見せない（MCP のツールにフォルダの一覧を読むものはない。`docs/adr/2026-11-28-single-human-local-agents.md`）。
 //! Tauri には依存しない。フォルダを選ぶ画面・ダイアログ・イベントは `src-tauri/src/folders.rs`。
@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, RecursiveMode, Watcher};
 use serde::Serialize;
 
 use crate::{
@@ -25,6 +25,15 @@ use crate::{
     save::window_title,
     tabs::FOLDER_SEPARATOR,
 };
+
+#[cfg(target_os = "macos")]
+mod kqueue;
+
+/// フォルダの監視。macOS の FSEvents は混んでいると知らせが数秒遅れるので kqueue にする。
+#[cfg(target_os = "macos")]
+type DirWatcher = kqueue::KqueueDirWatcher;
+#[cfg(not(target_os = "macos"))]
+type DirWatcher = notify::RecommendedWatcher;
 
 /// 開いたフォルダの中の変化を知ってから読み直しを頼むまで待つ間（その間の変化はまとめる）。
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -242,7 +251,7 @@ pub struct FolderWatcher {
 }
 
 struct WatchInner {
-    watcher: RecommendedWatcher,
+    watcher: DirWatcher,
     /// 監視しているフォルダ（監視を始められたもの）。開いたフォルダの親を含む。
     watching: BTreeSet<PathBuf>,
 }
@@ -296,20 +305,23 @@ impl FolderWatcher {
             dirs: HashMap::from([(root.to_owned(), BTreeSet::from([root.to_owned()]))]),
         }));
         let (tx, rx) = mpsc::channel::<BTreeSet<PathBuf>>();
-        let watcher = notify::recommended_watcher({
-            let watched = Arc::clone(&watched);
-            move |event: notify::Result<Event>| {
-                let watched = lock(&watched);
-                let changed = match &event {
-                    Ok(event) => watched.changed_dirs(event),
-                    // 取りこぼしたかもしれないので、すべて読み直してもらう。
-                    Err(_) => watched.all(),
-                };
-                if !changed.is_empty() {
-                    let _ = tx.send(changed);
+        let watcher = DirWatcher::new(
+            {
+                let watched = Arc::clone(&watched);
+                move |event: notify::Result<Event>| {
+                    let watched = lock(&watched);
+                    let changed = match &event {
+                        Ok(event) => watched.changed_dirs(event),
+                        // 取りこぼしたかもしれないので、すべて読み直してもらう。
+                        Err(_) => watched.all(),
+                    };
+                    if !changed.is_empty() {
+                        let _ = tx.send(changed);
+                    }
                 }
-            }
-        })?;
+            },
+            notify::Config::default(),
+        )?;
         let inner = Arc::new(Mutex::new(WatchInner {
             watcher,
             watching: BTreeSet::new(),

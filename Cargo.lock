@@ -5397,6 +5397,7 @@ dependencies = [
  "encoding_rs",
  "futures",
  "getrandom 0.4.3",
+ "libc",
  "notify",
  "proptest",
  "rmcp",
