@@ -9,6 +9,18 @@
 - 各手順に「準備」「操作」「期待する結果」を書く。結果は画面で見える文言と状態で書く
 - 確かめた人・日付・結果は PR の本文に残す（このファイルには書かない）
 
+## 目次
+
+| ファイル | 内容 |
+|---|---|
+| [scaffold.md](scaffold.md) | 骨組み |
+| [app.md](app.md) | アプリの起動・設定 |
+| [editor.md](editor.md) | エディタ |
+| [files.md](files.md) | ファイルを開く・新しく作る |
+| [sync.md](sync.md) | 同時の変更の収束 |
+| [agent-edits.md](agent-edits.md) | エージェントの編集の見え方 |
+| [table.md](table.md) | 表の文書 |
+
 ## アプリの起動
 
 ```sh

@@ -11,7 +11,10 @@
 
 use tauri::{
     AppHandle, Emitter, Manager, Runtime,
-    menu::{Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder},
+    menu::{
+        CheckMenuItemBuilder, Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, Submenu,
+        SubmenuBuilder,
+    },
 };
 
 use crate::{
@@ -33,6 +36,8 @@ pub mod id {
     pub const UNDO: &str = "undo";
     pub const REDO: &str = "redo";
     pub const AGENT_EDITS: &str = "agent-edits";
+    pub const VIEW_TABLE: &str = "view-table";
+    pub const VIEW_TEXT: &str = "view-text";
     pub const NEXT_TAB: &str = "next-tab";
     pub const PREVIOUS_TAB: &str = "previous-tab";
 }
@@ -45,7 +50,35 @@ pub const MENU_REDO: &str = "menu-redo";
 /// 前にある文書のウィンドウに送る、「エージェントの編集」が選ばれたことのイベント（右の欄の一覧を出す・隠す）。
 pub const MENU_AGENT_EDITS: &str = "menu-agent-edits";
 
-/// 「表示」の項目（名前, ID, ショートカット）。前にある文書のウィンドウに効く（docs/spec/agent-edits.md の「編集の一覧」）。
+/// 前にある文書のウィンドウに送る、「表で表示」「テキストで表示」が選ばれたことのイベント（選んでいるタブに効く）。
+pub const MENU_VIEW_TABLE: &str = "menu-view-table";
+pub const MENU_VIEW_TEXT: &str = "menu-view-text";
+
+/// 「表示」の先頭の、表の文書の出し方の項目（名前, ID）。この順に並べ、ショートカットは付けない（docs/spec/table.md）。
+pub const VIEW_MODE_ITEMS: [(&str, &str); 2] = [
+    ("表で表示", id::VIEW_TABLE),
+    ("テキストで表示", id::VIEW_TEXT),
+];
+
+/// 表の文書のタブの中身の出し方（画面が `document_view_mode` で知らせる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewMode {
+    Table,
+    Text,
+}
+
+/// 前にある文書のウィンドウの選んでいるタブの出し方 `mode`（表の文書でない・前に文書のウィンドウがないときは
+/// `None`）での、「表で表示」「テキストで表示」の（押せるか, チェック）。[`VIEW_MODE_ITEMS`] の順。
+pub fn view_mode_states(mode: Option<ViewMode>) -> [(bool, bool); 2] {
+    let enabled = mode.is_some();
+    [
+        (enabled, mode == Some(ViewMode::Table)),
+        (enabled, mode == Some(ViewMode::Text)),
+    ]
+}
+
+/// 「表示」のほかの項目（名前, ID, ショートカット）。前にある文書のウィンドウに効く（docs/spec/agent-edits.md の「編集の一覧」）。
 pub const VIEW_ITEMS: [(&str, &str, &str); 1] =
     [("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E")];
 
@@ -144,9 +177,20 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         .build()
 }
 
-/// 文書の表示の項目を置く（docs/spec/agent-edits.md の「エージェントの編集」など）。
+/// 先頭に「表で表示」「テキストで表示」、区切りのあとに文書の表示の項目（docs/spec/agent-edits.md の
+/// 「エージェントの編集」など）を置く。表の出し方の項目は、前にある文書のウィンドウの選んでいるタブが表の文書の
+/// ときだけ押せる（[`set_view_mode_items`]）。開いたときは押せない。
 fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let mut menu = SubmenuBuilder::new(app, name);
+    for (text, item_id) in VIEW_MODE_ITEMS {
+        menu = menu.item(
+            &CheckMenuItemBuilder::with_id(item_id, text)
+                .enabled(false)
+                .checked(false)
+                .build(app)?,
+        );
+    }
+    menu = menu.separator();
     for (text, item_id, accelerator) in VIEW_ITEMS {
         menu = menu.item(
             &MenuItemBuilder::with_id(item_id, text)
@@ -192,6 +236,17 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::UNDO => send_to_front_document(app, MENU_UNDO),
         id::REDO => send_to_front_document(app, MENU_REDO),
         id::AGENT_EDITS => send_to_front_document(app, MENU_AGENT_EDITS),
+        // macOS はチェックの項目を押すとチェックを変えるので、画面の今の出し方に戻してから送る（画面は切り替えたら
+        // 知らせ直す）。
+        id::VIEW_TABLE | id::VIEW_TEXT => {
+            tabs::update_menu(app, front_document_label(app).as_deref());
+            let event = if event.id().as_ref() == id::VIEW_TABLE {
+                MENU_VIEW_TABLE
+            } else {
+                MENU_VIEW_TEXT
+            };
+            send_to_front_document(app, event);
+        }
         id::CLOSE_TAB => {
             if let Some(document) = front_document(app) {
                 crate::closing::request_close_tab(app, document);
@@ -244,6 +299,29 @@ pub fn set_tab_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
+            {
+                eprintln!("{item_id} を切り替えられない: {e}");
+            }
+        }
+    }
+}
+
+/// 「表で表示」「テキストで表示」のチェックと押せるかを、前にある文書のウィンドウの出し方 `mode` に合わせる。
+pub fn set_view_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<ViewMode>) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    let states = view_mode_states(mode);
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        for ((_, item_id), (enabled, checked)) in VIEW_MODE_ITEMS.into_iter().zip(states) {
+            if let Some(item) = submenu.get(item_id)
+                && let Some(item) = item.as_check_menuitem()
+                && let Err(e) = item
+                    .set_enabled(enabled)
+                    .and_then(|()| item.set_checked(checked))
             {
                 eprintln!("{item_id} を切り替えられない: {e}");
             }
@@ -311,6 +389,33 @@ mod tests {
     }
 
     #[test]
+    fn 表示の先頭は表で表示とテキストで表示() {
+        let items: Vec<_> = VIEW_MODE_ITEMS.iter().map(|(t, _)| *t).collect();
+        assert_eq!(items, ["表で表示", "テキストで表示"]);
+    }
+
+    #[test]
+    fn 表の出し方の項目は表の文書のときだけ押せ_今の出し方にチェックを付ける() {
+        assert_eq!(view_mode_states(None), [(false, false), (false, false)]);
+        assert_eq!(
+            view_mode_states(Some(ViewMode::Table)),
+            [(true, true), (true, false)]
+        );
+        assert_eq!(
+            view_mode_states(Some(ViewMode::Text)),
+            [(true, false), (true, true)]
+        );
+    }
+
+    #[test]
+    fn 画面の出し方の名前を読む() {
+        let read = |json: &str| serde_json::from_str::<Option<ViewMode>>(json).unwrap();
+        assert_eq!(read("\"table\""), Some(ViewMode::Table));
+        assert_eq!(read("\"text\""), Some(ViewMode::Text));
+        assert_eq!(read("null"), None);
+    }
+
+    #[test]
     fn 項目の_id_は互いに違う() {
         let ids = [
             id::NEW_FILE,
@@ -324,6 +429,8 @@ mod tests {
             id::UNDO,
             id::REDO,
             id::AGENT_EDITS,
+            id::VIEW_TABLE,
+            id::VIEW_TEXT,
             id::NEXT_TAB,
             id::PREVIOUS_TAB,
         ];

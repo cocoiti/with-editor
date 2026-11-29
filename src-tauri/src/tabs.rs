@@ -7,13 +7,19 @@
 //! [`TabState`] のロックは短く持ち、持ったまま文書（`DocumentWindows`）や保存の関数を呼ばない
 //! （保存の状態の知らせは文書のロックの中から来て、ここのロックを取るため）。
 
-use std::sync::{Mutex, MutexGuard};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard},
+};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use with_editor_core::{save::window_title, sync::DocumentWindows, tabs::Tabs};
 
-use crate::{closing::front_document_label, menu};
+use crate::{
+    closing::front_document_label,
+    menu::{self, ViewMode},
+};
 
 /// 文書のウィンドウの画面に、タブの並びと選んでいるタブを送るイベント。中身は [`TabsPayload`]。
 pub const DOCUMENT_TABS: &str = "document-tabs";
@@ -35,6 +41,32 @@ impl TabState {
     /// ウィンドウ `label` の選んでいるタブの文書の ID。
     pub fn selected(&self, label: &str) -> Option<String> {
         self.lock().window(label).map(|w| w.selected().to_owned())
+    }
+}
+
+/// 文書のウィンドウごとの、選んでいるタブの出し方（画面が `document_view_mode` で知らせる。表の文書でなければ
+/// `None`）。メニューの「表で表示」「テキストで表示」は、前にある文書のウィンドウのものに合わせる。
+#[derive(Debug, Default)]
+pub struct ViewModes(Mutex<HashMap<String, Option<ViewMode>>>);
+
+impl ViewModes {
+    /// ウィンドウ `label` の出し方を `mode` にする。
+    pub fn set(&self, label: &str, mode: Option<ViewMode>) {
+        self.lock().insert(label.to_owned(), mode);
+    }
+
+    /// ウィンドウ `label` の出し方。知らされていなければ `None`。
+    pub fn get(&self, label: &str) -> Option<ViewMode> {
+        self.lock().get(label).copied().flatten()
+    }
+
+    /// 閉じたウィンドウ `label` を忘れる。
+    pub fn remove(&self, label: &str) {
+        self.lock().remove(label);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Option<ViewMode>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -118,9 +150,12 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// 「次のタブを表示」「前のタブを表示」は、前にある文書のウィンドウ `front` にタブが 2 つ以上あるときだけ押せる。
+/// 「表で表示」「テキストで表示」は `front` の選んでいるタブの出し方に合わせる。
 pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     let enabled = front.is_some_and(|label| app.state::<TabState>().lock().can_step(label));
     menu::set_tab_items_enabled(app, enabled);
+    let mode = front.and_then(|label| app.state::<ViewModes>().get(label));
+    menu::set_view_mode_items(app, mode);
 }
 
 /// 文書 `document` のタブを選び、そのウィンドウを最小化から戻して前に出す（閉じられないときのダイアログの前など）。

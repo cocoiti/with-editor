@@ -221,6 +221,7 @@ export class FakeCanonical {
         tab_select_number: () => null,
         tab_step: () => null,
         tab_close: () => null,
+        document_view_mode: () => null,
         ...extra,
         document_flushed: () => {
           const w = window as unknown as Record<string, unknown>;

@@ -5,6 +5,7 @@ import { NO_AGENTS_MESSAGE } from "../agent-edits/presence";
 import { session } from "../agent-edits/test-support";
 import { MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
 import { type DocumentWindowInfo, RECONNECT_DELAY_MS } from "./sync";
+import { MENU_VIEW_TABLE, MENU_VIEW_TEXT } from "./tab";
 import { fakeSyncBackend, fakeTabsBackend, fakeTimers, flush, tabInfo } from "./test-support";
 import {
   DOCUMENT_FLUSH,
@@ -20,8 +21,11 @@ import {
   SAVE_AS_LABEL,
   SAVE_BANNER_ID,
   SAVE_IN_PLACE_LABEL,
+  SHOW_TEXT_LABEL,
   SYNC_TROUBLE_MESSAGE,
+  UNCLOSED_QUOTE_BANNER_ID,
   mountDocumentWindow,
+  unclosedQuoteMessage,
   tabShortcut,
 } from "./window";
 
@@ -60,6 +64,7 @@ async function setup(
     fileActions: () => fileActions,
     agentEdits: () => agentEdits,
     tabs: tabs.backend,
+    viewMenu: async () => {},
     setTimer: timers.setTimer,
   });
   windows.push(win);
@@ -256,9 +261,11 @@ describe("mountDocumentWindow", () => {
 });
 
 /** タブ `a.md`（doc-1）・`b.md`（doc-2）のウィンドウ。`a.md` を選んでいる。 */
-async function setupTabs(contents: Record<string, string> = { "doc-1": "一\n", "doc-2": "二\n" }) {
+async function setupTabs(
+  contents: Record<string, string> = { "doc-1": "一\n", "doc-2": "二\n" },
+  names = ["a.md", "b.md", "c.md"],
+) {
   const ids = Object.keys(contents);
-  const names = ["a.md", "b.md", "c.md"];
   const backends = new Map(
     ids.map((id, i) => [
       id,
@@ -270,6 +277,7 @@ async function setupTabs(contents: Record<string, string> = { "doc-1": "一\n", 
   const flushed = vi.fn(async (_documentId: string) => {});
   const agentEdits = { connect: vi.fn(async () => ({ sessions: [], edits: [] })) };
   const tabs = fakeTabsBackend(ids.map((id, i) => tabInfo(id, names[i])));
+  const viewMenu = vi.fn(async (_mode: string | null) => {});
   const root = document.createElement("div");
   document.body.append(root);
   const win = await mountDocumentWindow(root, {
@@ -279,6 +287,7 @@ async function setupTabs(contents: Record<string, string> = { "doc-1": "一\n", 
     fileActions: () => ({ saveInPlace: async () => {}, saveAs: async () => {} }),
     agentEdits: () => agentEdits,
     tabs: tabs.backend,
+    viewMenu,
     setTimer: timers.setTimer,
   });
   windows.push(win);
@@ -291,7 +300,7 @@ async function setupTabs(contents: Record<string, string> = { "doc-1": "一\n", 
     await flush();
   };
   const tab = (documentId: string) => win.tabs.find((t) => t.documentId === documentId)!;
-  return { backends, timers, menu, flushed, tabs, root, win, select, tab };
+  return { backends, timers, menu, flushed, tabs, viewMenu, root, win, select, tab };
 }
 
 describe("タブ", () => {
@@ -473,6 +482,129 @@ describe("タブ", () => {
       ["step", true],
       ["step", false],
     ]);
+  });
+});
+
+describe("表の文書", () => {
+  const FRUITS = "名前,数\nりんご,3\n";
+  const cell = (win: DocumentWindow, address: string) =>
+    win.layout.editor.querySelector<HTMLElement>(`.table-cell[data-cell="${address}"]`);
+  const selectedCell = (win: DocumentWindow) =>
+    win.layout.editor.querySelector<HTMLElement>('.table-cell[aria-selected="true"]')?.dataset.cell;
+  const tableShown = (win: DocumentWindow) =>
+    win.selected.table?.element.hidden === false && win.editor.view.dom.style.display === "none";
+
+  it("表の文書は表で表示で開き、本体に出し方を知らせる。テキストの文書は null（TABLE-020）", async () => {
+    const { win, viewMenu, select } = await setupTabs({ "doc-1": FRUITS, "doc-2": "# x\n" }, [
+      "a.csv",
+      "a.md",
+    ]);
+    expect(tableShown(win)).toBe(true);
+    expect(cell(win, "A1")?.textContent).toBe("名前");
+    expect(viewMenu).toHaveBeenLastCalledWith("table");
+    await select("doc-2");
+    expect(win.selected.viewMode).toBeNull();
+    expect(viewMenu).toHaveBeenLastCalledWith(null);
+  });
+
+  it("メニューの「テキストで表示」「表で表示」で切り替え、カーソルとセルを引き継ぐ（TABLE-020）", async () => {
+    const { win, menu, viewMenu } = await setupTabs({ "doc-1": FRUITS, "doc-2": "" }, [
+      "a.csv",
+      "b.md",
+    ]);
+    win.selected.table!.select({ row: 1, column: 1 });
+
+    menu.send(MENU_VIEW_TEXT);
+    expect(win.selected.viewMode).toBe("text");
+    expect(tableShown(win)).toBe(false);
+    expect(win.editor.view.state.selection.main.head).toBe(9);
+    expect(viewMenu).toHaveBeenLastCalledWith("text");
+
+    win.editor.view.dispatch({ selection: { anchor: 4 } });
+    menu.send(MENU_VIEW_TABLE);
+    expect(tableShown(win)).toBe(true);
+    expect(selectedCell(win)).toBe("B1");
+    expect(viewMenu).toHaveBeenLastCalledWith("table");
+  });
+
+  it("表で表示している間の「取り消す」は表で確定したものを戻す", async () => {
+    const { win, menu, backends } = await setupTabs({ "doc-1": FRUITS, "doc-2": "" }, [
+      "a.csv",
+      "b.md",
+    ]);
+    const input = win.layout.editor.querySelector<HTMLTextAreaElement>(".table-input")!;
+    win.selected.table!.select({ row: 1, column: 1 });
+    input.value = "5";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await flush();
+    expect(backends.get("doc-1")!.text()).toBe("名前,数\nりんご,5\n");
+    menu.send(MENU_UNDO);
+    await flush();
+    expect(backends.get("doc-1")!.text()).toBe(FRUITS);
+    expect(selectedCell(win)).toBe("B2");
+  });
+
+  it("閉じない引用符の帯を出し、「テキストで表示」で消え、表で表示に戻ると出る（TABLE-021）", async () => {
+    const { win, menu } = await setupTabs({ "doc-1": 'a,b\n"c,d\n', "doc-2": "" }, [
+      "bad.csv",
+      "b.md",
+    ]);
+    const unclosed = () => banner(win, UNCLOSED_QUOTE_BANNER_ID);
+    expect(unclosed()?.textContent).toContain(unclosedQuoteMessage(2));
+    expect(unclosedQuoteMessage(2)).toBe(
+      "2 行目の引用符が閉じていないため、表が崩れて見えることがあります",
+    );
+    const button = unclosed()!.querySelector("button")!;
+    expect(button.textContent).toBe(SHOW_TEXT_LABEL);
+    button.click();
+    expect(win.selected.viewMode).toBe("text");
+    expect(unclosed()).toBeNull();
+    menu.send(MENU_VIEW_TABLE);
+    expect(unclosed()).not.toBeNull();
+  });
+
+  it("出し方と選んでいるセルはタブごとに保ち、閉じて開き直すと表で A1（TABLE-027）", async () => {
+    const { win, menu, select, tabs, tab } = await setupTabs({ "doc-1": FRUITS, "doc-2": FRUITS }, [
+      "a.csv",
+      "b.csv",
+    ]);
+    tab("doc-1").table!.select({ row: 1, column: 1 });
+    await select("doc-2");
+    menu.send(MENU_VIEW_TEXT);
+    await select("doc-1");
+    expect(tableShown(win)).toBe(true);
+    expect(selectedCell(win)).toBe("B2");
+    await select("doc-2");
+    expect(win.selected.viewMode).toBe("text");
+
+    tabs.change({ tabs: [tabInfo("doc-1", "a.csv")], selected: "doc-1" });
+    await flush();
+    tabs.change({
+      tabs: [tabInfo("doc-1", "a.csv"), tabInfo("doc-2", "b.csv")],
+      selected: "doc-2",
+    });
+    await flush();
+    await flush();
+    expect(win.selected.viewMode).toBe("table");
+    expect(selectedCell(win)).toBe("A1");
+  });
+
+  it("「別の場所に保存」で表の文書でなくなったらテキストで、表の文書になったら表で出す（TABLE-028）", async () => {
+    const { win, tabs, viewMenu } = await setupTabs({ "doc-1": FRUITS, "doc-2": "" }, [
+      "a.csv",
+      "c.md",
+    ]);
+    tabs.change({ tabs: [tabInfo("doc-1", "a.md"), tabInfo("doc-2", "c.md")] });
+    await flush();
+    expect(win.selected.viewMode).toBeNull();
+    expect(win.editor.view.dom.style.display).toBe("");
+    expect(viewMenu).toHaveBeenLastCalledWith(null);
+
+    tabs.change({ tabs: [tabInfo("doc-1", "a.csv"), tabInfo("doc-2", "c.md")] });
+    await flush();
+    expect(win.selected.viewMode).toBe("table");
+    expect(tableShown(win)).toBe(true);
   });
 });
 

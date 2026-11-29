@@ -159,6 +159,7 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .document-editor {
+  position: relative;
   grid-column: 1;
   grid-row: 3;
   min-width: 0;
@@ -320,6 +321,159 @@ html:has(#app[data-kind="document"]) body,
 
 .toast[hidden] {
   display: none;
+}
+
+/*
+ * 表の文書の表（docs/spec/table.md の「表の表示」）。列の見出しの行（24px）は上に、行の番号の列（48px）は左に留める。
+ * 見える範囲の行と列だけを描き、セルは行の中に左からの位置で置く。
+ */
+.table-view {
+  --table-border: rgba(127, 127, 127, 0.25);
+  --table-header: rgba(127, 127, 127, 0.08);
+  --table-selected: #2563eb;
+  --table-selected-header: rgba(37, 99, 235, 0.15);
+  position: absolute;
+  inset: 0;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13px;
+}
+
+.table-view[hidden] {
+  display: none;
+}
+
+.table-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.table-canvas {
+  position: relative;
+}
+
+.table-header-row {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 24px;
+}
+
+.table-corner {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 48px;
+  height: 24px;
+  box-sizing: border-box;
+  border-right: 1px solid var(--table-border);
+  border-bottom: 1px solid var(--table-border);
+  background: linear-gradient(var(--table-header), var(--table-header)), var(--bg);
+}
+
+.table-column-header,
+.table-row-header {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--table-border);
+  border-bottom: 1px solid var(--table-border);
+  background: linear-gradient(var(--table-header), var(--table-header)), var(--bg);
+  color: var(--muted);
+  user-select: none;
+}
+
+.table-column-header {
+  position: absolute;
+  top: 0;
+  height: 24px;
+}
+
+.table-column-header[data-selected],
+.table-row-header[data-selected] {
+  background:
+    linear-gradient(var(--table-selected-header), var(--table-selected-header)), var(--bg);
+}
+
+.table-column-header[data-extra] .table-header-label,
+.table-row-header[data-extra] .table-header-label {
+  opacity: 0.4;
+}
+
+/* 列の見出しの右の境目（左右 3px）。ドラッグで列の幅を変える。 */
+.table-column-resize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  z-index: 1;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.table-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 28px;
+}
+
+.table-row-header {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: 48px;
+  height: 28px;
+}
+
+.table-cell {
+  position: absolute;
+  top: 0;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  line-height: 27px;
+  border-right: 1px solid var(--table-border);
+  border-bottom: 1px solid var(--table-border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  cursor: cell;
+}
+
+.table-cell[aria-selected="true"] {
+  z-index: 1;
+  outline: 2px solid var(--table-selected);
+  outline-offset: -2px;
+}
+
+/*
+ * フォーカスを置く入力欄。編集していない間は選んでいるセルの上に見えないように重ね、編集している間は値の全体を出す。
+ */
+.table-input {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px 6px;
+  border: 2px solid var(--table-selected);
+  font: inherit;
+  line-height: 16px;
+  color: var(--fg);
+  background: var(--bg);
+  resize: none;
+  overflow: auto;
+  outline: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.table-view[data-editing] .table-input {
+  opacity: 1;
+  pointer-events: auto;
+  white-space: pre-wrap;
 }
 
 .start-actions {

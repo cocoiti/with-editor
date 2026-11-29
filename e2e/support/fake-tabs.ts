@@ -39,8 +39,8 @@ class FakeDocument {
 
   constructor(
     readonly id: string,
-    readonly name: string,
-    readonly path: string,
+    public name: string,
+    public path: string,
     content: string,
     clientId: number,
   ) {
@@ -145,6 +145,8 @@ export class FakeTabs {
         document_flushed: new Function(`return ${call("flushed")}`)(),
         document_save_in_place: () => null,
         document_save_as: () => null,
+        // 選んでいるタブの出し方（メニューの「表で表示」「テキストで表示」のため）。window.__IPC_CALLS__ に残る。
+        document_view_mode: () => null,
         document_sync_connect: (args) => {
           const w = window as unknown as Record<string, unknown>;
           const { documentId, channel } = args as { documentId: string; channel: unknown };
@@ -191,6 +193,14 @@ export class FakeTabs {
   /** 本体の側でタブを閉じた（Cmd+W）。 */
   async close(id: string): Promise<void> {
     this.closeTab(id);
+    await this.changed();
+  }
+
+  /** 文書 `id` を「別の場所に保存」で `name`（パスは `path`、省略すると `/Users/u/{name}`）にしたことにする。 */
+  async rename(id: string, name: string, path = `/Users/u/${name}`): Promise<void> {
+    const d = this.doc(id);
+    d.name = name;
+    d.path = path;
     await this.changed();
   }
 

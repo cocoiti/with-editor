@@ -51,7 +51,19 @@ export interface AgentEditsUi {
 export function createAgentEditsUi(
   host: AgentEditsHost,
   doc: Y.Doc,
-  { listen, backend }: { listen: WindowListen; backend: AgentEditsBackend },
+  {
+    listen,
+    backend,
+    selectRange,
+  }: {
+    listen: WindowListen;
+    backend: AgentEditsBackend;
+    /**
+     * 一覧の行を押したときに、エディタの代わりに範囲を選ぶ（表で表示しているときの表。docs/spec/table.md）。
+     * 選んだら true を返す。false ならエディタで選ぶ。
+     */
+    selectRange?: (from: number, to: number) => boolean;
+  },
 ): AgentEditsUi {
   const store = createAgentEditsStore(doc);
   let view: EditorView | null = null;
@@ -61,7 +73,8 @@ export function createAgentEditsUi(
   };
   const select = (edit: AgentEdit) => {
     const range = store.range(edit);
-    if (!view || !range) return;
+    if (!range || selectRange?.(range.from, range.to)) return;
+    if (!view) return;
     view.dispatch({
       selection: EditorSelection.single(range.from, range.to),
       effects: EditorView.scrollIntoView(range.from, { y: "center" }),

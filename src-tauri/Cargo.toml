@@ -21,6 +21,9 @@ tauri-plugin-dialog = "2.8.4"
 tokio = { workspace = true, features = ["sync"] }
 with-editor-core = { path = "../crates/with-editor-core" }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 # 確かめのダイアログ（NSAlert）と、Dock の「終了」・ログアウトの終了の要求（applicationShouldTerminate:）を本体から扱う
 # （docs/adr/2026-11-29-explicit-save-only.md）。どれも Tauri（tao・rfd）がすでに使っている版。
 [target.'cfg(target_os = "macos")'.dependencies]

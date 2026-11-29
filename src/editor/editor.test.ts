@@ -67,6 +67,15 @@ describe("mountEditor の表示", () => {
     expect(root.querySelector(`.${classOf(tags.strong)}`)).toBeNull();
   });
 
+  it("ファイル名が変わったら、拡張子でハイライトの有無を決め直す", () => {
+    const { root, handle } = setup(content, "a.csv");
+    expect(root.querySelector(`.${classOf(tags.heading1)}`)).toBeNull();
+    handle.setFileName("a.md");
+    expect(root.querySelector(`.${classOf(tags.heading1)}`)).not.toBeNull();
+    handle.setFileName("a.csv");
+    expect(root.querySelector(`.${classOf(tags.heading1)}`)).toBeNull();
+  });
+
   it("見出しの大きさは本文に対して h1 1.6 倍・h2 1.4 倍・h3 1.2 倍・h4 1.0 倍で太字", () => {
     const rules = markdownHighlightStyle.module?.getRules() ?? "";
     const rule = (tag: Tag) => rules.split("}").find((r) => r.includes(`.${classOf(tag)}`)) ?? "";
