@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-29-menu-undo-to-document-or-chat
 domain: app
 summary: メニューの「取り消す」「やり直す」と「with-editor を終了」は OS の既定の項目にせず自前の項目にし、取り消し・やり直しは前にある文書のウィンドウへのイベント（menu-undo・menu-redo）にして画面の Y.UndoManager で戻す
 related: [docs/spec/app.md, docs/spec/editor.md, src-tauri/src/menu.rs, src/editor/edit-menu.ts]

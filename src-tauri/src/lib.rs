@@ -67,6 +67,9 @@ pub fn run() {
             commands::chat::chat_send,
             commands::chat::chat_messages,
             commands::chat::chat_connections,
+            commands::chat::chat_presence,
+            commands::chat::chat_draft,
+            commands::chat::chat_set_draft,
         ])
         .on_window_event(|window, event| {
             let app = window.app_handle();
@@ -79,6 +82,12 @@ pub fn run() {
                     app.state::<TabState>().lock().focused(front);
                 }
                 tabs::update_menu(app, front);
+            }
+            // チャットのウィンドウは、次に開くときのために閉じるときの位置と大きさを覚える（docs/spec/chat.md）。
+            if label == AppWindow::Chat.label()
+                && let WindowEvent::CloseRequested { .. } = event
+            {
+                app.state::<windows::ChatPlacement>().remember(window);
             }
             if !is_document_label(label) {
                 return;
@@ -138,6 +147,8 @@ pub fn run() {
             );
             app.manage(TabState::default());
             app.manage(tabs::ViewModes::default());
+            app.manage(windows::ChatPlacement::default());
+            app.manage(commands::chat::ChatDraft::default());
             app.manage(closing::Flushes::default());
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());

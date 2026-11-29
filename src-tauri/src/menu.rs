@@ -3,11 +3,13 @@
 //! 最上位は「with-editor」「ファイル」「編集」「表示」「ウィンドウ」の順。後の Issue は、それぞれの
 //! 組み立ての関数（`file_menu` など）に項目を足し、[`handle_menu_event`] に選ばれたときの処理を足す。
 //!
-//! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウに [`MENU_UNDO`]・
-//! [`MENU_REDO`] を送る。OS の取り消しは画面の `Y.UndoManager`（人間の編集だけを戻す）を通らないため。画面は
-//! 受け取ったイベントを選んでいるタブの文書に効かせる。「ファイル」の「タブを閉じる」「保存」も選んでいるタブの
+//! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウかチャットのウィンドウに
+//! [`MENU_UNDO`]・[`MENU_REDO`] を送る（`docs/adr/2026-11-29-menu-undo-to-document-or-chat.md`）。OS の取り消しは
+//! 画面の `Y.UndoManager`（人間の編集だけを戻す）を通らないため。文書のウィンドウは受け取ったイベントを選んでいる
+//! タブの文書に、チャットのウィンドウは送る欄に効かせる。「ファイル」の「タブを閉じる」「保存」も選んでいるタブの
 //! 文書に、「ウィンドウを閉じる」はウィンドウのすべてのタブに、「すべて保存」はすべての文書のウィンドウのすべての
-//! タブに効く。
+//! タブに効く。チャットのウィンドウが前にあるときの「タブを閉じる」「ウィンドウを閉じる」は、チャットのウィンドウを
+//! 閉じる。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
 
 use tauri::{
@@ -42,11 +44,12 @@ pub mod id {
     pub const VIEW_TEXT: &str = "view-text";
     pub const NEXT_TAB: &str = "next-tab";
     pub const PREVIOUS_TAB: &str = "previous-tab";
+    pub const CHAT: &str = "chat";
 }
 
-/// 前にある文書のウィンドウに送る、「取り消す」が選ばれたことのイベント。
+/// 前にある文書のウィンドウかチャットのウィンドウに送る、「取り消す」が選ばれたことのイベント。
 pub const MENU_UNDO: &str = "menu-undo";
-/// 前にある文書のウィンドウに送る、「やり直す」が選ばれたことのイベント。
+/// 前にある文書のウィンドウかチャットのウィンドウに送る、「やり直す」が選ばれたことのイベント。
 pub const MENU_REDO: &str = "menu-redo";
 
 /// 前にある文書のウィンドウに送る、「エージェントの編集」が選ばれたことのイベント（右の欄の一覧を出す・隠す）。
@@ -107,6 +110,10 @@ struct TableContextChoice<'a> {
 /// 「表示」のほかの項目（名前, ID, ショートカット）。前にある文書のウィンドウに効く（docs/spec/agent-edits.md の「編集の一覧」）。
 pub const VIEW_ITEMS: [(&str, &str, &str); 1] =
     [("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E")];
+
+/// 「表示」の最後の、チャットのウィンドウを開く項目（名前, ID, ショートカット）。前にどのウィンドウがあっても押せる
+/// （docs/spec/chat.md の「チャットのウィンドウ」）。
+pub const CHAT_ITEM: (&str, &str, &str) = ("チャット", id::CHAT, "Ctrl+Cmd+I");
 
 /// 最上位のメニューの名前（並びの順）。
 pub const TOP_LEVEL: [&str; 5] = ["with-editor", "ファイル", "編集", "表示", "ウィンドウ"];
@@ -207,7 +214,7 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
 }
 
 /// 先頭に「表で表示」「テキストで表示」、区切りのあとに文書の表示の項目（docs/spec/agent-edits.md の
-/// 「エージェントの編集」など）を置く。表の出し方の項目は、前にある文書のウィンドウの選んでいるタブが表の文書の
+/// 「エージェントの編集」など）、区切りのあとに「チャット」を置く。表の出し方の項目は、前にある文書のウィンドウの選んでいるタブが表の文書の
 /// ときだけ押せる（[`set_view_mode_items`]）。開いたときは押せない。
 fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let mut menu = SubmenuBuilder::new(app, name);
@@ -227,7 +234,14 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .build(app)?,
         );
     }
-    menu.build()
+    let (text, item_id, accelerator) = CHAT_ITEM;
+    menu.separator()
+        .item(
+            &MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .build(app)?,
+        )
+        .build()
 }
 
 /// 先頭に「次のタブを表示」「前のタブを表示」、区切りのあとに macOS の既定の項目を置く。タブの項目は、前にある
@@ -258,12 +272,13 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match event.id().as_ref() {
         id::SETTINGS => show(app, AppWindow::Settings),
         id::CONNECTION => show(app, AppWindow::Connection),
+        id::CHAT => show(app, AppWindow::Chat),
         // 終了の前に未保存を確かめる（docs/spec/app.md の「起動と終了」）。
         id::QUIT => crate::closing::request_quit(app),
         id::NEW_FILE => crate::files::new_file(app),
         id::OPEN_FILE => crate::files::open_file(app),
-        id::UNDO => send_to_front_document(app, MENU_UNDO),
-        id::REDO => send_to_front_document(app, MENU_REDO),
+        id::UNDO => send_to_front_editable(app, MENU_UNDO),
+        id::REDO => send_to_front_editable(app, MENU_REDO),
         id::AGENT_EDITS => send_to_front_document(app, MENU_AGENT_EDITS),
         // macOS はチェックの項目を押すとチェックを変えるので、画面の今の出し方に戻してから送る（画面は切り替えたら
         // 知らせ直す）。
@@ -276,6 +291,8 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             };
             send_to_front_document(app, event);
         }
+        // チャットのウィンドウが前にあるときは、タブではなくチャットのウィンドウを閉じる（docs/spec/app.md の「閉じる」）。
+        id::CLOSE_TAB | id::CLOSE_WINDOW if close_front_chat(app) => {}
         id::CLOSE_TAB => {
             if let Some(document) = front_document(app) {
                 crate::closing::request_close_tab(app, document);
@@ -370,6 +387,33 @@ pub fn set_view_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<ViewMode
     }
 }
 
+/// チャットのウィンドウが前にある（フォーカスがある）か。
+fn front_chat<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    app.get_webview_window(AppWindow::Chat.label())
+        .filter(|window| window.is_focused().unwrap_or(false))
+}
+
+/// チャットのウィンドウが前にあれば閉じて `true` を返す。
+fn close_front_chat<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(window) = front_chat(app) else {
+        return false;
+    };
+    if let Err(e) = window.close() {
+        eprintln!("チャットのウィンドウを閉じられない: {e}");
+    }
+    true
+}
+
+/// 前にある文書のウィンドウか、前にあるチャットのウィンドウ（送る欄の入力の取り消し・やり直し）にだけ `event` を
+/// 送る。どちらもなければ何もしない。
+fn send_to_front_editable<R: Runtime>(app: &AppHandle<R>, event: &str) {
+    if front_chat(app).is_some() {
+        let _ = app.emit_to(AppWindow::Chat.label(), event, ());
+        return;
+    }
+    send_to_front_document(app, event);
+}
+
 /// 前にある（フォーカスのある）文書のウィンドウにだけ `event` を送る。なければ何もしない。
 fn send_to_front_document<R: Runtime>(app: &AppHandle<R>, event: &str) {
     if let Some(label) = front_document_label(app) {
@@ -431,6 +475,18 @@ mod tests {
     }
 
     #[test]
+    fn 表示の最後はチャットで_ctrl_cmd_i() {
+        let (text, item_id, accelerator) = CHAT_ITEM;
+        assert_eq!((text, accelerator), ("チャット", "Ctrl+Cmd+I"));
+        assert_eq!(item_id, id::CHAT);
+        assert_eq!(
+            AppWindow::Chat.label(),
+            "chat",
+            "画面はこのラベルでチャットのウィンドウを出す"
+        );
+    }
+
+    #[test]
     fn 表示の先頭は表で表示とテキストで表示() {
         let items: Vec<_> = VIEW_MODE_ITEMS.iter().map(|(t, _)| *t).collect();
         assert_eq!(items, ["表で表示", "テキストで表示"]);
@@ -484,6 +540,7 @@ mod tests {
             id::VIEW_TEXT,
             id::NEXT_TAB,
             id::PREVIOUS_TAB,
+            id::CHAT,
         ];
         let unique: std::collections::HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len());

@@ -19,6 +19,7 @@ interface ConnectionInfo {
   token: string;
   url: string;
   command: string;
+  eventsCommand: string;
   status: { state: "listening"; port: number } | { state: "failed"; port: number; reason: string };
   statusMessage: string;
   saveError: string | null;
@@ -30,6 +31,10 @@ function urlOf(port: number): string {
 
 function commandOf(port: number, token: string): string {
   return `claude mcp add --transport http with-editor ${urlOf(port)} --header "Authorization: Bearer ${token}"`;
+}
+
+function eventsCommandOf(port: number, token: string): string {
+  return `curl -N -H "Authorization: Bearer ${token}" http://127.0.0.1:${port}/events | grep --line-buffered "^data: "`;
 }
 
 /** 本体を模したもの。ページをまたいで 1 つの状態を持つ。トークンは決まった順に作る（乱数を使わない）。 */
@@ -54,6 +59,7 @@ class FakeBackend {
       token: this.token,
       url: urlOf(this.port),
       command: commandOf(this.port, this.token),
+      eventsCommand: eventsCommandOf(this.port, this.token),
       status,
       statusMessage:
         this.failure === null

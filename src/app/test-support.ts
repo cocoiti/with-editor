@@ -8,6 +8,7 @@ export function connectionInfo(port = 39217, token = "a".repeat(64)): Connection
     token,
     url,
     command: `claude mcp add --transport http with-editor ${url} --header "Authorization: Bearer ${token}"`,
+    eventsCommand: `curl -N -H "Authorization: Bearer ${token}" http://127.0.0.1:${port}/events | grep --line-buffered "^data: "`,
     status: { state: "listening", port },
     statusMessage: `待ち受け中（127.0.0.1:${port}）`,
     saveError: null,
