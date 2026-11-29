@@ -12,8 +12,8 @@
 //! 確かめる。
 //!
 //! OS のファイルを選ぶ画面での複数選択の操作・Finder・Dock・`open -a`・ドロップの操作と、ウィンドウの出入り・開始
-//! ウィンドウ・書類の種類の登録（FILE-211〜FILE-213・APP-086・APP-087・APP-109・FOLDER-030 のアプリの側）と、ダイアログを
-//! シートで出すかアプリのダイアログで出すか（FILE-256・FILE-257・APP-109）は
+//! ウィンドウ・書類の種類の登録（FILE-211〜FILE-213・APP-086・APP-087・APP-116・FOLDER-030 のアプリの側）と、ダイアログを
+//! シートで出すかアプリのダイアログで出すか（FILE-256・FILE-257・APP-116）は
 //! `docs/manual-tests/files.md` の手順で、ドロップの枠（FILE-215）は `src/document/layout.test.ts`・`src/app.test.ts` で確かめる。
 
 use std::{
@@ -363,7 +363,7 @@ async fn file_216_files_opened_at_once_are_added_to_recent_items_in_order() -> a
 }
 
 #[tokio::test]
-async fn app_109_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves_no_window()
+async fn app_116_launched_with_a_file_opens_it_after_the_launch_and_a_png_leaves_no_window()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.write("a.md", "a")?;

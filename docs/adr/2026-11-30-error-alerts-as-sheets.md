@@ -24,6 +24,6 @@ related: [docs/spec/files.md, docs/spec/app.md, docs/spec/folders.md, src-tauri/
 - 知らせ（消える）だけにする: 人が始めた操作が何も変えずに終わったことを、3 秒で消える表示で知らせると見逃す。HIG も、操作の失敗には人が閉じるまで残る警告を使う
 
 ## 影響
-- FILE-248〜FILE-258・APP-109・FOLDER-031・FOLDER-032（FILE-023・FILE-121・FILE-131・FILE-200・FILE-209・FILE-210・APP-085・FOLDER-009・FOLDER-025 を置き換え）。FILE-050・FILE-052・FILE-068・FILE-137 は文言を変えず、出す先がその文書のウィンドウのシートになる
+- FILE-248〜FILE-258・APP-116・FOLDER-031・FOLDER-032（FILE-023・FILE-121・FILE-131・FILE-200・FILE-209・FILE-210・APP-085・FOLDER-009・FOLDER-025 を置き換え）。FILE-050・FILE-052・FILE-068・FILE-137 は文言を変えず、出す先がその文書のウィンドウのシートになる
 - `files::Notice` の題名は `String` になる（ファイル名を入れるため）。`show_notice` は出す先のウィンドウを受け取る
 - シートか、アプリのダイアログかと、シートの見た目は手で確かめる（`docs/manual-tests/files.md`・`folders.md`・`app.md`）。出す先を決める規則は `src-tauri/src/opening.rs`・`windows.rs` の単体テスト
