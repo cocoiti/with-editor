@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-30-watch-parent-folder-with-notify
 domain: files
 summary: 開いている文書のファイルは notify のクレートでファイルのあるフォルダを（中のフォルダを含めずに）監視し、そのパスに当たる変化を知ったら 200 ms まとめてから読んで最後に書いた内容と比べる。読むのは自動保存の書き込みと同じロックで 1 つずつにする
 related: [docs/spec/files.md, crates/with-editor-core/src/watch.rs, crates/with-editor-core/src/autosave.rs, Cargo.toml, crates/with-editor-core/Cargo.toml]

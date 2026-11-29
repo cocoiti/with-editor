@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-30-crdt-yjs-yrs
 domain: sync
 summary: 人間とエージェントの同時編集は CRDT で収束させ、画面は Yjs、本体の正本は yrs にする（OT・ロックは却下）
 related: [docs/spec/sync.md, docs/spec/agent-edits.md, docs/spec/editor.md, docs/design/concept.md]

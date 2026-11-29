@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-30-agent-edit-revert-in-window
 domain: agent-edits
 summary: エージェントの編集の取り消しと状態（変更済み・取り消し済み）の判定は画面（文書のウィンドウの Y.Doc）で行い、取り消しは人間の取り消しの履歴（Y.UndoManager）に 1 項目として積む人間の編集にし、本体には同期で届ける
 related: [docs/spec/agent-edits.md, docs/spec/editor.md, src/agent-edits/revert.ts, src/agent-edits/store.ts, src/editor/editor.ts]
