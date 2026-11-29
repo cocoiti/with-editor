@@ -290,6 +290,7 @@ pub fn run() {
             // （closing::request_quit・terminate）。MCP サーバを止める。
             RunEvent::Ready => {
                 menu::update_alternate_quit(app);
+                menu::set_help_menu(app);
                 // 起動のときに読んだ最近使った項目を、OS に渡したメニューに入れる。
                 recent::update_menu(app);
             }

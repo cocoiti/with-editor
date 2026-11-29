@@ -1,7 +1,11 @@
 //! アプリのメニュー（`docs/spec/app.md` の「メニュー」）。
 //!
-//! 最上位は「with-editor」「ファイル」「編集」「表示」「ウィンドウ」の順。後の Issue は、それぞれの
+//! 最上位は「with-editor」「ファイル」「編集」「表示」「ウィンドウ」「ヘルプ」の順。後の Issue は、それぞれの
 //! 組み立ての関数（`file_menu` など）に項目を足し、[`handle_menu_event`] に選ばれたときの処理を足す。
+//!
+//! 「with-editor」は macOS の HIG のアプリのメニューの並び（[`APP_ITEMS`]）。「with-editor について」「サービス」
+//! 「with-editor を隠す」「ほかを隠す」「すべてを表示」は OS の既定の項目で、動きは OS のまま。「ヘルプ」は項目を置かず、
+//! OS に渡したあと（[`set_help_menu`]）に macOS のヘルプのメニューにして、OS が出すメニューの項目を探す欄だけを出す。
 //!
 //! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウかチャットのウィンドウに
 //! [`MENU_UNDO`]・[`MENU_REDO`] を送る（`docs/adr/2026-11-29-menu-undo-to-document-or-chat.md`）。OS の取り消しは
@@ -45,8 +49,8 @@
 use tauri::{
     AppHandle, Emitter, Manager, Runtime,
     menu::{
-        CheckMenuItemBuilder, Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem, Submenu,
-        SubmenuBuilder,
+        AboutMetadata, CheckMenuItemBuilder, Menu, MenuEvent, MenuItemBuilder, PredefinedMenuItem,
+        Submenu, SubmenuBuilder,
     },
 };
 
@@ -357,11 +361,18 @@ pub fn editor_display_change(item_id: &str) -> Option<EditorSettingsChange> {
 pub const CHAT_ITEM: (&str, &str, &str) = ("チャット", id::CHAT, "Ctrl+Cmd+I");
 
 /// 最上位のメニューの名前（並びの順）。
-pub const TOP_LEVEL: [&str; 5] = ["with-editor", "ファイル", "編集", "表示", "ウィンドウ"];
+pub const TOP_LEVEL: [&str; 6] = [
+    "with-editor",
+    "ファイル",
+    "編集",
+    "表示",
+    "ウィンドウ",
+    "ヘルプ",
+];
 
 /// アプリのメニューを組み立てる。
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
-    let [app_name, file, edit, view, window] = TOP_LEVEL;
+    let [app_name, file, edit, view, window, help] = TOP_LEVEL;
     Menu::with_items(
         app,
         &[
@@ -370,36 +381,140 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &edit_menu(app, edit)?,
             &view_menu(app, view)?,
             &window_menu(app, window)?,
+            // 項目は置かない。macOS のヘルプのメニューにするのは OS に渡したあと（[`set_help_menu`]）。
+            &SubmenuBuilder::new(app, help).build()?,
         ],
     )
 }
 
+/// 「with-editor」の項目。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppItem {
+    About,
+    Settings,
+    Connection,
+    Services,
+    Hide,
+    HideOthers,
+    ShowAll,
+    Quit,
+    Separator,
+}
+
+/// 「with-editor」の項目の並び（docs/spec/app.md の「メニュー」。macOS の HIG のアプリのメニューの並び）。「with-editor
+/// を終了」のすぐ後には、Option を押している間だけ代わりに出る項目を置く（並びには数えない）。
+pub const APP_ITEMS: [AppItem; 12] = [
+    AppItem::About,
+    AppItem::Separator,
+    AppItem::Settings,
+    AppItem::Connection,
+    AppItem::Separator,
+    AppItem::Services,
+    AppItem::Separator,
+    AppItem::Hide,
+    AppItem::HideOthers,
+    AppItem::ShowAll,
+    AppItem::Separator,
+    AppItem::Quit,
+];
+
+impl AppItem {
+    /// 名前とショートカット（区切りは `None`）。OS の既定の項目のショートカットは OS が付ける（muda の既定と同じ）。
+    pub fn label(self) -> Option<(&'static str, Option<&'static str>)> {
+        Some(match self {
+            Self::About => (ABOUT_LABEL, None),
+            Self::Settings => ("設定…", Some("CmdOrCtrl+,")),
+            Self::Connection => ("MCP の接続情報", None),
+            Self::Services => ("サービス", None),
+            Self::Hide => ("with-editor を隠す", Some("CmdOrCtrl+H")),
+            Self::HideOthers => ("ほかを隠す", Some("Alt+CmdOrCtrl+H")),
+            Self::ShowAll => ("すべてを表示", None),
+            Self::Quit => (QUIT_LABEL, Some("CmdOrCtrl+Q")),
+            Self::Separator => return None,
+        })
+    }
+}
+
+/// 「with-editor について」の名前。
+pub const ABOUT_LABEL: &str = "with-editor について";
+
+/// 「with-editor について」で出す枠の中身: 名前・版（アプリの版）・アイコン。著作権の行は出さない（`copyright` を
+/// 渡さず、tauri.conf.json にも書かない）。
+fn about_metadata<R: Runtime>(app: &AppHandle<R>) -> AboutMetadata<'static> {
+    let info = app.package_info();
+    AboutMetadata {
+        name: Some(info.name.clone()),
+        version: Some(info.version.to_string()),
+        icon: app
+            .default_window_icon()
+            .map(|icon| icon.clone().to_owned()),
+        ..AboutMetadata::default()
+    }
+}
+
 fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
-    SubmenuBuilder::new(app, name)
-        .item(
-            &MenuItemBuilder::with_id(id::SETTINGS, "設定…")
-                .accelerator("CmdOrCtrl+,")
-                .build(app)?,
-        )
-        .item(&MenuItemBuilder::with_id(id::CONNECTION, "MCP の接続情報").build(app)?)
-        .separator()
-        // 終了の前に未保存を確かめる処理（docs/spec/app.md の「起動と終了」）を挟めるよう、OS の既定の項目にしない。
-        .item(
-            &MenuItemBuilder::with_id(id::QUIT, QUIT_LABEL)
-                .accelerator("CmdOrCtrl+Q")
-                .build(app)?,
-        )
-        // Option を押している間だけ「with-editor を終了」の代わりに出る項目（docs/spec/app.md の「メニュー」）。
-        // OS の代わりの項目にするのは、メニューを OS に渡したあと（`update_alternate_quit`）。
-        .item(
-            &MenuItemBuilder::with_id(
-                id::QUIT_ALTERNATE,
-                relaunch::alternate_quit_label(crate::relaunch::keep_windows_setting()),
-            )
-            .accelerator(QUIT_ALTERNATE_ACCELERATOR)
-            .build(app)?,
-        )
-        .build()
+    let mut menu = SubmenuBuilder::new(app, name);
+    for item in APP_ITEMS {
+        let (label, accelerator) = item.label().unzip();
+        let accelerator = accelerator.flatten().unwrap_or_default();
+        menu = match item {
+            AppItem::Separator => menu.separator(),
+            AppItem::About => menu.item(&PredefinedMenuItem::about(
+                app,
+                label,
+                Some(about_metadata(app)),
+            )?),
+            AppItem::Settings => menu.item(
+                &MenuItemBuilder::with_id(id::SETTINGS, label.unwrap_or_default())
+                    .accelerator(accelerator)
+                    .build(app)?,
+            ),
+            AppItem::Connection => menu.item(
+                &MenuItemBuilder::with_id(id::CONNECTION, label.unwrap_or_default()).build(app)?,
+            ),
+            AppItem::Services => menu.item(&PredefinedMenuItem::services(app, label)?),
+            AppItem::Hide => menu.item(&PredefinedMenuItem::hide(app, label)?),
+            AppItem::HideOthers => menu.item(&PredefinedMenuItem::hide_others(app, label)?),
+            AppItem::ShowAll => menu.item(&PredefinedMenuItem::show_all(app, label)?),
+            // 終了の前に未保存を確かめる処理（docs/spec/app.md の「起動と終了」）を挟めるよう、OS の既定の項目にしない。
+            AppItem::Quit => menu
+                .item(
+                    &MenuItemBuilder::with_id(id::QUIT, QUIT_LABEL)
+                        .accelerator(accelerator)
+                        .build(app)?,
+                )
+                // Option を押している間だけ「with-editor を終了」の代わりに出る項目（docs/spec/app.md の「メニュー」）。
+                // OS の代わりの項目にするのは、メニューを OS に渡したあと（`update_alternate_quit`）。
+                .item(
+                    &MenuItemBuilder::with_id(
+                        id::QUIT_ALTERNATE,
+                        relaunch::alternate_quit_label(crate::relaunch::keep_windows_setting()),
+                    )
+                    .accelerator(QUIT_ALTERNATE_ACCELERATOR)
+                    .build(app)?,
+                ),
+        };
+    }
+    menu.build()
+}
+
+/// 最上位の「ヘルプ」を macOS のヘルプのメニュー（`NSApp.helpMenu`）にし、OS にメニューの項目を探す欄を出させる。
+/// 名前が「Help」でないので OS は自分では見つけない。メニューを OS に渡したあと、main thread で呼ぶ。
+pub fn set_help_menu<R: Runtime>(app: &AppHandle<R>) {
+    let help = TOP_LEVEL[TOP_LEVEL.len() - 1];
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if submenu.text().is_ok_and(|text| text == help)
+            && let Err(e) = submenu.set_as_help_menu_for_nsapp()
+        {
+            eprintln!("{help} をヘルプのメニューにできない: {e}");
+        }
+    }
 }
 
 /// 「with-editor を終了」の名前。
@@ -1284,7 +1399,36 @@ mod tests {
     fn 最上位のメニューは_spec_の順に並ぶ() {
         assert_eq!(
             TOP_LEVEL,
-            ["with-editor", "ファイル", "編集", "表示", "ウィンドウ"]
+            [
+                "with-editor",
+                "ファイル",
+                "編集",
+                "表示",
+                "ウィンドウ",
+                "ヘルプ"
+            ]
+        );
+    }
+
+    #[test]
+    fn app_116_アプリのメニューは_hig_の順に並ぶ() {
+        let items: Vec<_> = APP_ITEMS.iter().map(|item| item.label()).collect();
+        assert_eq!(
+            items,
+            [
+                Some(("with-editor について", None)),
+                None,
+                Some(("設定…", Some("CmdOrCtrl+,"))),
+                Some(("MCP の接続情報", None)),
+                None,
+                Some(("サービス", None)),
+                None,
+                Some(("with-editor を隠す", Some("CmdOrCtrl+H"))),
+                Some(("ほかを隠す", Some("Alt+CmdOrCtrl+H"))),
+                Some(("すべてを表示", None)),
+                None,
+                Some(("with-editor を終了", Some("CmdOrCtrl+Q"))),
+            ]
         );
     }
 

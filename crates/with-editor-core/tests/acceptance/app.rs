@@ -31,8 +31,8 @@ use with_editor_core::{
 };
 
 use crate::support::{
-    Client, Closer, FakeWindow, SharedTabs, TestServer, borrow, call, client_info, connect_url,
-    free_port, initialize, structured, watch_selection,
+    Client, Closer, EventStream, FakeWindow, SharedTabs, TestServer, borrow, call, client_info,
+    connect_url, free_port, initialize, structured, watch_selection,
 };
 
 /// 正しい 64 文字の 16 進数のトークン。
@@ -534,8 +534,11 @@ async fn app_023_invalid_port_shows_the_reason_and_keeps_the_url() -> anyhow::Re
     Ok(())
 }
 
+/// 確かめのシートで「作り直す」を選んだあとの本体の動き。シート（題名・本文・ボタン・「キャンセル」）は
+/// `docs/manual-tests/app.md` と e2e で確かめる（「キャンセル」では本体の作り直しを呼ばない）。
 #[tokio::test]
-async fn app_024_regenerated_token_is_sent_to_every_window() -> anyhow::Result<()> {
+async fn app_120_confirmed_regeneration_reaches_every_window_and_cuts_connections()
+-> anyhow::Result<()> {
     let port = free_port();
     let app_dir = tempfile::tempdir()?;
     let app = TestApp::start(&app_dir, json!({"port": port, "token": TOKEN})).await?;
@@ -545,6 +548,11 @@ async fn app_024_regenerated_token_is_sent_to_every_window() -> anyhow::Result<(
         app.controller.subscribe(),
         app.controller.subscribe(),
     ];
+    let client = connect(port, TOKEN, "a").await?;
+    structured(&call(&client, "list_documents", json!({})).await?);
+    assert_eq!(app.controller.mcp().sessions().list().len(), 1);
+    let mut events = EventStream::open_at(addr(port), TOKEN, &[]).await?;
+    assert_eq!(events.status, 200);
 
     let new = app.controller.regenerate_token().await?;
 
@@ -559,6 +567,17 @@ async fn app_024_regenerated_token_is_sent_to_every_window() -> anyhow::Result<(
             )
         );
     }
+    assert!(app.controller.mcp().sessions().list().is_empty());
+    assert!(
+        call(&client, "list_documents", json!({})).await.is_err(),
+        "それまでのセッションは終わる"
+    );
+    assert!(
+        events
+            .closed_within(std::time::Duration::from_secs(5))
+            .await,
+        "/events の接続が切れる"
+    );
     app.stop().await;
     Ok(())
 }

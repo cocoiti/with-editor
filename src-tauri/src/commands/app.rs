@@ -6,10 +6,10 @@
 //! 「拡大」「縮小」「行を折り返す」を合わせる（[`forward_editor_settings`]）。画面はコマンドの戻り値とイベントの
 //! どちらでも出し直せる。
 
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Runtime, State, WebviewWindow};
 use with_editor_core::{
     server::{ConnectionInfo, EditorSettingsChange, McpServerController},
-    settings::EditorSettings,
+    settings::{self, EditorSettings},
 };
 
 /// 接続情報が変わったときに、すべてのウィンドウに送るイベント。中身は [`ConnectionInfo`]。
@@ -38,16 +38,39 @@ pub async fn change_port(
     Ok(controller.info())
 }
 
-/// トークンを作り直し、作り直したあとの接続情報を返す。
+/// 呼んだウィンドウ（設定のウィンドウ）のシートで確かめ（`docs/spec/app.md` の「トークンの作り直し」）、「作り直す」を
+/// 選んだらトークンを作り直して、作り直したあとの接続情報を返す。「キャンセル」（Return・Esc）なら何もせず `None` を返す。
 #[tauri::command]
-pub async fn regenerate_token(
+pub async fn regenerate_token<R: Runtime>(
+    app: AppHandle<R>,
+    window: WebviewWindow<R>,
     controller: State<'_, McpServerController>,
-) -> Result<ConnectionInfo, String> {
+) -> Result<Option<ConnectionInfo>, String> {
+    let (sender, confirmed) = tokio::sync::oneshot::channel();
+    let parent = window.label().to_owned();
+    app.run_on_main_thread({
+        let app = app.clone();
+        move || {
+            crate::alert::confirm_reopen(
+                &app,
+                Some(&parent),
+                &settings::regenerate_confirmation(),
+                move |confirmed| {
+                    let _ = sender.send(confirmed);
+                },
+            );
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    // シートを出せずに答えが来ないときは、作り直さない。
+    if !confirmed.await.unwrap_or(false) {
+        return Ok(None);
+    }
     controller
         .regenerate_token()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(controller.info())
+    Ok(Some(controller.info()))
 }
 
 /// 今のエディタの表示の設定。

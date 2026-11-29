@@ -102,7 +102,10 @@ export function createSettingsView(
 
   regenerate.addEventListener("click", async () => {
     try {
-      update(await backend.regenerateToken());
+      const info = await backend.regenerateToken();
+      // 確かめで「キャンセル」を選んだときは何も変えない。
+      if (info == null) return;
+      update(info);
       tokenError.hidden = true;
     } catch (e) {
       tokenError.textContent = errorMessage(e);

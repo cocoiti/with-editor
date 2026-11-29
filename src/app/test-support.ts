@@ -22,7 +22,8 @@ export function connectionInfo(port = 39217, token = "a".repeat(64)): Connection
 
 /**
  * 本体を模したもの。`emit` で接続情報が変わったことを送る。`fileDialogs` に出させた画面（開く・新規作成・フォルダを開く）が
- * 入る。`dropTarget` でファイルをドラッグしてウィンドウの上に入れた・出したことを送る。
+ * 入る。`dropTarget` でファイルをドラッグしてウィンドウの上に入れた・出したことを送る。`answerRegenerate` で、トークンを
+ * 作り直す前の確かめで選ぶボタン（既定は「作り直す」）を決める。
  */
 export function fakeBackend(initial = connectionInfo()) {
   let info = initial;
@@ -34,6 +35,10 @@ export function fakeBackend(initial = connectionInfo()) {
   const fileDialogs: ("open" | "new" | "folder")[] = [];
   const dropHandlers = new Set<(active: boolean) => void>();
   const dropTarget = (active: boolean) => dropHandlers.forEach((h) => h(active));
+  let regenerate = true;
+  const answerRegenerate = (confirm: boolean) => {
+    regenerate = confirm;
+  };
   const backend: AppBackend = {
     connectionInfo: async () => info,
     changePort: async (input) => {
@@ -46,6 +51,7 @@ export function fakeBackend(initial = connectionInfo()) {
       return info;
     },
     regenerateToken: async () => {
+      if (!regenerate) return null;
       emit(connectionInfo(info.port, "b".repeat(64)));
       return info;
     },
@@ -67,7 +73,7 @@ export function fakeBackend(initial = connectionInfo()) {
       return () => dropHandlers.delete(handler);
     },
   };
-  return { backend, emit, current: () => info, fileDialogs, dropTarget };
+  return { backend, emit, current: () => info, fileDialogs, dropTarget, answerRegenerate };
 }
 
 /**
