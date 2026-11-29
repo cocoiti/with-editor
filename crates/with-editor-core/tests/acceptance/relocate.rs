@@ -1,5 +1,5 @@
 //! 受け入れテスト: `docs/spec/files.md` の「名称変更と移動」の本体の側（FILE-170・FILE-172〜FILE-180・FILE-182・
-//! FILE-184。FILE-181 は `recovery.rs`）。
+//! FILE-183・FILE-184。FILE-181 は `recovery.rs`）。
 //!
 //! 人間の文書のウィンドウの代わりに yrs の `Doc`（[`FakeWindow`]）を同期の窓口につなぐ（`save_as.rs` と同じ読み替え）。
 //! 名称変更の枠の入力欄に入れて Return を押すことは `DocumentWindows::rename` に入れた文字列を渡すことに、枠が閉じずに
@@ -12,7 +12,10 @@
 //! その取り消し（FILE-179 の後半）、Cmd+Z（FILE-182 の人間の取り消し）、サイドバーの一覧（FILE-183）は、画面の単体
 //! テスト・E2E と `docs/manual-tests/files.md` の手順で確かめる。別のボリュームへの移動（FILE-180）は、ボリュームを
 //! 作れないので、別のボリュームのときの動かし方（`relocate::copy_then_remove`）を同じボリュームで呼んで確かめ、
-//! 本当に別のボリュームへ動かすことは手順で確かめる。
+//! 本当に別のボリュームへ動かすことは手順で確かめる。別のデバイスの書き込めるフォルダ（環境変数
+//! `WITH_EDITOR_OTHER_VOLUME`、なければ `/dev/shm` など）が見つかる環境では、`move_to` でそこへ本当に動かす。
+//! サイドバーの一覧（FILE-183）の本体の側は、開いたフォルダの監視（`folders::FolderWatcher`）の知らせ・`folders::list`・
+//! 今の文書の行（`folders::relative_names`）・題名（`folders::folder_window_title`）に読み替える。
 
 use std::{
     fs,
@@ -527,5 +530,147 @@ async fn file_184_renaming_to_the_path_of_another_open_document_is_refused() -> 
     assert_eq!(read(&a), "a\n");
     assert!(!b.exists());
     assert_eq!(windows.document(&window.label).unwrap().name(), "a.md");
+    server.stop().await
+}
+
+/// 監視の知らせ（変わったフォルダ）が `want` を含むまで `timeout` 待つ。
+fn changed_within(
+    rx: &std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>,
+    want: &Path,
+    timeout: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(changed) if changed.iter().any(|p| p == want) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// 監視が `dir` の変化を知らせ始めるまで、一覧に出ない隠しファイルを書いて待つ（固定の長さでは待たない）。
+fn wait_watching(rx: &std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>, dir: &Path) {
+    let probe = dir.join(".watch-ready");
+    for i in 0..50 {
+        fs::write(&probe, i.to_string()).expect("確かめのファイルを書ける");
+        if changed_within(rx, dir, Duration::from_millis(200)) {
+            fs::remove_file(&probe).expect("確かめのファイルを消せる");
+            // 消したことの知らせを読み捨てる。
+            let _ = changed_within(rx, dir, Duration::from_millis(400));
+            return;
+        }
+    }
+    panic!("監視が {} の変化を知らせ始めない", dir.display());
+}
+
+fn entry_names(dir: &Path) -> Vec<String> {
+    with_editor_core::folders::list(dir)
+        .expect("フォルダを読める")
+        .into_iter()
+        .map(|e| e.name)
+        .collect()
+}
+
+#[tokio::test]
+async fn file_183_renaming_in_an_open_folder_updates_the_sidebar_and_the_title()
+-> anyhow::Result<()> {
+    use with_editor_core::folders::{self, FolderWatcher};
+
+    let server = TestServer::start().await?;
+    fs::create_dir(server.dir().join("p"))?;
+    let a = server.write("p/a.md", "一\n")?;
+    let p = fs::canonicalize(server.dir().join("p"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _watcher = FolderWatcher::start(&p, folders::DEBOUNCE, move |changed| {
+        let _ = tx.send(changed);
+    })?;
+    wait_watching(&rx, &p);
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    assert_eq!(
+        folders::relative_names(&p, &windows.document(&window.label).unwrap().path()),
+        Some(vec!["a.md".to_owned()])
+    );
+
+    windows.rename(&server.registry, &window.label, "b.md")?;
+
+    assert!(
+        changed_within(&rx, &p, WITHIN),
+        "2 秒以内に p の変化が知らされる"
+    );
+    let names = entry_names(&p);
+    assert!(!names.contains(&"a.md".to_owned()), "{names:?}");
+    assert!(names.contains(&"b.md".to_owned()), "{names:?}");
+    let document = windows.document(&window.label).unwrap();
+    // 今の文書の行は b.md の行。
+    assert_eq!(
+        folders::relative_names(&p, &document.path()),
+        Some(vec!["b.md".to_owned()])
+    );
+    let dirty = windows.save_status(&window.label).unwrap().dirty;
+    assert_eq!(
+        folders::folder_window_title(Some((&document.name(), dirty)), &folders::folder_name(&p)),
+        "b.md — p"
+    );
+    server.stop().await
+}
+
+/// `dir` と別のデバイス（ボリューム）にある、書き込めるフォルダ。見つからなければ `None`。
+#[cfg(unix)]
+fn another_volume(dir: &Path) -> Option<tempfile::TempDir> {
+    use std::os::unix::fs::MetadataExt;
+
+    let here = fs::metadata(dir).ok()?.dev();
+    let candidates = std::env::var("WITH_EDITOR_OTHER_VOLUME")
+        .ok()
+        .into_iter()
+        .chain(["/dev/shm".to_owned(), "/run/user".to_owned()]);
+    for candidate in candidates {
+        let Ok(meta) = fs::metadata(&candidate) else {
+            continue;
+        };
+        if meta.dev() == here {
+            continue;
+        }
+        if let Ok(made) = tempfile::tempdir_in(&candidate) {
+            return Some(made);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_180_move_to_a_folder_on_another_device_copies_content_and_permissions()
+-> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = TestServer::start().await?;
+    let Some(volume) = another_volume(&server.dir()) else {
+        // 別のボリュームを用意できない環境（手の確かめの手順で確かめる）。
+        return server.stop().await;
+    };
+    fs::create_dir(server.dir().join("x"))?;
+    let a = server.write("x/a.md", "一\n二\n")?;
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o640))?;
+    let windows = DocumentWindows::new().without_watching();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let client = server.connect().await?;
+    window.type_at_end(&windows, "追記")?;
+    let v = fs::canonicalize(volume.path())?;
+
+    windows.move_to(&server.registry, &window.label, &v)?;
+
+    let moved_to = v.join("a.md");
+    assert_eq!(read(&moved_to), "一\n二\n");
+    assert_eq!(fs::metadata(&moved_to)?.permissions().mode() & 0o777, 0o640);
+    assert!(!a.exists());
+    assert_eq!(fs::read_dir(&v)?.count(), 1, "一時ファイルは残らない");
+    let row = listed(&client, &window.label).await?;
+    assert_eq!(row["path"], path_str(&moved_to));
+    assert_eq!(row["unsaved"], true);
+    client.cancel().await?;
     server.stop().await
 }

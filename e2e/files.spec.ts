@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { FakeCanonical } from "./support/fake-canonical";
+import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent, mockIpc } from "./support/mock-ipc";
 
 // ファイルを開く・新しく作る（docs/spec/files.md）の画面の受け入れテスト。
@@ -859,4 +860,272 @@ test("FILE-152: BOM 付きの UTF-8 の文書では下端の欄が UTF-8（BOM �
   await emitEvent(page, "document-reopened", { displayName: "windows-1252" });
   await expect(page.locator(".cm-line").nth(0)).toHaveText("ï»¿a");
   await expect(encodingButton(page, "windows-1252")).toHaveText("windows-1252");
+});
+
+// ---- 名称変更と移動（docs/spec/files.md の「名称変更と移動」）の文書のウィンドウの側 ----
+// 文書のウィンドウ（入口は本番と同じ `/`、ラベル `window-1`）を開き、タブと文書は e2e/support/fake-tabs.ts で模す。
+// メニューの「名称変更…」は本体がウィンドウに送る `menu-rename`（`{ documentId }`）に、枠の「名称変更」（Return）で
+// 本体に頼むことは `document_rename`（`{ documentId, name }`）を呼ぶことに読み替える。名前を確かめて変えるのは本体なので、
+// 本体の答え（変えた・同じ名前なら `null`、変えなかったら理由の文）と、変えたあとに本体が送るタブの並び
+// （`document-tabs` の名前・パス）は、ここでは SPEC のとおりに模す。本体の側の確かめ方・ファイルの名前の変わり方は
+// crates/with-editor-core/tests/acceptance/relocate.rs、メニュー・OS のフォルダを選ぶ画面・ウィンドウの題名は
+// docs/manual-tests/files.md で確かめる。待ちは要素の状態で待ち、実時間では待たない。
+
+/** 名称変更を模した本体。`answer` が理由の文を返したら変えない。`null` なら、名前が変わったときはタブを付け替える。 */
+interface FakeRename {
+  tabs: FakeTabs;
+  /** 画面が `document_rename` に渡したもの（呼んだ順）。 */
+  calls: { documentId: string; name: string }[];
+}
+
+const RENAME_DIR = "/Users/u";
+
+/** 本体の確かめ（SPEC の「名称変更」の順）を模す。`existing` は同じフォルダにあるほかのファイル、`openPaths` はほかの開いている文書。 */
+function renameAnswer(
+  current: string,
+  input: string,
+  existing: string[],
+  openPaths: string[] = [],
+  failure: string | null = null,
+): string | null | { renamed: string } {
+  const name = input.trim();
+  if (name === "" || name === "." || name === ".." || name.includes("/") || name.includes(":")) {
+    return "この名前は使えません";
+  }
+  if (name === current) return null;
+  if (existing.some((e) => e === name))
+    return `“${name}” はすでにあります。別の名前にしてください。`;
+  if (openPaths.includes(`${RENAME_DIR}/${name}`)) return "すでに開いている文書です";
+  if (failure !== null) return failure;
+  return { renamed: name };
+}
+
+async function openRenameWindow(
+  page: Page,
+  files: FakeFile[],
+  options: { existing?: string[]; openPaths?: string[]; failure?: string } = {},
+): Promise<FakeRename> {
+  const tabs = new FakeTabs(files);
+  const fake: FakeRename = { tabs, calls: [] };
+  await page.exposeFunction(
+    "__renameDocument",
+    async ({ documentId, name }: { documentId: string; name: string }) => {
+      fake.calls.push({ documentId, name });
+      const d = tabs.doc(documentId);
+      const answer = renameAnswer(
+        d.name,
+        name,
+        options.existing ?? [],
+        options.openPaths ?? [],
+        options.failure ?? null,
+      );
+      if (answer !== null && typeof answer === "object") {
+        await tabs.rename(documentId, answer.renamed, `${RENAME_DIR}/${answer.renamed}`);
+        return null;
+      }
+      return answer;
+    },
+  );
+  await tabs.attach(page, {
+    document_rename: (args) =>
+      (
+        window as unknown as { __renameDocument: (a: unknown) => Promise<string | null> }
+      ).__renameDocument(args),
+  });
+  await page.goto("/");
+  await expect(page.getByRole("tablist").first()).toBeVisible();
+  await expect(page.locator(".cm-content")).toContainText(
+    files[files.length - 1].content.split("\n")[0],
+  );
+  return fake;
+}
+
+const renameDialog = (page: Page): Locator => page.getByRole("dialog", { name: "名称変更" });
+const renameInput = (page: Page): Locator =>
+  renameDialog(page).getByRole("textbox", { name: "名前" });
+
+/** 読み上げの名前が `name` で始まるタブ（`a.md` と `a.md 未保存` の両方）。 */
+function documentTab(page: Page, name: string): Locator {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page
+    .locator(".document-tab-bar")
+    .getByRole("tab", { name: new RegExp(`^${escaped}( |$)`) });
+}
+
+async function chooseRename(page: Page, fake: FakeRename): Promise<void> {
+  const id = fake.tabs.selected();
+  await fake.tabs.sent();
+  await emitEvent(page, "menu-rename", { documentId: id });
+  await expect(renameDialog(page)).toBeVisible();
+}
+
+/** 枠の入力欄を `name` にして Return を押す。 */
+async function submitRename(page: Page, name: string): Promise<void> {
+  await renameInput(page).fill(name);
+  await renameInput(page).press("Enter");
+}
+
+test("FILE-171: a.md で「名称変更…」を選ぶと題名 名称変更 の枠が出て、入力欄が a.md で a だけが選ばれ、「キャンセル」「名称変更」が並び、Esc で閉じると名前は変わらない", async ({
+  page,
+}) => {
+  const fake = await openRenameWindow(page, [{ name: "a.md", content: "一\n" }]);
+
+  await chooseRename(page, fake);
+
+  await expect(renameDialog(page)).toHaveAttribute("aria-modal", "true");
+  await expect(renameInput(page)).toHaveValue("a.md");
+  await expect(renameInput(page)).toBeFocused();
+  const selection = await renameInput(page).evaluate((el) => {
+    const input = el as HTMLInputElement;
+    return [input.selectionStart, input.selectionEnd];
+  });
+  expect(selection).toEqual([0, 1]);
+  const buttons = await renameDialog(page)
+    .getByRole("button")
+    .evaluateAll((els) => els.map((el) => el.textContent?.trim()));
+  expect(buttons).toEqual(["キャンセル", "名称変更"]);
+
+  await page.keyboard.press("Escape");
+
+  await expect(renameDialog(page)).toHaveCount(0);
+  expect(fake.calls).toEqual([]);
+  await expect(documentTab(page, "a.md")).toBeVisible();
+  expect(fake.tabs.doc(fake.tabs.selected()!).name).toBe("a.md");
+});
+
+test("FILE-170: a.md に 追記 と打って保存していない状態で b.md に名称変更すると、タブが b.md の未保存になり、本文はそのまま、帯も取り込みの知らせも出ない", async ({
+  page,
+}) => {
+  const fake = await openRenameWindow(page, [{ name: "a.md", content: "一\n" }]);
+  const id = fake.tabs.selected()!;
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("追記");
+  await expect.poll(() => fake.tabs.content(id)).toBe("一\n追記");
+  await expect(documentTab(page, "a.md")).toHaveAttribute("aria-label", /未保存/);
+
+  await chooseRename(page, fake);
+  await submitRename(page, "b.md");
+
+  await expect(renameDialog(page)).toHaveCount(0);
+  expect(fake.calls).toEqual([{ documentId: id, name: "b.md" }]);
+  await expect(documentTab(page, "b.md")).toHaveAttribute("aria-label", /^b\.md .*未保存/);
+  await expect(documentTab(page, "a.md")).toHaveCount(0);
+  await expect(documentTab(page, "b.md").getByText("●", { exact: true })).toBeAttached();
+  await expect(page.locator(".cm-content")).toContainText("追記");
+  expect(fake.tabs.content(id)).toBe("一\n追記");
+  await expect(page.getByText(MISSING, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(IMPORTED, { exact: true })).toHaveCount(0);
+});
+
+test("FILE-172: c.md があるときに c.md を入れると枠は閉じず理由の文が出て、入力を変えると消える。A.md では枠が閉じてタブが A.md になり、a.md のままなら枠が閉じて何も変わらない", async ({
+  page,
+}) => {
+  const fake = await openRenameWindow(page, [{ name: "a.md", content: "a\n" }], {
+    existing: ["a.md", "c.md"],
+  });
+
+  await chooseRename(page, fake);
+  await submitRename(page, "c.md");
+
+  const alert = renameDialog(page).getByRole("alert");
+  await expect(alert).toHaveText("“c.md” はすでにあります。別の名前にしてください。");
+  await expect(renameDialog(page)).toBeVisible();
+  await expect(documentTab(page, "a.md")).toBeVisible();
+
+  await renameInput(page).press("Backspace");
+  await expect(renameDialog(page).getByText("はすでにあります", { exact: false })).toHaveCount(0);
+
+  // 今の名前のまま Return を押すと、何もせずに閉じる。
+  await submitRename(page, "a.md");
+  await expect(renameDialog(page)).toHaveCount(0);
+  await expect(documentTab(page, "a.md")).toBeVisible();
+
+  await chooseRename(page, fake);
+  await submitRename(page, "A.md");
+
+  await expect(renameDialog(page)).toHaveCount(0);
+  await expect(documentTab(page, "A.md")).toBeVisible();
+  await expect(documentTab(page, "a.md")).toHaveCount(0);
+});
+
+test("FILE-173: 空白だけ・x/y.md・a:b.md・.. では枠が閉じず この名前は使えません が出て、前後に空白のある b.md では b.md に変わる", async ({
+  page,
+}) => {
+  const fake = await openRenameWindow(page, [{ name: "a.md", content: "a\n" }]);
+  await chooseRename(page, fake);
+
+  for (const input of ["   ", "x/y.md", "a:b.md", ".."]) {
+    await submitRename(page, input);
+    await expect(renameDialog(page).getByRole("alert")).toHaveText("この名前は使えません");
+    await expect(renameDialog(page)).toBeVisible();
+    await expect(documentTab(page, "a.md")).toBeVisible();
+  }
+
+  await submitRename(page, " b.md ");
+
+  await expect(renameDialog(page)).toHaveCount(0);
+  await expect(documentTab(page, "b.md")).toBeVisible();
+});
+
+test("FILE-176: 書き込みの権限がなくて変えられないとき、枠は閉じず 名称変更できません: 書き込みの権限がありません が出て、タブは a.md のまま", async ({
+  page,
+}) => {
+  const fake = await openRenameWindow(page, [{ name: "a.md", content: "a\n" }], {
+    failure: "名称変更できません: 書き込みの権限がありません",
+  });
+  await chooseRename(page, fake);
+
+  await submitRename(page, "b.md");
+
+  await expect(renameDialog(page).getByRole("alert")).toHaveText(
+    "名称変更できません: 書き込みの権限がありません",
+  );
+  await expect(renameDialog(page)).toBeVisible();
+  await expect(documentTab(page, "a.md")).toBeVisible();
+  await expect(documentTab(page, "b.md")).toHaveCount(0);
+});
+
+test("FILE-184: b.md が開いているときに a.md を b.md にしようとすると、枠は閉じず すでに開いている文書です が出て、a.md は変わらない", async ({
+  page,
+}) => {
+  const fake = await openRenameWindow(
+    page,
+    [
+      { name: "b.md", content: "b\n" },
+      { name: "a.md", content: "a\n" },
+    ],
+    { openPaths: [`${RENAME_DIR}/b.md`] },
+  );
+  await chooseRename(page, fake);
+
+  await submitRename(page, "b.md");
+
+  await expect(renameDialog(page).getByRole("alert")).toHaveText("すでに開いている文書です");
+  await expect(renameDialog(page)).toBeVisible();
+  await expect(documentTab(page, "a.md")).toBeVisible();
+});
+
+test("FILE-182: エージェントが足し人間が打ったあとに b.md に名称変更しても、Cmd+Z で 人間 だけが消え、エージェント の変更は残る", async ({
+  page,
+}) => {
+  const fake = await openRenameWindow(page, [{ name: "a.md", content: "一\n" }]);
+  const id = fake.tabs.selected()!;
+  fake.tabs.agentInsert(id, "エージェント");
+  await expect(page.locator(".cm-content")).toContainText("エージェント");
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("人間");
+  await expect.poll(() => fake.tabs.content(id)).toBe("一\nエージェント人間");
+
+  await chooseRename(page, fake);
+  await submitRename(page, "b.md");
+  await expect(renameDialog(page)).toHaveCount(0);
+  await expect(documentTab(page, "b.md")).toBeVisible();
+
+  await emitEvent(page, "menu-undo", null);
+
+  await expect.poll(() => fake.tabs.content(id)).toBe("一\nエージェント");
+  await expect(page.locator(".cm-content")).not.toContainText("人間");
+  await expect(page.locator(".cm-content")).toContainText("エージェント");
 });
