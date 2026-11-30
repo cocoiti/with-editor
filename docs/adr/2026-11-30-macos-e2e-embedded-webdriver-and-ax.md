@@ -23,6 +23,7 @@ related: [docs/spec/app.md, crates/with-editor-core/tests/acceptance, e2e, docs/
 - Appium の Mac2 ドライバ: Appium のサーバ（Node）・ドライバ・WebDriverAgentMac の束を runner に入れて保つ手間が大きく、WebView の中は AX の木でしか見えず CodeMirror の中身・CSS を確かめにくい。アクセシビリティの許可も要る
 - XCUITest: Xcode のプロジェクトの UI テストの target が要り、.app をテストの束として作り直すことになる。Rust の `cargo test` と MCP のクライアントから外れ、WebView の中は同じく AX の木だけ
 - プラグインを既定の feature にする・`cfg(debug_assertions)` の target の依存にする: 配るビルドの依存に残る
+- WebdriverIO（Node）で E2E を書く: WebDriver の口は同じだが、アプリの起動・一時の HOME・エージェントの rmcp のクライアント・アクセシビリティのツールの呼び出しを `cargo test` の補助（`src-tauri/tests/support/`）とまとめられず、Node の側に同じ仕組みを二重に持つことになる。W3C WebDriver の HTTP は数本の呼び出しで足りるので `reqwest` で直に呼ぶ
 - アプリに E2E 用の IPC のコマンド（メニューを押す・ファイルを開く）を足す: 配るビルドと振る舞いが分かれ、本物のメニュー・パネルを確かめられない
 
 ## 影響
