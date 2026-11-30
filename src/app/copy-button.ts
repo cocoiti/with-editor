@@ -1,7 +1,8 @@
+import { t } from "../i18n";
 /** 「コピー」のボタンの文言（docs/spec/app.md の「接続情報」）。 */
-export const COPY_LABEL = "コピー";
-export const COPIED_LABEL = "コピーしました";
-export const COPY_FAILED_LABEL = "コピーできません";
+export const COPY_LABEL = t("app.copy");
+export const COPIED_LABEL = t("app.copied");
+export const COPY_FAILED_LABEL = t("app.copyFailed");
 /** 「コピーしました」「コピーできません」を出しておく時間（ms）。 */
 export const COPY_FEEDBACK_MS = 2000;
 

@@ -1,5 +1,5 @@
 //! 受け入れテスト: 配るビルドは WebDriver の口を持たない（`docs/spec/app.md` の「開発用のビルドのテストの口」、
-//! APP-134）。
+//! APP-139）。
 //!
 //! `npx tauri build` で作った `with-editor.app`（環境変数 `WITH_EDITOR_RELEASE_APP`。既定はリポジトリの
 //! `target/release/bundle/macos/with-editor.app`）を一時の `HOME` で起動して確かめる。ビルドに数分かかるので
@@ -54,7 +54,7 @@ fn found_markers<'a>(bytes: &[u8], markers: &[&'a str]) -> Vec<&'a str> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "配るビルド（npx tauri build）を起動する。make check-release-app で流す"]
-async fn app_134_release_build_has_no_webdriver_port_and_listens_only_on_mcp_port()
+async fn app_139_release_build_has_no_webdriver_port_and_listens_only_on_mcp_port()
 -> anyhow::Result<()> {
     let app_bundle = release_app();
     let binary = app_bundle.join("Contents/MacOS/with-editor");

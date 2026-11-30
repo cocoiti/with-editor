@@ -8,6 +8,7 @@ mod file_drop;
 mod files;
 mod folder_panel;
 mod folders;
+mod language;
 mod menu;
 mod opening;
 mod print;
@@ -23,7 +24,7 @@ mod terminate;
 mod webdriver;
 mod windows;
 
-// 配るビルド（リリースのビルド）に WebDriver の口を入れない（docs/spec/app.md、APP-134）。
+// 配るビルド（リリースのビルド）に WebDriver の口を入れない（docs/spec/app.md、APP-139）。
 #[cfg(all(feature = "webdriver", not(debug_assertions)))]
 compile_error!(
     "webdriver の feature はデバッグのビルドでだけ付ける（配るビルドに WebDriver の口を入れない。docs/spec/app.md）"
@@ -66,6 +67,8 @@ struct Exiting(AtomicBool);
 
 /// アプリを起動する。設定ファイルを読み、MCP サーバの待ち受けを始め、開始ウィンドウを出す。
 pub fn run() {
+    // メニュー・ウィンドウの文言は、ここで決めた言語で作る（終了するまで変えない）。
+    language::decide();
     let builder = tauri::Builder::default();
     #[cfg(all(feature = "webdriver", debug_assertions))]
     let builder = webdriver::register(builder);

@@ -617,3 +617,78 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 確かめた結果
 - （確かめた日・macOS の版と、手順 2〜5 で実際に起きたことをここに書く）
+
+## APP-133: Homebrew の cask で入れて、quarantine を外して開く
+
+署名・公証をしていないアプリを、利用者と同じ経路（ダウンロード → quarantine の属性付き）で入れて開けることを確かめる。リリースのワークフローが作った cask（`cocoiti/homebrew-tap` の `Casks/with-editor.rb`）と GitHub Releases のディスクイメージを使う。手で cask を試すときは、[docs/release.md](../release.md) の「cask の雛形」を手元の tap に置いて使ってよい。
+
+準備
+- with-editor を終了する。`/Applications/with-editor.app` があれば別の場所に移す（終わったら戻す）
+- 手元で動かしている開発版（`npm run tauri dev`）も止める（ポートがぶつかる）
+
+操作
+1. `brew install --cask cocoiti/tap/with-editor` を実行する
+2. `xattr -l /Applications/with-editor.app` を実行する
+3. quarantine を外さずに `open /Applications/with-editor.app` を実行する
+4. `brew info --cask cocoiti/tap/with-editor` の caveats（または手順 1 の出力）にある `xattr -dr com.apple.quarantine /Applications/with-editor.app` を実行し、もう一度 `xattr -l /Applications/with-editor.app` を実行する
+5. Finder で `/Applications/with-editor.app` をダブルクリックする
+6. `ls /Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` を実行する
+7. `brew uninstall --cask with-editor` を実行する
+
+期待する結果
+- 手順 1: 入れ終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンの Mac で入る（Intel の Mac では `depends_on arch: :arm64` で断られる）
+- 手順 2: `com.apple.quarantine` の属性がある
+- 手順 3: Gatekeeper のダイアログ（開発元を確かめられない・壊れている、など）が出て開かない（今の macOS の振る舞いの確かめ。ここで開いてしまうときは、cask とマニュアルの手順を見直す）
+- 手順 4: 2 回目の `xattr -l` に `com.apple.quarantine` が出ない
+- 手順 5: Gatekeeper のダイアログが出ずに開き、開始ウィンドウが出て、MCP の接続情報（URL とトークン）が出る。「with-editor について」の版がリリースの版と同じ
+- 手順 6: ファイルがある
+- 手順 7: `/Applications/with-editor.app` がなくなる
+
+## APP-136: 英語を選んで起動すると、メニュー・ダイアログ・画面の文言が英語で出る
+
+英語の文言は `locales/en.json`（日本語の `locales/ja.json` と同じキーの表）で決める。macOS が出す部品（「Services」の中身・「Window」の既定の項目・ファイルを開く・保存のパネル）の言語はアプリのバンドルの対応する言語（`Info.plist` の `CFBundleLocalizations`）で決まるので、`npm run tauri dev` ではなく `.app` で確かめる。
+
+準備
+- `npm run tauri build -- --debug --bundles app` で `.app` を作る
+- システム設定の「一般」の「言語と地域」の「優先する言語」の先頭を English にする（終わったら戻す）。日本語は一覧に残したままでよい
+- 未保存にできる `.md` を 1 つ用意する（例 `/tmp/we-lang/a.md`）
+
+操作
+1. 作った `with-editor.app` を開く。メニューバーの最上位と、アプリのメニュー（「with-editor」）を開く
+2. 開始ウィンドウを見る。アプリのメニューの「Settings…」で設定のウィンドウを、「MCP Connection Info」で接続情報のウィンドウを開く
+3. 開始ウィンドウの「Open File」で `/tmp/we-lang/a.md` を開き、文書のウィンドウの下端の欄・右の欄（「View」の「Agent Edits」「Comments」）・メニューの「File」「Edit」「View」「Window」を見る
+4. 文書に 1 文字入れて未保存にし、「File」の「Close Tab」（Cmd+W）を選ぶ
+5. シートの「Cancel」を押し、「File」の「Save As…」を選んでパネルを見てから取り消す
+6. 設定のウィンドウの「Regenerate Token」を押してシートを見て、「Cancel」を押す
+
+期待する結果
+- 手順 1: 最上位が「with-editor」「File」「Edit」「View」「Window」「Help」の順に出る。アプリのメニューに「About with-editor」「Settings…」「MCP Connection Info」「Services」「Hide with-editor」「Hide Others」「Show All」「Quit with-editor」が出る。Option を押している間は「Quit with-editor」の代わりに「Quit and Keep Windows」か「Quit and Close All Windows」が出る
+- 手順 2: 開始ウィンドウのボタンが「Open File」「Open Folder」「New」、接続情報の見出しが「Token」「Command to Register with Claude Code」「Event Stream (SSE)」、MCP サーバの状態が「Listening (127.0.0.1:{ポート})」、設定のウィンドウの欄が「Port」「Save」「Font」「Size」「Token」「Regenerate Token」で出る。ウィンドウの題名が「Settings」「MCP Connection Info」
+- 手順 3: 下端の欄の行と列が「Line 1, Column 1」、右の欄が「Agent Edits」「Comments」、「File」に「New」「Open…」「Open Folder…」「Open Recent」「Close Tab」「Close Window」「Save」「Save All」「Save As…」「Duplicate…」「Rename…」「Move To…」「Revert to Saved」「Reopen with Encoding」「Print…」、「Edit」に「Undo」「Redo」「Cut」「Copy」「Paste」「Select All」「Find」「Add Comment」「Agent Edits」が出る。「Window」の macOS の既定の項目（「Minimize」「Zoom」など）も英語で出る
+- 手順 4: 題名が「Do you want to save the changes made to the document “a.md”?」のシートが出て、ボタンが右から「Save」（既定）・「Cancel」、左端に「Don’t Save」で出る。キー（Return・Esc・Cmd+D）と並びは日本語のときと同じ
+- 手順 5: 保存のパネルのボタン（「Save」「Cancel」など）が英語で出る
+- 手順 6: 題名が「Are you sure you want to regenerate the token?」のシートが出て、ボタンが「Cancel」（既定）と「Regenerate」で出る
+- どの手順でも、日本語の文言が混ざって出ない（ファイル名・文書の本文・エージェントの名前・文字コードの名前を除く）
+
+確かめた結果
+- （確かめた日・macOS の版と、英語で出なかった文言があればここに書く）
+
+## APP-138: 言語は起動のときに決まり、起動している間は変わらない
+
+準備
+- APP-136 と同じ `.app` を使う。システム設定の「優先する言語」の先頭を日本語にしておく
+
+操作
+1. `with-editor.app` を開き、メニューバーと開始ウィンドウを見る
+2. アプリを開いたまま、システム設定の「優先する言語」の先頭を English にする（「再起動しますか」と聞かれたら「Later」を選ぶ）
+3. with-editor に戻り、メニューバーと開始ウィンドウを見る。「ファイル」の「新規作成」で文書のウィンドウを開き、設定のウィンドウも開く
+4. 「with-editor を終了」で終了し、もう一度 `with-editor.app` を開く
+5. 終わったら「優先する言語」の先頭を元に戻す
+
+期待する結果
+- 手順 1: メニューと開始ウィンドウが日本語で出る
+- 手順 3: メニュー・開始ウィンドウ・新しく開いた文書のウィンドウ・設定のウィンドウの文言は日本語のまま。名称未設定の文書の名前は「名称未設定」
+- 手順 4: メニューの最上位が「with-editor」「File」「Edit」「View」「Window」「Help」になり、開始ウィンドウのボタンが「Open File」「Open Folder」「New」で出る（開き直した文書のウィンドウ・名称未設定の文書の名前「Untitled」も英語）
+
+確かめた結果
+- （確かめた日・macOS の版と、手順 3・4 で実際に起きたことをここに書く）

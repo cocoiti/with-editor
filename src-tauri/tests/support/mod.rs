@@ -8,6 +8,8 @@
 //!   渡すには .app の束を LaunchServices に登録することになり、手元のアプリとぶつかる）
 //! - ウィンドウを残す設定（`NSQuitAlwaysKeepsWindows`）は、手元の設定を変えないよう、起動の引数
 //!   （`NSUserDefaults` の引数の領域）で渡す
+//! - テストはメニュー・ボタンの日本語の文言で要素を探すので、表示の言語は起動の引数 `-AppleLanguages (ja-JP)` で
+//!   日本語に決める（runner の優先する言語が英語でも同じ文言で探せる。docs/spec/app.md の「表示の言語」）
 #![allow(dead_code)]
 
 pub mod ax;
@@ -155,7 +157,8 @@ impl App {
             .env_remove("TAURI_WEBDRIVER_PORT")
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
-            .stderr(output);
+            .stderr(output)
+            .args(["-AppleLanguages", "(ja-JP)"]);
         if launch.without_webdriver_env {
             command.env_remove(WEBDRIVER_ENV);
         } else {

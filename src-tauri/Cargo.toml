@@ -47,9 +47,10 @@ reqwest = { version = "0.13", default-features = false, features = ["json"] }
 # docs/adr/2026-11-29-relocate-open-document.md）も。ウィンドウを残す設定（NSUserDefaults の NSQuitAlwaysKeepsWindows）と、
 # Option+Cmd+Q の代わりの項目（NSMenuItem の setAlternate:）も読む・扱う（docs/adr/2026-11-29-restore-windows-on-relaunch.md）。
 # 印刷（WKWebView の printOperationWithPrintInfo: と NSPrintOperation のシート。docs/adr/2026-11-29-print-via-webview.md）も。
+# 表示の言語を決めるため、macOS の優先する言語の一覧（NSLocale の preferredLanguages）も読む（docs/spec/app.md の「表示の言語」）。
 # ウィンドウへのファイルのドロップ（NSDraggingInfo・NSPasteboard）も受ける（docs/adr/2026-11-29-file-drop-split-from-text-drag.md）。どれも Tauri（tao・rfd）がすでに使っている版。
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSDragging", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSLocale", "NSString", "NSURL", "NSUserDefaults"] }

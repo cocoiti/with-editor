@@ -6,6 +6,7 @@
 //! （`docs/adr/2026-11-29-recent-items-own-list.md`）。
 
 use std::path::{Path, PathBuf};
+use with_editor_core::i18n::t;
 
 use tauri::{
     AppHandle, Manager, Runtime,
@@ -20,12 +21,8 @@ use with_editor_core::{
 
 use crate::commands::document::present;
 
-/// サブメニュー「最近使った項目を開く」の名前と ID。
-pub const MENU_LABEL: &str = "最近使った項目を開く";
 pub const MENU_ID: &str = "open-recent";
 
-/// 「メニューを消去」の名前と ID。
-pub const CLEAR_LABEL: &str = "メニューを消去";
 pub const CLEAR_ID: &str = "open-recent-clear";
 
 /// 項目の ID の頭。後ろに開くパスを付ける（`open-recent:/abs/a.md`）。
@@ -49,7 +46,7 @@ pub fn manage<R: Runtime>(app: &AppHandle<R>, data_dir: &Path) {
         std::sync::Arc::new(move |_| {
             let app = handle.clone();
             if let Err(e) = handle.run_on_main_thread(move || update_menu(&app)) {
-                eprintln!("{MENU_LABEL} を出し直せない: {e}");
+                eprintln!("{MENU_ID} を出し直せない: {e}");
             }
         }),
     );
@@ -109,7 +106,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, path: &Path, origin: Option<String>)
 /// サブメニュー「最近使った項目を開く」を空で作る（中身は [`manage`] のあと [`update_menu`] で入れる）。押せない
 /// 「メニューを消去」だけを置く。
 pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
-    let submenu = Submenu::with_id(app, MENU_ID, MENU_LABEL, true)?;
+    let submenu = Submenu::with_id(app, MENU_ID, t("menu.file.openRecent"), true)?;
     fill(app, &submenu, &[])?;
     Ok(submenu)
 }
@@ -134,7 +131,7 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>) {
             continue;
         };
         if let Err(e) = fill(app, recent_menu, &paths) {
-            eprintln!("{MENU_LABEL} を出し直せない: {e}");
+            eprintln!("{MENU_ID} を出し直せない: {e}");
         }
     }
 }
@@ -154,7 +151,7 @@ fn fill<R: Runtime>(
         submenu.append(&PredefinedMenuItem::separator(app)?)?;
     }
     submenu.append(
-        &MenuItemBuilder::with_id(CLEAR_ID, CLEAR_LABEL)
+        &MenuItemBuilder::with_id(CLEAR_ID, t("menu.file.clearRecent"))
             .enabled(!paths.is_empty())
             .build(app)?,
     )
@@ -176,7 +173,7 @@ mod tests {
 
     #[test]
     fn サブメニューの名前と消去の名前() {
-        assert_eq!(MENU_LABEL, "最近使った項目を開く");
-        assert_eq!(CLEAR_LABEL, "メニューを消去");
+        assert_eq!(t("menu.file.openRecent"), "最近使った項目を開く");
+        assert_eq!(t("menu.file.clearRecent"), "メニューを消去");
     }
 }

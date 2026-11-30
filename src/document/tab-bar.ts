@@ -1,4 +1,5 @@
 import type { TabInfo } from "./backend";
+import { t } from "../i18n";
 
 /** 未保存の印（タブの `×` の位置に出す。docs/spec/app.md の「タブの列」）。 */
 export const DIRTY_MARK = "●";
@@ -7,13 +8,13 @@ export const CLOSE_MARK = "×";
 /** 同じ名前のタブの区別に、名前の後ろに足すフォルダの名前の区切り。 */
 export const FOLDER_SEPARATOR = " — ";
 /** 名称未設定の文書のタブのツールチップ（パスの代わり。docs/spec/files.md の「新しく作る」）。 */
-export const UNTITLED_TOOLTIP = "まだ保存していません";
+export const UNTITLED_TOOLTIP = t("document.tab.untitledTooltip");
 /** 読み上げの名前に足す、未保存のときの言葉。 */
-export const UNSAVED_LABEL = "未保存";
+export const UNSAVED_LABEL = t("document.tab.unsaved");
 /** 読み上げの名前に足す、選んでいないタブの印があるときの言葉（docs/spec/agent-edits.md の「選んでいないタブの印」）。 */
-export const AGENT_EDITED_LABEL = "エージェントの編集あり";
+export const AGENT_EDITED_LABEL = t("document.tab.agentEdited");
 /** アプリの外の編集が最後のときの、選んでいないタブの印のツールチップ。 */
-export const EXTERNAL_EDITED_TOOLTIP = "アプリの外で変更されました";
+export const EXTERNAL_EDITED_TOOLTIP = t("document.tab.externalEdited");
 
 /** 選んでいないタブの印（タブの名前の左の丸）。 */
 export interface AgentEditMark {
@@ -31,7 +32,9 @@ export function agentEditMark(edit: {
 }): AgentEditMark {
   return {
     color: edit.color,
-    tooltip: edit.external ? EXTERNAL_EDITED_TOOLTIP : `${edit.agentName} が編集しました`,
+    tooltip: edit.external
+      ? EXTERNAL_EDITED_TOOLTIP
+      : t("document.tab.agentEditedBy", { agent: edit.agentName }),
   };
 }
 
@@ -200,7 +203,9 @@ export function createTabBar({ onSelect, onClose }: TabBarOptions): TabBar {
         labels.set(info.documentId, { shownName, dirty: info.dirty });
         refresh(info.documentId);
         tab.toggleAttribute("data-dirty", info.dirty);
-        tab.querySelector(".tab-close")!.setAttribute("aria-label", `${shownName} を閉じる`);
+        tab
+          .querySelector(".tab-close")!
+          .setAttribute("aria-label", t("document.tab.close", { name: shownName }));
         return tab;
       });
       for (const [documentId, tab] of items) {

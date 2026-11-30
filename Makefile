@@ -2,8 +2,11 @@
 # CI（Linux）は Tauri のクレートを除いた `make check-ci` を流す（docs/adr/2026-11-28-ci-excludes-tauri-crate.md）。
 
 CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
+# アプリの版（package.json。Cargo.toml・src-tauri/tauri.conf.json とそろえる。docs/release.md）
+VERSION = $(shell node -p "require('./package.json').version")
+DMG = target/release/bundle/dmg/with-editor_$(VERSION)_aarch64.dmg
 
-.PHONY: check check-ci check-web check-rust check-rust-ci check-launch check-release-app dev e2e e2e-app fmt install proptest
+.PHONY: check check-ci check-web check-rust check-rust-ci check-launch check-release-app dev dist check-dist e2e e2e-app fmt install proptest
 
 ## 依存を入れる
 install:
@@ -40,6 +43,15 @@ check-rust-ci:
 check-launch:
 	cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --test-threads=1 --nocapture
 
+## 配る物（アプリのバンドルとディスクイメージ）をビルドする（docs/release.md）。CI=true で、ディスクイメージの
+## アイコンの並びを Finder の AppleScript で決める段を飛ばす（リリースのワークフローと同じ）
+dist:
+	CI=true npx tauri build --bundles app,dmg
+
+## ビルドしたディスクイメージを確かめる（APP-128・MCP-096・APP-127 をディスクイメージの中のアプリで。ウィンドウを出す）
+check-dist:
+	scripts/release/check-dist.sh $(DMG)
+
 ## 開発用のビルドの E2E（src-tauri/tests/webdriver.rs・native_ui.rs）。本物のアプリを一時の HOME で起動し、開発用のビルド
 ## だけが持つ WebDriver の口（127.0.0.1:4445。テストが WITH_EDITOR_WEBDRIVER=1 を付けて起動する）とアクセシビリティの API のツール（src-tauri/tests/ax/）で操作する。
 ## アクセシビリティの許可がなければ native_ui.rs のテストは ::warning:: を出して飛ばす（WITH_EDITOR_REQUIRE_AX=1 なら失敗）。
@@ -48,7 +60,7 @@ check-launch:
 e2e-app:
 	cargo test -p with-editor --features webdriver,tauri/custom-protocol --test webdriver --test native_ui -- --ignored --test-threads=1 --nocapture
 
-## 配るビルドに WebDriver の口がないこと（APP-134。src-tauri/tests/release_build.rs）。npx tauri build で with-editor.app を
+## 配るビルドに WebDriver の口がないこと（APP-139。src-tauri/tests/release_build.rs）。npx tauri build で with-editor.app を
 ## 作り、依存に tauri-plugin-webdriver が入っていないことを cargo tree で確かめてから、その .app を起動して確かめる
 check-release-app:
 	npx tauri build --bundles app

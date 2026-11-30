@@ -13,6 +13,7 @@
 //!
 //! 正しい終了のときは [`Backups::finish`] で、この起動で開いた文書の控えをすべて消し、それ以後は書かない。
 
+use crate::i18n::{t, tf};
 use std::{
     collections::{HashMap, HashSet},
     fmt, fs,
@@ -43,18 +44,6 @@ pub const VERSION: u64 = 1;
 
 /// 本文の最後の変更から控えを書くまで待つ長さ。
 pub const DELAY: Duration = Duration::from_millis(1000);
-
-/// 復元のダイアログの題名。
-pub const TITLE: &str = "保存されずに終わった変更があります";
-
-/// 復元のダイアログの、控えから文書を開くボタン（既定。Return）。
-pub const RESTORE: &str = "復元";
-
-/// 復元のダイアログの、控えをすべて消すボタン。Esc は割り当てない。
-pub const DISCARD: &str = "破棄";
-
-/// 1 つ以上の文書を復元したときの知らせ。
-pub const RESTORED_MESSAGE: &str = "保存されていなかった変更を復元しました";
 
 /// 控え（`recovery/` の 1 つの JSON）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,17 +167,20 @@ pub fn prompt(backups: &[Backup]) -> RecoveryPrompt {
         .map(Backup::file_name)
         .collect();
     if backups.len() > LISTED_NAMES {
-        lines.push(format!("ほか {} 個", backups.len() - LISTED_NAMES));
+        lines.push(tf(
+            "common.andMore",
+            &[("count", &(backups.len() - LISTED_NAMES))],
+        ));
     }
     RecoveryPrompt {
-        title: TITLE,
+        title: t("files.recovery.title"),
         body: format!(
-            "前回、with-editor が正しく終了しなかったため、次の {} 個の文書の変更が保存されていません。\n\n{}",
-            backups.len(),
+            "{}\n\n{}",
+            tf("files.recovery.body", &[("count", &backups.len())]),
             lines.join("\n")
         ),
-        restore: RESTORE,
-        discard: DISCARD,
+        restore: t("files.recovery.restore"),
+        discard: t("files.recovery.discard"),
     }
 }
 

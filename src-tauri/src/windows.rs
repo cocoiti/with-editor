@@ -6,6 +6,7 @@
 //! 画面（`src/main.ts`）はウィンドウのラベルで出すものを決める。
 
 use std::sync::{Mutex, MutexGuard};
+use with_editor_core::i18n::t;
 
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -39,9 +40,9 @@ impl AppWindow {
     pub fn title(self) -> &'static str {
         match self {
             Self::Start => "with-editor",
-            Self::Settings => "設定",
-            Self::Connection => "MCP の接続情報",
-            Self::Chat => "チャット",
+            Self::Settings => t("app.window.settings"),
+            Self::Connection => t("app.window.connection"),
+            Self::Chat => t("app.window.chat"),
         }
     }
 
@@ -67,6 +68,7 @@ impl AppWindow {
         let (width, height) = self.size();
         let builder = file_drop::disable(
             WebviewWindowBuilder::new(app, self.label(), WebviewUrl::App("index.html".into()))
+                .initialization_script(with_editor_core::i18n::init_script())
                 .title(self.title())
                 .inner_size(width, height),
         );
@@ -228,6 +230,7 @@ pub fn build_document_window<R: Runtime>(
     let (width, height) = size;
     let builder = file_drop::disable(
         WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+            .initialization_script(with_editor_core::i18n::init_script())
             .title(title)
             .inner_size(width, height),
     );

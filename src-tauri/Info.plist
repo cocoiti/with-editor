@@ -3,6 +3,16 @@
 <plist version="1.0">
 <dict>
 	<!--
+	  アプリの対応する言語を日本語と英語にする。macOS が出す部品（「サービス」の中身・「ウィンドウ」の既定の項目・
+	  ヘルプの探す欄・ファイルを開く・保存のパネルなど）を、アプリが選ぶ言語と同じ言語で出させるため
+	  （docs/spec/app.md の「表示の言語」。どちらでもないときは英語。CFBundleDevelopmentRegion は Tauri が英語にする）。
+	-->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ja</string>
+	</array>
+	<!--
 	  Tauri が作る Info.plist に足す。Markdown の UTI（net.daringfireball.markdown）を import し、.md・.markdown を
 	  テキスト（public.plain-text）として macOS に知らせる。macOS もほかのアプリも宣言していないときでも、
 	  tauri.conf.json の bundle.fileAssociations（public.text）で Finder の「このアプリケーションで開く」に出るように

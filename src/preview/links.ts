@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 /**
  * プレビューの中のリンクと画像の行き先の分け方と、知らせ・枠の文（docs/spec/preview.md の「リンクと画像」）。
  * ファイルのパスの解き方と確かめは本体（crates/with-editor-core/src/preview.rs）がする。
@@ -13,12 +14,11 @@ export const MAX_IMAGE_SIZE = 20 * 1024 * 1024;
 export const LINK_NOTICE_MS = 3000;
 
 /** 知らせの文。 */
-export const cannotOpenLinkMessage = (href: string) => `リンクを開けません: ${href}`;
-export const linkNotFoundMessage = (path: string) => `リンク先のファイルが見つかりません: ${path}`;
-export const notOpenableMessage = (name: string) =>
-  `このアプリで開けない種類のファイルです: ${name}`;
+export const cannotOpenLinkMessage = (href: string) => t("preview.link.cannotOpen", { href });
+export const linkNotFoundMessage = (path: string) => t("preview.link.notFound", { path });
+export const notOpenableMessage = (name: string) => t("preview.link.notOpenable", { name });
 export const unsupportedSchemeMessage = (scheme: string) =>
-  `この種類のリンクは開けません: ${scheme}:`;
+  t("preview.link.unsupportedScheme", { scheme });
 
 /** 出せない画像の枠の 2 行目の文の `{src}` に出す長さ（文字）。 */
 export const IMAGE_SRC_DISPLAY_LENGTH = 100;
@@ -39,15 +39,15 @@ export function imageProblemMessage(problem: ImageProblem, src: string): string 
   const shown = displaySrc(src);
   switch (problem) {
     case "external":
-      return `外部の画像は読み込みません: ${shown}`;
+      return t("preview.image.external", { src: shown });
     case "notFound":
-      return `画像が見つかりません: ${shown}`;
+      return t("preview.image.notFound", { src: shown });
     case "unsupported":
-      return `この種類の画像は出せません: ${shown}`;
+      return t("preview.image.unsupported", { src: shown });
     case "tooLarge":
-      return `画像が大きすぎます（20 MB まで）: ${shown}`;
+      return t("preview.image.tooLarge", { src: shown });
     case "unreadable":
-      return `画像を読み込めません: ${shown}`;
+      return t("preview.image.unreadable", { src: shown });
   }
 }
 

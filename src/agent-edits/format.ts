@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+import type { AgentEditStatus } from "./store";
 /** 一覧の行に出すテキストの長さ（docs/spec/agent-edits.md の「編集の一覧」）。 */
 export const SUMMARY_LENGTH = 30;
 
@@ -5,7 +7,17 @@ export const SUMMARY_LENGTH = 30;
 export const ELLIPSIS = "…";
 
 /** 消しただけの編集の行のテキストの頭。 */
-export const DELETED_PREFIX = "（削除）";
+export const DELETED_PREFIX = t("agentEdits.deletedPrefix");
+
+const STATUS_KEYS = {
+  未確認: "agentEdits.status.unconfirmed",
+  確認済み: "agentEdits.status.confirmed",
+  変更済み: "agentEdits.status.modified",
+  取り消し済み: "agentEdits.status.reverted",
+} as const;
+
+/** 編集の状態の、画面に出す言葉（状態の値は言語によらず同じ）。 */
+export const statusLabel = (status: AgentEditStatus): string => t(STATUS_KEYS[status]);
 
 /** ローカルの 24 時間制の `HH:MM`（時・分とも 2 桁にゼロで詰める）。 */
 export function formatTime(at: Date): string {
@@ -39,7 +51,9 @@ export function rowLabel(edit: {
   agentName: string;
   at: Date;
   tool: string;
-  status: string;
+  status: AgentEditStatus;
 }): string {
-  return [edit.agentName, formatTime(edit.at), edit.tool, edit.status].join("、");
+  return [edit.agentName, formatTime(edit.at), edit.tool, statusLabel(edit.status)].join(
+    t("common.listSeparator"),
+  );
 }

@@ -8,6 +8,7 @@
 //! ファイルは拡張子で絞らない（どの拡張子も開ける・作れる。テキストかどうかは中身で決める [`crate::text`]）。
 //! OS のファイルを選ぶ画面・保存先を決める画面とダイアログを出すのは `src-tauri/src/files.rs`。
 
+use crate::i18n::{t, tf};
 use std::{
     fmt, io,
     path::{Path, PathBuf},
@@ -17,30 +18,6 @@ use crate::{document::OpenError, save::SaveError};
 
 /// 拡張子のない名前に足す拡張子。
 pub const DEFAULT_EXTENSION: &str = "md";
-
-/// 読む権限がないときの開けない理由（`docs/spec/files.md` の「知らせのダイアログ」の「開けないときの文」）。
-pub const NO_READ_PERMISSION_REASON: &str = "読み込む権限がありません。";
-
-/// ないとき（選んだあとになくなった、など）の開けない理由。
-pub const NOT_FOUND_REASON: &str = "ファイルが見つかりません。";
-
-/// バイナリのファイルの開けない理由。
-pub const NOT_TEXT_REASON: &str = "テキストのファイルではありません。";
-
-/// 文字コードを判別できないファイルの開けない理由。
-pub const UNDETERMINED_REASON: &str = "文字コードを判別できません。";
-
-/// 作れないときのダイアログの題名。
-pub const CANNOT_CREATE_TITLE: &str = "作れません";
-
-/// 「別名で保存…」（帯の「別の場所に保存」を含む）で保存できないときのダイアログの題名。
-pub const CANNOT_SAVE_TITLE: &str = "保存できません";
-
-/// 「別名で保存…」「複製…」で、アプリで開いている文書を決めたときのダイアログの本文。
-pub const ALREADY_OPEN_MESSAGE: &str = "すでに開いている文書です";
-
-/// 「複製…」の名前の欄の既定で、名前の後ろに足す語（Finder の「複製」と同じ）。
-pub const COPY_SUFFIX: &str = " のコピー";
 
 /// 開けない・作れないことを知らせる OS の警告のダイアログ（ボタンは「OK」の 1 つ）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +38,7 @@ impl Notice {
 
 /// ファイルを開けないときのダイアログの題名 `書類“{ファイル名}”を開けませんでした。`（ファイル名はパスでなく名前だけ）。
 pub fn cannot_open_title(name: &str) -> String {
-    format!("書類“{name}”を開けませんでした。")
+    tf("files.open.cannotOpenTitle", &[("name", &name)])
 }
 
 /// パス `path` の名前（ダイアログに出す名前。名前がなければパスのまま）。
@@ -76,8 +53,8 @@ pub fn display_name(path: &Path) -> String {
 /// そのほかは OS のエラーの文（`docs/spec/files.md` の「開けないときの文」）。フォルダ・開き直す・戻すも同じ文にする。
 pub fn unreadable_reason(error: &io::Error) -> String {
     match error.kind() {
-        io::ErrorKind::PermissionDenied => NO_READ_PERMISSION_REASON.to_owned(),
-        io::ErrorKind::NotFound => NOT_FOUND_REASON.to_owned(),
+        io::ErrorKind::PermissionDenied => t("files.open.noPermission").to_owned(),
+        io::ErrorKind::NotFound => t("files.open.notFound").to_owned(),
         _ => error.to_string(),
     }
 }
@@ -98,8 +75,8 @@ impl OpenError {
     /// 開けない理由。読めるか（権限・ない・そのほか）→ バイナリか → 文字コードの順に決めた結果（[`crate::text`]）。
     pub fn reason(&self) -> String {
         match self {
-            Self::Binary { .. } => NOT_TEXT_REASON.to_owned(),
-            Self::Undetermined { .. } => UNDETERMINED_REASON.to_owned(),
+            Self::Binary { .. } => t("files.open.notText").to_owned(),
+            Self::Undetermined { .. } => t("files.open.undetermined").to_owned(),
             Self::Io { source, .. } => unreadable_reason(source),
         }
     }
@@ -121,7 +98,7 @@ pub enum CreateError {
 impl fmt::Display for CreateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Exists { path } => write!(f, "{} は既にあります", path.display()),
+            Self::Exists { path } => f.write_str(&tf("files.exists", &[("name", &path.display())])),
         }
     }
 }
@@ -134,7 +111,7 @@ impl CreateError {
         let body = match self {
             Self::Exists { path } => exists_message(path),
         };
-        Notice::new(CANNOT_CREATE_TITLE, body)
+        Notice::new(t("files.cannotCreate"), body)
     }
 }
 
@@ -159,7 +136,9 @@ impl fmt::Display for SaveAsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Create(e) => e.fmt(f),
-            Self::AlreadyOpen { path } => write!(f, "{} はすでに開いています", path.display()),
+            Self::AlreadyOpen { path } => {
+                f.write_str(&tf("files.alreadyOpenPath", &[("name", &path.display())]))
+            }
             Self::Save(e) => e.fmt(f),
         }
     }
@@ -173,7 +152,7 @@ impl SaveAsError {
     /// `保存できません: {理由}` のこのダイアログで知らせる。
     pub fn first_save_notice(&self) -> Notice {
         match self {
-            Self::Save(e) => Notice::new(CANNOT_SAVE_TITLE, e.message()),
+            Self::Save(e) => Notice::new(t("files.cannotSave"), e.message()),
             _ => self
                 .notice()
                 .expect("書けなかったとき以外はダイアログで知らせる"),
@@ -184,10 +163,10 @@ impl SaveAsError {
     pub fn notice(&self) -> Option<Notice> {
         let body = match self {
             Self::Create(CreateError::Exists { path }) => exists_message(path),
-            Self::AlreadyOpen { .. } => ALREADY_OPEN_MESSAGE.to_owned(),
+            Self::AlreadyOpen { .. } => t("files.alreadyOpen").to_owned(),
             Self::Save(_) => return None,
         };
-        Some(Notice::new(CANNOT_SAVE_TITLE, body))
+        Some(Notice::new(t("files.cannotSave"), body))
     }
 }
 
@@ -212,8 +191,12 @@ impl fmt::Display for DuplicateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Create(e) => e.fmt(f),
-            Self::AlreadyOpen { path } => write!(f, "{} はすでに開いています", path.display()),
-            Self::Save(e) => write!(f, "作れません: {}", e.reason()),
+            Self::AlreadyOpen { path } => {
+                f.write_str(&tf("files.alreadyOpenPath", &[("name", &path.display())]))
+            }
+            Self::Save(e) => {
+                f.write_str(&tf("files.cannotCreateReason", &[("reason", &e.reason())]))
+            }
         }
     }
 }
@@ -225,17 +208,20 @@ impl DuplicateError {
     pub fn notice(&self) -> Notice {
         match self {
             Self::Create(e) => e.notice(),
-            Self::AlreadyOpen { .. } => Notice::new(CANNOT_CREATE_TITLE, ALREADY_OPEN_MESSAGE),
-            Self::Save(e) => {
-                Notice::new(CANNOT_CREATE_TITLE, format!("作れません: {}", e.reason()))
+            Self::AlreadyOpen { .. } => {
+                Notice::new(t("files.cannotCreate"), t("files.alreadyOpen"))
             }
+            Self::Save(e) => Notice::new(
+                t("files.cannotCreate"),
+                tf("files.cannotCreateReason", &[("reason", &e.reason())]),
+            ),
         }
     }
 }
 
 /// `{ファイル名} は既にあります`。
 fn exists_message(path: &Path) -> String {
-    format!("{} は既にあります", display_name(path))
+    tf("files.exists", &[("name", &display_name(path))])
 }
 
 /// 名前 `name` に拡張子があるか（`memo.` の空の拡張子と、`.env` の先頭の `.` は拡張子としない）。
@@ -278,11 +264,12 @@ pub fn copy_name(name: &str) -> String {
     let path = Path::new(name);
     match (path.file_stem(), path.extension()) {
         (Some(stem), Some(extension)) if !extension.is_empty() => format!(
-            "{}{COPY_SUFFIX}.{}",
+            "{}{}.{}",
             stem.to_string_lossy(),
+            t("files.copySuffix"),
             extension.to_string_lossy()
         ),
-        _ => format!("{name}{COPY_SUFFIX}"),
+        _ => format!("{name}{}", t("files.copySuffix")),
     }
 }
 

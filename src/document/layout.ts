@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 /** 帯の種類。色を変える。 */
 export type BannerKind = "info" | "warning" | "error";
 
@@ -6,15 +7,15 @@ export type SideMode = "agent-edits" | "comments";
 
 /** 右の欄の上端の切り替えの項目（中身, 名前）。この順に並べる。 */
 export const SIDE_MODES: readonly (readonly [SideMode, string])[] = [
-  ["agent-edits", "エージェントの編集"],
-  ["comments", "コメント"],
+  ["agent-edits", t("document.side.agentEdits")],
+  ["comments", t("document.side.comments")],
 ];
 
 /** タブが 0 個のフォルダのウィンドウで、エディタの場所の中央に出す文（docs/spec/folders.md の「フォルダのウィンドウ」）。 */
-export const EMPTY_FOLDER_MESSAGE = "サイドバーからファイルを選んでください";
+export const EMPTY_FOLDER_MESSAGE = t("folders.emptyWindow");
 
 /** 右の欄の切り替えの読み上げの名前。 */
-export const SIDE_SWITCHER_LABEL = "右の欄";
+export const SIDE_SWITCHER_LABEL = t("document.side.switcher");
 
 /**
  * 1 つのタブの文書の部品（docs/spec/app.md の「ウィンドウ」「タブ」）。帯の欄・エディタの欄と、右の欄・下端の欄に

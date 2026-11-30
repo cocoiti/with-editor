@@ -3,6 +3,7 @@
 //! 起動のとき、設定ファイル・ウィンドウの記録・最近使った項目の記録・控えを読む前に [`resolve`] で使うフォルダを決める。
 //! 引き継ぐときは親のフォルダの一時のフォルダにすべて写してから名前を変え、以前のデータのフォルダは消さず書き換えない。
 
+use crate::i18n::tf;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -33,7 +34,7 @@ pub fn legacy_dir(app_data: &Path) -> PathBuf {
 
 /// 接続情報の下に出す「以前のデータを引き継げません: {理由}」。
 pub fn migration_error_message(error: &io::Error) -> String {
-    format!("以前のデータを引き継げません: {error}")
+    tf("app.migrationError", &[("reason", error)])
 }
 
 /// 使うアプリのデータのフォルダを決める。

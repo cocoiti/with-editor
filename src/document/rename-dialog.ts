@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 /**
  * 名称変更の枠（docs/spec/files.md の「名称変更と移動」の「名称変更の枠」）。文書のウィンドウの中に出し、そのウィンドウ
  * だけをふさぐ（ウィンドウのモーダル）。名前を確かめて変えるのは本体（`document_rename`）で、変えられなかったときは
@@ -5,11 +6,11 @@
  */
 
 /** 枠の題名（読み上げの名前にもする）。 */
-export const RENAME_TITLE = "名称変更";
+export const RENAME_TITLE = t("files.rename.title");
 /** 入力欄の読み上げの名前。 */
-export const RENAME_NAME_LABEL = "名前";
-export const RENAME_CANCEL_LABEL = "キャンセル";
-export const RENAME_SUBMIT_LABEL = "名称変更";
+export const RENAME_NAME_LABEL = t("files.rename.name");
+export const RENAME_CANCEL_LABEL = t("common.cancel");
+export const RENAME_SUBMIT_LABEL = t("files.rename.submit");
 
 export interface RenameDialogOptions {
   /** 枠を入れる要素（文書のウィンドウの枠）。枠が出ている間、ほかの子要素は操作できなくする。 */

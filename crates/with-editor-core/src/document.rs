@@ -4,6 +4,7 @@
 //! （`docs/adr/2026-11-30-crdt-yjs-yrs.md`）。エージェントが扱えるのは、ここに登録した（アプリで開いている）
 //! 文書だけ（`docs/adr/2026-11-30-distribute-to-others-unsigned.md`）。
 
+use crate::i18n::{Language, lookup, tf};
 use std::{
     fmt, fs, io,
     path::{Component, Path, PathBuf},
@@ -74,13 +75,17 @@ impl OpenError {
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io { path, source } => write!(f, "{} を読めません: {source}", path.display()),
+            Self::Io { path, source } => f.write_str(&tf(
+                "files.open.unreadable",
+                &[("path", &path.display()), ("reason", source)],
+            )),
             Self::Binary { path } => {
-                write!(f, "{} はテキストのファイルではありません", path.display())
+                f.write_str(&tf("files.open.notTextPath", &[("path", &path.display())]))
             }
-            Self::Undetermined { path } => {
-                write!(f, "{} は文字コードを判別できません", path.display())
-            }
+            Self::Undetermined { path } => f.write_str(&tf(
+                "files.open.undeterminedPath",
+                &[("path", &path.display())],
+            )),
         }
     }
 }
@@ -129,7 +134,8 @@ pub struct Document {
 }
 
 /// 文書のパス（解決したもの）とファイル名。名称未設定の文書（`docs/spec/files.md` の「新しく作る」）はパスを持たず、
-/// 名前の番号（`名称未設定` は 1、`名称未設定 {n}` は n）を持つ。
+/// 名前の番号（`名称未設定` は 1、`名称未設定 {n}` は n）を持つ。名称未設定の文書の `name` は日本語の名前
+/// （エージェントに見せる名前）で、人に見せる名前は [`Document::name`] が表示の言語で作る。
 #[derive(Debug, Clone)]
 struct Location {
     path: Option<PathBuf>,
@@ -153,21 +159,25 @@ impl Location {
     fn untitled(number: u32) -> Self {
         Self {
             path: None,
-            name: untitled_name(number),
+            name: untitled_name_in(Language::Ja, number),
             untitled: Some(number),
         }
     }
 }
 
-/// 名称未設定の文書の名前の頭（`docs/spec/files.md` の「新しく作る」）。
-pub const UNTITLED_NAME: &str = "名称未設定";
-
-/// 番号 `number` の名称未設定の文書の名前。1 は `名称未設定`、2 以上は `名称未設定 {n}`（TextEdit と同じ）。
+/// 番号 `number` の名称未設定の文書の、表示の言語での名前。1 は `名称未設定`、2 以上は `名称未設定 {n}`
+/// （TextEdit と同じ。英語は `Untitled`・`Untitled {n}`）。
 pub fn untitled_name(number: u32) -> String {
+    untitled_name_in(crate::i18n::language(), number)
+}
+
+/// 番号 `number` の名称未設定の文書の、`language` での名前。
+pub fn untitled_name_in(language: Language, number: u32) -> String {
+    let base = lookup(language, "files.untitled");
     if number <= 1 {
-        UNTITLED_NAME.to_owned()
+        base.to_owned()
     } else {
-        format!("{UNTITLED_NAME} {number}")
+        format!("{base} {number}")
     }
 }
 
@@ -260,8 +270,20 @@ impl Document {
         self.location().path.clone()
     }
 
-    /// ファイル名。名称未設定の文書は `名称未設定`・`名称未設定 2` などの名前。
+    /// 人に見せるファイル名（ウィンドウのタイトル・タブ・シートなど）。名称未設定の文書は表示の言語の
+    /// `名称未設定`・`名称未設定 2`（英語は `Untitled`・`Untitled 2`）などの名前。
     pub fn name(&self) -> String {
+        let location = self.location();
+        match location.untitled {
+            Some(number) => untitled_name(number),
+            None => location.name.clone(),
+        }
+    }
+
+    /// エージェントに見せるファイル名（`list_documents` とチャットのイベントの `name`）。名称未設定の文書は
+    /// 表示の言語によらず `名称未設定`・`名称未設定 2` などの日本語の名前（`docs/spec/mcp.md`・`docs/spec/app.md` の
+    /// 「言語によって変えないもの」）。
+    pub fn agent_name(&self) -> String {
         self.location().name.clone()
     }
 

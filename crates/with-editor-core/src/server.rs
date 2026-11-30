@@ -6,6 +6,7 @@
 //! 同じ設定ファイルに持つエディタの表示の設定（[`EditorSettings`]）も受け持ち、変わったら
 //! [`McpServerController::subscribe_editor_settings`] で受け取れる。
 
+use crate::i18n::{t, tf};
 use std::{
     fmt, io,
     net::{Ipv4Addr, SocketAddr},
@@ -72,8 +73,8 @@ impl ServerStatus {
     /// 接続情報に出す文。
     pub fn message(&self) -> String {
         match self {
-            Self::Listening { port } => format!("待ち受け中（127.0.0.1:{port}）"),
-            Self::Failed { reason, .. } => format!("MCP サーバを起動できません: {reason}"),
+            Self::Listening { port } => tf("app.server.listening", &[("port", port)]),
+            Self::Failed { reason, .. } => tf("app.server.failed", &[("reason", reason)]),
         }
     }
 }
@@ -134,7 +135,7 @@ pub enum PortChangeError {
 impl fmt::Display for PortChangeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid => f.write_str("1024〜65535 の整数を入れてください"),
+            Self::Invalid => f.write_str(t("app.settings.invalidPort")),
             Self::InUse { port } => write!(f, "{}", in_use_reason(*port)),
             Self::Os(reason) => f.write_str(reason),
         }
@@ -171,8 +172,10 @@ pub enum EditorSettingsError {
 impl fmt::Display for EditorSettingsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidFontSize => f.write_str("9〜36 の整数を入れてください"),
-            Self::InvalidFontFamily(name) => write!(f, "選べないフォントです: {name}"),
+            Self::InvalidFontSize => f.write_str(t("app.settings.invalidFontSize")),
+            Self::InvalidFontFamily(name) => {
+                f.write_str(&tf("app.settings.invalidFont", &[("name", name)]))
+            }
         }
     }
 }
@@ -216,7 +219,7 @@ pub fn parse_port(input: &str) -> Option<u16> {
 }
 
 fn in_use_reason(port: u16) -> String {
-    format!("ポート {port} はほかのプログラムが使っています")
+    tf("app.server.portInUse", &[("port", &port)])
 }
 
 fn bind_reason(port: u16, error: &io::Error) -> String {
@@ -228,7 +231,7 @@ fn bind_reason(port: u16, error: &io::Error) -> String {
 }
 
 fn save_error_message(error: &io::Error) -> String {
-    format!("設定を保存できません: {error}")
+    tf("app.settings.saveFailed", &[("reason", error)])
 }
 
 /// `127.0.0.1:{port}` で待ち受ける。

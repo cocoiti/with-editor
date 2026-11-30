@@ -1,12 +1,13 @@
 import { createEditActions, type EditActionHandlers } from "./actions";
-import { formatTime, rowLabel, rowText } from "./format";
+import { formatTime, rowLabel, rowText, statusLabel } from "./format";
 import type { AgentEdit } from "./store";
+import { t } from "../i18n";
 
 /** 編集が 1 件もないときの文言（docs/spec/agent-edits.md の「編集の一覧」）。 */
-export const NO_EDITS_MESSAGE = "エージェントの編集はまだありません";
-export const CONFIRM_ALL_LABEL = "すべて確認済みにする";
+export const NO_EDITS_MESSAGE = t("agentEdits.empty");
+export const CONFIRM_ALL_LABEL = t("agentEdits.confirmAll");
 /** 一覧（`list`）の読み上げの名前。 */
-export const LIST_LABEL = "エージェントの編集";
+export const LIST_LABEL = t("agentEdits.list");
 
 export interface AgentEditsPanelOptions extends EditActionHandlers {
   /** 行を押したとき。 */
@@ -35,7 +36,7 @@ export function createAgentEditsPanel({
 }: AgentEditsPanelOptions): AgentEditsPanel {
   const element = document.createElement("section");
   element.className = "agent-edits-panel";
-  element.setAttribute("aria-label", "エージェントの編集");
+  element.setAttribute("aria-label", t("agentEdits.list"));
   const header = document.createElement("div");
   header.className = "agent-edits-header";
   const confirmAll = document.createElement("button");
@@ -101,7 +102,7 @@ export function createAgentEditsPanel({
       mark,
       part("agent-edits-name", edit.agentName),
       part("agent-edits-time", formatTime(edit.at)),
-      part("agent-edits-status", edit.status),
+      part("agent-edits-status", statusLabel(edit.status)),
       part("agent-edits-tool", edit.tool),
       part("agent-edits-text", rowText(edit)),
     );

@@ -1,6 +1,7 @@
 import type { FolderInfo } from "../document/backend";
 import { type FolderBackend, isFolderListError } from "./backend";
 import { FolderTree, pathsTo, type TreeRow } from "./tree";
+import { t } from "../i18n";
 
 /** サイドバーの幅の既定・下限・上限（px。docs/spec/folders.md の「出す・隠す・幅」）。 */
 export const SIDEBAR_DEFAULT_WIDTH = 240;
@@ -20,13 +21,13 @@ export const COLLAPSED_MARK = "▸";
 export const EXPANDED_MARK = "▾";
 
 /** 開いたフォルダそのものがなくなったときに一覧の代わりに出す文。 */
-export const MISSING_FOLDER_MESSAGE = "フォルダが見つかりません";
+export const MISSING_FOLDER_MESSAGE = t("folders.missing");
 
 /** 読めない中のフォルダの子の行の代わりに出す文。開いたフォルダそのものを読めないときにも一覧の代わりに出す。 */
-export const CANNOT_OPEN_ROW = "開けません";
+export const CANNOT_OPEN_ROW = t("folders.cannotOpen");
 
 /** 境目の読み上げの名前。 */
-export const SEPARATOR_LABEL = "サイドバーの幅";
+export const SEPARATOR_LABEL = t("folders.separator");
 
 /** 見えている範囲の外に余分に描く行の数（スクロールしたときにすぐ見えるように）。 */
 const OVERSCAN = 8;

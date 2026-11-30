@@ -52,39 +52,38 @@ import {
   type MixedLineEndings,
   type SyncTransport,
 } from "./sync";
+import { t } from "../i18n";
 
 /** 文書の内容を入れる `Y.Text` の名前（本体の `with_editor_core::document::CONTENT`）。 */
 export const CONTENT = "content";
 
 /** 同期できないときの帯（docs/spec/sync.md）。 */
 export const SYNC_BANNER_ID = "sync";
-export const SYNC_TROUBLE_MESSAGE = "本体と同期できません。つなぎ直しています";
+export const SYNC_TROUBLE_MESSAGE = t("sync.trouble");
 
 /** 保存できないときの帯（docs/spec/files.md の「保存」）。文言は本体が作る（`保存できません: {理由}`）。 */
 export const SAVE_BANNER_ID = "save";
 
 /** ファイルがなくなったときの帯（docs/spec/files.md の「ファイルがなくなったとき」）。 */
 export const MISSING_BANNER_ID = "missing";
-export const MISSING_MESSAGE = "ファイルが見つかりません";
-export const SAVE_IN_PLACE_LABEL = "元の場所に保存";
-export const SAVE_AS_LABEL = "別の場所に保存";
+export const MISSING_MESSAGE = t("files.missing");
+export const SAVE_IN_PLACE_LABEL = t("files.missing.saveInPlace");
+export const SAVE_AS_LABEL = t("files.missing.saveAs");
 
 /** アプリの外で文書の文字コードとして正しくない内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
 export const INVALID_ENCODING_BANNER_ID = "invalid-encoding";
 /** 文字コードの名前が `name` の文書の、文字コードとして正しくない内容の帯の文言。 */
 export const invalidEncodingMessage = (name: string) =>
-  `アプリの外で ${name} として正しくない内容に変わったため、取り込みませんでした`;
+  t("files.external.invalidEncoding", { name });
 
 /** アプリの外でテキストでない（バイナリの）内容に変わったときの帯（docs/spec/files.md の「外部の変更」）。 */
 export const NOT_TEXT_BANNER_ID = "not-text";
-export const NOT_TEXT_MESSAGE =
-  "アプリの外でテキストでない内容に変わったため、取り込みませんでした";
+export const NOT_TEXT_MESSAGE = t("files.external.notText");
 
 /** 表で表示しているときに閉じない引用符があるときの帯（docs/spec/table.md の「形が正しくないとき」）。 */
 export const UNCLOSED_QUOTE_BANNER_ID = "table-unclosed-quote";
-export const unclosedQuoteMessage = (line: number) =>
-  `${line} 行目の引用符が閉じていないため、表が崩れて見えることがあります`;
-export const SHOW_TEXT_LABEL = "テキストで表示";
+export const unclosedQuoteMessage = (line: number) => t("table.unclosedQuote", { line });
+export const SHOW_TEXT_LABEL = t("table.showText");
 
 /** メニューの「表示」の「表で表示」「テキストで表示」で、本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
 export const MENU_VIEW_TABLE = "menu-view-table";
@@ -97,29 +96,28 @@ export type ViewMode = "table" | "text";
 export const MIXED_LINE_ENDINGS_BANNER_ID = "mixed-line-endings";
 /** 数 `mixed` の、保存すると文書の改行コード `lineEnding` にそろう帯の文言。 */
 export const mixedLineEndingsMessage = (mixed: MixedLineEndings, lineEnding: LineEnding) =>
-  `改行コードが混ざっています（LF ${mixed.lf} 行・CRLF ${mixed.crlf} 行）。保存すると、すべて ${lineEnding} にそろえます。`;
-export const DISMISS_LABEL = "閉じる";
+  t("files.mixedLineEndings", { lf: mixed.lf, crlf: mixed.crlf, to: lineEnding });
+export const DISMISS_LABEL = t("common.close");
 
 /** 未保存の間にアプリの外でファイルが変わったときの帯（docs/spec/files.md の「未保存の変更があるとき」）。 */
 export const EXTERNAL_CHANGE_BANNER_ID = "external-change";
-export const EXTERNAL_CHANGE_MESSAGE =
-  "アプリの外でファイルが変更されました。保存していない変更があります。";
-export const USE_DISK_LABEL = "ディスクの内容にする";
-export const KEEP_MINE_LABEL = "自分の内容を残す";
+export const EXTERNAL_CHANGE_MESSAGE = t("files.external.unsaved");
+export const USE_DISK_LABEL = t("files.external.useDisk");
+export const KEEP_MINE_LABEL = t("files.external.keepMine");
 
 /** 外部の変更を取り込んだときの知らせ（docs/spec/files.md の「外部の変更」）。 */
-export const IMPORTED_MESSAGE = "アプリの外での変更を取り込みました";
+export const IMPORTED_MESSAGE = t("files.external.imported");
 export const IMPORTED_NOTICE_MS = 3000;
 
 /**
  * アプリの外で名前・場所が変わったファイルを追いかけたときの知らせ（docs/spec/files.md の「名前の変更・移動を追いかける」）。
  * 同時に内容を取り込んだときも、この知らせだけを出す。
  */
-export const followedMessage = (name: string) => `ファイルの名前または場所が変わりました: ${name}`;
+export const followedMessage = (name: string) => t("files.followed", { name });
 export const FOLLOWED_NOTICE_MS = 3000;
 
 /** 控えから復元した文書を開いたときの知らせ（docs/spec/files.md の「復元」）。 */
-export const RESTORED_MESSAGE = "保存されていなかった変更を復元しました";
+export const RESTORED_MESSAGE = t("files.recovery.restored");
 export const RESTORED_NOTICE_MS = 3000;
 
 /** 本体が外部の変更を取り込んだことを知らせるイベント（src-tauri/src/closing.rs）。 */
