@@ -16,6 +16,7 @@ Issue #153 で、メニュー・シート（本体の Rust）、帯・知らせ�
 - 言語は `src-tauri/src/language.rs` が起動の最初に `NSLocale.preferredLanguages` を読み、`choose_language` で決めて `set_language`（`OnceLock`）に入れる。決める前（テスト・Vite だけの画面）は日本語
 - 画面へは、ウィンドウを作るときの `initialization_script` で `window.__WITH_EDITOR_LANGUAGE__` に入れる。ないときは日本語
 - `Info.plist` の `CFBundleLocalizations` を `en`・`ja` にし、macOS が出す部品の言語をそろえる
+- 英語の文言は日本語から訳さず、macOS の標準のアプリ（NSDocument を使うアプリ・TextEdit）と Apple の HIG の定番の言い方に合わせる。メニューは HIG の標準のメニューの項目名（About with-editor・Settings…・Services・Hide with-editor・Hide Others・Show All・Quit with-editor、New・Open…・Open Recent › Clear Menu・Close Window・Save・Save As…・Duplicate…・Rename…・Move To…・Revert to Saved・Print…、Undo・Redo・Cut・Copy・Paste・Select All・Find › Find…・Find Next・Find Previous・Use Selection for Find、Minimize・Zoom・Bring All to Front）。保存の確かめのシートは NSDocument の文（「Do you want to save the changes made to the document “…”?」「Your changes will be lost if you don’t save them.」、ボタンは Save・Don’t Save・Cancel）。項目とボタンは title case、続けて入力を求める項目は末尾に「…」、アポストロフィと引用符は ’ “ ” にする（HIG の Menus・Alerts・Writing）。Preferences… ではなく、macOS 13 からの Settings… にする
 - MCP がエージェントに返す文・ツールの説明・フックの応答・ログは表に入れない（SPEC の「言語によって変えないもの」）。エージェントの編集の状態の値（`未確認` など）やアプリの外の編集の名前のように、本体と画面の間で値として使う文字は日本語のまま送り、画面が出すときに表の言葉にする
 
 ## 却下した案
@@ -23,6 +24,7 @@ Issue #153 で、メニュー・シート（本体の Rust）、帯・知らせ�
 - macOS の `.lproj` の `Localizable.strings` と `NSLocalizedString`: 画面（WebView）からは引けず、Linux の CI でテストできない
 - 画面が `navigator.language` で決める: 本体と画面で言語がずれることがあり、起動している間に変わらないという SPEC を守れない
 - 画面が IPC のコマンドで言語を問い合わせる: 描く前に待つ必要があり、e2e の模した IPC をすべて直す必要がある
+- 英語を日本語の直訳にする（「Discard Changes」「Settings of with-editor」など）: macOS の利用者が見慣れた文言とずれ、ほかのアプリと同じ操作だと分かりにくい
 - 本体と画面で表を分ける: 同じ帯の文言が 2 か所にでき、キーがずれる
 
 ## 影響
