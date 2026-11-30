@@ -65,12 +65,13 @@ Claude Code は MCP の with-editor のツールがあっても、`Edit`・`Writ
 
 | コマンド | 中身 |
 |---|---|
-| `make check` | 下の全部（画面 → 本体）。手元（macOS）で PR の前に流す |
+| `make check` | 下の全部（画面 → 本体 → 起動）。手元（macOS）で PR の前に流す |
 | `make check-ci` | `make check` から Tauri のクレートを除いたもの。CI（Linux）が流す |
 | `npm run check` | 画面: Prettier（`format:check`）・型チェック（`tsc --noEmit`）・単体テスト（Vitest）・ビルド |
 | `cargo fmt --all --check` | 本体: フォーマット |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 本体: lint |
 | `cargo test --workspace` | 本体: 単体テストと MCP の受け入れテスト。SPEC の受け入れ条件の ID が領域の中で重ならず、テスト・手順・ADR が SPEC にある ID だけを指すことも確かめる（`crates/with-editor-core/tests/spec_ids.rs`） |
+| `make check-launch` | 起動のテスト（APP-127、`src-tauri/tests/launch.rs`）。画面のビルド（`dist/`）を埋め込んだアプリを一時の `HOME` で 2 回起動し（ファイルなしと、`WITH_EDITOR_OPEN` で Markdown を開くとき）、10 秒たってもプロセスが動いていること・ウィンドウが出ていること・MCP の `list_documents` が成功することを確かめる（`cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored`）。ウィンドウが前に出てキーを取るので `#[ignore]` にし、手元では `make check` の最後の段で流す。CI では Mac mini の macOS 本体の runner の `launch` のジョブで流す（下の「CI」。`docs/adr/2026-11-30-file-drop-replace-webview-methods.md`） |
 | `make proptest` | 同期の乱数のテスト（SYNC-016、`crates/with-editor-core/tests/acceptance/sync_property.rs`）を 5000 回ずつ回す（`PROPTEST_CASES=5000 cargo test -p with-editor-core --test acceptance sync_016`）。`cargo test` では各 64 回。回数は `PROPTEST_CASES` で変えられる。失敗の出力に出る種で `PROPTEST_RNG_SEED={種} PROPTEST_CASES={回数} cargo test -p with-editor-core --test acceptance sync_016` と流すと同じ場合を再現できる。失敗した入力は `tests/acceptance/proptest-regressions/sync_property.txt` に書かれ、次から先に流れる（コミットする） |
 | `make e2e`（`npm run test:e2e`） | 画面の受け入れテスト（Playwright・Chromium）。ポートは `E2E_PORT`（既定 3100） |
 | `make fmt` | フォーマットを直す（Prettier と `cargo fmt`） |
@@ -83,8 +84,11 @@ SPEC の受け入れ条件（`docs/spec/`）だけを根拠に書き、テスト
 
 1. **本体を MCP のクライアントから操作する**（中心）: `crates/with-editor-core/tests/acceptance/`。本体を 127.0.0.1 の空いているポートで起動し、rmcp のクライアントをエージェントの代わりにしてツールを呼び、結果を確かめる。領域ごとに 1 モジュールにし、関数の名前は ID で始める（例 `mcp_045_...`）。`cargo test` で流れる
 2. **画面を Vite で起動し、IPC を模して確かめる**: `e2e/`。本体との IPC は `e2e/support/mock-ipc.ts` で模す。エディタだけを確かめるときは、IPC を使わない入口 `/e2e/fixtures/editor.html?name=a.md&content=...` を開く（`window.__editor` で文書の内容を読める。本番のビルドには入らない）。テストの名前は ID で始める（例 `APP-003: ...`）。`make e2e` で流れる
-3. **手で確かめる**: 日本語の IME・WKWebView に固有の表示など自動化できないものは `docs/manual-tests/` に手順を書く（書き方は `docs/manual-tests/README.md`）
+3. **アプリを起動して、落ちないことだけを確かめる**: `src-tauri/tests/launch.rs`（APP-127）。操作はせず、プロセスが動き続けることとウィンドウ・MCP の応答を見る。`make check-launch`（`make check` の段と、CI の `launch` のジョブ）で流れる
+4. **手で確かめる**: 日本語の IME・WKWebView に固有の表示など自動化できないものは `docs/manual-tests/` に手順を書く（書き方は `docs/manual-tests/README.md`）
 
 ## CI
 
-`.github/workflows/ci.yml`。PR と main への push で、Mac mini の self-hosted runner（`[self-hosted, linux, mac-mini]`、Lima の VM の Ubuntu・arm64）で `make check-ci` と `make e2e` を流す。Linux なので Tauri のクレート（`src-tauri/`）は CI でビルドしない。Tauri のクレートは手元の `make check` で確かめる。
+`.github/workflows/ci.yml`。PR と main への push で、Mac mini の self-hosted runner（`[self-hosted, linux, mac-mini]`、Lima の VM の Ubuntu・arm64）で `make check-ci` と `make e2e` を流す。Linux なので、このジョブ（`check`）では Tauri のクレート（`src-tauri/`）をビルドしない。Tauri のクレートは手元の `make check` で確かめる。
+
+もう 1 つのジョブ（`launch`）は、Mac mini の macOS 本体の self-hosted runner（`[self-hosted, with-editor-macos]`、ログインしたユーザーの GUI のセッションで動く）で、画面をビルドしてから起動のテスト（`make check-launch`、APP-127）を流す。アプリのウィンドウを出すので GUI のセッションが要る。アクセシビリティ・画面収録の許可は使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の持ち主と層・MCP の応答だけを見る）。当面は `continue-on-error: true` で、落ちても CI 全体は失敗にしない（runner の GUI の設定（自動ログイン・画面のロックとスリープを止める・画面収録の許可）が済むまで。済んで続けて 3 回通ったら外す）。テストが落ちたときは、プロセスが動いているか・CGWindowList の数・セッションのロック・MCP の応答を出すので、アプリのせいか環境のせいかを見分けられる。

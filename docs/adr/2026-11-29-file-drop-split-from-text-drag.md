@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-30-file-drop-replace-webview-methods
 domain: files
 summary: ウィンドウへのファイルのドロップは Tauri の受け口を切り、WebView のクラスをドラッグのメソッドだけ差し替えた子のクラスに替えて、中身にファイルがあるときだけ本体で受け、ないとき（文字のドラッグ）は WebKit に渡す
 related: [docs/spec/files.md, src-tauri/src/file_drop.rs, src-tauri/src/opening.rs, src-tauri/src/windows.rs, src-tauri/src/relaunch.rs, docs/manual-tests/files.md]

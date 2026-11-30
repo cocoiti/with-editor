@@ -24,6 +24,11 @@ with-editor-core = { path = "../crates/with-editor-core" }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# 起動のテスト（APP-127。tests/launch.rs）が、起動したアプリの MCP サーバに接続する
+anyhow = { workspace = true }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 # 確かめのダイアログ（NSAlert）と、Dock の「終了」・ログアウトの終了の要求（applicationShouldTerminate:）と、閉じるボタンの
 # 未保存の点（setDocumentEdited:）を本体から扱う
