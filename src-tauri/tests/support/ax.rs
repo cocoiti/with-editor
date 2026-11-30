@@ -152,15 +152,38 @@ impl Ax {
     pub async fn open_in_panel(&self, pid: u32, path: &Path) -> anyhow::Result<()> {
         let path = path.to_string_lossy();
         self.wait_dialog(pid).await?;
-        self.key(pid, "cmd+shift+g")?;
-        let field = eventually(
-            "「フォルダへ移動」の欄に入れられない",
-            WAIT,
-            || async { self.run_pid("set-field", pid, &[&path]).map(Some) },
-        )
-        .await
-        .map_err(|e| self.with_tree(pid, e))?;
-        self.key(pid, "return")?;
+        // 「フォルダへ移動」の欄を開く。開く画面の中身は別のプロセスが描くことがあり（macOS 15 のホストの runner）、
+        // アプリのプロセスに送ったキーが届かない。また開く画面が出た直後はキーを受けないことがある。そこで送り方
+        // （アプリのプロセス・システム全体）と開き方（Cmd+Shift+G・"/"）を順に試し、欄が出るのを条件で待つ。
+        // 欄が出たときの送り方で Return も送る（両方で送ると、開いたあとの文書に改行が入る）。
+        const ATTEMPTS: [(&str, &str); 4] = [
+            ("key", "cmd+shift+g"),
+            ("key-global", "cmd+shift+g"),
+            ("key", "slash"),
+            ("key-global", "slash"),
+        ];
+        let deadline = std::time::Instant::now() + WAIT;
+        let mut attempts = ATTEMPTS.iter().cycle();
+        let (field, send) = loop {
+            let (send, key) = attempts.next().expect("cycle");
+            self.activate(pid)?;
+            self.run_pid(send, pid, &[key])?;
+            match eventually(
+                "「フォルダへ移動」の欄に入れられない",
+                Duration::from_secs(1),
+                || async { self.run_pid("set-field", pid, &[&path]).map(Some) },
+            )
+            .await
+            {
+                Ok(field) => break (field, *send),
+                Err(e) if std::time::Instant::now() >= deadline => {
+                    return Err(self.with_tree(pid, e.context(format!("{WAIT:?} のあいだ試した"))));
+                }
+                Err(_) => {}
+            }
+        };
+        self.activate(pid)?;
+        self.run_pid(send, pid, &["return"])?;
         eventually(
             &format!("開く画面で {path} を開けない（開く画面が閉じない）"),
             WAIT,
@@ -169,7 +192,8 @@ impl Ax {
                     return Ok(Some(()));
                 }
                 // 押せなかったら次の回にもう一度確かめる。
-                let _ = self.run_pid("press-button", pid, &["開く"]);
+                // 「開く」の名前は macOS の言語で変わる（英語は Open）ので識別子で押す。
+                let _ = self.run_pid("press-button", pid, &["OKButton"]);
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 Ok(None)
             },

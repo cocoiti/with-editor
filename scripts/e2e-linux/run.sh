@@ -35,9 +35,18 @@ docker build --quiet --tag "$image" - <"$root/Dockerfile" >/dev/null
 mkdir -p "$cache/src"
 # Linux の rootful の Docker では、コンテナの中をホストのユーザーで動かす（target/linux-e2e/ を root のものにしない）。
 # rootless の Docker と Docker Desktop（macOS）は、コンテナの root がホストのユーザーに当たるので付けない。
+# そのユーザーはイメージの /etc/passwd にないので、イメージのものに足した写しを渡す（dbus-run-session などは
+# 自分のユーザーを引けないと起動しない）。
 user=
 if [ "$(uname -s)" = Linux ] && ! docker info --format '{{.SecurityOptions}}' | grep -q rootless; then
-  user="--user $(id -u):$(id -g)"
+  uid=$(id -u)
+  gid=$(id -g)
+  docker run --rm "$image" cat /etc/passwd >"$cache/passwd"
+  docker run --rm "$image" cat /etc/group >"$cache/group"
+  grep -q "^[^:]*:[^:]*:$uid:" "$cache/passwd" ||
+    echo "with-editor:x:$uid:$gid::/cache/home:/bin/sh" >>"$cache/passwd"
+  grep -q "^[^:]*:[^:]*:$gid:" "$cache/group" || echo "with-editor:x:$gid:" >>"$cache/group"
+  user="--user $uid:$gid --volume $cache/passwd:/etc/passwd:ro --volume $cache/group:/etc/group:ro"
 fi
 
 tty=
