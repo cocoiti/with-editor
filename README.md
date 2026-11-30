@@ -48,7 +48,7 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
   - `Cargo.toml` の `[workspace.package]` の `version`（`src-tauri/` と `crates/with-editor-core/` は `version.workspace = true` で引き継ぐ。`Cargo.lock` も合わせて更新する）
   - `src-tauri/tauri.conf.json` の `version`（アプリのバンドルの版。「with-editor について」に出る）
 - 上げ方: 0.x の間は、機能を足すたびに minor を上げる（`0.1.0` → `0.2.0`）。直しだけなら patch（`0.1.1`）
-- リリースは、`CHANGELOG.md` の `[Unreleased]` を `[0.1.0] - YYYY-MM-DD` の節にし、上の場所の版をそろえてコミットしてから、タグ `v0.1.0` を付ける
+- リリースは、`CHANGELOG.md` の `[Unreleased]` を `[0.1.0] - YYYY-MM-DD` の節にし、上の場所の版をそろえてコミットしてから、タグ `v0.1.0` を付ける。タグを push するとリリースのワークフロー（`.github/workflows/release.yml`）が GitHub Releases に上げ、Homebrew の cask を更新する。手順は [docs/release.md](docs/release.md)
 - `CHANGELOG.md` は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) の形。利用者の言葉で書き、PR の番号は書かない。利用者に関わる変更の PR では `[Unreleased]` に行を足す
 
 ## テスト
@@ -62,6 +62,7 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
 | `cargo clippy --workspace --all-targets -- -D warnings` | 本体: lint |
 | `cargo test --workspace` | 本体: 単体テストと MCP の受け入れテスト。SPEC の受け入れ条件の ID が領域の中で重ならず、テスト・手順・ADR が SPEC にある ID だけを指すことも確かめる（`crates/with-editor-core/tests/spec_ids.rs`） |
 | `make check-launch` | 起動のテスト（APP-127、`src-tauri/tests/launch.rs`）。画面のビルド（`dist/`）を埋め込んだアプリを一時の `HOME` で 2 回起動し（ファイルなしと、`WITH_EDITOR_OPEN` で Markdown を開くとき）、10 秒たってもプロセスが動いていること・ウィンドウが出ていること・MCP の `list_documents` が成功することを確かめる（`cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --nocapture`）。ウィンドウの一覧が取れない環境（`CGWindowListCopyWindowInfo` が null）と `WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1` のときは、ウィンドウの確かめだけを飛ばして `::warning::` を出し、プロセスと MCP の応答で判定する。ウィンドウが前に出てキーを取るので `#[ignore]` にし、手元では `make check` の最後の段で流す。CI では Mac mini の macOS 本体の runner の `launch` のジョブで流す（下の「CI」。`docs/adr/2026-11-30-file-drop-replace-webview-methods.md`） |
+| `make dist` / `make check-dist` | 配る物: `make dist` はアプリのバンドルとディスクイメージ（`target/release/bundle/dmg/with-editor_{版}_aarch64.dmg`）をビルドする（`npx tauri build --bundles app,dmg`）。`make check-dist` はそのディスクイメージの中身（APP-128）・同梱したフックのスクリプト（MCP-096）・ディスクイメージの中のアプリの起動（APP-127。`WITH_EDITOR_LAUNCH_APP` で `open -a` から起動し、ファイルは `open` の引数で渡す）を確かめる（`scripts/release/check-dist.sh`）。リリースのワークフローも同じものを流す（[docs/release.md](docs/release.md)） |
 | `make proptest` | 同期の乱数のテスト（SYNC-016、`crates/with-editor-core/tests/acceptance/sync_property.rs`）を 5000 回ずつ回す（`PROPTEST_CASES=5000 cargo test -p with-editor-core --test acceptance sync_016`）。`cargo test` では各 64 回。回数は `PROPTEST_CASES` で変えられる。失敗の出力に出る種で `PROPTEST_RNG_SEED={種} PROPTEST_CASES={回数} cargo test -p with-editor-core --test acceptance sync_016` と流すと同じ場合を再現できる。失敗した入力は `tests/acceptance/proptest-regressions/sync_property.txt` に書かれ、次から先に流れる（コミットする） |
 | `make e2e`（`npm run test:e2e`） | 画面の受け入れテスト（Playwright・Chromium）。ポートは `E2E_PORT`（既定 3100） |
 | `make fmt` | フォーマットを直す（Prettier と `cargo fmt`） |
@@ -82,3 +83,5 @@ SPEC の受け入れ条件（`docs/spec/`）だけを根拠に書き、テスト
 `.github/workflows/ci.yml`。PR と main への push で、Mac mini の self-hosted runner（`[self-hosted, linux, mac-mini]`、Lima の VM の Ubuntu・arm64）で `make check-ci` と `make e2e` を流す。Linux なので、このジョブ（`check`）では Tauri のクレート（`src-tauri/`）をビルドしない。Tauri のクレートは手元の `make check` で確かめる。
 
 もう 1 つのジョブ（`launch`）は、Mac mini の macOS 本体の self-hosted runner（`[self-hosted, with-editor-macos]`、ログインしたユーザーの GUI のセッションで動く）で、画面をビルドしてから起動のテスト（`make check-launch`、APP-127）を流す。アプリのウィンドウを出すので GUI のセッションが要る。アクセシビリティ・画面収録の許可は使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の持ち主と層・MCP の応答だけを見る）。runner ではウィンドウの一覧が取れない（`CGWindowListCopyWindowInfo` が null）ので、ウィンドウの確かめだけを飛ばして `::warning::` を出し、プロセスの生死と MCP の応答で判定する（`docs/adr/2026-11-30-launch-test-skips-window-check.md`）。このジョブが落ちたら CI 全体を失敗にする。テストが落ちたときは、プロセスが動いているか・CGWindowList の数・セッションのロック・MCP の応答を出すので、アプリのせいか環境のせいかを見分けられる。
+
+リリースは `.github/workflows/release.yml`（タグ `v*` の push か、タグを指定した手での実行）。同じ macOS 本体の runner でアプリとディスクイメージをビルドし、`make check-dist`（APP-128・MCP-096・APP-127）を通してから GitHub Releases に上げる。手順は [docs/release.md](docs/release.md)。

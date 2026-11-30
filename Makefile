@@ -2,8 +2,11 @@
 # CI（Linux）は Tauri のクレートを除いた `make check-ci` を流す（docs/adr/2026-11-28-ci-excludes-tauri-crate.md）。
 
 CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
+# アプリの版（package.json。Cargo.toml・src-tauri/tauri.conf.json とそろえる。docs/release.md）
+VERSION = $(shell node -p "require('./package.json').version")
+DMG = target/release/bundle/dmg/with-editor_$(VERSION)_aarch64.dmg
 
-.PHONY: check check-ci check-web check-rust check-rust-ci check-launch e2e fmt install proptest
+.PHONY: check check-ci check-web check-rust check-rust-ci check-launch dist check-dist e2e fmt install proptest
 
 ## 依存を入れる
 install:
@@ -36,6 +39,15 @@ check-rust-ci:
 ## （WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1 で、ウィンドウの一覧が取れない環境の経路を手元で通せる）
 check-launch:
 	cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --test-threads=1 --nocapture
+
+## 配る物（アプリのバンドルとディスクイメージ）をビルドする（docs/release.md）。CI=true で、ディスクイメージの
+## アイコンの並びを Finder の AppleScript で決める段を飛ばす（リリースのワークフローと同じ）
+dist:
+	CI=true npx tauri build --bundles app,dmg
+
+## ビルドしたディスクイメージを確かめる（APP-128・MCP-096・APP-127 をディスクイメージの中のアプリで。ウィンドウを出す）
+check-dist:
+	scripts/release/check-dist.sh $(DMG)
 
 ## 画面の受け入れテスト（Playwright。E2E_PORT で待ち受けのポートを変えられる。既定 3100）
 e2e:

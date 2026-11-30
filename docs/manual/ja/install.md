@@ -1,12 +1,35 @@
 # 入れ方
 
+with-editor は Apple シリコン（M1 以降）の Mac で動きます。Intel の Mac 向けの版はありません。
+
+with-editor は Apple の署名・公証をしていません。そのままでは、ダウンロードしたアプリを開くと macOS（Gatekeeper）に止められます。入れたあと、初めて開く前に、ターミナルで次を実行して quarantine の属性を外してください（どちらの入れ方でも同じです）。
+
+```sh
+xattr -dr com.apple.quarantine /Applications/with-editor.app
+```
+
 ## Homebrew cask
 
-（準備中。cask を公開したらここに手順を書きます）
+[Homebrew](https://brew.sh/ja/) を使っているときは、こちらが簡単です。
+
+```sh
+brew install --cask cocoiti/tap/with-editor
+xattr -dr com.apple.quarantine /Applications/with-editor.app
+```
+
+入れ終わると、quarantine を外す手順が `brew` の出力にも出ます。新しい版にするときは `brew upgrade --cask with-editor` を実行し、もう一度 `xattr` の行を実行してください。
 
 ## GitHub Releases
 
-（準備中。リリースのページから `with-editor.app` を入れる手順をここに書きます）
+1. [リリースのページ](https://github.com/cocoiti/with-editor/releases) で使う版を開き、`with-editor_{版}_aarch64.dmg` をダウンロードする
+2. ダウンロードしたディスクイメージを開き、`with-editor.app` を隣の `Applications` のフォルダにドラッグする
+3. ディスクイメージを取り出す（Finder のサイドバーの取り出しのボタン）
+4. ターミナルで `xattr -dr com.apple.quarantine /Applications/with-editor.app` を実行する
+5. `/Applications/with-editor.app` を開く。開始ウィンドウが出て、MCP の接続情報（URL とトークン）が出れば入っています
+
+ダウンロードしたファイルが壊れていないかを確かめるときは、同じリリースの `with-editor_{版}_aarch64.dmg.sha256` の値と、`shasum -a 256 with-editor_{版}_aarch64.dmg` の結果を比べてください。
+
+新しい版にするときは、アプリを終了してから同じ手順で入れ直します（設定とデータはそのまま引き継がれます）。
 
 どちらの場合も、アプリは `/Applications/with-editor.app` に置いてください。[Claude Code のフック](claude-code-hook.md)の設定例はこの場所を前提にしています。
 

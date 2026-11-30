@@ -1,7 +1,7 @@
 # アプリの起動・設定
 
 ## 概要
-with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）を扱う。
+with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask）を扱う。
 
 ファイルの開き方・保存は [files.md](files.md)、フォルダを開くこととフォルダのウィンドウのサイドバーは [folders.md](folders.md)、MCP の接続の規則（認証・Origin）とツールは [mcp.md](mcp.md) で扱う。
 
@@ -25,6 +25,38 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 
 ### 対象 OS
 - 対象は macOS だけ。Windows は扱わない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
+
+### 配布
+アプリは GitHub Releases の版ごとのリリースと、Homebrew の自前の tap（`cocoiti/homebrew-tap`）の cask `with-editor` で配る。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方は [マニュアルの「入れ方」](../manual/ja/install.md)。
+
+#### 配る物
+- 版ごとに、Apple シリコン（arm64）向けのディスクイメージ `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
+- ディスクイメージを開くと、アプリのバンドル `with-editor.app` と、`/Applications` を指す `Applications` の別名が並ぶ。`with-editor.app` の版（`Info.plist` の `CFBundleShortVersionString`）は `{版}` で、フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）を同梱している
+- 署名の ID と公証の資格情報（Tauri の CLI が読む `APPLE_SIGNING_IDENTITY`・`APPLE_CERTIFICATE`・`APPLE_CERTIFICATE_PASSWORD`、公証の `APPLE_ID`・`APPLE_PASSWORD`・`APPLE_TEAM_ID` または `APPLE_API_KEY`・`APPLE_API_ISSUER`）は、リリースのビルドの環境変数にあるときだけ使う。ないときは Developer ID の署名も公証もしないでビルドする。今は与えていない
+
+#### 版とタグ
+- 版は `package.json`・`Cargo.toml` の `[workspace.package]`・`src-tauri/tauri.conf.json` の `version` の 3 か所でそろえる（今は `0.1.0`）。リリースは、`CHANGELOG.md` の `[Unreleased]` を `## [{版}] - YYYY-MM-DD` の節にしてコミットしたあとに付けるタグ `v{版}` で始まる
+- 試しのタグ `v{版}-{識別子}`（例 `v0.1.0-rc.1`。SemVer のプレリリース）も受け付ける。`{版}` の部分を 3 か所の版と比べる
+- リリースを始める前に、タグを次の順に確かめる。どれかに合わなければ、何も作らずに失敗で終え、合わなかった点を出す
+  1. タグが `v{版}` か `v{版}-{識別子}` の形（`{版}` は `{数}.{数}.{数}`）
+  2. `{版}` が 3 か所の版のどれとも同じ
+  3. 正式の版のタグ（`-` のないもの）なら、`CHANGELOG.md` に `## [{版}]` の節があり、中身が空でない
+- リリースの本文は `CHANGELOG.md` の該当の版の節の中身（見出しの行の次から、次の `## [` の見出しか末尾のリンクの定義の前まで。前後の空行は除く）。試しのタグで `## [{版}]` の節がないときは `## [Unreleased]` の節の中身を使う
+
+#### リリース
+- タグ `v*` を GitHub に push すると、macOS の runner でアプリとディスクイメージをビルドし、ビルドしたアプリで起動して落ちないこと（APP-127）を確かめてから、GitHub Releases にリリースを作ってディスクイメージを上げる。リリースの名前はタグと同じ
+- 手で始めるときは、ワークフローをタグを指定して実行する（`workflow_dispatch`）。動きはそのタグを push したときと同じ
+- 終わり方:
+  - 成功（正式の版のタグ）: 公開のリリースができ、ディスクイメージとその sha256 が付く。続けて cask の更新（下の「Homebrew の cask」）に進む
+  - 成功（試しのタグ）: 下書き（draft）のプレリリースができ、ディスクイメージとその sha256 が付く。cask は更新しない
+  - 失敗（タグの確かめ・ビルド・起動の確かめのどれか）: リリースは作らず、ディスクイメージも上げない。cask も更新しない
+  - 同じタグのリリースがすでにあるときは、上書きせずに失敗で終える
+- リリースを上げたあとに cask の更新が失敗したときは、リリースはそのまま残し、cask は前の版のまま。手で更新する手順は [docs/release.md](../release.md)
+
+#### Homebrew の cask
+- tap の `Casks/with-editor.rb` に、版・ディスクイメージの sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
+- `caveats` に、署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
+- 正式の版のリリースのあと、ワークフローは tap のリポジトリへの書き込みの資格情報（環境変数）があるときだけ、新しい版と sha256 の cask で tap のリポジトリに PR を出す。ないときは、作った cask の中身をワークフローの結果（ジョブの概要）に出し、手で更新する
 
 ### 起動と終了
 - 起動すると、MCP サーバの待ち受けを始め、前回のウィンドウを開き直すか（下の「ウィンドウの復元」の「開き直すかどうか」）を決める。開き直さないときは開始ウィンドウを出す。開き直すときは開始ウィンドウを出さずに前回のウィンドウを開き直し、1 つも開けなかったときだけ開始ウィンドウを出す
@@ -466,3 +498,9 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-125**: アプリのデータのフォルダにトークン `N` の `settings.json`、以前のデータのフォルダにトークン `O` の `settings.json` がある状態で起動したとき、接続情報のトークンが `N` で出て、`O` での MCP のリクエストは HTTP 401 になる。以前のデータのフォルダとその中身は起動の前と同じ
 - **APP-126**: アプリのデータのフォルダがなく、以前のデータのフォルダにトークン `T` の `settings.json` があり、アプリのデータのフォルダの親のフォルダに書き込めない状態で起動したとき、アプリは起動して接続情報のトークンが `T` で出て、接続情報の下に「以前のデータを引き継げません: {理由}」が出る。アプリのデータのフォルダと一時のフォルダは残らず、以前のデータのフォルダの `settings.json` は起動の前と同じ。この状態で「トークンを作り直す」で作り直すと、以前のデータのフォルダの `settings.json` のトークンが新しいトークンになる。親のフォルダに書き込めるようにして起動し直すと、アプリのデータのフォルダに引き継がれ（APP-123 と同じ）、「以前のデータを引き継げません」は出ない
 - **APP-127**: ファイルを渡さずに起動したとき、開始ウィンドウが出て、起動してから 10 秒たってもアプリのプロセスは終わらず、開始ウィンドウが出たままで、MCP の `list_documents` が成功する。既存の Markdown のファイルを渡して起動したときも、そのファイルの文書のウィンドウが出て、10 秒たってもプロセスは終わらず、そのウィンドウが出たままで、`list_documents` の一覧にそのファイルが出る
+- **APP-128**: 3 か所の版が `{版}`（例: `0.1.0`）のとき、`npx tauri build --bundles app,dmg` で作ったディスクイメージ（`with-editor_{版}_aarch64.dmg`。例: `with-editor_0.1.0_aarch64.dmg`）を開いたとき、中に `with-editor.app` と `/Applications` を指す `Applications` の別名があり、その `with-editor.app` の `Info.plist` の `CFBundleShortVersionString` が `{版}` で、`Contents/Resources/scripts/claude-code/pre-tool-use.sh` の中身がリポジトリの `scripts/claude-code/pre-tool-use.sh` と同じになる
+- **APP-129**: 3 か所の版が `0.1.0` で、`CHANGELOG.md` に `## [Unreleased]`・`## [0.1.0] - 2026-12-01`・`## [0.0.9] - 2026-11-01` の節と末尾のリンクの定義があるとき、タグ `v0.1.0` のリリースの確かめは成功し、リリースの本文は `## [0.1.0]` の節の中身（`## [0.0.9]` の見出しの前まで。前後の空行を除く）と同じになり、正式の版（下書きでもプレリリースでもない）として扱われる。同じ状態でタグ `v0.1.0-rc.1` のときも成功し、本文は同じ `## [0.1.0]` の節の中身で、下書きのプレリリースとして扱われる
+- **APP-130**: 3 か所の版が `0.1.0` で、`CHANGELOG.md` に `## [0.1.0]` の節がなく `## [Unreleased]` の節に中身があるとき、タグ `v0.1.0-rc.1` のリリースの確かめは成功し、本文は `## [Unreleased]` の節の中身になり、下書きのプレリリースとして扱われる。同じ状態でタグ `v0.1.0` のときは失敗し、`CHANGELOG.md` に `0.1.0` の節がないことが出る
+- **APP-131**: 3 か所の版が `0.1.0` のとき、タグ `v0.2.0`・`v0.1`・`release-0.1.0` のリリースの確かめはどれも失敗し、`v0.2.0` では版が合わないこと（タグの版 `0.2.0` とアプリの版 `0.1.0`）が、`v0.1`・`release-0.1.0` ではタグの形が違うことが出る。`src-tauri/tauri.conf.json` の版だけが `0.1.1` のとき、タグ `v0.1.0` の確かめは失敗し、版がそろっていないことと `src-tauri/tauri.conf.json` が出る
+- **APP-132**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）に、`version "0.1.0"`・`sha256 "{その sha256}"`・URL `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`・`app "with-editor.app"`・`depends_on arch: :arm64` があり、`caveats` に `xattr -dr com.apple.quarantine /Applications/with-editor.app` がある
+- **APP-133**: Homebrew の cask でアプリを入れ、cask の `caveats` の手順で quarantine の属性を外してから `/Applications/with-editor.app` を開いたとき、Gatekeeper に止められずに開始ウィンドウが出て、接続情報が出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
