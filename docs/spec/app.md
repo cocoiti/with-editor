@@ -1,7 +1,7 @@
 # アプリの起動・設定
 
 ## 概要
-with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask）を扱う。
+with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask）を扱う。
 
 ファイルの開き方・保存は [files.md](files.md)、フォルダを開くこととフォルダのウィンドウのサイドバーは [folders.md](folders.md)、MCP の接続の規則（認証・Origin）とツールは [mcp.md](mcp.md) で扱う。
 
@@ -257,6 +257,19 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
   - フォーカスの輪の幅を 2px から 3px にする（上の「欄を移る（F6）」）
   - エージェントの編集の強調とカーソルは [agent-edits.md](agent-edits.md) の「強調」・「カーソル」
 
+### 表示の言語
+アプリが人に見せる文言（メニュー・ダイアログとシート・帯・知らせ・開始ウィンドウ・設定のウィンドウ・接続情報のウィンドウ・チャットのウィンドウ・文書のウィンドウの欄・ボタン・読み上げの名前）は、日本語と英語のどちらかで出す。この SPEC は日本語の文言で書き、受け入れ条件の文言も日本語の文言を指す。英語の文言は、日本語の文言と同じ項目（キー）を持つ英語の表で決める。
+
+- 言語は起動のときに 1 度だけ決め、終了するまで変えない。起動している間に macOS の優先する言語を変えても、文言は次の起動まで変わらない
+- 決め方: macOS のシステム設定の「一般」の「言語と地域」の「優先する言語」の一覧を上から見て、最初に出てくる日本語（`ja`、`ja-JP` など地域の付いたものを含む）か英語（`en`、`en-US`・`en-GB` などを含む）の方にする。どちらも出てこない（一覧が空のときを含む）ときは英語にする（macOS がアプリの対応する言語から選ぶのと同じ決め方）
+- 英語の文言は macOS の HIG と macOS の標準のアプリ（TextEdit など）の英語の文言に合わせる。たとえば、メニューの最上位は「with-editor」「File」「Edit」「View」「Window」「Help」、アプリのメニューは「About with-editor」「Settings…」「Services」「Hide with-editor」「Hide Others」「Show All」「Quit with-editor」、閉じるときの確かめのボタンは「Save」「Don't Save」「Cancel」、名称未設定の文書の名前は `Untitled`・`Untitled 2` にする。キー操作・項目の並び・押せるかどうか・既定のボタンは言語によらず同じにする
+- 日本語と英語の表は同じキーをすべて持ち、どちらの値も空でない。文言の中に差し込む値（パス・ファイル名・ポート・理由など）は、どちらの言語でも同じ値を差し込む
+- 言語によって変えないもの
+  - MCP のツールがエージェントに返す結果とエラーの文（`message`）、エラーのコード、ツールの説明（`description`）、Claude Code のフックの応答の本文（[mcp.md](mcp.md)）。どちらの言語でも今の日本語のまま
+  - イベントの流れの中身（[chat.md](chat.md)）、文書の本文、人やエージェントが書いたメッセージ・コメント
+  - ファイル・フォルダの名前、エージェントの名前、文字コードの名前（`UTF-8`・`Shift_JIS` など）、接続情報の値（URL・トークン・コマンド）、設定ファイル・ウィンドウの記録などのファイルの中身
+- macOS が出す部品（「サービス」の中身、「ウィンドウ」の既定の項目、ヘルプの探す欄、ファイルを開く・保存のパネル、「このアプリについて」の枠の部品）は、アプリが選んだ言語と同じ言語で出す（アプリのバンドルの対応する言語を日本語と英語にする）
+
 ### メニュー
 - アプリのメニューの最上位は「with-editor」「ファイル」「編集」「表示」「ウィンドウ」「ヘルプ」の順に並べる
 - 「with-editor」: 次の項目をこの順で置く（macOS の HIG のアプリのメニューの並び）
@@ -504,3 +517,8 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-131**: 3 か所の版が `0.1.0` のとき、タグ `v0.2.0`・`v0.1`・`release-0.1.0` のリリースの確かめはどれも失敗し、`v0.2.0` では版が合わないこと（タグの版 `0.2.0` とアプリの版 `0.1.0`）が、`v0.1`・`release-0.1.0` ではタグの形が違うことが出る。`src-tauri/tauri.conf.json` の版だけが `0.1.1` のとき、タグ `v0.1.0` の確かめは失敗し、版がそろっていないことと `src-tauri/tauri.conf.json` が出る
 - **APP-132**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）に、`version "0.1.0"`・`sha256 "{その sha256}"`・URL `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`・`app "with-editor.app"`・`depends_on arch: :arm64` があり、`caveats` に `xattr -dr com.apple.quarantine /Applications/with-editor.app` がある
 - **APP-133**: Homebrew の cask でアプリを入れ、cask の `caveats` の手順で quarantine の属性を外してから `/Applications/with-editor.app` を開いたとき、Gatekeeper に止められずに開始ウィンドウが出て、接続情報が出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-134**: 優先する言語の一覧が次のとき、選ぶ言語はそれぞれ次になる: `ja-JP` → 日本語、`ja` → 日本語、`en-US` → 英語、`fr-FR`・`ja-JP` → 日本語、`zh-Hans-CN`・`en-GB`・`ja-JP` → 英語、`fr-FR` → 英語、空の一覧 → 英語
+- **APP-135**: 英語の表と日本語の表が同じキーの集まりを持ち、どちらの表にも値が空のキーがない
+- **APP-136**: 英語を選んで起動したとき、メニューの最上位が「with-editor」「File」「Edit」「View」「Window」「Help」の順に出て、アプリのメニューに「About with-editor」「Settings…」「Hide Others」「Quit with-editor」が出て、開始ウィンドウ・設定のウィンドウ・接続情報のウィンドウ・文書のウィンドウの文言と、未保存の文書を閉じるときのシートのボタン（「Save」「Don't Save」「Cancel」）が英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-137**: 英語を選んで起動したとき、MCP の `read_document` で開いていない文書の ID を指すと、日本語を選んで起動したときと同じ `NOT_OPEN` のコードと同じ日本語の `message` のエラーが返り、開いている文書のパスで `POST /hooks/claude-code/pre-tool-use` に `Edit` を送ると、`permissionDecisionReason` が日本語を選んだときと同じ本文になる
+- **APP-138**: 日本語を選んで起動したあとに、macOS の優先する言語の先頭を English にしたとき、起動している間のメニュー・画面の文言は日本語のままで、終了して起動し直すと英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
