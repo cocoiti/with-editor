@@ -1,12 +1,14 @@
 # 開発のコマンドの入口。`make check` で、手元（macOS）のテスト・lint・フォーマットの確かめを全部流す。
-# CI（Linux）は Tauri のクレートを除いた `make check-ci` を流す（docs/adr/2026-11-28-ci-excludes-tauri-crate.md）。
+# CI（Linux）は Tauri のクレートを除いた `make check-ci` を流し、別のジョブで Tauri のクレートを含めた確かめと本物のアプリの
+# E2E を Docker のイメージ（Dockerfile）の中で流す（`make check-linux`・`make e2e-app-linux`。
+# docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md）。
 
 CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
 # アプリの版（package.json。Cargo.toml・src-tauri/tauri.conf.json とそろえる。docs/release.md）
 VERSION = $(shell node -p "require('./package.json').version")
 DMG = target/release/bundle/dmg/with-editor_$(VERSION)_aarch64.dmg
 
-.PHONY: check check-ci check-web check-rust check-rust-ci check-launch check-release-app dev dist check-dist e2e e2e-app fmt install proptest
+.PHONY: check check-ci check-web check-rust check-rust-ci check-launch check-release-app check-linux dev dist check-dist e2e e2e-app e2e-app-linux fmt install proptest
 
 ## 依存を入れる
 install:
@@ -59,6 +61,20 @@ check-dist:
 ## （docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md）
 e2e-app:
 	cargo test -p with-editor --features webdriver,tauri/custom-protocol --test webdriver --test native_ui -- --ignored --test-threads=1 --nocapture
+
+## Linux の Docker のイメージ（Dockerfile。初回に docker build する）の中で、Tauri のクレートを含めて lint と単体テストを流す
+## （macOS の部品を #[cfg(target_os = "macos")] で分けたことを確かめる。`cargo clippy --workspace --all-targets -- -D warnings`
+## と webdriver の feature を付けたもの・`cargo test -p with-editor --features webdriver`）。ビルドの置き場は target/linux-e2e/
+## （WITH_EDITOR_LINUX_CACHE で変えられる。scripts/e2e-linux/run.sh）
+check-linux:
+	scripts/e2e-linux/run.sh check
+
+## Linux の開発用のビルドの E2E（src-tauri/tests/webdriver.rs。APP-143 ほか）。Docker のイメージの中で画面をビルドし、
+## 開発用のビルドを xvfb の仮想の画面（ウィンドウマネージャは openbox）の中で一時の HOME で起動して、macOS の make e2e-app
+## と同じ WebDriver の口（127.0.0.1:4445。コンテナの中）と MCP のクライアントで操作する。メニューのショートカットは xdotool で
+## 送る。メニュー・シート・開く画面を使う tests/native_ui.rs は流さない（docs/adr/2026-11-30-linux-e2e-docker-embedded-webdriver.md）
+e2e-app-linux:
+	scripts/e2e-linux/run.sh e2e
 
 ## 配るビルドに WebDriver の口がないこと（APP-141。src-tauri/tests/release_build.rs）。npx tauri build で with-editor.app を
 ## 作り、依存に tauri-plugin-webdriver が入っていないことを cargo tree で確かめてから、その .app を起動して確かめる

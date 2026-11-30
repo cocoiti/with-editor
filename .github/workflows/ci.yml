@@ -15,7 +15,8 @@ permissions:
 jobs:
   check:
     # private リポジトリなので Mac mini の上の Lima の VM（Ubuntu・arm64）の self-hosted runner で動かす。
-    # Linux なので Tauri のクレートは除く（docs/adr/2026-11-28-ci-excludes-tauri-crate.md）。
+    # Linux の VM には Tauri の開発用のライブラリを入れないので Tauri のクレートは除く（Tauri のクレートは下の linux-app の
+    # ジョブが Docker のイメージの中でビルドする。docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md）。
     runs-on: [self-hosted, mac-mini]
     timeout-minutes: 30
     env:
@@ -48,6 +49,31 @@ jobs:
       - name: 画面の受け入れテスト
         run: make e2e
 
+  linux-app:
+    # Tauri のクレート（src-tauri）を含めた Linux のビルド・lint・単体テスト（make check-linux）と、開発用のビルドの
+    # 本物のアプリの E2E（make e2e-app-linux。src-tauri/tests/webdriver.rs、APP-143 ほか）を、リポジトリの Dockerfile の
+    # イメージの中で流す。check のジョブと同じ Lima の VM（Ubuntu・arm64。rootless の Docker がある）の runner で動かし、
+    # VM には Tauri の開発用のライブラリを入れない。落ちたら CI 全体を失敗にする
+    # （docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md、docs/adr/2026-11-30-linux-e2e-docker-embedded-webdriver.md）。
+    # ビルドの置き場（コンテナの中に写したソース・target・node_modules・取り置き）は、チェックアウトで消えない runner の
+    # ホームの下に置く（2 回目から速い）。
+    runs-on: [self-hosted, mac-mini]
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ビルドの置き場を決める
+        run: echo "WITH_EDITOR_LINUX_CACHE=$HOME/.cache/with-editor-linux-e2e" >> "$GITHUB_ENV"
+
+      - name: Tauri のクレートを含めた Linux のビルド・lint・単体テスト
+        run: make check-linux
+
+      - name: 開発用のビルドの E2E（Linux の Docker の xvfb の中）
+        run: make e2e-app-linux
+
   launch:
     # 起動して落ちないこと（APP-127、src-tauri/tests/launch.rs）。ウィンドウを出すので、Mac mini の macOS 本体の
     # self-hosted runner（ログインしたユーザーの GUI のセッションで動く。Xcode・Node・rustup・gh が入っている）で流す。
@@ -55,8 +81,8 @@ jobs:
     # 持ち主と層・MCP の応答だけを見る）。runner ではウィンドウの一覧が取れない（CGWindowListCopyWindowInfo が
     # null）ので、テストはウィンドウの確かめだけを飛ばして ::warning:: を出し、プロセスの生死と MCP の応答で判定する
     # （docs/adr/2026-11-30-launch-test-skips-window-check.md）。落ちたら CI 全体を失敗にする（起動のクラッシュを
-    # 捕まえる）。Linux の check のジョブは Tauri のクレートを除いたまま
-    # （docs/adr/2026-11-28-ci-excludes-tauri-crate.md、docs/adr/2026-11-30-file-drop-replace-webview-methods.md）。
+    # 捕まえる）。Linux の check のジョブは Tauri のクレートを除いたまま（Tauri のクレートの Linux のビルドは linux-app の
+    # ジョブ。docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md、docs/adr/2026-11-30-file-drop-replace-webview-methods.md）。
     #
     # 同じジョブで、開発用のビルドの E2E（make e2e-app。src-tauri/tests/webdriver.rs・native_ui.rs）と、配るビルドに
     # WebDriver の口がないこと（make check-release-app、APP-141）も流す

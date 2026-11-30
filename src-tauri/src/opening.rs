@@ -36,9 +36,13 @@ use crate::{
 
 /// ファイルをドラッグしてウィンドウの上に入れている間・出したときに、そのウィンドウの画面に送るイベント（ドロップの枠を
 /// 出し入れする。`docs/spec/files.md` の「ドロップの印」）。中身は [`DropTarget`]。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const DROP_TARGET: &str = "drop-target";
 
 /// [`DROP_TARGET`] の中身。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DropTarget {
@@ -146,6 +150,8 @@ fn finish_with<R: Runtime>(
 /// macOS から開くように頼まれた（`RunEvent::Opened`）。起動の途中なら控え、起動を済ませたあとなら最後に前面にあった
 /// 文書のウィンドウに開く。開けなかったことは、文書のウィンドウがあってもアプリのダイアログで知らせる（操作を始めた
 /// ウィンドウがない）。ファイルの URL でないものは無視する。main thread で呼ぶ。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn opened<R: Runtime>(app: &AppHandle<R>, urls: &[Url]) {
     let paths = file_paths(urls);
     if paths.is_empty() {
@@ -157,6 +163,8 @@ pub fn opened<R: Runtime>(app: &AppHandle<R>, urls: &[Url]) {
 }
 
 /// URL のうちファイルの URL を、パスにして順に返す。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn file_paths(urls: &[Url]) -> Vec<PathBuf> {
     urls.iter()
         .filter(|url| url.scheme() == "file")
@@ -185,6 +193,8 @@ pub fn finish_launch<R: Runtime>(app: &AppHandle<R>) {
 
 /// ファイルのドロップを受けるウィンドウか。文書のウィンドウ（フォルダのウィンドウを含む）と開始ウィンドウだけが受ける
 /// （`docs/spec/files.md` の「ほかの開く手段」）。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn accepts_drop(label: &str) -> bool {
     windows::holds_sheets(label)
 }
@@ -192,6 +202,8 @@ pub fn accepts_drop(label: &str) -> bool {
 /// ウィンドウ `label` へのファイルのドラッグとドロップ（`docs/spec/files.md` の「ほかの開く手段」「ドロップの印」）。
 /// 受けないウィンドウ（[`accepts_drop`] でないもの）へのものは無視する。文字のドラッグ（ファイルを含まない）はここに
 /// 来ない（`crate::file_drop` が WebView に渡す）。main thread で呼ぶ。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn drag_drop<R: Runtime>(app: &AppHandle<R>, label: &str, drag: FileDrag) {
     if !accepts_drop(label) {
         return;

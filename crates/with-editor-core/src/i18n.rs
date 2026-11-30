@@ -46,6 +46,28 @@ pub fn choose_language<S: AsRef<str>>(preferred: &[S]) -> Language {
     Language::En
 }
 
+/// POSIX のロケールの環境変数から、優先する言語の一覧（上が優先）を作る。macOS の優先する言語の一覧の代わりに、
+/// Linux の開発用のビルドが [`choose_language`] に渡す（`docs/spec/app.md` の「対象 OS」）。
+///
+/// gettext と同じ順で、`LANGUAGE`（`ja:en` のように `:` で区切った一覧）を先に並べ、そのあとに `LC_ALL`・
+/// `LC_MESSAGES`・`LANG` のうち最初に値のあるもの（`ja_JP.UTF-8` など）を 1 つ足す。`var` は環境変数を読む関数。
+pub fn posix_preferred_languages<F: Fn(&str) -> Option<String>>(var: F) -> Vec<String> {
+    let mut list: Vec<String> = var("LANGUAGE")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if let Some(locale) = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(&var)
+        .find(|value| !value.is_empty())
+    {
+        list.push(locale);
+    }
+    list
+}
+
 static LANGUAGE: OnceLock<Language> = OnceLock::new();
 
 /// 表示の言語を決める。起動のときに 1 度だけ呼ぶ。2 度目以降は変えずに、決めてあった言語を返す。
@@ -155,6 +177,54 @@ mod tests {
         assert_eq!(choose_language(&["EN-us"]), Language::En);
         assert_eq!(choose_language(&["jam", "ja"]), Language::Ja);
         assert_eq!(choose_language(&["", "en"]), Language::En);
+    }
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn posix_language_list_comes_before_the_locale() {
+        let vars = [("LANGUAGE", "ja:en"), ("LANG", "en_US.UTF-8")];
+        assert_eq!(
+            posix_preferred_languages(env(&vars)),
+            ["ja", "en", "en_US.UTF-8"]
+        );
+        assert_eq!(
+            choose_language(&posix_preferred_languages(env(&vars))),
+            Language::Ja
+        );
+    }
+
+    #[test]
+    fn posix_locale_takes_the_first_set_of_lc_all_lc_messages_lang() {
+        let vars = [
+            ("LC_ALL", ""),
+            ("LC_MESSAGES", "ja_JP.UTF-8"),
+            ("LANG", "en_US.UTF-8"),
+        ];
+        assert_eq!(posix_preferred_languages(env(&vars)), ["ja_JP.UTF-8"]);
+        assert_eq!(
+            choose_language(&posix_preferred_languages(env(&[("LANG", "ja_JP.UTF-8")]))),
+            Language::Ja
+        );
+    }
+
+    #[test]
+    fn posix_c_locale_or_nothing_falls_back_to_english() {
+        assert!(posix_preferred_languages(env(&[])).is_empty());
+        assert_eq!(
+            choose_language(&posix_preferred_languages(env(&[("LANG", "C.UTF-8")]))),
+            Language::En
+        );
+        assert_eq!(
+            choose_language(&posix_preferred_languages(env(&[("LANGUAGE", "::")]))),
+            Language::En
+        );
     }
 
     #[test]

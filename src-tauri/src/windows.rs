@@ -351,6 +351,8 @@ pub fn front_sheet_window<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 
 /// Dock のアイコンを押したときに開始ウィンドウを出し直すか。開いているウィンドウのラベルを受け取り、
 /// 開始ウィンドウも文書のウィンドウもないときだけ真を返す（設定・接続情報・チャットのウィンドウは数えない）。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn should_reopen_start<'a>(mut labels: impl Iterator<Item = &'a str>) -> bool {
     let start = AppWindow::Start.label();
     labels.all(|label| label != start && !is_document_label(label))

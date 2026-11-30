@@ -9,11 +9,16 @@
 //! - ウィンドウを残す設定（`NSQuitAlwaysKeepsWindows`）は、手元の設定を変えないよう、起動の引数
 //!   （`NSUserDefaults` の引数の領域）で渡す
 //! - テストはメニュー・ボタンの日本語の文言で要素を探すので、表示の言語は起動の引数 `-AppleLanguages (ja-JP)` で
-//!   日本語に決める（runner の優先する言語が英語でも同じ文言で探せる。docs/spec/app.md の「表示の言語」）
+//!   日本語に決める（runner の優先する言語が英語でも同じ文言で探せる。docs/spec/app.md の「表示の言語」）。
+//!   Linux（`make e2e-app-linux`）では環境変数 `LANGUAGE=ja` で決める（docs/spec/app.md の「対象 OS」）
+//! - Linux のアプリのデータのフォルダは `HOME` の下の `.local/share`（Tauri の `app_data_dir`）。`XDG_DATA_HOME` は外す
 #![allow(dead_code)]
 
+#[cfg(target_os = "macos")]
 pub mod ax;
 pub mod webdriver;
+#[cfg(target_os = "linux")]
+pub mod xdo;
 
 use std::{
     fs,
@@ -78,11 +83,14 @@ impl Home {
         self.dir.path()
     }
 
-    /// アプリのデータのフォルダ。
+    /// アプリのデータのフォルダ（Tauri の `app_data_dir`）。
     pub fn data_dir(&self) -> PathBuf {
-        self.path()
-            .join("Library/Application Support")
-            .join(IDENTIFIER)
+        let base = if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else {
+            ".local/share"
+        };
+        self.path().join(base).join(IDENTIFIER)
     }
 
     /// ウィンドウの記録（`session.json`）のパス。
@@ -111,7 +119,7 @@ impl Home {
 pub struct Launch<'a> {
     /// デバッグのビルドの `WITH_EDITOR_OPEN` で開くファイル。
     pub open: Option<&'a Path>,
-    /// ウィンドウを残す設定を「残す」にする（`-NSQuitAlwaysKeepsWindows YES`）。
+    /// ウィンドウを残す設定を「残す」にする（`-NSQuitAlwaysKeepsWindows YES`。macOS だけ）。
     pub keep_windows: bool,
     /// WebDriver の口が使えるまで待たない（4445 をほかのプログラムが使っているとき）。
     pub without_webdriver: bool,
@@ -157,8 +165,15 @@ impl App {
             .env_remove("TAURI_WEBDRIVER_PORT")
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
-            .stderr(output)
-            .args(["-AppleLanguages", "(ja-JP)"]);
+            .stderr(output);
+        if cfg!(target_os = "macos") {
+            command.args(["-AppleLanguages", "(ja-JP)"]);
+        } else {
+            command
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("XDG_CONFIG_HOME")
+                .env("LANGUAGE", "ja");
+        }
         if launch.without_webdriver_env {
             command.env_remove(WEBDRIVER_ENV);
         } else {
