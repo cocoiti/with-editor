@@ -125,7 +125,31 @@ impl LaunchedApp {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        anyhow::bail!("起動してから {ALIVE_FOR:?} たってもウィンドウが出ない");
+        anyhow::bail!(
+            "起動してから {ALIVE_FOR:?} たってもウィンドウが出ない\n{}",
+            self.diagnose().await
+        );
+    }
+
+    /// ウィンドウが見つからないときに、アプリのせいか環境（画面のロック・GUI のセッションがない・画面収録の許可）の
+    /// せいかを見分けるための様子。
+    async fn diagnose(&mut self) -> String {
+        let alive = match self.child.try_wait() {
+            Ok(None) => "動いている".to_owned(),
+            Ok(Some(status)) => format!("終わった（{status}）"),
+            Err(e) => format!("分からない（{e}）"),
+        };
+        let windows = window_counts(self.child.id());
+        let session = session_state();
+        let mcp = match self.list_documents().await {
+            Ok(list) => format!("成功 {list}"),
+            Err(e) => format!("失敗 {e:#}"),
+        };
+        format!(
+            "診断:\n- プロセス（pid {}）: {alive}\n- CGWindowList: {windows}\n- セッション: {session}\n- MCP の list_documents: {mcp}\n- 出力:\n{}",
+            self.child.id(),
+            fs::read_to_string(&self.log).unwrap_or_default()
+        )
     }
 
     /// MCP の `list_documents` を呼び、成功の結果の `structuredContent` を返す。
@@ -219,30 +243,95 @@ async fn app_127_launch_with_markdown_file_stays_alive_with_document_window() ->
     app.assert_running()
 }
 
-/// 画面に出ている、プロセス `pid` の通常の層（0）のウィンドウの数。
+/// 画面に出ている、プロセス `pid` の通常の層（0）のウィンドウの数。ウィンドウの名前は見ない（名前は画面収録の
+/// 許可がないと取れないことがある。持ち主の PID と層は許可なしで取れる）。
 fn on_screen_windows(pid: u32) -> usize {
+    window_list(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS)
+        .map_or(0, |windows| {
+            windows
+                .iter()
+                .filter(|&&(owner, layer)| owner == Some(i64::from(pid)) && layer == Some(0))
+                .count()
+        })
+}
+
+/// 診断のための CGWindowList の数: 画面に出ているウィンドウの全体の数と、そのうちの `pid` のもの（層ごと）、
+/// 画面の外のものも含めた `pid` のもの。
+fn window_counts(pid: u32) -> String {
+    let pid = Some(i64::from(pid));
+    let on_screen = window_list(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY);
+    let all = window_list(K_CG_WINDOW_LIST_OPTION_ALL);
+    let describe = |windows: &Option<Vec<(Option<i64>, Option<i64>)>>| match windows {
+        None => "一覧が取れない（null。GUI のセッションがない疑い）".to_owned(),
+        Some(windows) => {
+            let mine: Vec<String> = windows
+                .iter()
+                .filter(|(owner, _)| *owner == pid)
+                .map(|(_, layer)| format!("{layer:?}"))
+                .collect();
+            format!(
+                "全体 {} 件、このプロセスのもの {} 件（層 [{}]）",
+                windows.len(),
+                mine.len(),
+                mine.join(", ")
+            )
+        }
+    };
+    format!(
+        "画面に出ているもの: {}／画面の外も含めたもの: {}",
+        describe(&on_screen),
+        describe(&all)
+    )
+}
+
+/// CGWindowList の各ウィンドウの（持ち主の PID、層）。一覧が取れないと `None`。
+fn window_list(option: u32) -> Option<Vec<(Option<i64>, Option<i64>)>> {
     // SAFETY: CoreGraphics・CoreFoundation の関数を、文書のとおりの型で呼ぶ。作ったものは CFRelease で放す。
     unsafe {
-        let list = CGWindowListCopyWindowInfo(
-            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
-            K_CG_NULL_WINDOW_ID,
-        );
+        let list = CGWindowListCopyWindowInfo(option, K_CG_NULL_WINDOW_ID);
         if list.is_null() {
-            return 0;
+            return None;
         }
         let owner_key = cf_string(c"kCGWindowOwnerPID".as_ptr());
         let layer_key = cf_string(c"kCGWindowLayer".as_ptr());
-        let count = (0..CFArrayGetCount(list))
+        let windows = (0..CFArrayGetCount(list))
             .map(|i| CFArrayGetValueAtIndex(list, i))
-            .filter(|&window| {
-                cf_i64(CFDictionaryGetValue(window, owner_key)) == Some(i64::from(pid))
-                    && cf_i64(CFDictionaryGetValue(window, layer_key)) == Some(0)
+            .map(|window| {
+                (
+                    cf_i64(CFDictionaryGetValue(window, owner_key)),
+                    cf_i64(CFDictionaryGetValue(window, layer_key)),
+                )
             })
-            .count();
+            .collect();
         CFRelease(owner_key);
         CFRelease(layer_key);
         CFRelease(list);
-        count
+        Some(windows)
+    }
+}
+
+/// 診断のための GUI のセッションの様子（画面がロックされているか・コンソールのセッションか）。
+fn session_state() -> String {
+    // SAFETY: CGSessionCopyCurrentDictionary の結果は null か CFDictionary。作ったものは CFRelease で放す。
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return "セッションの情報が取れない（GUI のセッションがない）".to_owned();
+        }
+        let flag = |name: *const c_char| {
+            let key = cf_string(name);
+            let value = CFDictionaryGetValue(session, key);
+            CFRelease(key);
+            if value.is_null() {
+                "なし".to_owned()
+            } else {
+                CFBooleanGetValue(value).to_string()
+            }
+        };
+        let locked = flag(c"CGSSessionScreenIsLocked".as_ptr());
+        let on_console = flag(c"kCGSSessionOnConsoleKey".as_ptr());
+        CFRelease(session);
+        format!("画面のロック {locked}、コンソールのセッション {on_console}")
     }
 }
 
@@ -273,6 +362,7 @@ unsafe fn cf_i64(number: *const c_void) -> Option<i64> {
     ok.then_some(value)
 }
 
+const K_CG_WINDOW_LIST_OPTION_ALL: u32 = 0;
 const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
 const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 const K_CG_NULL_WINDOW_ID: u32 = 0;
@@ -282,6 +372,7 @@ const K_CF_NUMBER_SINT64_TYPE: isize = 4;
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+    fn CGSessionCopyCurrentDictionary() -> *const c_void;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -295,5 +386,6 @@ unsafe extern "C" {
         encoding: u32,
     ) -> *const c_void;
     fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> bool;
+    fn CFBooleanGetValue(boolean: *const c_void) -> bool;
     fn CFRelease(object: *const c_void);
 }

@@ -91,4 +91,4 @@ SPEC の受け入れ条件（`docs/spec/`）だけを根拠に書き、テスト
 
 `.github/workflows/ci.yml`。PR と main への push で、Mac mini の self-hosted runner（`[self-hosted, linux, mac-mini]`、Lima の VM の Ubuntu・arm64）で `make check-ci` と `make e2e` を流す。Linux なので、このジョブ（`check`）では Tauri のクレート（`src-tauri/`）をビルドしない。Tauri のクレートは手元の `make check` で確かめる。
 
-もう 1 つのジョブ（`launch`）は、Mac mini の macOS 本体の self-hosted runner（`[self-hosted, with-editor-macos]`、ログインしたユーザーの GUI のセッションで動く）で、画面をビルドしてから起動のテスト（`make check-launch`、APP-127）を流す。アプリのウィンドウを出すので GUI のセッションが要る。アクセシビリティ・画面収録の許可は使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の持ち主と層・MCP の応答だけを見る）。
+もう 1 つのジョブ（`launch`）は、Mac mini の macOS 本体の self-hosted runner（`[self-hosted, with-editor-macos]`、ログインしたユーザーの GUI のセッションで動く）で、画面をビルドしてから起動のテスト（`make check-launch`、APP-127）を流す。アプリのウィンドウを出すので GUI のセッションが要る。アクセシビリティ・画面収録の許可は使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の持ち主と層・MCP の応答だけを見る）。当面は `continue-on-error: true` で、落ちても CI 全体は失敗にしない（runner の GUI の設定（自動ログイン・画面のロックとスリープを止める・画面収録の許可）が済むまで。済んで続けて 3 回通ったら外す）。テストが落ちたときは、プロセスが動いているか・CGWindowList の数・セッションのロック・MCP の応答を出すので、アプリのせいか環境のせいかを見分けられる。

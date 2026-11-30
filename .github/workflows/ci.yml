@@ -55,6 +55,11 @@ jobs:
     # 持ち主と層・MCP の応答だけを見る）。Linux の check のジョブは Tauri のクレートを除いたまま
     # （docs/adr/2026-11-28-ci-excludes-tauri-crate.md、docs/adr/2026-11-30-file-drop-replace-webview-methods.md）。
     runs-on: [self-hosted, with-editor-macos]
+    # 当面は落ちても CI 全体を失敗にしない。runner の GUI の設定（自動ログイン・画面のロックとスリープを止める・
+    # 画面収録の許可）が人間の設定待ちで、最初の実行（run 46326105255）は 2 件とも「10s たってもウィンドウが出ない」
+    # で落ちた（環境のせいの疑いが強い。落ちたときはテストが CGWindowList・セッションのロック・MCP の応答を出す）。
+    # 外す条件: runner の GUI の設定が済み、このジョブが続けて 3 回通ったら continue-on-error を消す。
+    continue-on-error: true
     timeout-minutes: 30
     env:
       CI: "true"
