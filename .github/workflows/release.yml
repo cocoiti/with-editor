@@ -61,6 +61,7 @@ jobs:
 
       - name: 署名・公証の資格情報を、secrets にあるものだけ渡す
         # docs/adr/2026-11-30-distribute-to-others-unsigned.md。ないときは Developer ID の署名も公証もしないでビルドする
+        # tauri.conf.json に signingIdentity を固定で書かない（ID は APPLE_SIGNING_IDENTITY で渡す）
         env:
           SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -85,6 +86,11 @@ jobs:
         run: make dist
 
       - name: ディスクイメージを確かめる（APP-128・MCP-096・APP-127）
+        # APP-127 は make check-launch と同じ起動のテストを、ディスクイメージの中のアプリで流す（ウィンドウを出すので
+        # runner の GUI のセッションが要る）。ここが落ちたら後のステップは流れず、リリースは作られない。
+        # runner の GUI の設定（自動ログイン・画面のロックとスリープを止める・アクセシビリティ・画面収録の許可）が
+        # 済むまでは落ちうるが、CI の launch のジョブと違い continue-on-error にも飛ばす条件にもしない
+        # （確かめていない物を配らない。docs/adr/2026-11-30-release-workflow-self-hosted-macos.md）
         id: dist
         run: |
           dmg="target/release/bundle/dmg/with-editor_${{ steps.check.outputs.version }}_aarch64.dmg"

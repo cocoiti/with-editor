@@ -7,8 +7,13 @@
 
 リリースのワークフローは [`.github/workflows/release.yml`](../.github/workflows/release.yml)。Mac mini の macOS 本体の
 self-hosted runner（`runs-on: [self-hosted, with-editor-macos]`。ログインしたユーザーの GUI のセッションで動く）で流れる。
-ビルドしたアプリを起動して確かめる（APP-127）ので、runner の GUI のセッションが使える（自動ログイン・画面のロックと
-スリープを止める）ことが前提。
+ビルドしたアプリを起動して確かめる（APP-127。`make check-launch` と同じテストを、ディスクイメージの中のアプリで流す）
+ので、runner の GUI のセッションが使える（自動ログイン・画面のロックとスリープを止める・アクセシビリティと画面収録の
+許可）ことが前提。起動のテストが通らなければ、リリースは作られない。
+
+runner の GUI の設定が済むまでは、起動のテストで落ちてリリースを作れないことがある。そのときも起動のテストを
+飛ばしたり `continue-on-error` にしたりはしない（CI の `launch` のジョブとは扱いが違う。確かめていない物を配らない）。
+Mac mini の GUI のセッションに入れ直してから、ワークフローを手で流し直す（下の「正式の版を出す」の最後）。
 
 ## 前提
 
@@ -63,7 +68,9 @@ gh workflow run release.yml -f tag=v0.1.0-rc.1
 ## 署名と公証
 
 今は署名・公証をしない（ADR）。Developer ID に移るときは、リポジトリの secrets に Tauri の CLI が読む値を入れる
-だけでよい（ワークフローは、secrets にあるものだけをビルドの環境変数に渡す）。
+だけでよい（ワークフローは、secrets にあるものだけをビルドの環境変数に渡す）。`src-tauri/tauri.conf.json` に
+`bundle.macOS.signingIdentity` を固定で書かない（書くと secrets のない手元や CI のビルドがその ID を探して落ちる。
+ID は環境変数 `APPLE_SIGNING_IDENTITY` で渡す）。
 
 - 署名: `APPLE_SIGNING_IDENTITY`・`APPLE_CERTIFICATE`（.p12 を base64 にしたもの）・`APPLE_CERTIFICATE_PASSWORD`
 - 公証: `APPLE_ID`・`APPLE_PASSWORD`（App 用パスワード）・`APPLE_TEAM_ID`、または `APPLE_API_KEY`・`APPLE_API_ISSUER`
