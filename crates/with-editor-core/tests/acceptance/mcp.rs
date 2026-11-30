@@ -1843,6 +1843,7 @@ async fn run_hook_script_with(
 ) -> anyhow::Result<HookRun> {
     let settings = settings.to_owned();
     spawn_hook_script(
+        &repo_hook_script(),
         shell,
         move |command| {
             command.env("WITH_EDITOR_SETTINGS", settings);
@@ -1859,6 +1860,7 @@ async fn run_hook_script_in_home(
 ) -> anyhow::Result<HookRun> {
     let home = home.to_owned();
     spawn_hook_script(
+        &repo_hook_script(),
         None,
         move |command| {
             command.env_remove("WITH_EDITOR_SETTINGS").env("HOME", home);
@@ -1868,15 +1870,25 @@ async fn run_hook_script_in_home(
     .await
 }
 
-/// `configure` で環境変数を決めてスクリプトを起動し、`input` を標準入力に渡す。
+/// リポジトリのルート。
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// リポジトリの `scripts/claude-code/pre-tool-use.sh`。
+fn repo_hook_script() -> std::path::PathBuf {
+    repo_root().join("scripts/claude-code/pre-tool-use.sh")
+}
+
+/// `configure` で環境変数を決めて `script` を起動し、`input` を標準入力に渡す。
 async fn spawn_hook_script(
+    script: &std::path::Path,
     shell: Option<&str>,
     configure: impl FnOnce(&mut std::process::Command) + Send + 'static,
     input: &serde_json::Value,
 ) -> anyhow::Result<HookRun> {
     use std::io::Write;
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/claude-code/pre-tool-use.sh");
+    let script = script.to_owned();
     let input = input.to_string();
     let shell = shell.map(str::to_owned);
     // 本体は同じランタイムで動いているので、待つあいだも止めないよう別のスレッドで起動する。
@@ -2038,6 +2050,73 @@ async fn mcp_095_hook_script_falls_back_to_the_legacy_settings_file() -> anyhow:
     assert_eq!(new_wins.code, Some(0), "{}", new_wins.stderr);
     assert_eq!(new_wins.stdout, "");
     assert!(server.session_names().is_empty());
+    server.stop().await
+}
+
+/// アプリのバンドルに同梱するフックのスクリプトの置き場所（バンドルの中の `Contents/Resources/` からのパス）。
+const BUNDLED_HOOK_SCRIPT: &str = "scripts/claude-code/pre-tool-use.sh";
+
+#[tokio::test]
+async fn mcp_096_hook_script_is_bundled_and_manual_points_to_it() -> anyhow::Result<()> {
+    // Tauri の設定が、リポジトリのスクリプトをバンドルの `Contents/Resources/scripts/claude-code/` に写す。
+    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+        repo_root().join("src-tauri/tauri.conf.json"),
+    )?)?;
+    assert_eq!(
+        config["bundle"]["resources"]["../scripts/claude-code/pre-tool-use.sh"],
+        json!(BUNDLED_HOOK_SCRIPT),
+        "{}",
+        config["bundle"]
+    );
+    assert_eq!(config["productName"], json!("with-editor"));
+
+    // マニュアルのフックのページの設定例の `command` が `/Applications` に入れたアプリの同梱のパスを指す。
+    let usage = std::fs::read_to_string(repo_root().join("docs/manual/ja/claude-code-hook.md"))?;
+    let bundled = format!("/Applications/with-editor.app/Contents/Resources/{BUNDLED_HOOK_SCRIPT}");
+    assert!(
+        usage.contains(&format!("\"command\": \"{bundled}\"")),
+        "docs/manual/ja/claude-code-hook.md の設定例の command が {bundled} でない"
+    );
+
+    // ビルドしたバンドルを確かめる（`npx tauri build --debug --bundles app` のあと、
+    // `WITH_EDITOR_APP_BUNDLE` にバンドルのパスを渡したときだけ。CI の Linux ではビルドしない）。
+    let Some(bundle) = std::env::var_os("WITH_EDITOR_APP_BUNDLE").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let script = std::path::Path::new(&bundle)
+        .join("Contents/Resources")
+        .join(BUNDLED_HOOK_SCRIPT);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&script)?.permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{}: {mode:o}", script.display());
+    }
+    assert_eq!(std::fs::read(&script)?, std::fs::read(repo_hook_script())?);
+
+    let token = "0123456789abcdef".repeat(4);
+    let server = TestServer::start().await?;
+    server.mcp.replace_token(token.clone()).await;
+    let a = server.open("a.md", "一\n")?;
+    let input = json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}});
+    let settings_dir = tempfile::tempdir()?;
+    let settings = settings_dir.path().join("settings.json");
+    std::fs::write(
+        &settings,
+        format!("{{\"port\": {}, \"token\": \"{token}\"}}\n", server.port()),
+    )?;
+    let run = spawn_hook_script(
+        &script,
+        None,
+        move |command| {
+            command.env("WITH_EDITOR_SETTINGS", settings);
+        },
+        &input,
+    )
+    .await?;
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    deny_reason(&serde_json::from_str(&run.stdout)?);
+    assert!(!run.stdout.contains(&token));
+    assert!(!run.stderr.contains(&token));
     server.stop().await
 }
 
