@@ -4,18 +4,10 @@
 //! ファイルを読み直して文書に入れるのは [`crate::save::Saver::reopen`]（書き込みと同じロックの中で読む）。
 //! シートを出すのは `src-tauri/src/reopen.rs`。
 
+use crate::i18n::{t, tf};
 use std::{fmt, io};
 
 use crate::text::{Charset, REOPEN_SEPARATOR_BEFORE};
-
-/// 未保存のときの確かめの本文。
-pub const CONFIRM_BODY: &str = "保存していない変更は失われます。";
-
-/// 確かめの、何もしないボタン（既定。Return・Esc）。
-pub const CONFIRM_CANCEL: &str = "キャンセル";
-
-/// 確かめの、読み直すボタン。
-pub const CONFIRM_REOPEN: &str = "開き直す";
 
 /// 未保存の文書を開き直す前の確かめのシート。ボタンは右に `cancel`（既定。Return・Esc）、その左に `reopen`。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,10 +21,13 @@ pub struct ReopenConfirmation {
 /// ファイル名 `file_name` の文書を `charset` で開き直す前の確かめ（題名の表示の名前は、選んだ文字コードの名前）。
 pub fn confirmation(file_name: &str, charset: Charset) -> ReopenConfirmation {
     ReopenConfirmation {
-        title: format!("“{file_name}”を {} で開き直しますか?", charset.name()),
-        body: CONFIRM_BODY,
-        cancel: CONFIRM_CANCEL,
-        reopen: CONFIRM_REOPEN,
+        title: tf(
+            "encoding.reopen.title",
+            &[("name", &file_name), ("charset", &charset.name())],
+        ),
+        body: t("encoding.reopen.body"),
+        cancel: t("common.cancel"),
+        reopen: t("encoding.reopen.button"),
     }
 }
 
@@ -61,12 +56,15 @@ impl ReopenError {
     pub fn failure(&self, file_name: &str) -> Option<ReopenFailure> {
         match self {
             Self::Invalid(charset) => Some(ReopenFailure {
-                title: format!("“{file_name}”を {} で開き直せません", charset.name()),
-                body: format!("{} として正しくない部分があります。", charset.name()),
+                title: tf(
+                    "encoding.reopen.failedTitle",
+                    &[("name", &file_name), ("charset", &charset.name())],
+                ),
+                body: tf("encoding.invalid", &[("charset", &charset.name())]),
             }),
             // 理由は「開く」の開けない理由と同じ文（`crate::files::unreadable_reason`）。
             Self::Unreadable(source) => Some(ReopenFailure {
-                title: format!("“{file_name}”を開き直せません"),
+                title: tf("encoding.reopen.unreadableTitle", &[("name", &file_name)]),
                 body: crate::files::unreadable_reason(source),
             }),
             Self::Missing | Self::Closed => None,

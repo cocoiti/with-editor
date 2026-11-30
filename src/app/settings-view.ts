@@ -7,6 +7,7 @@ import {
   tauriEditorDisplayBackend,
 } from "../editor/display";
 import { type AppBackend, type ConnectionInfo, errorMessage } from "./backend";
+import { t } from "../i18n";
 
 /**
  * 設定のウィンドウの中身。`update` で今のポート・トークンを、`updateDisplay` で今のエディタの文字の種類と大きさを
@@ -34,7 +35,7 @@ export function createSettingsView(
   form.className = "port-form";
   const label = document.createElement("label");
   label.htmlFor = "port-input";
-  label.textContent = "ポート";
+  label.textContent = t("app.settings.port");
   const input = document.createElement("input");
   input.id = "port-input";
   input.name = "port";
@@ -46,7 +47,7 @@ export function createSettingsView(
   save.type = "submit";
   // 既定のボタン（強調の色。docs/spec/editor.md の「色」）。
   save.className = "default-button";
-  save.textContent = "保存";
+  save.textContent = t("app.settings.save");
   const error = document.createElement("p");
   error.className = "port-error";
   error.id = "port-error";
@@ -61,13 +62,13 @@ export function createSettingsView(
   const tokenSection = document.createElement("div");
   tokenSection.className = "token-section";
   const tokenHeading = document.createElement("h2");
-  tokenHeading.textContent = "トークン";
+  tokenHeading.textContent = t("app.settings.token");
   const token = document.createElement("code");
   token.className = "settings-token";
   const regenerate = document.createElement("button");
   regenerate.type = "button";
   regenerate.className = "regenerate-token";
-  regenerate.textContent = "トークンを作り直す";
+  regenerate.textContent = t("app.settings.regenerateToken");
   const tokenError = document.createElement("p");
   tokenError.className = "token-error";
   tokenError.setAttribute("role", "alert");
@@ -143,7 +144,7 @@ function createEditorDisplaySettings(backend: EditorDisplayBackend): {
   fontRow.className = "settings-row";
   const fontLabel = document.createElement("label");
   fontLabel.htmlFor = "editor-font-family";
-  fontLabel.textContent = "フォント";
+  fontLabel.textContent = t("app.settings.font");
   const font = document.createElement("select");
   font.id = "editor-font-family";
   for (const [value, text] of EDITOR_FONT_FAMILIES) {
@@ -158,7 +159,7 @@ function createEditorDisplaySettings(backend: EditorDisplayBackend): {
   sizeRow.className = "settings-row";
   const sizeLabel = document.createElement("label");
   sizeLabel.htmlFor = "editor-font-size";
-  sizeLabel.textContent = "大きさ";
+  sizeLabel.textContent = t("app.settings.size");
   const size = document.createElement("input");
   size.id = "editor-font-size";
   size.type = "text";
@@ -179,7 +180,10 @@ function createEditorDisplaySettings(backend: EditorDisplayBackend): {
     });
     return button;
   };
-  stepper.append(stepButton("大きさを大きくする", 1), stepButton("大きさを小さくする", -1));
+  stepper.append(
+    stepButton(t("app.settings.sizeUp"), 1),
+    stepButton(t("app.settings.sizeDown"), -1),
+  );
   const unit = document.createElement("span");
   unit.className = "font-size-unit";
   unit.textContent = "pt";

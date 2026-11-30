@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { t } from "../i18n";
 
 /**
  * エディタの表示の設定（docs/spec/app.md の「設定」の表、docs/spec/editor.md の「文字の種類と大きさ」「折り返し」）。
@@ -20,9 +21,9 @@ export const EDITOR_FONT_FAMILIES = [
   ["Menlo", "Menlo"],
   ["Monaco", "Monaco"],
   ["Courier New", "Courier New"],
-  ["Osaka-Mono", "Osaka−等幅"],
-  ["Hiragino Sans", "ヒラギノ角ゴシック"],
-  ["system-ui", "システムのフォント"],
+  ["Osaka-Mono", t("editor.font.osakaMono")],
+  ["Hiragino Sans", t("editor.font.hiraginoSans")],
+  ["system-ui", t("editor.font.system")],
 ] as const;
 
 export type EditorFontFamily = (typeof EDITOR_FONT_FAMILIES)[number][0];

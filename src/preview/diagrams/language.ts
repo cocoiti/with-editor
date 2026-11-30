@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 /** 1 つの文書で図に描くコードブロックの数（docs/spec/preview.md の「図の数の上限」）。 */
 export const MAX_DIAGRAMS = 50;
 /** 図に描くコードの長さ（UTF-16 の単位）。これを超えたら描かない。 */
@@ -9,12 +10,12 @@ export const MAX_ERROR_LENGTH = 300;
 export const UNSUPPORTED_DIAGRAM_LANGUAGES: readonly string[] = ["plantuml", "puml"];
 
 /** プレビューに出す文言。 */
-export const DIAGRAM_LABEL = "Mermaid の図";
-export const DIAGRAM_FAILED_MESSAGE = "図を描けません";
-export const DIAGRAM_LOAD_FAILED_MESSAGE = "Mermaid を読み込めません";
-export const DIAGRAM_TOO_LARGE_MESSAGE = "図のコードが大きすぎます（50,000 文字まで）";
-export const TOO_MANY_DIAGRAMS_MESSAGE = "図が多いため描きません（50 個まで）";
-export const PLANTUML_UNSUPPORTED_MESSAGE = "PlantUML のプレビューには対応していません";
+export const DIAGRAM_LABEL = t("preview.diagram");
+export const DIAGRAM_FAILED_MESSAGE = t("preview.diagram.failed");
+export const DIAGRAM_LOAD_FAILED_MESSAGE = t("preview.diagram.loadFailed");
+export const DIAGRAM_TOO_LARGE_MESSAGE = t("preview.diagram.tooLarge");
+export const TOO_MANY_DIAGRAMS_MESSAGE = t("preview.diagram.tooMany");
+export const PLANTUML_UNSUPPORTED_MESSAGE = t("preview.diagram.plantuml");
 
 /** フェンスのコードブロックの情報の文字列から言語（最初の語を小文字にしたもの）を取る。なければ空。 */
 export function fenceLanguage(info: string): string {

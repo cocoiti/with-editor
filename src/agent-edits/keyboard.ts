@@ -1,4 +1,5 @@
 import { type AgentEdit, type AgentEditsStore, type EditRange, isRevertible } from "./store";
+import { t } from "../i18n";
 
 /**
  * メニューの「編集」の「エージェントの編集」の項目（docs/spec/agent-edits.md の「メニューとキー」）。
@@ -35,8 +36,8 @@ export const NO_AGENT_EDIT_MENU: AgentEditMenuState = {
 };
 
 /** 読み上げの要素に入れる文（docs/spec/agent-edits.md の「読み上げ」）。 */
-export const CONFIRMED_ANNOUNCEMENT = "確認済みにしました";
-export const REVERTED_ANNOUNCEMENT = "取り消しました";
+export const CONFIRMED_ANNOUNCEMENT = t("agentEdits.confirmed");
+export const REVERTED_ANNOUNCEMENT = t("agentEdits.reverted");
 
 /**
  * キーの押し方を項目にする（Cmd+Option+]・Cmd+Option+[・Cmd+Option+Return・Cmd+Option+Delete）。当たらなければ `null`。
@@ -110,7 +111,7 @@ export function agentEditMenuState(store: AgentEditsStore, cursor: number): Agen
 
 /** 1 件の編集が入ったときの読み上げ。 */
 export const editAnnouncement = (name: string, line: number) =>
-  `${name} が ${line} 行目を編集しました`;
+  t("agentEdits.editAnnouncement", { name, line });
 
 /** 2 件以上の編集が入ったときの読み上げ。 */
-export const editsAnnouncement = (count: number) => `エージェントの編集が ${count} 件入りました`;
+export const editsAnnouncement = (count: number) => t("agentEdits.editsAnnouncement", { count });

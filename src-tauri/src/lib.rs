@@ -8,6 +8,7 @@ mod file_drop;
 mod files;
 mod folder_panel;
 mod folders;
+mod language;
 mod menu;
 mod opening;
 mod print;
@@ -57,6 +58,8 @@ struct Exiting(AtomicBool);
 
 /// アプリを起動する。設定ファイルを読み、MCP サーバの待ち受けを始め、開始ウィンドウを出す。
 pub fn run() {
+    // メニュー・ウィンドウの文言は、ここで決めた言語で作る（終了するまで変えない）。
+    language::decide();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         // プレビューの http・https・mailto のリンクを既定のアプリで開く（scope は capabilities/document.json で絞る）。

@@ -1,9 +1,10 @@
 import { type AgentEdit, isRevertible } from "./store";
+import { t } from "../i18n";
 
-export const CONFIRM_LABEL = "確認済みにする";
-export const REVERT_LABEL = "取り消す";
+export const CONFIRM_LABEL = t("agentEdits.confirm");
+export const REVERT_LABEL = t("agentEdits.revert");
 /** `変更済み` の編集の「取り消す」の下に出す文言（docs/spec/agent-edits.md の「取り消し」）。 */
-export const REVERT_BLOCKED_MESSAGE = "この編集のあとに範囲が変わったため取り消せません";
+export const REVERT_BLOCKED_MESSAGE = t("agentEdits.revertBlocked");
 
 /** 編集ごとのボタンを押したとき。 */
 export interface EditActionHandlers {

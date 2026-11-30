@@ -29,36 +29,37 @@ import {
   keymap,
   runScopeHandlers,
 } from "@codemirror/view";
+import { t } from "../i18n";
 
 /**
  * CodeMirror の文言（`EditorState.phrases`）の日本語。検索・置換の欄の文言は docs/spec/editor.md の「検索」。
  * 読み上げの文言と「行へ移動」も合わせて訳す。
  */
 export const editorPhrases: Record<string, string> = {
-  Find: "検索",
-  Replace: "置換",
-  next: "次へ",
-  previous: "前へ",
-  all: "すべて選択",
-  replace: "置換",
-  "replace all": "すべて置換",
-  "match case": "大文字と小文字を区別",
-  regexp: "正規表現",
-  "by word": "単語単位",
-  close: "閉じる",
-  "current match": "現在の一致",
-  "on line": "行",
-  "replaced match on line $": "$ 行目の一致を置換しました",
-  "replaced $ matches": "$ 件の一致を置換しました",
-  "Go to line": "行へ移動",
-  go: "移動",
+  Find: t("editor.search.find"),
+  Replace: t("editor.search.replaceField"),
+  next: t("editor.search.next"),
+  previous: t("editor.search.previous"),
+  all: t("editor.search.selectAll"),
+  replace: t("editor.search.replace"),
+  "replace all": t("editor.search.replaceAll"),
+  "match case": t("editor.search.matchCase"),
+  regexp: t("editor.search.regexp"),
+  "by word": t("editor.search.byWord"),
+  close: t("editor.search.close"),
+  "current match": t("editor.search.currentMatch"),
+  "on line": t("editor.search.onLine"),
+  "replaced match on line $": t("editor.search.replacedOnLine"),
+  "replaced $ matches": t("editor.search.replacedCount"),
+  "Go to line": t("editor.search.goToLine"),
+  go: t("editor.search.go"),
 };
 
 /** 一致の数を数える上限（docs/spec/editor.md の「一致の数」）。これを超えたら `9999+` と出す。 */
 export const MATCH_COUNT_LIMIT = 9999;
 
 /** 一致がないときの一致の数の文言。 */
-export const NO_MATCH_LABEL = "一致なし";
+export const NO_MATCH_LABEL = t("editor.search.noMatch");
 
 /** 一致の数。数えた結果が上限を超えたら `capped`（`total` は上限）。 */
 export interface MatchCount {

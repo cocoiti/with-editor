@@ -8,14 +8,15 @@ import {
   UNSUPPORTED_DIAGRAM_LANGUAGES,
 } from "./diagrams/language";
 import { classifyImage, imageProblemMessage } from "./links";
+import { t } from "../i18n";
 
 /** 描かずに止める文書の長さ（UTF-16 の単位。docs/spec/preview.md の「描き方」）。これを超えたら止める。 */
 export const MAX_PREVIEW_LENGTH = 1_000_000;
 
 /** プレビューの欄に出す文言（docs/spec/preview.md）。 */
-export const EMPTY_MESSAGE = "プレビューする内容がありません";
-export const TOO_LARGE_MESSAGE = "文書が大きいため、プレビューを止めています（100 万文字まで）";
-export const RENDER_FAILED_MESSAGE = "プレビューを描けません";
+export const EMPTY_MESSAGE = t("preview.empty");
+export const TOO_LARGE_MESSAGE = t("preview.tooLarge");
+export const RENDER_FAILED_MESSAGE = t("preview.failed");
 
 /**
  * 描いたブロックの要素に付ける、文書の中の元の行の範囲 [始め, 終わり)（0 から。markdown-it のトークンの `map`）の属性
@@ -41,7 +42,7 @@ interface RenderEnv {
 }
 
 /** 手元の画像を読み込んでいる間の枠の文字。 */
-export const imageLabel = (alt: string) => `画像: ${alt}`;
+export const imageLabel = (alt: string) => t("preview.image", { alt });
 
 /** 画像の枠（読み込んでいる間・出せないとき）の要素の class。 */
 export const IMAGE_FRAME_CLASS = "preview-image";

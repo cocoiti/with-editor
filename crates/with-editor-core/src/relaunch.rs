@@ -14,6 +14,7 @@
 //! 書く時点の記録の組み立て（[`snapshot`]）と、開き直すタブの文書を開いて控えと突き合わせること（[`plan_reopen`]）も
 //! ここに置く。Tauri には依存しない。ウィンドウの位置を読む・ウィンドウを作るのは `src-tauri/src/relaunch.rs`。
 
+use crate::i18n::t;
 use std::{
     collections::{HashMap, HashSet},
     fmt, fs,
@@ -292,8 +293,8 @@ impl QuitChoice {
 /// Option+Cmd+Q の項目の名前（ウィンドウを残す設定が `keep_setting` のとき）。
 pub fn alternate_quit_label(keep_setting: bool) -> &'static str {
     match QuitChoice::alternate(keep_setting) {
-        QuitChoice::KeepWindows => "終了してウィンドウを保持",
-        _ => "終了してすべてのウィンドウを閉じる",
+        QuitChoice::KeepWindows => t("menu.app.quitKeepWindows"),
+        _ => t("menu.app.quitCloseWindows"),
     }
 }
 

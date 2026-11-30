@@ -1,5 +1,6 @@
 import { formatTime } from "../agent-edits/format";
 import type { ChatMessage } from "./backend";
+import { t } from "../i18n";
 
 export { formatTime };
 
@@ -13,9 +14,8 @@ export const MAX_HISTORY = 1000;
 export const CONTEXT_NAMES = 3;
 
 /** 送り手の、人のメッセージの名前。 */
-export const HUMAN_NAME = "あなた";
-export const UNRECEIVED_LABEL = "未受け取り";
-export const NO_DOCUMENTS = "なし";
+export const HUMAN_NAME = t("common.you");
+export const UNRECEIVED_LABEL = t("chat.unreceived");
 
 /**
  * 送る欄の文字の数: 本体（`normalize_text`）と同じく、CRLF を LF にして前後の空白（スペース・タブ・改行）を
@@ -54,7 +54,9 @@ export function authorName(message: ChatMessage): string {
 
 /** 受け取りの行: `未受け取り` か `受け取り済み HH:MM`。 */
 export function receiptText(receivedAt: string | null): string {
-  return receivedAt == null ? UNRECEIVED_LABEL : `受け取り済み ${formatTime(new Date(receivedAt))}`;
+  return receivedAt == null
+    ? UNRECEIVED_LABEL
+    : t("chat.received", { time: formatTime(new Date(receivedAt)) });
 }
 
 /**
@@ -63,12 +65,16 @@ export function receiptText(receivedAt: string | null): string {
  */
 export function contextText(message: ChatMessage): string {
   const documents = message.openDocuments ?? [];
-  if (documents.length === 0) return `開いていた文書: ${NO_DOCUMENTS}`;
+  if (documents.length === 0) return t("chat.context.none");
   const names = documents.slice(0, CONTEXT_NAMES).map((d) => d.name);
   const rest = documents.length - CONTEXT_NAMES;
-  const list = names.join("、") + (rest > 0 ? ` ほか ${rest} 件` : "");
+  const joined = names.join(t("common.listSeparator"));
+  const list = rest > 0 ? t("chat.context.more", { list: joined, count: rest }) : joined;
   const focused = documents.find((d) => d.documentId === message.focusedDocumentId);
-  return `開いていた文書: ${list}` + (focused ? `（選んでいた文書: ${focused.name}）` : "");
+  return (
+    t("chat.context.list", { list }) +
+    (focused ? t("chat.context.focused", { name: focused.name }) : "")
+  );
 }
 
 /** メッセージの ID（`msg-{番号}`）の番号。履歴の並び（受け取った順）に使う。 */

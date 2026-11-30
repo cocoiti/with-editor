@@ -1,6 +1,7 @@
 import { fromBase64 } from "lib0/buffer";
 import * as Y from "yjs";
 import { type ColorAssigner, createColorAssigner, EXTERNAL_COLOR } from "./colors";
+import { t } from "../i18n";
 
 /** 本体が送る、エージェントの編集の記録（`with_editor_core::agent_edits::AgentEditPayload`）。 */
 export interface AgentEditPayload {
@@ -200,9 +201,10 @@ export function createAgentEditsStore(
     const edit: AgentEdit = {
       editId: payload.editId,
       sessionId: payload.sessionId,
-      agentName: payload.agentName,
+      // アプリの外の編集の名前とツールは、本体が言語によらず日本語で送るので、画面の言語の言葉にする。
+      agentName: external ? t("agentEdits.external.name") : payload.agentName,
       at: new Date(payload.at),
-      tool: payload.tool,
+      tool: external ? t("agentEdits.external.tool") : payload.tool,
       external,
       deletedText: payload.deletedText,
       insertedText: payload.insertedText,

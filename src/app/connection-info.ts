@@ -1,5 +1,6 @@
 import type { ConnectionInfo } from "./backend";
 import { type ClipboardWriter, createCopyButton } from "./copy-button";
+import { t } from "../i18n";
 
 /** 接続情報の部品。`update` で出し直す。 */
 export interface ConnectionInfoView {
@@ -11,9 +12,9 @@ type Field = "url" | "token" | "command" | "eventsCommand";
 
 const ROWS: { field: Field; heading: string }[] = [
   { field: "url", heading: "URL" },
-  { field: "token", heading: "トークン" },
-  { field: "command", heading: "Claude Code に登録するコマンド" },
-  { field: "eventsCommand", heading: "イベントの流れ（SSE）" },
+  { field: "token", heading: t("app.connection.token") },
+  { field: "command", heading: t("app.connection.command") },
+  { field: "eventsCommand", heading: t("app.connection.events") },
 ];
 
 /**

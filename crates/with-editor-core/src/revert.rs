@@ -5,6 +5,7 @@
 //! シートを出すのは `src-tauri/src/revert.rs`。入れ方は文字コードを指定して開き直すとき（[`crate::reopen`]）と同じ
 //! （`docs/adr/2026-11-29-revert-to-saved-as-external-diff.md`）。
 
+use crate::i18n::{t, tf};
 use std::{fmt, io};
 
 use crate::{
@@ -12,29 +13,14 @@ use crate::{
     text::Charset,
 };
 
-/// 確かめの本文。
-pub const CONFIRM_BODY: &str = "保存していない変更は失われます。この操作は取り消せません。";
-
-/// 確かめの、何もしないボタン（既定。Return・Esc）。
-pub const CONFIRM_CANCEL: &str = "キャンセル";
-
-/// 確かめの、戻すボタン。
-pub const CONFIRM_REVERT: &str = "戻す";
-
-/// メニューの「ファイル」の項目の名前。
-pub const MENU_LABEL: &str = "最後に保存した版に戻す";
-
-/// テキストのファイルでないときの、戻せないシートの本文。
-pub const NOT_TEXT_BODY: &str = "テキストのファイルではないため戻せません。";
-
 /// ファイル名 `file_name` の文書を最後に保存した版に戻す前の確かめ。ボタンは右に「キャンセル」（既定。Return・Esc）、
 /// その左に「戻す」（シートの形は開き直すときの確かめと同じなので、同じ型にする。`reopen` が「戻す」のボタン）。
 pub fn confirmation(file_name: &str) -> ReopenConfirmation {
     ReopenConfirmation {
-        title: format!("“{file_name}” を最後に保存した版に戻しますか？"),
-        body: CONFIRM_BODY,
-        cancel: CONFIRM_CANCEL,
-        reopen: CONFIRM_REVERT,
+        title: tf("files.revert.title", &[("name", &file_name)]),
+        body: t("files.revert.body"),
+        cancel: t("common.cancel"),
+        reopen: t("files.revert.button"),
     }
 }
 
@@ -58,16 +44,14 @@ impl RevertError {
     pub fn failure(&self, file_name: &str) -> Option<ReopenFailure> {
         let body = match self {
             // 開き直せないときのシートと同じ文（`crate::reopen`）。
-            Self::Invalid(charset) => {
-                format!("{} として正しくない部分があります。", charset.name())
-            }
-            Self::NotText => NOT_TEXT_BODY.to_owned(),
+            Self::Invalid(charset) => tf("encoding.invalid", &[("charset", &charset.name())]),
+            Self::NotText => t("files.revert.notText").to_owned(),
             // 理由は「開く」の開けない理由と同じ文（`crate::files::unreadable_reason`）。
             Self::Unreadable(source) => crate::files::unreadable_reason(source),
             Self::Missing | Self::Closed => return None,
         };
         Some(ReopenFailure {
-            title: format!("“{file_name}” を最後に保存した版に戻せません"),
+            title: tf("files.revert.failedTitle", &[("name", &file_name)]),
             body,
         })
     }
@@ -102,7 +86,7 @@ mod tests {
                 reopen: "戻す",
             }
         );
-        assert_eq!(MENU_LABEL, "最後に保存した版に戻す");
+        assert_eq!(t("menu.file.revert"), "最後に保存した版に戻す");
     }
 
     #[test]

@@ -27,7 +27,8 @@ use std::{
 
 use serde_json::json;
 use with_editor_core::{
-    save::{Checked, EXTERNAL_CHANGE_MESSAGE, MISSING_MESSAGE, SavedUnsaved, window_title},
+    i18n::t,
+    save::{Checked, SavedUnsaved, window_title},
     sync::DocumentWindows,
     tabs::Tabs,
 };
@@ -336,7 +337,7 @@ fn assert_b_kept_external(edited: &TwoEdited) {
     assert!(status.dirty, "b.md の ● が残る");
     assert!(status.external_change, "b.md の外部の変更の帯: {status:?}");
     assert_eq!(
-        EXTERNAL_CHANGE_MESSAGE,
+        t("files.external.unsaved"),
         "アプリの外でファイルが変更されました。保存していない変更があります。"
     );
     edited.wb.process(&edited.windows).unwrap();
@@ -367,7 +368,7 @@ async fn file_089_save_all_skips_a_missing_document_without_creating_it() -> any
             .unwrap()
             .missing
     );
-    assert_eq!(MISSING_MESSAGE, "ファイルが見つかりません");
+    assert_eq!(t("files.missing"), "ファイルが見つかりません");
 
     let results = edited.save_all();
 

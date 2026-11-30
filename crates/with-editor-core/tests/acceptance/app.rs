@@ -1152,3 +1152,44 @@ async fn app_115_unwritable_settings_still_change_the_editor_settings() -> anyho
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
     result
 }
+
+#[test]
+fn app_134_language_is_first_japanese_or_english_in_preferred_list() {
+    use with_editor_core::i18n::{Language, choose_language};
+    let cases: [(&[&str], Language); 7] = [
+        (&["ja-JP"], Language::Ja),
+        (&["ja"], Language::Ja),
+        (&["en-US"], Language::En),
+        (&["fr-FR", "ja-JP"], Language::Ja),
+        (&["zh-Hans-CN", "en-GB", "ja-JP"], Language::En),
+        (&["fr-FR"], Language::En),
+        (&[], Language::En),
+    ];
+    for (preferred, expected) in cases {
+        assert_eq!(choose_language(preferred), expected, "{preferred:?}");
+    }
+}
+
+#[test]
+fn app_135_english_and_japanese_tables_have_same_non_empty_keys() {
+    use std::collections::BTreeSet;
+    use with_editor_core::i18n::{EN_JSON, JA_JSON};
+    let ja: serde_json::Map<String, Value> = serde_json::from_str(JA_JSON).unwrap();
+    let en: serde_json::Map<String, Value> = serde_json::from_str(EN_JSON).unwrap();
+    let ja_keys: BTreeSet<&String> = ja.keys().collect();
+    let en_keys: BTreeSet<&String> = en.keys().collect();
+    assert_eq!(
+        ja_keys.symmetric_difference(&en_keys).collect::<Vec<_>>(),
+        Vec::<&&String>::new(),
+        "片方にしかないキー"
+    );
+    assert!(!ja_keys.is_empty());
+    for (name, table) in [("ja", &ja), ("en", &en)] {
+        for (key, value) in table {
+            let text = value
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: {key} が文字列でない"));
+            assert!(!text.trim().is_empty(), "{name}: {key} が空");
+        }
+    }
+}

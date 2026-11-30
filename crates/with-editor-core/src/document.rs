@@ -4,6 +4,7 @@
 //! （`docs/adr/2026-11-30-crdt-yjs-yrs.md`）。エージェントが扱えるのは、ここに登録した（アプリで開いている）
 //! 文書だけ（`docs/adr/2026-11-30-distribute-to-others-unsigned.md`）。
 
+use crate::i18n::{t, tf};
 use std::{
     fmt, fs, io,
     path::{Component, Path, PathBuf},
@@ -74,13 +75,17 @@ impl OpenError {
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io { path, source } => write!(f, "{} を読めません: {source}", path.display()),
+            Self::Io { path, source } => f.write_str(&tf(
+                "files.open.unreadable",
+                &[("path", &path.display()), ("reason", source)],
+            )),
             Self::Binary { path } => {
-                write!(f, "{} はテキストのファイルではありません", path.display())
+                f.write_str(&tf("files.open.notTextPath", &[("path", &path.display())]))
             }
-            Self::Undetermined { path } => {
-                write!(f, "{} は文字コードを判別できません", path.display())
-            }
+            Self::Undetermined { path } => f.write_str(&tf(
+                "files.open.undeterminedPath",
+                &[("path", &path.display())],
+            )),
         }
     }
 }
@@ -159,15 +164,12 @@ impl Location {
     }
 }
 
-/// 名称未設定の文書の名前の頭（`docs/spec/files.md` の「新しく作る」）。
-pub const UNTITLED_NAME: &str = "名称未設定";
-
 /// 番号 `number` の名称未設定の文書の名前。1 は `名称未設定`、2 以上は `名称未設定 {n}`（TextEdit と同じ）。
 pub fn untitled_name(number: u32) -> String {
     if number <= 1 {
-        UNTITLED_NAME.to_owned()
+        t("files.untitled").to_owned()
     } else {
-        format!("{UNTITLED_NAME} {number}")
+        format!("{} {number}", t("files.untitled"))
     }
 }
 

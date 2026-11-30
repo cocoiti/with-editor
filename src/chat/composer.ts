@@ -2,16 +2,17 @@ import { errorMessage } from "../app/backend";
 import type { ChatMessage } from "./backend";
 import { canSend, counterText, countChars, MAX_TEXT_CHARS } from "./format";
 import { InputHistory } from "./input-history";
+import { t } from "../i18n";
 
 /** 送る欄が空のときに出す文字。 */
-export const PLACEHOLDER = "エージェントに送るメッセージ";
+export const PLACEHOLDER = t("chat.placeholder");
 /** 送る欄・ボタンの読み上げの名前。 */
-export const FIELD_LABEL = "メッセージ";
-export const SEND_LABEL = "送信";
+export const FIELD_LABEL = t("chat.field");
+export const SEND_LABEL = t("chat.send");
 
 /** 送れなかったときの文。 */
 export function sendErrorText(reason: string): string {
-  return `送れませんでした: ${reason}`;
+  return t("common.sendFailed", { reason });
 }
 
 export interface ComposerOptions {

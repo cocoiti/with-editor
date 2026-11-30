@@ -1,9 +1,10 @@
 import { errorMessage } from "./backend";
+import { t } from "../i18n";
 
 /** 開始ウィンドウのボタンの文言（docs/spec/app.md の「ウィンドウ」・docs/spec/files.md）。 */
-export const OPEN_FILE_LABEL = "ファイルを開く";
-export const OPEN_FOLDER_LABEL = "フォルダを開く";
-export const NEW_FILE_LABEL = "新規作成";
+export const OPEN_FILE_LABEL = t("app.start.openFile");
+export const OPEN_FOLDER_LABEL = t("app.start.openFolder");
+export const NEW_FILE_LABEL = t("app.start.newFile");
 
 /** 開始ウィンドウのボタンから本体への呼び出し。単体テストでは模したものを渡す。 */
 export interface FileActions {

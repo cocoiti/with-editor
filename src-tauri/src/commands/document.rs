@@ -7,6 +7,7 @@
 //! 呼んだウィンドウのタブの文書でなければ断る（`docs/adr/2026-11-29-tabs-address-documents-by-id.md`）。
 
 use std::{path::Path, sync::Arc};
+use with_editor_core::i18n::{t, tf};
 
 use serde::Serialize;
 use tauri::{
@@ -15,7 +16,7 @@ use tauri::{
 };
 use with_editor_core::{
     document::{LineEnding, Registry},
-    files::{CANNOT_CREATE_TITLE, Notice, cannot_open_notice},
+    files::{Notice, cannot_open_notice},
     sync::{DocumentWindows, OpenedWindow, Relocation, SyncError},
     text::{Charset, MixedLineEndings},
 };
@@ -93,7 +94,12 @@ pub fn open_untitled_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWin
     let opened = app
         .state::<DocumentWindows>()
         .open_untitled(&app.state::<Registry>());
-    present(app, &opened).map_err(|e| Notice::new(CANNOT_CREATE_TITLE, format!("作れません: {e}")))
+    present(app, &opened).map_err(|e| {
+        Notice::new(
+            t("files.cannotCreate"),
+            tf("files.cannotCreateReason", &[("reason", &e)]),
+        )
+    })
 }
 
 /// 開いた文書をタブに置いて選び（`docs/spec/app.md` の「開く先」）、そのウィンドウを最小化から戻して前に出す。

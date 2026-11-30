@@ -14,15 +14,15 @@
 //! 書けた・作れた・動かせたパスは最近使った項目の先頭に足す（`crate::recent::record`）。
 
 use std::path::{Path, PathBuf};
+use with_editor_core::i18n::{t, tf};
 
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use with_editor_core::{
     closing::FirstSaved,
     document::Registry,
-    files::{CANNOT_CREATE_TITLE, Notice, copy_name, first_save_directory, untitled_file_name},
+    files::{Notice, copy_name, first_save_directory, untitled_file_name},
     recent::RecentItems,
-    relocate::MOVE_PROMPT,
     save::Saved,
     sync::{DocumentWindows, Relocation},
 };
@@ -257,7 +257,10 @@ pub fn duplicate<R: Runtime>(app: &AppHandle<R>, label: String) {
                 Err(e) => show_notice(
                     &app,
                     window.as_deref(),
-                    &Notice::new(CANNOT_CREATE_TITLE, format!("作れません: {e}")),
+                    &Notice::new(
+                        t("files.cannotCreate"),
+                        tf("files.cannotCreateReason", &[("reason", &e)]),
+                    ),
                 ),
             }
         });
@@ -285,7 +288,7 @@ pub fn move_document<R: Runtime>(app: &AppHandle<R>, label: String) {
     crate::folder_panel::pick_folder(
         app,
         owner.as_deref(),
-        MOVE_PROMPT,
+        t("files.move.prompt"),
         directory,
         move |chosen| {
             let Some(folder) = chosen else {

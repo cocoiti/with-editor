@@ -51,6 +51,7 @@
 //! ロックは「書き込み → 文書（`Document::lock`）→ 保存の状態」の順にだけ取る。正本の変更の通知は文書の
 //! ロックの中で届くので、そこでは文書のロックを取らず、通知のトランザクションから本文を読む。
 
+use crate::i18n::{t, tf};
 use std::{
     fmt, fs,
     io::{self, Write},
@@ -79,17 +80,10 @@ use crate::{
 /// 未保存の印。題名のファイル名の後ろに付ける。
 pub const DIRTY_MARK: &str = "●";
 
-/// ファイルがなくなったときの帯の文言と、そのまま閉じるときのダイアログの本文。
-pub const MISSING_MESSAGE: &str = "ファイルが見つかりません";
-
 /// アプリの外で、文字コードの名前が `name` の文書の文字コードとして正しくない内容に変わったときの帯の文言。
 pub fn invalid_encoding_message(name: &str) -> String {
-    format!("アプリの外で {name} として正しくない内容に変わったため、取り込みませんでした")
+    tf("files.external.invalidEncoding", &[("name", &name)])
 }
-
-/// アプリの外でテキストでない内容（バイナリ。`docs/spec/files.md` の「バイナリの判定」）に変わったときの帯の文言。
-pub const NOT_TEXT_MESSAGE: &str =
-    "アプリの外でテキストでない内容に変わったため、取り込みませんでした";
 
 /// 読んだファイルの LF と CRLF が混ざっていたときの帯の文言（`docs/spec/files.md` の「混ざっているとき」）。
 /// `line_ending` は文書の改行コード（保存のときにそろえる先）。
@@ -98,33 +92,11 @@ pub fn mixed_line_endings_message(mixed: MixedLineEndings, line_ending: LineEndi
         LineEnding::Lf => "LF",
         LineEnding::CrLf => "CRLF",
     };
-    format!(
-        "改行コードが混ざっています（LF {} 行・CRLF {} 行）。保存すると、すべて {to} にそろえます。",
-        mixed.lf, mixed.crlf
+    tf(
+        "files.mixedLineEndings",
+        &[("lf", &mixed.lf), ("crlf", &mixed.crlf), ("to", &to)],
     )
 }
-
-/// 改行コードが混ざっていることの帯の、帯を消すボタン。
-pub const DISMISS: &str = "閉じる";
-
-/// 未保存の変更がある文書のファイルがアプリの外で変わったときの帯の文言。
-pub const EXTERNAL_CHANGE_MESSAGE: &str =
-    "アプリの外でファイルが変更されました。保存していない変更があります。";
-
-/// 外部の変更の帯・上書きの確かめの、文書をファイルの内容にするボタン。
-pub const USE_DISK: &str = "ディスクの内容にする";
-
-/// 外部の変更の帯の、文書を変えずに帯を消すボタン。
-pub const KEEP_MINE: &str = "自分の内容を残す";
-
-/// 上書きの確かめの、今の本文を書くボタン。
-pub const OVERWRITE: &str = "上書き保存";
-
-/// 上書きの確かめの、何も書かないボタン（既定。Return・Esc）。
-pub const OVERWRITE_CANCEL: &str = "キャンセル";
-
-/// 上書きの確かめの本文。
-pub const OVERWRITE_BODY: &str = "最後に読み込んでから、別のプログラムがこのファイルを変更しました。上書きすると、その変更は失われます。";
 
 /// 上書きの確かめのシート（`docs/spec/files.md` の「上書きの確かめ」）。ボタンは右から `cancel`（既定。Return・Esc）・
 /// `overwrite`・左端に `use_disk`。
@@ -140,11 +112,11 @@ pub struct OverwriteConfirmation {
 /// ファイル名 `file_name` の文書の上書きの確かめ。
 pub fn overwrite_confirmation(file_name: &str) -> OverwriteConfirmation {
     OverwriteConfirmation {
-        title: format!("“{file_name}” はアプリの外で変更されています"),
-        body: OVERWRITE_BODY,
-        cancel: OVERWRITE_CANCEL,
-        overwrite: OVERWRITE,
-        use_disk: USE_DISK,
+        title: tf("files.external.overwriteTitle", &[("name", &file_name)]),
+        body: t("files.external.overwriteBody"),
+        cancel: t("common.cancel"),
+        overwrite: t("files.external.overwrite"),
+        use_disk: t("files.external.useDisk"),
     }
 }
 
@@ -252,7 +224,7 @@ fn write(path: &Path, bytes: &[u8], create: bool) -> Result<(), SaveError> {
 pub struct SaveError {
     kind: io::ErrorKind,
     reason: String,
-    /// ファイルがなくなったため書かなかった（[`MISSING_MESSAGE`]）。
+    /// ファイルがなくなったため書かなかった（表の `files.missing` の文言）。
     missing: bool,
 }
 
@@ -260,8 +232,8 @@ impl From<io::Error> for SaveError {
     fn from(error: io::Error) -> Self {
         let kind = error.kind();
         let reason = match kind {
-            io::ErrorKind::PermissionDenied => "書き込みの権限がありません".to_owned(),
-            io::ErrorKind::StorageFull => "ディスクの空きがありません".to_owned(),
+            io::ErrorKind::PermissionDenied => t("files.save.noPermission").to_owned(),
+            io::ErrorKind::StorageFull => t("files.save.diskFull").to_owned(),
             _ => error.to_string(),
         };
         Self {
@@ -288,7 +260,7 @@ impl SaveError {
     pub fn untitled() -> Self {
         Self {
             kind: io::ErrorKind::NotFound,
-            reason: "まだ保存していない文書です".to_owned(),
+            reason: t("files.save.untitled").to_owned(),
             missing: false,
         }
     }
@@ -297,7 +269,7 @@ impl SaveError {
     pub fn missing() -> Self {
         Self {
             kind: io::ErrorKind::NotFound,
-            reason: MISSING_MESSAGE.to_owned(),
+            reason: t("files.missing").to_owned(),
             missing: true,
         }
     }
@@ -317,12 +289,12 @@ impl SaveError {
         self.kind
     }
 
-    /// 帯の文言とダイアログの本文（`保存できません: {理由}`。ファイルがなくなったときは [`MISSING_MESSAGE`]）。
+    /// 帯の文言とダイアログの本文（`保存できません: {理由}`。ファイルがなくなったときは 表の `files.missing` の文言）。
     pub fn message(&self) -> String {
         if self.missing {
-            MISSING_MESSAGE.to_owned()
+            t("files.missing").to_owned()
         } else {
-            format!("保存できません: {}", self.reason)
+            tf("files.save.failed", &[("reason", &self.reason)])
         }
     }
 }
@@ -344,16 +316,16 @@ pub struct SaveStatus {
     pub dirty: bool,
     /// 最後に書けなかったときの帯の文言（`保存できません: {理由}`）。書けたら `None`。
     pub error: Option<String>,
-    /// ファイルがなくなった（[`MISSING_MESSAGE`] の帯を出す）。
+    /// ファイルがなくなった（表の `files.missing` の文言 の帯を出す）。
     pub missing: bool,
     /// アプリの外で文書の文字コードとして正しくない内容に変わったときの、その文字コードの名前
     /// （[`invalid_encoding_message`] の帯を出す）。`not_text` と同時には立たない。
     pub invalid_encoding: Option<String>,
-    /// アプリの外でテキストでない内容に変わった（[`NOT_TEXT_MESSAGE`] の帯を出す）。`invalid_encoding` と同時には
+    /// アプリの外でテキストでない内容に変わった（表の `files.external.notText` の文言 の帯を出す）。`invalid_encoding` と同時には
     /// 立たない。
     pub not_text: bool,
     /// 未保存の間にアプリの外でファイルが未保存の変更と重なる内容に変わり、取り込んでいない
-    /// （[`EXTERNAL_CHANGE_MESSAGE`] の帯を出す）。
+    /// （表の `files.external.unsaved` の文言 の帯を出す）。
     pub external_change: bool,
     /// 文書の文字コードの名前（下端の欄の文字コードの要素と、開き直す一覧の ✓）。BOM の有無は `bom`。
     pub encoding: String,

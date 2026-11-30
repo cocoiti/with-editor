@@ -6,6 +6,7 @@
 //! タブを置いてウィンドウを出すこと・フォルダのウィンドウを作ることは [`Presenter`] で受け取る（アプリでは
 //! `src-tauri/src/opening.rs`、受け入れテストでは `Tabs` を直に使う）。
 
+use crate::i18n::{t, tf};
 use std::{
     io, mem,
     path::{Path, PathBuf},
@@ -18,12 +19,6 @@ use crate::{
     folders,
     sync::{DocumentWindows, OpenedWindow},
 };
-
-/// 2 つ以上を一度に開き、開けたものが 1 つ以上あり、開けなかったものもあるときのダイアログの題名。
-pub const SOME_CANNOT_OPEN_TITLE: &str = "一部の書類を開けませんでした。";
-
-/// 2 つ以上を一度に開き、1 つも開けなかったときのダイアログの題名。
-pub const NONE_OPENED_TITLE: &str = "書類を開けませんでした。";
 
 /// まとめたダイアログの本文に出す、開けなかったものの数の上限。超えた分は最後の行 `ほか {k} 個` にまとめる。
 pub const LISTED_FAILURES: usize = 10;
@@ -107,16 +102,21 @@ pub fn many_notice(failures: &[Failure], any_opened: bool) -> Notice {
     let mut lines: Vec<String> = failures
         .iter()
         .take(LISTED_FAILURES)
-        .map(|failure| format!("“{}”: {}", failure.name, failure.reason))
+        .map(|failure| {
+            tf(
+                "files.open.failureLine",
+                &[("name", &failure.name), ("reason", &failure.reason)],
+            )
+        })
         .collect();
     let rest = failures.len().saturating_sub(LISTED_FAILURES);
     if rest > 0 {
-        lines.push(format!("ほか {rest} 個"));
+        lines.push(tf("common.andMore", &[("count", &rest)]));
     }
     let title = if any_opened {
-        SOME_CANNOT_OPEN_TITLE
+        t("files.open.someFailed")
     } else {
-        NONE_OPENED_TITLE
+        t("files.open.noneOpened")
     };
     Notice::new(title, lines.join("\n"))
 }
@@ -214,7 +214,6 @@ impl LaunchRequests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::{NOT_TEXT_REASON, UNDETERMINED_REASON};
 
     fn failure(name: &str, reason: &str) -> Failure {
         Failure::new(
@@ -227,8 +226,8 @@ mod tests {
     fn 開けなかったものを_1_行ずつ並べ_開けたものがあれば一部の題名にする() {
         let notice = many_notice(
             &[
-                failure("x.png", NOT_TEXT_REASON),
-                failure("y.txt", UNDETERMINED_REASON),
+                failure("x.png", t("files.open.notText")),
+                failure("y.txt", t("files.open.undetermined")),
             ],
             true,
         );
@@ -241,14 +240,14 @@ mod tests {
 
     #[test]
     fn 一つも開けなければ書類を開けませんでしたの題名にする() {
-        let notice = many_notice(&[failure("a.png", NOT_TEXT_REASON)], false);
+        let notice = many_notice(&[failure("a.png", t("files.open.notText"))], false);
         assert_eq!(notice.title, "書類を開けませんでした。");
     }
 
     #[test]
     fn 十個を超えた分はほか_k_個にまとめる() {
         let failures: Vec<Failure> = (1..=12)
-            .map(|i| failure(&format!("{i}.png"), NOT_TEXT_REASON))
+            .map(|i| failure(&format!("{i}.png"), t("files.open.notText")))
             .collect();
         let notice = many_notice(&failures, false);
         let lines: Vec<&str> = notice.body.lines().collect();
@@ -263,7 +262,7 @@ mod tests {
 
     #[test]
     fn 渡されたものが一つだけなら開くと同じダイアログにする() {
-        let only = failure("a.png", NOT_TEXT_REASON);
+        let only = failure("a.png", t("files.open.notText"));
         let opened = OpenedPaths {
             failures: vec![only.clone()],
             requested: 1,
@@ -276,7 +275,7 @@ mod tests {
                 "テキストのファイルではありません。"
             ))
         );
-        assert_eq!(only.reason, NOT_TEXT_REASON);
+        assert_eq!(only.reason, t("files.open.notText"));
         assert_eq!(OpenedPaths::default().notice(), None);
     }
 
