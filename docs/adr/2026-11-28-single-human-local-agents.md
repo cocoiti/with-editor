@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-30-distribute-to-others-unsigned
 domain: cross
 summary: MVP の同時編集の相手は 1 台のマシンの 1 人の人間と同じマシンの複数のエージェントに限り、エージェントが触れるのはアプリで開いている文書だけにする（複数の人間・複数台は範囲外）
 related: [docs/spec/README.md, docs/spec/mcp.md, docs/spec/sync.md, docs/spec/app.md, docs/design/concept.md]

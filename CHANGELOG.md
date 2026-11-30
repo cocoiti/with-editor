@@ -60,5 +60,6 @@
 - 開始ウィンドウ・設定のウィンドウ・MCP の接続情報のウィンドウがある。標準のメニュー（with-editor について・サービス・隠す・ヘルプ）がある
 - アプリの ID を `local.with-editor.desktop` にした。前の版（`local.with-editor.app`）のデータのフォルダがあれば、初めての起動で写して引き継ぐ
 - Claude Code のフックのスクリプトをアプリに同梱した（`/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`）
+- MIT ライセンスで公開し、0.1 から自分以外の人にも Homebrew の tap と GitHub Releases で配る前提にした。署名・公証はしていないため、ダウンロードしたアプリは quarantine の属性を外してから開く
 
 [Unreleased]: https://github.com/cocoiti/with-editor/commits/main
