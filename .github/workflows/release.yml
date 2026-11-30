@@ -88,9 +88,10 @@ jobs:
       - name: ディスクイメージを確かめる（APP-128・MCP-096・APP-127）
         # APP-127 は make check-launch と同じ起動のテストを、ディスクイメージの中のアプリで流す（ウィンドウを出すので
         # runner の GUI のセッションが要る）。ここが落ちたら後のステップは流れず、リリースは作られない。
-        # runner の GUI の設定（自動ログイン・画面のロックとスリープを止める・アクセシビリティ・画面収録の許可）が
-        # 済むまでは落ちうるが、CI の launch のジョブと違い continue-on-error にも飛ばす条件にもしない
-        # （確かめていない物を配らない。docs/adr/2026-11-30-release-workflow-self-hosted-macos.md）
+        # ウィンドウの一覧が取れない runner では、CI の launch のジョブと同じくウィンドウの確かめだけを飛ばして
+        # ::warning:: を出し、プロセスの生死と MCP の応答で判定する（docs/adr/2026-11-30-launch-test-skips-window-check.md）。
+        # このステップ自体は continue-on-error にしない（確かめていない物を配らない。
+        # docs/adr/2026-11-30-release-workflow-self-hosted-macos.md）
         id: dist
         run: |
           dmg="target/release/bundle/dmg/with-editor_${{ steps.check.outputs.version }}_aarch64.dmg"

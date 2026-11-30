@@ -28,5 +28,5 @@ related: [docs/spec/app.md, docs/release.md, .github/workflows/release.yml, crat
 
 ## 影響
 - APP-127〜APP-133、MCP-096。`docs/release.md` の手順
-- リリースには runner の GUI のセッションが要る（APP-127）。runner の GUI の設定が済むまで、リリースのワークフローは起動の確かめで落ちうる（CI の `launch` のジョブと違い、`continue-on-error` にしない）
+- リリースには runner の GUI のセッションが要る（APP-127）。ウィンドウの一覧が取れない runner では、CI の `launch` のジョブと同じくウィンドウの確かめだけを飛ばし、プロセスの生死と MCP の応答で判定する（`2026-11-30-launch-test-skips-window-check`）。起動の確かめのステップは `continue-on-error` にしない
 - tap のリポジトリ `cocoiti/homebrew-tap` と `HOMEBREW_TAP_TOKEN` は人間が作る。リポジトリが private の間は、利用者は cask の URL からダウンロードできない

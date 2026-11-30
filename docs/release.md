@@ -8,12 +8,14 @@
 リリースのワークフローは [`.github/workflows/release.yml`](../.github/workflows/release.yml)。Mac mini の macOS 本体の
 self-hosted runner（`runs-on: [self-hosted, with-editor-macos]`。ログインしたユーザーの GUI のセッションで動く）で流れる。
 ビルドしたアプリを起動して確かめる（APP-127。`make check-launch` と同じテストを、ディスクイメージの中のアプリで流す）
-ので、runner の GUI のセッションが使える（自動ログイン・画面のロックとスリープを止める・アクセシビリティと画面収録の
-許可）ことが前提。起動のテストが通らなければ、リリースは作られない。
+ので、runner の GUI のセッションが使える（自動ログイン・画面のロックとスリープを止める）ことが前提。起動のテストが
+通らなければ、リリースは作られない。
 
-runner の GUI の設定が済むまでは、起動のテストで落ちてリリースを作れないことがある。そのときも起動のテストを
-飛ばしたり `continue-on-error` にしたりはしない（CI の `launch` のジョブとは扱いが違う。確かめていない物を配らない）。
-Mac mini の GUI のセッションに入れ直してから、ワークフローを手で流し直す（下の「正式の版を出す」の最後）。
+runner でウィンドウの一覧が取れない（`CGWindowListCopyWindowInfo` が null）ときは、CI の `launch` のジョブと同じく
+ウィンドウの確かめだけを飛ばして `::warning::` を出し、プロセスの生死と MCP の応答で判定する
+（[ADR](adr/2026-11-30-launch-test-skips-window-check.md)）。それ以外で起動のテストが落ちたときも、テストを飛ばしたり
+`continue-on-error` にしたりはしない（確かめていない物を配らない）。Mac mini の GUI のセッションに入れ直してから、
+ワークフローを手で流し直す（下の「正式の版を出す」の最後）。
 
 ## 前提
 

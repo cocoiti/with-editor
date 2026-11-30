@@ -38,4 +38,4 @@ echo "== MCP-096: 同梱したフックのスクリプト（${app}）"
 WITH_EDITOR_APP_BUNDLE="$app" cargo test -p with-editor-core --test acceptance mcp_096
 
 echo "== APP-127: 起動して落ちないこと（${app}）"
-WITH_EDITOR_LAUNCH_APP="$app" cargo test -p with-editor --test launch -- --ignored --test-threads=1
+WITH_EDITOR_LAUNCH_APP="$app" cargo test -p with-editor --test launch -- --ignored --test-threads=1 --nocapture
