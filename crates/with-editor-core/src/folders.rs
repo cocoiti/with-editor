@@ -5,7 +5,7 @@
 //! ほかは `notify`（Linux は inotify）（`docs/adr/2026-11-29-folder-sidebar-watch-kqueue-on-macos.md`）。
 //! 開いたフォルダそのものがなくなった・戻ってきたことは、その親のフォルダを（中のフォルダを含めずに）監視して知る。
 //!
-//! エージェントには見せない（MCP のツールにフォルダの一覧を読むものはない。`docs/adr/2026-11-28-single-human-local-agents.md`）。
+//! エージェントには見せない（MCP のツールにフォルダの一覧を読むものはない。`docs/adr/2026-11-30-distribute-to-others-unsigned.md`）。
 //! Tauri には依存しない。フォルダを選ぶ画面・ダイアログ・イベントは `src-tauri/src/folders.rs`。
 
 use std::{
