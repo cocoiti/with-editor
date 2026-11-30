@@ -21,6 +21,12 @@
 //!   ときに起きたので、10 秒たってもプロセスが動いていることが一番の確かめになる）。文書のウィンドウが出たままであることは、`list_documents` の一覧にその文書が
 //!   あることで確かめる（文書のウィンドウを閉じると、その文書は登録簿から閉じる）。ファイルを渡さないときに
 //!   出ているのが開始ウィンドウであることは、文書が 1 つもないことで確かめる
+//!
+//! ビルドしたアプリのバンドル（リリースのワークフローの `npx tauri build` のあと。`docs/spec/app.md` の「リリース」）で
+//! 確かめるときは、`WITH_EDITOR_LAUNCH_APP` にバンドル（`with-editor.app`）のパスを渡す（`scripts/release/check-dist.sh`）。
+//! このときは `open -n -a` でそのバンドルを LaunchServices から起動し（`HOME` は `--env` で渡す）、ファイルは
+//! `open` の引数で渡す（Finder・`open -a` と同じ経路。リリースのビルドには `WITH_EDITOR_OPEN` がない）。
+//! プロセスはバンドルの中のバイナリのパスで探す
 #![cfg(target_os = "macos")]
 
 use std::{
@@ -53,12 +59,59 @@ const IDENTIFIER: &str = "local.with-editor.desktop";
 /// `1` にすると、ウィンドウの一覧を取らない（一覧が取れない環境の経路を手元で通す）。
 const NO_WINDOW_LIST_ENV: &str = "WITH_EDITOR_LAUNCH_NO_WINDOW_LIST";
 
+/// 起動したアプリのプロセス。テストから直に起動した子のプロセスか、`open` で LaunchServices から起動したもの。
+enum Process {
+    Child(Child),
+    Opened(u32),
+}
+
+impl Process {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Child(child) => child.id(),
+            Self::Opened(pid) => *pid,
+        }
+    }
+
+    /// 終わっていれば、その様子。
+    fn exited(&mut self) -> std::io::Result<Option<String>> {
+        match self {
+            Self::Child(child) => Ok(child.try_wait()?.map(|status| status.to_string())),
+            Self::Opened(pid) => {
+                let alive = Command::new("kill")
+                    .args(["-0", &pid.to_string()])
+                    .stderr(Stdio::null())
+                    .status()?
+                    .success();
+                Ok((!alive)
+                    .then(|| "終わった（子のプロセスでないので終了コードは分からない）".to_owned()))
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Self::Child(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Self::Opened(pid) => {
+                let _ = Command::new("kill")
+                    .args(["-9", &pid.to_string()])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
 /// 一時の `HOME` で起動したアプリ。落としたらプロセスを止める。
 struct LaunchedApp {
-    child: Child,
+    child: Process,
     started: Instant,
     port: u16,
-    log: PathBuf,
+    /// アプリの標準出力・標準エラーを書くファイル。
+    logs: Vec<PathBuf>,
     /// プロセスが終わるまで消さない。
     _home: TempDir,
 }
@@ -80,6 +133,9 @@ impl LaunchedApp {
             .open(data_dir.join("settings.json"))?;
         settings.write_all(json!({"port": port, "token": TOKEN}).to_string().as_bytes())?;
         let log = home.path().join("with-editor.log");
+        if let Some(bundle) = std::env::var_os("WITH_EDITOR_LAUNCH_APP").filter(|v| !v.is_empty()) {
+            return Self::open_bundle(Path::new(&bundle), open, home, port, log);
+        }
         // stdout と stderr に同じ記述子を複製して渡す（オフセットを共有し、互いの出力を上書きしない）。
         let output = fs::File::create(&log)?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_with-editor"));
@@ -94,12 +150,64 @@ impl LaunchedApp {
         }
         let child = command.spawn()?;
         Ok(Self {
-            child,
+            child: Process::Child(child),
             started: Instant::now(),
             port,
-            log,
+            logs: vec![log],
             _home: home,
         })
+    }
+
+    /// ビルドしたアプリのバンドル `bundle` を `open -n -a` で起動する。`open` があれば `open` の引数で渡す。
+    fn open_bundle(
+        bundle: &Path,
+        open: Option<&Path>,
+        home: TempDir,
+        port: u16,
+        log: PathBuf,
+    ) -> anyhow::Result<Self> {
+        let binary = bundle.join("Contents/MacOS/with-editor");
+        anyhow::ensure!(binary.is_file(), "{} がない", binary.display());
+        // `open` は標準出力と標準エラーを別々に開くので、別のファイルにする（同じファイルだと上書きし合う）。
+        let err_log = log.with_extension("err.log");
+        let started = Instant::now();
+        let mut command = Command::new("open");
+        command
+            .args(["-n", "-a"])
+            .arg(bundle)
+            .arg("--env")
+            .arg(format!("HOME={}", home.path().display()))
+            .arg("--stdout")
+            .arg(&log)
+            .arg("--stderr")
+            .arg(&err_log);
+        if let Some(open) = open {
+            command.arg(open);
+        }
+        let output = command.output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "open が失敗した（{}）: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let pid = find_process(&binary, started)?;
+        Ok(Self {
+            child: Process::Opened(pid),
+            started,
+            port,
+            logs: vec![log, err_log],
+            _home: home,
+        })
+    }
+
+    /// アプリの標準出力と標準エラー。
+    fn output(&self) -> String {
+        self.logs
+            .iter()
+            .map(|log| fs::read_to_string(log).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// 起動してから `ALIVE_FOR` たつまで、プロセスが終わらないことを確かめながら待つ。
@@ -112,11 +220,11 @@ impl LaunchedApp {
     }
 
     fn assert_running(&mut self) -> anyhow::Result<()> {
-        if let Some(status) = self.child.try_wait()? {
+        if let Some(status) = self.child.exited()? {
             anyhow::bail!(
                 "起動してから {:?} でプロセスが終わった（{status}）。出力:\n{}",
                 self.started.elapsed(),
-                fs::read_to_string(&self.log).unwrap_or_default()
+                self.output()
             );
         }
         Ok(())
@@ -146,7 +254,7 @@ impl LaunchedApp {
     /// ウィンドウが見つからないときに、アプリのせいか環境（画面のロック・GUI のセッションがない・画面収録の許可）の
     /// せいかを見分けるための様子。
     async fn diagnose(&mut self) -> String {
-        let alive = match self.child.try_wait() {
+        let alive = match self.child.exited() {
             Ok(None) => "動いている".to_owned(),
             Ok(Some(status)) => format!("終わった（{status}）"),
             Err(e) => format!("分からない（{e}）"),
@@ -160,7 +268,7 @@ impl LaunchedApp {
         format!(
             "診断:\n- プロセス（pid {}）: {alive}\n- CGWindowList: {windows}\n- セッション: {session}\n- MCP の list_documents: {mcp}\n- 出力:\n{}",
             self.child.id(),
-            fs::read_to_string(&self.log).unwrap_or_default()
+            self.output()
         )
     }
 
@@ -190,8 +298,30 @@ impl LaunchedApp {
 
 impl Drop for LaunchedApp {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.child.kill();
+    }
+}
+
+/// `open` で起動した、パスが `binary` のプロセスの PID。起動したばかりなので、見つかるまで 10 秒まで待つ。
+fn find_process(binary: &Path, started: Instant) -> anyhow::Result<u32> {
+    loop {
+        // 同じバンドルのプロセスがほかにあっても、いちばん新しいもの（-n）を取る。
+        let output = Command::new("pgrep")
+            .args(["-n", "-f", "--"])
+            .arg(binary)
+            .output()?;
+        if let Ok(pid) = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u32>()
+        {
+            return Ok(pid);
+        }
+        anyhow::ensure!(
+            started.elapsed() < ALIVE_FOR,
+            "open で起動したあと {ALIVE_FOR:?} たっても {} のプロセスが見つからない",
+            binary.display()
+        );
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

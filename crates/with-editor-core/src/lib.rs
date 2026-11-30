@@ -23,6 +23,7 @@ pub mod preview;
 pub mod recent;
 pub mod recovery;
 pub mod relaunch;
+pub mod release;
 pub mod relocate;
 pub mod reopen;
 pub mod revert;

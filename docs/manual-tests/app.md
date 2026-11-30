@@ -617,3 +617,29 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 確かめた結果
 - （確かめた日・macOS の版と、手順 2〜5 で実際に起きたことをここに書く）
+
+## APP-133: Homebrew の cask で入れて、quarantine を外して開く
+
+署名・公証をしていないアプリを、利用者と同じ経路（ダウンロード → quarantine の属性付き）で入れて開けることを確かめる。リリースのワークフローが作った cask（`cocoiti/homebrew-tap` の `Casks/with-editor.rb`）と GitHub Releases のディスクイメージを使う。手で cask を試すときは、[docs/release.md](../release.md) の「cask の雛形」を手元の tap に置いて使ってよい。
+
+準備
+- with-editor を終了する。`/Applications/with-editor.app` があれば別の場所に移す（終わったら戻す）
+- 手元で動かしている開発版（`npm run tauri dev`）も止める（ポートがぶつかる）
+
+操作
+1. `brew install --cask cocoiti/tap/with-editor` を実行する
+2. `xattr -l /Applications/with-editor.app` を実行する
+3. quarantine を外さずに `open /Applications/with-editor.app` を実行する
+4. `brew info --cask cocoiti/tap/with-editor` の caveats（または手順 1 の出力）にある `xattr -dr com.apple.quarantine /Applications/with-editor.app` を実行し、もう一度 `xattr -l /Applications/with-editor.app` を実行する
+5. Finder で `/Applications/with-editor.app` をダブルクリックする
+6. `ls /Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` を実行する
+7. `brew uninstall --cask with-editor` を実行する
+
+期待する結果
+- 手順 1: 入れ終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンの Mac で入る（Intel の Mac では `depends_on arch: :arm64` で断られる）
+- 手順 2: `com.apple.quarantine` の属性がある
+- 手順 3: Gatekeeper のダイアログ（開発元を確かめられない・壊れている、など）が出て開かない（今の macOS の振る舞いの確かめ。ここで開いてしまうときは、cask とマニュアルの手順を見直す）
+- 手順 4: 2 回目の `xattr -l` に `com.apple.quarantine` が出ない
+- 手順 5: Gatekeeper のダイアログが出ずに開き、開始ウィンドウが出て、MCP の接続情報（URL とトークン）が出る。「with-editor について」の版がリリースの版と同じ
+- 手順 6: ファイルがある
+- 手順 7: `/Applications/with-editor.app` がなくなる

@@ -9,6 +9,7 @@ mod app;
 mod chat;
 mod comments;
 mod data_dir;
+mod distribution;
 mod external;
 mod files;
 mod folders;

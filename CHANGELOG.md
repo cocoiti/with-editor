@@ -61,5 +61,6 @@
 - アプリの ID を `local.with-editor.desktop` にした。前の版（`local.with-editor.app`）のデータのフォルダがあれば、初めての起動で写して引き継ぐ
 - Claude Code のフックのスクリプトをアプリに同梱した（`/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`）
 - MIT ライセンスで公開し、0.1 から自分以外の人にも Homebrew の tap と GitHub Releases で配る前提にした。署名・公証はしていないため、ダウンロードしたアプリは quarantine の属性を外してから開く
+- Apple シリコンの Mac 向けのディスクイメージを GitHub Releases で配り、Homebrew の cask（`brew install --cask cocoiti/tap/with-editor`）でも入れられるようにした。署名・公証をしていないので、初めて開く前に quarantine の属性を外す
 
 [Unreleased]: https://github.com/cocoiti/with-editor/commits/main
