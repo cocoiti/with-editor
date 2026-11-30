@@ -206,14 +206,14 @@ A の細部（自動保存は 1 秒で決定。SPEC に書いた）:
 
 2026-11-28 に、人間（このリポジトリの持ち主）が PMO に直接、次のすべてを書き手（AI）のおすすめどおりに決めた。アプリの枠組み（Tauri）はこれより先に決定済み（6.5）。SPEC はこれに合わせて「仮定」の印を外した。理由と却下した案を半年後に知る必要があるものは ADR にした。
 
-1. **対象 OS**: MVP は macOS だけ。パスの扱いなどは OS に依らない書き方にしておき、Windows（WebView2 との差の確認）は MVP の後（[ADR](../adr/2026-11-28-single-human-local-agents.md)）
+1. **対象 OS**: MVP は macOS だけ。パスの扱いなどは OS に依らない書き方にしておき、Windows（WebView2 との差の確認）は MVP の後（[ADR](../adr/2026-11-28-single-human-local-agents.md)）。2026-11-30 に配布の前提を変えた ADR に置き換えたが、この決定は変えずに引き継ぐ（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
 2. **編集対象**: Markdown をソースのまま編集する形とプレーンテキスト。WYSIWYG は後（3 章）
 3. **同時編集の方式**: CRDT。画面は Yjs、本体は yrs（6.2、[ADR](../adr/2026-11-30-crdt-yjs-yrs.md)）
-4. **同時編集の相手**: 1 台の 1 人の人間（アプリ）と同じマシンの複数のエージェント（MCP）。複数の人間・複数台は範囲外（[ADR](../adr/2026-11-28-single-human-local-agents.md)）
+4. **同時編集の相手**: 1 台の 1 人の人間（アプリ）と同じマシンの複数のエージェント（MCP）。複数の人間・複数台は範囲外（[ADR](../adr/2026-11-28-single-human-local-agents.md)）。2026-11-30 に配布の前提を変えた ADR に置き換えたが、この決定は変えずに引き継ぐ（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
 5. **ファイルの扱い**: ローカルのファイルが正本。最後の変更から 1 秒後に自動保存（6.3、[ADR](../adr/2026-11-28-local-file-canonical.md)）
 6. **MCP の接続方式**: アプリに内蔵した Streamable HTTP（127.0.0.1、トークン付き）だけ。stdio の中継は後（6.4、[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。位置の指定は 6.4 のとおりアンカーのテキストと見出しのパス（[ADR](../adr/2026-11-30-mcp-text-anchor-positioning.md)）
 7. **エージェントの編集の反映**: 直接編集と強調と 1 件ずつの取り消し。提案モードは後（5 章、[ADR](../adr/2026-11-28-agent-direct-edit.md)）
-8. **エージェントが触れる文書の範囲**: アプリで開いている文書だけ。`open_document`・`create_document` は持たない（[ADR](../adr/2026-11-28-single-human-local-agents.md)）
+8. **エージェントが触れる文書の範囲**: アプリで開いている文書だけ。`open_document`・`create_document` は持たない（[ADR](../adr/2026-11-28-single-human-local-agents.md)）。2026-11-30 に配布の前提を変えた ADR に置き換えたが、この決定は変えずに引き継ぐ（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
 9. **エージェントの編集の記録の保存**: アプリ（文書のウィンドウ）を閉じたら残さない（[ADR](../adr/2026-11-28-local-file-canonical.md)）
 10. **アプリの中からエージェントに頼む機能**: MVP に入れない。Claude Code のチャットから頼む形で使い勝手を確かめる。2026-11-29 に人間が変え、アプリの中にエージェントへのチャットを持つ（メッセージだけを送り、開いている文書の一覧と選んでいる文書の ID を手がかりに付ける。[ADR](../adr/2026-11-29-in-app-chat-to-agents.md)）
 11. **配布の範囲**: 自分のマシンだけ。署名・公証・自動更新なし。2026-11-30 に人間が変え、0.1 から Homebrew の自前の tap と GitHub Releases で他の人にも配る。署名・公証は今はせず、後で Developer ID に移れるよう署名の設定は環境変数で入れる。ライセンスは MIT（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
