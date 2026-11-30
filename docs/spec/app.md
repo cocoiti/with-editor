@@ -262,7 +262,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 
 - 言語は起動のときに 1 度だけ決め、終了するまで変えない。起動している間に macOS の優先する言語を変えても、文言は次の起動まで変わらない
 - 決め方: macOS のシステム設定の「一般」の「言語と地域」の「優先する言語」の一覧を上から見て、最初に出てくる日本語（`ja`、`ja-JP` など地域の付いたものを含む）か英語（`en`、`en-US`・`en-GB` などを含む）の方にする。どちらも出てこない（一覧が空のときを含む）ときは英語にする（macOS がアプリの対応する言語から選ぶのと同じ決め方）
-- 英語の文言は macOS の HIG と macOS の標準のアプリ（TextEdit など）の英語の文言に合わせる。たとえば、メニューの最上位は「with-editor」「File」「Edit」「View」「Window」「Help」、アプリのメニューは「About with-editor」「Settings…」「Services」「Hide with-editor」「Hide Others」「Show All」「Quit with-editor」、閉じるときの確かめのボタンは「Save」「Don't Save」「Cancel」、名称未設定の文書の名前は `Untitled`・`Untitled 2` にする。キー操作・項目の並び・押せるかどうか・既定のボタンは言語によらず同じにする
+- 英語の文言は macOS の HIG と macOS の標準のアプリ（TextEdit など）の英語の文言に合わせる。たとえば、メニューの最上位は「with-editor」「File」「Edit」「View」「Window」「Help」、アプリのメニューは「About with-editor」「Settings…」「Services」「Hide with-editor」「Hide Others」「Show All」「Quit with-editor」、閉じるときの確かめのボタンは「Save」「Don’t Save」「Cancel」、名称未設定の文書の名前は `Untitled`・`Untitled 2` にする。キー操作・項目の並び・押せるかどうか・既定のボタンは言語によらず同じにする
 - 日本語と英語の表は同じキーをすべて持ち、どちらの値も空でない。文言の中に差し込む値（パス・ファイル名・ポート・理由など）は、どちらの言語でも同じ値を差し込む
 - 言語によって変えないもの
   - MCP のツールがエージェントに返す結果とエラーの文（`message`）、エラーのコード、ツールの説明（`description`）、Claude Code のフックの応答の本文（[mcp.md](mcp.md)）。どちらの言語でも今の日本語のまま
@@ -520,6 +520,6 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-133**: Homebrew の cask でアプリを入れ、cask の `caveats` の手順で quarantine の属性を外してから `/Applications/with-editor.app` を開いたとき、Gatekeeper に止められずに開始ウィンドウが出て、接続情報が出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-134**: 優先する言語の一覧が次のとき、選ぶ言語はそれぞれ次になる: `ja-JP` → 日本語、`ja` → 日本語、`en-US` → 英語、`fr-FR`・`ja-JP` → 日本語、`zh-Hans-CN`・`en-GB`・`ja-JP` → 英語、`fr-FR` → 英語、空の一覧 → 英語
 - **APP-135**: 英語の表と日本語の表が同じキーの集まりを持ち、どちらの表にも値が空のキーがない
-- **APP-136**: 英語を選んで起動したとき、メニューの最上位が「with-editor」「File」「Edit」「View」「Window」「Help」の順に出て、アプリのメニューに「About with-editor」「Settings…」「Hide Others」「Quit with-editor」が出て、開始ウィンドウ・設定のウィンドウ・接続情報のウィンドウ・文書のウィンドウの文言と、未保存の文書を閉じるときのシートのボタン（「Save」「Don't Save」「Cancel」）が英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-136**: 英語を選んで起動したとき、メニューの最上位が「with-editor」「File」「Edit」「View」「Window」「Help」の順に出て、アプリのメニューに「About with-editor」「Settings…」「Hide Others」「Quit with-editor」が出て、開始ウィンドウ・設定のウィンドウ・接続情報のウィンドウ・文書のウィンドウの文言と、未保存の文書を閉じるときのシートのボタン（「Save」「Don’t Save」「Cancel」）が英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-137**: 英語を選んで起動したとき、MCP の `read_document` で開いていない文書の ID を指すと、日本語を選んで起動したときと同じ `NOT_OPEN` のコードと同じ日本語の `message` のエラーが返り、開いている文書のパスで `POST /hooks/claude-code/pre-tool-use` に `Edit` を送ると、`permissionDecisionReason` が日本語を選んだときと同じ本文になる。新しく作った名称未設定の文書は、`list_documents` の `name` が `名称未設定` になり、ウィンドウのタイトルは `Untitled` になる
 - **APP-138**: 日本語を選んで起動したあとに、macOS の優先する言語の先頭を English にしたとき、起動している間のメニュー・画面の文言は日本語のままで、終了して起動し直すと英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
