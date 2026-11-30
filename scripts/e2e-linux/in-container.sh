@@ -39,9 +39,10 @@ case "$mode" in
     cargo build -p with-editor --features webdriver,tauri/custom-protocol --tests
     # WebKitGTK はセッションの D-Bus を使うので dbus-run-session で立てる。仮想の画面には GPU がないので、
     # ソフトウェアの描画にする。ウィンドウマネージャ（openbox）を動かし、出たウィンドウを前面にしてキーを受けさせる
-    # （xdotool の windowactivate も使う）。
+    # （xdotool の windowactivate も使う）。-noreset は、最初のクライアント（openbox より先に繋がることのある xmodmap）が
+    # 切れたときに Xvfb が初期化してキーの配置（下の Meta_L を Mod3 に置く変更）を戻すのを止める。
     LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-      dbus-run-session -- xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+      dbus-run-session -- xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24 -noreset" \
       sh -c 'openbox >/dev/null 2>&1 &
         # メニューの Cmd（muda の META）を GTK の META_MASK だけにするため、Meta_L を Alt から外して Mod3 に置く
         # （既定のキーの配置では Meta_L は Alt と同じ Mod1 で、Ctrl+Cmd+I が Ctrl+Alt+I になる。tests/support/xdo.rs）。
