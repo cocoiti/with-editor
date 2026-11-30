@@ -10,9 +10,13 @@
 mod support;
 
 use serde_json::json;
-use with_editor_core::i18n::{self, Language};
+use with_editor_core::{
+    i18n::{self, Language},
+    save::window_title,
+    sync::DocumentWindows,
+};
 
-use support::{TOKEN, TestServer, borrow, call, error_text, path_str};
+use support::{TOKEN, TestServer, borrow, call, error_text, path_str, structured};
 
 /// 英語にする。このプロセスのテストはどれも英語で動かす。
 fn english() {
@@ -66,6 +70,43 @@ async fn app_137_errors_and_hook_reason_stay_japanese_in_english() -> anyhow::Re
 
     // 人に見せる文は英語になっている（このプロセスが英語で動いていることの確かめ）。
     assert_eq!(i18n::t("menu.file"), "File");
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn app_137_untitled_name_stays_japanese_for_agents_in_english() -> anyhow::Result<()> {
+    english();
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let client = server.connect().await?;
+
+    // Cmd+N で名称未設定の文書を 2 つ開く。
+    let first = windows.open_untitled(&server.registry);
+    let second = windows.open_untitled(&server.registry);
+
+    // 人に見せるウィンドウのタイトルは英語。
+    let name = |label: &str| windows.document(label).expect("開いている").name();
+    assert_eq!(window_title(&name(&first.label), false), "Untitled");
+    assert_eq!(window_title(&name(&second.label), false), "Untitled 2");
+
+    // エージェントに見せる名前は日本語のまま。
+    let result = call(&client, "list_documents", json!({})).await?;
+    let documents = structured(&result)["documents"].clone();
+    let names: Vec<_> = documents
+        .as_array()
+        .expect("documents は配列")
+        .iter()
+        .map(|d| (d["path"].clone(), d["name"].clone()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (json!(null), json!("名称未設定")),
+            (json!(null), json!("名称未設定 2"))
+        ]
+    );
+
     client.cancel().await?;
     server.stop().await
 }
