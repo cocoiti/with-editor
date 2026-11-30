@@ -31,9 +31,11 @@ check-rust-ci:
 	cargo test $(CARGO_EXCLUDE_TAURI)
 
 ## 起動のテスト（APP-127。src-tauri/tests/launch.rs）。手元の macOS だけで流す（ウィンドウを出してキーにする）。
-## アプリを 2 回起動して 10 秒ずつ待つ。画面のビルド（dist/）を埋め込むため tauri/custom-protocol を付け、check-web のあとに流す
+## アプリを 2 回起動して 10 秒ずつ待つ。画面のビルド（dist/）を埋め込むため tauri/custom-protocol を付け、check-web のあとに流す。
+## ウィンドウの確かめを飛ばしたときの ::warning:: を CI のログに出すため --nocapture で流す
+## （WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1 で、ウィンドウの一覧が取れない環境の経路を手元で通せる）
 check-launch:
-	cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --test-threads=1
+	cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --test-threads=1 --nocapture
 
 ## 画面の受け入れテスト（Playwright。E2E_PORT で待ち受けのポートを変えられる。既定 3100）
 e2e:
