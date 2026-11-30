@@ -15,6 +15,7 @@ mod files;
 mod folders;
 mod follow;
 mod line_endings;
+mod manual;
 mod mcp;
 mod opening;
 mod preview;
