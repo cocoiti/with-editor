@@ -51,17 +51,24 @@ jobs:
   launch:
     # 起動して落ちないこと（APP-127、src-tauri/tests/launch.rs）。ウィンドウを出すので、Mac mini の macOS 本体の
     # self-hosted runner（ログインしたユーザーの GUI のセッションで動く。Xcode・Node・rustup・gh が入っている）で流す。
-    # アクセシビリティ・画面収録の許可は使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の
+    # 起動のテストはアクセシビリティ・画面収録の許可を使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の
     # 持ち主と層・MCP の応答だけを見る）。runner ではウィンドウの一覧が取れない（CGWindowListCopyWindowInfo が
     # null）ので、テストはウィンドウの確かめだけを飛ばして ::warning:: を出し、プロセスの生死と MCP の応答で判定する
     # （docs/adr/2026-11-30-launch-test-skips-window-check.md）。落ちたら CI 全体を失敗にする（起動のクラッシュを
     # 捕まえる）。Linux の check のジョブは Tauri のクレートを除いたまま
     # （docs/adr/2026-11-28-ci-excludes-tauri-crate.md、docs/adr/2026-11-30-file-drop-replace-webview-methods.md）。
+    #
+    # 同じジョブで、開発用のビルドの E2E（make e2e-app。src-tauri/tests/webdriver.rs・native_ui.rs）と、配るビルドに
+    # WebDriver の口がないこと（make check-release-app、APP-134）も流す
+    # （docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md）。native_ui.rs はアクセシビリティの許可を使う。
+    # 許可がないうちは各テストが理由を ::warning:: で出して飛ばす。人間が runner に許可を与えたら、リポジトリの変数
+    # WITH_EDITOR_REQUIRE_AX を 1 にして必須にする（許可がなければ失敗）。
     runs-on: [self-hosted, with-editor-macos]
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CI: "true"
       CARGO_TERM_COLOR: always
+      WITH_EDITOR_REQUIRE_AX: ${{ vars.WITH_EDITOR_REQUIRE_AX }}
     steps:
       - uses: actions/checkout@v4
 
@@ -77,3 +84,9 @@ jobs:
 
       - name: 起動のテスト
         run: make check-launch
+
+      - name: 開発用のビルドの E2E（WebDriver の口とアクセシビリティの API）
+        run: make e2e-app
+
+      - name: 配るビルドに WebDriver の口がないこと
+        run: make check-release-app

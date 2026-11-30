@@ -11,6 +11,12 @@ publish.workspace = true
 name = "with_editor_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# 開発用のビルドだけが持つ WebDriver の口（docs/spec/app.md の「開発用のビルドのテストの口」、
+# docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md）。既定では付けず、`make dev`・`make e2e-app` などが
+# デバッグのビルドに付ける。リリースのビルドで付けると src/lib.rs の compile_error! で止まる（配るビルドに入れない）。
+webdriver = ["dep:tauri-plugin-webdriver"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -19,6 +25,9 @@ serde = { workspace = true }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-opener = "2.7.3"
+# 上の webdriver の feature を付けたときだけ入る（版を固定する。WebView の UI の delegate を差し替えるため、
+# 上げるときは開発用のビルドで E2E を流して確かめる）
+tauri-plugin-webdriver = { version = "=0.2.4", optional = true }
 tokio = { workspace = true, features = ["sync"] }
 with-editor-core = { path = "../crates/with-editor-core" }
 
@@ -29,6 +38,8 @@ anyhow = { workspace = true }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# 開発用のビルドの E2E（tests/webdriver.rs・tests/native_ui.rs）が、アプリの WebDriver の口（W3C WebDriver の HTTP）を呼ぶ
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 
 # 確かめのダイアログ（NSAlert）と、Dock の「終了」・ログアウトの終了の要求（applicationShouldTerminate:）と、閉じるボタンの
 # 未保存の点（setDocumentEdited:）を本体から扱う

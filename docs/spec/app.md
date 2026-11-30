@@ -354,7 +354,8 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 
 | ビルド | 作り方 | WebDriver の口 |
 |---|---|---|
-| 開発用のビルド | `cargo build`・`npx tauri dev` などのデバッグのビルド | あり |
+| 開発用のビルド | `webdriver` の feature を付けたデバッグのビルド（`make dev`・`make e2e-app` が作る。`cargo build --features webdriver`・`npx tauri dev --features webdriver`） | あり |
+| feature を付けないデバッグのビルド | `cargo build`・`npx tauri dev` | なし |
 | 配るビルド | `npx tauri build` などのリリースのビルド（配るディスクイメージの `with-editor.app` を含む） | なし |
 
 - 開発用のビルドは、起動している間 `127.0.0.1:4445` で WebDriver（W3C WebDriver の HTTP）を待ち受ける。`127.0.0.1` 以外のアドレス（`0.0.0.0`・マシンのほかのアドレス）では待ち受けない。MCP の待ち受け（上の「設定」のポート）とは別のポートで、MCP の認証・Origin の規則（[mcp.md](mcp.md)）はかからない

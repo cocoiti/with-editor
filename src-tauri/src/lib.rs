@@ -18,7 +18,16 @@ mod reopen;
 mod revert;
 mod tabs;
 mod terminate;
+// 開発用のビルドだけが持つ WebDriver の口（docs/spec/app.md の「開発用のビルドのテストの口」）。
+#[cfg(all(feature = "webdriver", debug_assertions))]
+mod webdriver;
 mod windows;
+
+// 配るビルド（リリースのビルド）に WebDriver の口を入れない（docs/spec/app.md、APP-134）。
+#[cfg(all(feature = "webdriver", not(debug_assertions)))]
+compile_error!(
+    "webdriver の feature はデバッグのビルドでだけ付ける（配るビルドに WebDriver の口を入れない。docs/spec/app.md）"
+);
 
 use std::{
     path::Path,
@@ -57,7 +66,10 @@ struct Exiting(AtomicBool);
 
 /// アプリを起動する。設定ファイルを読み、MCP サーバの待ち受けを始め、開始ウィンドウを出す。
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(feature = "webdriver", debug_assertions))]
+    let builder = webdriver::register(builder);
+    builder
         .plugin(tauri_plugin_dialog::init())
         // プレビューの http・https・mailto のリンクを既定のアプリで開く（scope は capabilities/document.json で絞る）。
         .plugin(tauri_plugin_opener::init())
