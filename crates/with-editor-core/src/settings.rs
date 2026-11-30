@@ -3,6 +3,7 @@
 //! 場所は呼び出し元が決める（アプリは Tauri のアプリ用のデータの場所、テストは一時フォルダ）。
 //! 知らない項目は消さずに残し、書くときは同じフォルダの一時ファイルから置き換えて権限を 0600 にする。
 
+use crate::i18n::t;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -329,27 +330,15 @@ pub fn new_token() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// トークンを作り直す前の確かめの題名。
-pub const REGENERATE_TITLE: &str = "トークンを作り直しますか？";
-
-/// トークンを作り直す前の確かめの本文。
-pub const REGENERATE_BODY: &str = "接続中のエージェントはすべて切断され、イベントの流れ（SSE）の接続も切れます。エージェントには新しいトークンで登録し直す必要があります。この操作は取り消せません。";
-
-/// トークンを作り直す前の確かめの、何もしないボタン（既定。Return・Esc）。
-pub const REGENERATE_CANCEL: &str = "キャンセル";
-
-/// トークンを作り直す前の確かめの、作り直すボタン。
-pub const REGENERATE_CONFIRM: &str = "作り直す";
-
 /// 設定のウィンドウの「トークンを作り直す」を押したときの確かめ（`docs/spec/app.md` の「トークンの作り直し」）。
 /// ボタンは右に「キャンセル」（既定。Return・Esc）、その左に「作り直す」。シートの形は開き直すときの確かめと同じなので、
 /// 同じ型にする（`reopen` が「作り直す」のボタン）。
 pub fn regenerate_confirmation() -> ReopenConfirmation {
     ReopenConfirmation {
-        title: REGENERATE_TITLE.to_owned(),
-        body: REGENERATE_BODY,
-        cancel: REGENERATE_CANCEL,
-        reopen: REGENERATE_CONFIRM,
+        title: t("app.token.regenerateTitle").to_owned(),
+        body: t("app.token.regenerateBody"),
+        cancel: t("common.cancel"),
+        reopen: t("app.token.regenerate"),
     }
 }
 

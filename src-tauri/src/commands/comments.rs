@@ -17,6 +17,7 @@ use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard},
 };
+use with_editor_core::i18n::t;
 
 use serde::Serialize;
 use tauri::{
@@ -32,7 +33,7 @@ use with_editor_core::{
 
 use crate::{
     closing::front_document_label,
-    menu::{ADD_COMMENT_LABEL, EDITOR_ADD_COMMENT},
+    menu::{EDITOR_ADD_COMMENT, add_comment_label},
     tabs::{self, TabState},
 };
 
@@ -194,11 +195,11 @@ pub async fn editor_context_menu<R: Runtime>(
         Menu::with_items(
             &window,
             &[
-                &PredefinedMenuItem::cut(&window, Some("カット"))?,
-                &PredefinedMenuItem::copy(&window, Some("コピー"))?,
-                &PredefinedMenuItem::paste(&window, Some("ペースト"))?,
+                &PredefinedMenuItem::cut(&window, Some(t("menu.edit.cut")))?,
+                &PredefinedMenuItem::copy(&window, Some(t("menu.edit.copy")))?,
+                &PredefinedMenuItem::paste(&window, Some(t("menu.edit.paste")))?,
                 &PredefinedMenuItem::separator(&window)?,
-                &MenuItemBuilder::with_id(EDITOR_ADD_COMMENT, ADD_COMMENT_LABEL)
+                &MenuItemBuilder::with_id(EDITOR_ADD_COMMENT, add_comment_label())
                     .enabled(can_comment)
                     .build(&window)?,
             ],

@@ -10,18 +10,16 @@
 //! macOS のほかの OS では場所を得られないものとして扱う（[`SystemLocator`] はいつも `None`）。テストでは
 //! [`Locator`] を差し替える。
 
+use crate::i18n::tf;
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-/// 追いかけたときの知らせの頭。後ろに新しいファイル名を付ける（[`followed_message`]）。
-pub const FOLLOWED_MESSAGE_PREFIX: &str = "ファイルの名前または場所が変わりました: ";
-
 /// 追いかけたときにウィンドウの右下に出す知らせ（`ファイルの名前または場所が変わりました: {新しいファイル名}`）。
 pub fn followed_message(name: &str) -> String {
-    format!("{FOLLOWED_MESSAGE_PREFIX}{name}")
+    tf("files.followed", &[("name", &name)])
 }
 
 /// ファイルを指す手がかり（中身は [`Locator`] ごとに決める。macOS では NSURL のブックマークのバイト列）。

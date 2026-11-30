@@ -352,6 +352,7 @@ fn build_window<R: Runtime>(
 ) -> tauri::Result<WebviewWindow<R>> {
     crate::file_drop::disable(
         WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+            .initialization_script(with_editor_core::i18n::init_script())
             .title(title)
             .inner_size(frame.width, frame.height)
             .position(frame.x, frame.y),

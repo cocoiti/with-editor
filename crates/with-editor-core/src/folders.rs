@@ -8,6 +8,7 @@
 //! エージェントには見せない（MCP のツールにフォルダの一覧を読むものはない。`docs/adr/2026-11-30-distribute-to-others-unsigned.md`）。
 //! Tauri には依存しない。フォルダを選ぶ画面・ダイアログ・イベントは `src-tauri/src/folders.rs`。
 
+use crate::i18n::{t, tf};
 use std::{
     cmp::Ordering,
     collections::{BTreeSet, HashMap},
@@ -149,7 +150,7 @@ pub fn resolve(chosen: &Path) -> io::Result<PathBuf> {
     if !resolved.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotADirectory,
-            "フォルダではありません",
+            t("folders.notFolder"),
         ));
     }
     fs::read_dir(&resolved)?;
@@ -158,7 +159,7 @@ pub fn resolve(chosen: &Path) -> io::Result<PathBuf> {
 
 /// フォルダの名前 `name` を開けなかったときのダイアログの題名 `フォルダ“{フォルダ名}”を開けませんでした。`。
 pub fn cannot_open_folder_title(name: &str) -> String {
-    format!("フォルダ“{name}”を開けませんでした。")
+    tf("folders.cannotOpenTitle", &[("name", &name)])
 }
 
 /// フォルダ `folder`（選んだパス）を開けなかったことを知らせるダイアログ（題名 [`cannot_open_folder_title`]・本文は

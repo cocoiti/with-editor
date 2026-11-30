@@ -35,6 +35,7 @@ import {
   lineForPosition,
   positionForLine,
 } from "./scroll-sync";
+import { t } from "../i18n";
 
 /** Markdown の文書のタブの中身の出し方（docs/spec/preview.md の「配置と切り替え」）。 */
 export type PreviewMode = "editor" | "split" | "only";
@@ -44,8 +45,8 @@ export const MENU_PREVIEW_SPLIT = "menu-preview-split";
 export const MENU_PREVIEW_ONLY = "menu-preview-only";
 
 /** 読み上げの名前。 */
-export const PREVIEW_LABEL = "プレビュー";
-export const SEPARATOR_LABEL = "エディタとプレビューの境目";
+export const PREVIEW_LABEL = t("preview.label");
+export const SEPARATOR_LABEL = t("preview.separator");
 
 /** エディタの幅の割合（%）の範囲・既定・矢印のキーで動かす幅。 */
 export const MIN_EDITOR_PERCENT = 20;

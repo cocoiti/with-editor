@@ -284,7 +284,7 @@ pub fn document_summary(document: &Arc<Document>, selection: &HumanSelection) ->
     DocumentSummary {
         document_id: document.id().to_owned(),
         path: shown_path(document),
-        name: document.name(),
+        name: document.agent_name(),
         line_count: lines::count(&content),
         kind: DocumentKind::of(document.path().as_deref()),
         unsaved,

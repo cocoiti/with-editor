@@ -8,6 +8,7 @@ import {
   type Table,
   TableError,
 } from "./table";
+import { t } from "../i18n";
 
 /**
  * 表の行の番号・列の見出しのメニュー（docs/spec/table.md の「行・列の挿入と削除」）。メニューは macOS の標準の
@@ -46,12 +47,12 @@ export type ContextMenuAction =
   | "delete-column";
 
 export const CONTEXT_MENU_LABELS: Record<ContextMenuAction, string> = {
-  "insert-row-above": "上に 1 行挿入",
-  "insert-row-below": "下に 1 行挿入",
-  "delete-row": "行を削除",
-  "insert-column-left": "左に 1 列挿入",
-  "insert-column-right": "右に 1 列挿入",
-  "delete-column": "列を削除",
+  "insert-row-above": t("table.menu.insertRowAbove"),
+  "insert-row-below": t("table.menu.insertRowBelow"),
+  "delete-row": t("table.menu.deleteRow"),
+  "insert-column-left": t("table.menu.insertColumnLeft"),
+  "insert-column-right": t("table.menu.insertColumnRight"),
+  "delete-column": t("table.menu.deleteColumn"),
 };
 
 /** メニューを出した行の番号・列の見出し（0 から）。足すための行・列は `rowCount`・`columnCount`。 */

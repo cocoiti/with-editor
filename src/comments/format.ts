@@ -1,6 +1,7 @@
 import { formatTime } from "../agent-edits/format";
 import { countChars } from "../chat/format";
 import type { CommentAuthor } from "./backend";
+import { t } from "../i18n";
 
 export { countChars, formatTime };
 
@@ -13,30 +14,29 @@ export const QUOTE_LENGTH = 40;
 export const ELLIPSIS = "…";
 
 /** 人のコメントの送り手の名前。 */
-export const HUMAN_NAME = "あなた";
+export const HUMAN_NAME = t("common.you");
 
 /** 文言（docs/spec/comments.md の「画面」）。 */
-export const EMPTY_MESSAGE =
-  "コメントはまだありません。文字を選んで「コメントを追加」（⌘⇧K）で付けられます。";
-export const RANGE_DELETED_MESSAGE = "範囲がなくなりました";
-export const RANGE_GONE_ERROR = "範囲がなくなったため付けられません";
-export const NEW_THREAD_LABEL = "コメントを追加";
-export const SUBMIT_LABEL = "コメント";
-export const CANCEL_LABEL = "キャンセル";
-export const REPLY_LABEL = "返信";
-export const RESOLVE_LABEL = "解決";
-export const REOPEN_LABEL = "再び開く";
-export const STATE_OPEN = "未解決";
-export const STATE_RESOLVED = "解決済み";
+export const EMPTY_MESSAGE = t("comments.empty");
+export const RANGE_DELETED_MESSAGE = t("comments.rangeDeleted");
+export const RANGE_GONE_ERROR = t("comments.rangeGone");
+export const NEW_THREAD_LABEL = t("comments.add");
+export const SUBMIT_LABEL = t("comments.submit");
+export const CANCEL_LABEL = t("common.cancel");
+export const REPLY_LABEL = t("comments.reply");
+export const RESOLVE_LABEL = t("comments.resolve");
+export const REOPEN_LABEL = t("comments.reopen");
+export const STATE_OPEN = t("comments.state.open");
+export const STATE_RESOLVED = t("comments.state.resolved");
 
 /** 送れなかったときの文（返信・解決・再び開く）。 */
 export function sendErrorText(reason: string): string {
-  return `送れませんでした: ${reason}`;
+  return t("common.sendFailed", { reason });
 }
 
 /** 解決済みの見出し。 */
 export function resolvedHeading(count: number): string {
-  return `解決済み（${count}）`;
+  return t("comments.resolvedHeading", { count });
 }
 
 /** 付ける・送れるか: 前後の空白を除いたあとが空でなく、5000 文字以下。 */
@@ -74,7 +74,11 @@ export function cardLabel(
   thread: { quotedText: string; state: "open" | "resolved"; comments: readonly unknown[] },
   deleted: boolean,
 ): string {
-  return `${quoteLine(thread.quotedText)}、コメント ${thread.comments.length} 件、${stateLabel(thread, deleted)}`;
+  return t("comments.cardLabel", {
+    quote: quoteLine(thread.quotedText),
+    count: thread.comments.length,
+    state: stateLabel(thread, deleted),
+  });
 }
 
 /** スレッドの ID（`thread-{番号}`）の番号。作った順に使う。 */

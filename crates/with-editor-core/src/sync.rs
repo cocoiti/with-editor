@@ -452,7 +452,7 @@ impl DocumentWindows {
         Ok(opened)
     }
 
-    /// 文書 `label` を、復元の知らせ（[`crate::recovery::RESTORED_MESSAGE`]）を出す文書にする。
+    /// 文書 `label` を、復元の知らせ（表の `files.recovery.restored` の文言）を出す文書にする。
     pub fn mark_restored(&self, label: &str) {
         self.lock().restored.insert(label.to_owned());
     }

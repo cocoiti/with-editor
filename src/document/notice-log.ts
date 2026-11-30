@@ -1,4 +1,5 @@
 import { formatTime } from "../agent-edits/format";
+import { t } from "../i18n";
 
 /**
  * 知らせの一覧（docs/spec/app.md の「ウィンドウ」の「知らせ」の「知らせの一覧」）。文書のウィンドウごとに、そのウィンドウで
@@ -10,16 +11,16 @@ import { formatTime } from "../agent-edits/format";
 export const NOTICE_LOG_LIMIT = 20;
 
 /** ボタンの文字。 */
-export const NOTICE_LOG_LABEL = "知らせ";
+export const NOTICE_LOG_LABEL = t("document.noticeLog.label");
 
 /** ボタンのツールチップ。 */
-export const NOTICE_LOG_TOOLTIP = "知らせの一覧を表示";
+export const NOTICE_LOG_TOOLTIP = t("document.noticeLog.tooltip");
 
 /** 枠の読み上げの名前。 */
-export const NOTICE_LOG_DIALOG_LABEL = "知らせの一覧";
+export const NOTICE_LOG_DIALOG_LABEL = t("document.noticeLog.dialog");
 
 /** 1 件もないときに枠に出す文。 */
-export const NOTICE_LOG_EMPTY = "知らせはありません";
+export const NOTICE_LOG_EMPTY = t("document.noticeLog.empty");
 
 /** 枠の幅（px）と、ウィンドウの右端からはみ出すときに空ける間（px）。 */
 const PANEL_WIDTH = 320;
@@ -28,7 +29,7 @@ const PANEL_MARGIN = 8;
 /** まだ見ていない知らせが `unseen` 件のときのボタンの文字。 */
 export function noticeLogLabel(unseen: number): string {
   if (unseen <= 0) return NOTICE_LOG_LABEL;
-  return `${NOTICE_LOG_LABEL}（${unseen >= 100 ? "99+" : unseen}）`;
+  return t("document.noticeLog.labelCount", { count: unseen >= 100 ? "99+" : unseen });
 }
 
 /** 一覧の行の文。`fileName` はタブが 2 つ以上あったときの、その知らせの文書のタブの名前。 */

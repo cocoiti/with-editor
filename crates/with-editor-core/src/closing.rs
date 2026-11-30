@@ -10,14 +10,12 @@
 //! 対象を毎回受け取るのは、ダイアログが出ている間にも MCP の編集・外部の変更・開いた文書で、未保存の文書や対象が
 //! 変わるため。押したあとに数え直し、まだ確かめていない文書が未保存なら、その文書だけで確かめ直す。
 
+use crate::i18n::{t, tf};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::{
     files::{Notice, SaveAsError},
-    save::{
-        MISSING_MESSAGE, OverwriteAnswer, OverwriteConfirmation, Saved, SavedUnsaved,
-        overwrite_confirmation,
-    },
+    save::{OverwriteAnswer, OverwriteConfirmation, Saved, SavedUnsaved, overwrite_confirmation},
     sync::DocumentWindows,
 };
 
@@ -25,33 +23,8 @@ use crate::{
 /// `None` は画面を取り消したこと。`Some` は決めたパスに書こうとした結果（[`DocumentWindows::save_untitled`]）。
 pub type FirstSaved = Option<Result<(), SaveAsError>>;
 
-/// 1 個の文書の確かめのダイアログの、書いてから閉じるボタン。
-pub const SAVE: &str = "保存";
-
-/// 2 個以上の文書の確かめのダイアログの、書いてから閉じるボタン。
-pub const SAVE_ALL: &str = "すべて保存";
-
-/// 確かめのダイアログの、書かずに閉じるボタン。
-pub const DONT_SAVE: &str = "保存しない";
-
-/// ダイアログの、閉じないボタン。
-pub const CANCEL: &str = "キャンセル";
-
-/// 確かめのダイアログの本文（2 個以上のときは、このあとに空行と文書の名前が続く）。
-pub const CONFIRM_BODY: &str = "保存しないと、変更は失われます。";
-
 /// 2 個以上の文書の確かめのダイアログに名前を出す文書の数。これより多いときは最後の行を `ほか {k} 個` にする。
 pub const LISTED_NAMES: usize = 10;
-
-/// 書けなかった・ファイルがない・同期できていない文書を閉じるときのダイアログの題名。
-pub const CANNOT_CLOSE_TITLE: &str = "閉じられません";
-
-/// 閉じられないときのダイアログの、書かずに閉じるボタン。
-pub const CLOSE_WITHOUT_SAVING: &str = "保存せずに閉じる";
-
-/// 送り切りの返事が来なかった（画面に正本へ送れていない変更があるかもしれない）文書の、閉じられないときの本文。
-pub const UNSYNCED_MESSAGE: &str =
-    "本体と同期できていない変更があります。つながってから保存してください。";
 
 /// 確かめのダイアログ。ボタンは右から `save`（既定。Return）・`cancel`（Esc）・左端に `dont_save`（Cmd+D）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,27 +41,30 @@ pub struct Confirmation {
 pub fn confirmation(targets: &[Target]) -> Confirmation {
     if let [target] = targets {
         return Confirmation {
-            title: format!("“{}” への変更を保存しますか？", target.file_name),
-            body: CONFIRM_BODY.to_owned(),
-            save: SAVE,
-            dont_save: DONT_SAVE,
-            cancel: CANCEL,
+            title: tf("files.close.title", &[("name", &target.file_name)]),
+            body: t("files.close.body").to_owned(),
+            save: t("files.close.save"),
+            dont_save: t("files.close.dontSave"),
+            cancel: t("common.cancel"),
         };
     }
     let names: Vec<String> = targets.iter().map(|t| t.name.clone()).collect();
     let mut lines: Vec<String> = Vec::new();
     if names.len() > LISTED_NAMES {
         lines.extend(names.iter().take(LISTED_NAMES).cloned());
-        lines.push(format!("ほか {} 個", names.len() - LISTED_NAMES));
+        lines.push(tf(
+            "common.andMore",
+            &[("count", &(names.len() - LISTED_NAMES))],
+        ));
     } else {
         lines.extend(names.iter().cloned());
     }
     Confirmation {
-        title: format!("保存していない変更のある文書が {} 個あります", names.len()),
-        body: format!("{CONFIRM_BODY}\n\n{}", lines.join("\n")),
-        save: SAVE_ALL,
-        dont_save: DONT_SAVE,
-        cancel: CANCEL,
+        title: tf("files.close.titleMany", &[("count", &names.len())]),
+        body: format!("{}\n\n{}", t("files.close.body"), lines.join("\n")),
+        save: t("files.close.saveAll"),
+        dont_save: t("files.close.dontSave"),
+        cancel: t("common.cancel"),
     }
 }
 
@@ -104,10 +80,10 @@ pub struct CannotClose {
 impl CannotClose {
     fn new(body: String) -> Self {
         Self {
-            title: CANNOT_CLOSE_TITLE,
+            title: t("files.cannotClose.title"),
             body,
-            discard: CLOSE_WITHOUT_SAVING,
-            cancel: CANCEL,
+            discard: t("files.cannotClose.discard"),
+            cancel: t("common.cancel"),
         }
     }
 }
@@ -280,7 +256,7 @@ impl CloseFlow {
                     .save_status(&document)
                     .is_some_and(|status| status.missing);
                 debug_assert!(missing, "閉じられない理由がない");
-                MISSING_MESSAGE.to_owned()
+                t("files.missing").to_owned()
             }
         };
         Step::CannotClose {
@@ -327,8 +303,10 @@ impl CloseFlow {
             // 本文は `保存できません: {理由}`（ファイルがなくなっていれば「ファイルが見つかりません」）。
             self.problems.insert(document.to_owned(), e.message());
         } else if self.unsynced.contains(document) {
-            self.problems
-                .insert(document.to_owned(), UNSYNCED_MESSAGE.to_owned());
+            self.problems.insert(
+                document.to_owned(),
+                t("files.cannotClose.unsynced").to_owned(),
+            );
         }
     }
 

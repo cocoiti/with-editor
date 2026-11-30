@@ -8,14 +8,14 @@ import {
   messageNumber,
   receiptText,
 } from "./format";
+import { t } from "../i18n";
 
 /** 履歴の読み上げの名前。 */
-export const HISTORY_LABEL = "チャットの履歴";
+export const HISTORY_LABEL = t("chat.history");
 /** 1 件もないときに履歴の中央に出す案内。 */
-export const EMPTY_HINT =
-  "エージェントに頼みたいことを送ると、接続しているエージェントが読みます。文書は添付されません。エージェントは開いている文書から必要なものを読みます。";
+export const EMPTY_HINT = t("chat.emptyHint");
 /** 上にスクロールしているときに新しいメッセージが来たら出すボタン。 */
-export const NEW_MESSAGES_LABEL = "新しいメッセージ ↓";
+export const NEW_MESSAGES_LABEL = t("chat.newMessages");
 /** 下端からこれ以内なら一番下にいるとみなす（px）。 */
 export const BOTTOM_SLACK = 40;
 

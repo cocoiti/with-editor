@@ -33,7 +33,7 @@ use with_editor_core::{
     closing::{Answer, Step},
     files::{Notice, SaveAsError},
     save::{
-        Checked, MISSING_MESSAGE, OverwriteAnswer, SaveStatus, Saved, invalid_encoding_message,
+        Checked, OverwriteAnswer, SaveStatus, Saved, invalid_encoding_message,
         overwrite_confirmation, window_title,
     },
     sync::DocumentWindows,
@@ -744,7 +744,7 @@ async fn file_052_closing_while_missing_asks_and_closes_without_creating() -> an
         ),
         (
             "閉じられません",
-            MISSING_MESSAGE,
+            "ファイルが見つかりません",
             "保存せずに閉じる",
             "キャンセル"
         )

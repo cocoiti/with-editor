@@ -30,13 +30,13 @@
 //! 選ばれたら `crate::reopen::request` に渡す（`docs/spec/files.md` の「開き直す」）。
 //! そのあとの区切りの後の最後の「プリント…」は `crate::print::request` に渡し、前にあるウィンドウが選んでいるタブのある
 //! 文書のウィンドウのときだけ押せる（[`set_print_item_enabled`]。`docs/spec/editor.md` の「プリント」）。
-//! 「編集」の「すべてを選択」の後ろの区切りのあとのサブメニュー「検索」の項目（[`FIND_ITEMS`]）は、前にある文書の
+//! 「編集」の「すべてを選択」の後ろの区切りのあとのサブメニュー「検索」の項目（[`find_items()`]）は、前にある文書の
 //! ウィンドウに項目ごとのイベントを送り、画面が選んでいるタブのエディタの検索と置換に効かせる。前に文書のウィンドウが
 //! ないときは押せない（[`set_find_items_enabled`]。`docs/spec/editor.md` の「検索」）。
 //! 「編集」の最後の「コメントを追加」は、前にある文書のウィンドウの選んでいるタブで文字を選んでいる（表で表示して
 //! いない）ときだけ押せる（`commands::comments::comment_target`）。エディタのコンテキストメニューの
 //! 「コメントを追加」（[`EDITOR_ADD_COMMENT`]）と同じく、前にある文書のウィンドウに [`MENU_ADD_COMMENT`] を送る。
-//! その後の区切りのあとのサブメニュー「エージェントの編集」の項目（[`AGENT_EDIT_ITEMS`]）は、前にある文書のウィンドウに
+//! その後の区切りのあとのサブメニュー「エージェントの編集」の項目（[`agent_edit_items()`]）は、前にある文書のウィンドウに
 //! 項目ごとのイベントを送り、画面が選んでいるタブのエディタのカーソルに効かせる。押せるかは前にある文書のウィンドウが
 //! 知らせたもの（`commands::agent_edits::agent_edit_target`）に合わせる（[`set_agent_edit_items`]。
 //! `docs/spec/agent-edits.md` の「メニューとキー」）。
@@ -53,9 +53,10 @@ use tauri::{
         Submenu, SubmenuBuilder,
     },
 };
+use with_editor_core::i18n::t;
 
 use with_editor_core::{
-    relaunch, reopen, revert,
+    relaunch, reopen,
     server::EditorSettingsChange,
     settings::{EditorSettings, MAX_EDITOR_FONT_SIZE, MIN_EDITOR_FONT_SIZE},
     text::Charset,
@@ -133,86 +134,99 @@ pub const MENU_COMMENTS: &str = "menu-comments";
 pub const MENU_ADD_COMMENT: &str = "menu-add-comment";
 
 /// 「編集」の「検索」のサブメニューの名前。
-pub const FIND_MENU_LABEL: &str = "検索";
+pub fn find_menu_label() -> &'static str {
+    t("menu.edit.findMenu")
+}
 
 /// 「検索」のサブメニューの項目（名前, ID, ショートカット, 前にある文書のウィンドウに送るイベント）。この順に並べる
 /// （docs/spec/app.md の「メニュー」・docs/spec/editor.md の「メニューとキー」）。画面は選んでいるタブに効かせる。
-pub const FIND_ITEMS: [(&str, &str, &str, &str); 5] = [
-    ("検索…", id::FIND, "CmdOrCtrl+F", "menu-find"),
-    (
-        "検索と置換…",
-        id::FIND_REPLACE,
-        "CmdOrCtrl+Alt+F",
-        "menu-find-replace",
-    ),
-    ("次を検索", id::FIND_NEXT, "CmdOrCtrl+G", "menu-find-next"),
-    (
-        "前を検索",
-        id::FIND_PREVIOUS,
-        "CmdOrCtrl+Shift+G",
-        "menu-find-previous",
-    ),
-    (
-        "選択部分を検索に使用",
-        id::USE_SELECTION_FOR_FIND,
-        "CmdOrCtrl+E",
-        "menu-use-selection-for-find",
-    ),
-];
+pub fn find_items() -> [(&'static str, &'static str, &'static str, &'static str); 5] {
+    [
+        (t("menu.edit.find"), id::FIND, "CmdOrCtrl+F", "menu-find"),
+        (
+            t("menu.edit.findReplace"),
+            id::FIND_REPLACE,
+            "CmdOrCtrl+Alt+F",
+            "menu-find-replace",
+        ),
+        (
+            t("menu.edit.findNext"),
+            id::FIND_NEXT,
+            "CmdOrCtrl+G",
+            "menu-find-next",
+        ),
+        (
+            t("menu.edit.findPrevious"),
+            id::FIND_PREVIOUS,
+            "CmdOrCtrl+Shift+G",
+            "menu-find-previous",
+        ),
+        (
+            t("menu.edit.useSelectionForFind"),
+            id::USE_SELECTION_FOR_FIND,
+            "CmdOrCtrl+E",
+            "menu-use-selection-for-find",
+        ),
+    ]
+}
 
 /// メニューの項目の ID が「検索」の項目のものなら、前にある文書のウィンドウに送るイベント。
 pub fn find_event(item_id: &str) -> Option<&'static str> {
-    FIND_ITEMS
+    find_items()
         .iter()
         .find(|(_, id, _, _)| *id == item_id)
         .map(|(_, _, _, event)| *event)
 }
 
 /// 「編集」の「エージェントの編集」のサブメニューの名前。
-pub const AGENT_EDIT_MENU_LABEL: &str = "エージェントの編集";
+pub fn agent_edit_menu_label() -> &'static str {
+    t("menu.agentEdits")
+}
 
 /// 「エージェントの編集」のサブメニューの項目（名前, ID, ショートカット, 前にある文書のウィンドウに送るイベント）。この順に
 /// 並べ、2 つ目の後ろに区切りを置く（docs/spec/app.md の「メニュー」・docs/spec/agent-edits.md の「メニューとキー」）。
 /// キーは macOS の標準の編集のキー（Option+Delete・Cmd+Delete など）と重ならない。
-pub const AGENT_EDIT_ITEMS: [(&str, &str, &str, &str); 4] = [
-    (
-        "次のエージェントの編集",
-        id::AGENT_EDIT_NEXT,
-        "CmdOrCtrl+Alt+]",
-        "menu-agent-edit-next",
-    ),
-    (
-        "前のエージェントの編集",
-        id::AGENT_EDIT_PREVIOUS,
-        "CmdOrCtrl+Alt+[",
-        "menu-agent-edit-previous",
-    ),
-    (
-        "確認済みにする",
-        id::AGENT_EDIT_CONFIRM,
-        "CmdOrCtrl+Alt+Enter",
-        "menu-agent-edit-confirm",
-    ),
-    (
-        "取り消す",
-        id::AGENT_EDIT_REVERT,
-        "CmdOrCtrl+Alt+Backspace",
-        "menu-agent-edit-revert",
-    ),
-];
+pub fn agent_edit_items() -> [(&'static str, &'static str, &'static str, &'static str); 4] {
+    [
+        (
+            t("menu.edit.agentEditNext"),
+            id::AGENT_EDIT_NEXT,
+            "CmdOrCtrl+Alt+]",
+            "menu-agent-edit-next",
+        ),
+        (
+            t("menu.edit.agentEditPrevious"),
+            id::AGENT_EDIT_PREVIOUS,
+            "CmdOrCtrl+Alt+[",
+            "menu-agent-edit-previous",
+        ),
+        (
+            t("menu.edit.agentEditConfirm"),
+            id::AGENT_EDIT_CONFIRM,
+            "CmdOrCtrl+Alt+Enter",
+            "menu-agent-edit-confirm",
+        ),
+        (
+            t("menu.edit.agentEditRevert"),
+            id::AGENT_EDIT_REVERT,
+            "CmdOrCtrl+Alt+Backspace",
+            "menu-agent-edit-revert",
+        ),
+    ]
+}
 
-/// [`AGENT_EDIT_ITEMS`] のうち、区切りの前に置く項目の数。
+/// [`agent_edit_items()`] のうち、区切りの前に置く項目の数。
 const AGENT_EDIT_ITEMS_BEFORE_SEPARATOR: usize = 2;
 
 /// メニューの項目の ID が「エージェントの編集」の項目のものなら、前にある文書のウィンドウに送るイベント。
 pub fn agent_edit_event(item_id: &str) -> Option<&'static str> {
-    AGENT_EDIT_ITEMS
+    agent_edit_items()
         .iter()
         .find(|(_, id, _, _)| *id == item_id)
         .map(|(_, _, _, event)| *event)
 }
 
-/// 前にある文書のウィンドウが知らせた `target`（前に文書のウィンドウがなければ `None`）での、[`AGENT_EDIT_ITEMS`] の順の
+/// 前にある文書のウィンドウが知らせた `target`（前に文書のウィンドウがなければ `None`）での、[`agent_edit_items()`] の順の
 /// 押せるか。
 pub fn agent_edit_item_states(target: Option<AgentEditTarget>) -> [bool; 4] {
     let target = target.unwrap_or_default();
@@ -220,7 +234,9 @@ pub fn agent_edit_item_states(target: Option<AgentEditTarget>) -> [bool; 4] {
 }
 
 /// 「コメントを追加」の名前とショートカット（docs/spec/comments.md の「付ける」）。
-pub const ADD_COMMENT_LABEL: &str = "コメントを追加";
+pub fn add_comment_label() -> &'static str {
+    t("comments.add")
+}
 pub const ADD_COMMENT_ACCELERATOR: &str = "CmdOrCtrl+Shift+K";
 
 /// エディタのコンテキストメニュー（`commands::comments::editor_context_menu`）の「コメントを追加」の ID。
@@ -231,10 +247,12 @@ pub const MENU_VIEW_TABLE: &str = "menu-view-table";
 pub const MENU_VIEW_TEXT: &str = "menu-view-text";
 
 /// 「表示」の先頭の、表の文書の出し方の項目（名前, ID）。この順に並べ、ショートカットは付けない（docs/spec/table.md）。
-pub const VIEW_MODE_ITEMS: [(&str, &str); 2] = [
-    ("表で表示", id::VIEW_TABLE),
-    ("テキストで表示", id::VIEW_TEXT),
-];
+pub fn view_mode_items() -> [(&'static str, &'static str); 2] {
+    [
+        (t("menu.view.table"), id::VIEW_TABLE),
+        (t("table.showText"), id::VIEW_TEXT),
+    ]
+}
 
 /// 表の文書のタブの中身の出し方（画面が `document_view_mode` で知らせる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -245,7 +263,7 @@ pub enum ViewMode {
 }
 
 /// 前にある文書のウィンドウの選んでいるタブの出し方 `mode`（表の文書でない・前に文書のウィンドウがないときは
-/// `None`）での、「表で表示」「テキストで表示」の（押せるか, チェック）。[`VIEW_MODE_ITEMS`] の順。
+/// `None`）での、「表で表示」「テキストで表示」の（押せるか, チェック）。[`view_mode_items()`] の順。
 pub fn view_mode_states(mode: Option<ViewMode>) -> [(bool, bool); 2] {
     let enabled = mode.is_some();
     [
@@ -260,14 +278,16 @@ pub const MENU_PREVIEW_SPLIT: &str = "menu-preview-split";
 pub const MENU_PREVIEW_ONLY: &str = "menu-preview-only";
 
 /// 「表示」の、表の出し方の項目のあとの、Markdown の文書のプレビューの項目（名前, ID, ショートカット）。この順に並べる。
-pub const PREVIEW_ITEMS: [(&str, &str, Option<&str>); 2] = [
-    (
-        "プレビューを横に表示",
-        id::PREVIEW_SPLIT,
-        Some("CmdOrCtrl+Shift+V"),
-    ),
-    ("プレビューだけを表示", id::PREVIEW_ONLY, None),
-];
+pub fn preview_items() -> [(&'static str, &'static str, Option<&'static str>); 2] {
+    [
+        (
+            t("menu.view.previewSplit"),
+            id::PREVIEW_SPLIT,
+            Some("CmdOrCtrl+Shift+V"),
+        ),
+        (t("menu.view.previewOnly"), id::PREVIEW_ONLY, None),
+    ]
+}
 
 /// Markdown の文書のタブの中身の出し方（画面が `document_preview_mode` で知らせる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -283,7 +303,7 @@ pub enum PreviewMode {
 
 /// 前にある文書のウィンドウの選んでいるタブのプレビューの出し方 `mode`（Markdown の文書でない・前に文書の
 /// ウィンドウがないときは `None`）での、「プレビューを横に表示」「プレビューだけを表示」の（押せるか, チェック）。
-/// [`PREVIEW_ITEMS`] の順。
+/// [`preview_items()`] の順。
 pub fn preview_mode_states(mode: Option<PreviewMode>) -> [(bool, bool); 2] {
     let enabled = mode.is_some();
     [
@@ -318,24 +338,34 @@ struct TableContextChoice<'a> {
 
 /// 「表示」のほかの項目（名前, ID, ショートカット）。前にある文書のウィンドウに効く（docs/spec/agent-edits.md の「編集の一覧」）。
 /// 右の欄の「エージェントの編集」「コメント」（docs/spec/comments.md の「右の欄のコメント」）の順。
-pub const VIEW_ITEMS: [(&str, &str, &str); 2] = [
-    ("エージェントの編集", id::AGENT_EDITS, "CmdOrCtrl+Shift+E"),
-    ("コメント", id::COMMENTS, "CmdOrCtrl+Alt+Shift+A"),
-];
+pub fn view_items() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        (t("menu.agentEdits"), id::AGENT_EDITS, "CmdOrCtrl+Shift+E"),
+        (
+            t("menu.view.comments"),
+            id::COMMENTS,
+            "CmdOrCtrl+Alt+Shift+A",
+        ),
+    ]
+}
 
 /// 「表示」の、プレビューの項目のあとの、エディタの文字の大きさの項目（名前, ID, ショートカット）。この順に並べる
 /// （docs/spec/editor.md の「拡大と縮小」）。
-pub const ZOOM_ITEMS: [(&str, &str, &str); 3] = [
-    ("拡大", id::ZOOM_IN, "CmdOrCtrl+="),
-    ("縮小", id::ZOOM_OUT, "CmdOrCtrl+-"),
-    ("実際のサイズ", id::ACTUAL_SIZE, "CmdOrCtrl+0"),
-];
+pub fn zoom_items() -> [(&'static str, &'static str, &'static str); 3] {
+    [
+        (t("menu.view.zoomIn"), id::ZOOM_IN, "CmdOrCtrl+="),
+        (t("menu.view.zoomOut"), id::ZOOM_OUT, "CmdOrCtrl+-"),
+        (t("menu.view.actualSize"), id::ACTUAL_SIZE, "CmdOrCtrl+0"),
+    ]
+}
 
 /// 「表示」の、大きさの項目のあとの、行の折り返しを切り替えるチェックの項目（名前, ID, ショートカット）
 /// （docs/spec/editor.md の「折り返し」）。
-pub const LINE_WRAPPING_ITEM: (&str, &str, &str) = ("行を折り返す", id::LINE_WRAPPING, "Alt+Z");
+pub fn line_wrapping_item() -> (&'static str, &'static str, &'static str) {
+    (t("menu.view.lineWrapping"), id::LINE_WRAPPING, "Alt+Z")
+}
 
-/// 大きさが `size` のときの「拡大」「縮小」「実際のサイズ」を押せるか（[`ZOOM_ITEMS`] の順）。36 では「拡大」を、
+/// 大きさが `size` のときの「拡大」「縮小」「実際のサイズ」を押せるか（[`zoom_items()`] の順）。36 では「拡大」を、
 /// 9 では「縮小」を押せない。「実際のサイズ」はいつも押せる。
 pub fn zoom_item_states(size: u8) -> [bool; 3] {
     [
@@ -358,21 +388,25 @@ pub fn editor_display_change(item_id: &str) -> Option<EditorSettingsChange> {
 
 /// 「表示」の最後の、チャットのウィンドウを開く項目（名前, ID, ショートカット）。前にどのウィンドウがあっても押せる
 /// （docs/spec/chat.md の「チャットのウィンドウ」）。
-pub const CHAT_ITEM: (&str, &str, &str) = ("チャット", id::CHAT, "Ctrl+Cmd+I");
+pub fn chat_item() -> (&'static str, &'static str, &'static str) {
+    (t("menu.view.chat"), id::CHAT, "Ctrl+Cmd+I")
+}
 
 /// 最上位のメニューの名前（並びの順）。
-pub const TOP_LEVEL: [&str; 6] = [
-    "with-editor",
-    "ファイル",
-    "編集",
-    "表示",
-    "ウィンドウ",
-    "ヘルプ",
-];
+pub fn top_level() -> [&'static str; 6] {
+    [
+        "with-editor",
+        t("menu.file"),
+        t("menu.edit"),
+        t("menu.view"),
+        t("menu.window"),
+        t("menu.help"),
+    ]
+}
 
 /// アプリのメニューを組み立てる。
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
-    let [app_name, file, edit, view, window, help] = TOP_LEVEL;
+    let [app_name, file, edit, view, window, help] = top_level();
     Menu::with_items(
         app,
         &[
@@ -422,21 +456,23 @@ impl AppItem {
     /// 名前とショートカット（区切りは `None`）。OS の既定の項目のショートカットは OS が付ける（muda の既定と同じ）。
     pub fn label(self) -> Option<(&'static str, Option<&'static str>)> {
         Some(match self {
-            Self::About => (ABOUT_LABEL, None),
-            Self::Settings => ("設定…", Some("CmdOrCtrl+,")),
-            Self::Connection => ("MCP の接続情報", None),
-            Self::Services => ("サービス", None),
-            Self::Hide => ("with-editor を隠す", Some("CmdOrCtrl+H")),
-            Self::HideOthers => ("ほかを隠す", Some("Alt+CmdOrCtrl+H")),
-            Self::ShowAll => ("すべてを表示", None),
-            Self::Quit => (QUIT_LABEL, Some("CmdOrCtrl+Q")),
+            Self::About => (about_label(), None),
+            Self::Settings => (t("menu.app.settings"), Some("CmdOrCtrl+,")),
+            Self::Connection => (t("menu.app.connection"), None),
+            Self::Services => (t("menu.app.services"), None),
+            Self::Hide => (t("menu.app.hide"), Some("CmdOrCtrl+H")),
+            Self::HideOthers => (t("menu.app.hideOthers"), Some("Alt+CmdOrCtrl+H")),
+            Self::ShowAll => (t("menu.app.showAll"), None),
+            Self::Quit => (quit_label(), Some("CmdOrCtrl+Q")),
             Self::Separator => return None,
         })
     }
 }
 
 /// 「with-editor について」の名前。
-pub const ABOUT_LABEL: &str = "with-editor について";
+pub fn about_label() -> &'static str {
+    t("menu.app.about")
+}
 
 /// 「with-editor について」で出す枠の中身: 名前・版（アプリの版）・アイコン。著作権の行は出さない（`copyright` を
 /// 渡さず、tauri.conf.json にも書かない）。
@@ -479,7 +515,7 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu
             // 終了の前に未保存を確かめる処理（docs/spec/app.md の「起動と終了」）を挟めるよう、OS の既定の項目にしない。
             AppItem::Quit => menu
                 .item(
-                    &MenuItemBuilder::with_id(id::QUIT, QUIT_LABEL)
+                    &MenuItemBuilder::with_id(id::QUIT, quit_label())
                         .accelerator(accelerator)
                         .build(app)?,
                 )
@@ -501,7 +537,7 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu
 /// 最上位の「ヘルプ」を macOS のヘルプのメニュー（`NSApp.helpMenu`）にし、OS にメニューの項目を探す欄を出させる。
 /// 名前が「Help」でないので OS は自分では見つけない。メニューを OS に渡したあと、main thread で呼ぶ。
 pub fn set_help_menu<R: Runtime>(app: &AppHandle<R>) {
-    let help = TOP_LEVEL[TOP_LEVEL.len() - 1];
+    let help = top_level()[top_level().len() - 1];
     let Some(menu) = app.menu() else {
         return;
     };
@@ -518,7 +554,9 @@ pub fn set_help_menu<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// 「with-editor を終了」の名前。
-pub const QUIT_LABEL: &str = "with-editor を終了";
+pub fn quit_label() -> &'static str {
+    t("menu.app.quit")
+}
 
 /// Option を押している間だけ出る終了の項目のショートカット。
 pub const QUIT_ALTERNATE_ACCELERATOR: &str = "Alt+CmdOrCtrl+Q";
@@ -573,61 +611,89 @@ fn mark_alternate(labels: &[&str]) {
 }
 
 /// 「ファイル」の先頭の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md・docs/spec/folders.md）。
-pub const FILE_ITEMS: [(&str, &str, &str); 3] = [
-    ("新規作成", id::NEW_FILE, "CmdOrCtrl+N"),
-    ("開く…", id::OPEN_FILE, "CmdOrCtrl+O"),
-    ("フォルダを開く…", id::OPEN_FOLDER, "CmdOrCtrl+Shift+O"),
-];
+pub fn file_items() -> [(&'static str, &'static str, &'static str); 3] {
+    [
+        (t("menu.file.new"), id::NEW_FILE, "CmdOrCtrl+N"),
+        (t("menu.file.open"), id::OPEN_FILE, "CmdOrCtrl+O"),
+        (
+            t("menu.file.openFolder"),
+            id::OPEN_FOLDER,
+            "CmdOrCtrl+Shift+O",
+        ),
+    ]
+}
 
 /// 「表示」の先頭の、サイドバーを隠す・出す項目の名前（出しているとき, 隠しているとき）とショートカット
 /// （docs/spec/folders.md の「出す・隠す・幅」。macOS の HIG の標準）。
-pub const SIDEBAR_LABELS: (&str, &str) = ("サイドバーを隠す", "サイドバーを表示");
+pub fn sidebar_labels() -> (&'static str, &'static str) {
+    (t("menu.view.hideSidebar"), t("menu.view.showSidebar"))
+}
 pub const SIDEBAR_ACCELERATOR: &str = "Ctrl+Cmd+S";
 
 /// 前にあるウィンドウのサイドバーの状態 `visible`（フォルダのウィンドウでなければ `None`）での、サイドバーの項目の
 /// （名前, 押せるか）。
 pub fn sidebar_item_state(visible: Option<bool>) -> (&'static str, bool) {
     match visible {
-        Some(true) => (SIDEBAR_LABELS.0, true),
-        Some(false) => (SIDEBAR_LABELS.1, true),
-        None => (SIDEBAR_LABELS.1, false),
+        Some(true) => (sidebar_labels().0, true),
+        Some(false) => (sidebar_labels().1, true),
+        None => (sidebar_labels().1, false),
     }
 }
 
 /// 「ファイル」の、区切りのあとの文書の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md）。
 /// 前にある文書のウィンドウ（「タブを閉じる」「保存」はその選んでいるタブの文書）に効く。「すべて保存」は、
 /// すべての文書のウィンドウのすべてのタブの文書に効く。
-pub const DOCUMENT_ITEMS: [(&str, &str, &str); 4] = [
-    ("タブを閉じる", id::CLOSE_TAB, "CmdOrCtrl+W"),
-    ("ウィンドウを閉じる", id::CLOSE_WINDOW, "CmdOrCtrl+Shift+W"),
-    ("保存", id::SAVE, "CmdOrCtrl+S"),
-    ("すべて保存", id::SAVE_ALL, "CmdOrCtrl+Alt+S"),
-];
+pub fn document_items() -> [(&'static str, &'static str, &'static str); 4] {
+    [
+        (t("menu.file.closeTab"), id::CLOSE_TAB, "CmdOrCtrl+W"),
+        (
+            t("menu.file.closeWindow"),
+            id::CLOSE_WINDOW,
+            "CmdOrCtrl+Shift+W",
+        ),
+        (t("menu.file.save"), id::SAVE, "CmdOrCtrl+S"),
+        (t("menu.file.saveAll"), id::SAVE_ALL, "CmdOrCtrl+Alt+S"),
+    ]
+}
 
 /// 「ファイル」の、「すべて保存」のすぐ後の項目（名前, ID, ショートカット）。この順に並べる（docs/spec/files.md の
 /// 「別名で保存と複製」）。前にある文書のウィンドウの選んでいるタブの文書に効き、文書のウィンドウが 1 つもないときは
 /// 押せない（[`set_save_as_items_enabled`]）。「複製…」にはキーを当てない。
-pub const SAVE_AS_ITEMS: [(&str, &str, Option<&str>); 2] = [
-    ("別名で保存…", id::SAVE_AS, Some("CmdOrCtrl+Shift+S")),
-    ("複製…", id::DUPLICATE, None),
-];
+pub fn save_as_items() -> [(&'static str, &'static str, Option<&'static str>); 2] {
+    [
+        (
+            t("menu.file.saveAs"),
+            id::SAVE_AS,
+            Some("CmdOrCtrl+Shift+S"),
+        ),
+        (t("menu.file.duplicate"), id::DUPLICATE, None),
+    ]
+}
 
 /// 「ファイル」の、「複製…」のすぐ後の項目（名前, ID, ショートカット）。この順に並べ、どちらにもキーを当てない
 /// （docs/spec/files.md の「名称変更と移動」）。前にある文書のウィンドウの選んでいるタブの文書に効き、「別名で保存…」を
 /// 押せないときと、その文書に `ファイルが見つかりません` の帯が出ているときは押せない（[`set_relocate_items_enabled`]）。
-pub const RELOCATE_ITEMS: [(&str, &str, Option<&str>); 2] =
-    [("名称変更…", id::RENAME, None), ("移動…", id::MOVE, None)];
+pub fn relocate_items() -> [(&'static str, &'static str, Option<&'static str>); 2] {
+    [
+        (t("menu.file.rename"), id::RENAME, None),
+        (t("menu.file.move"), id::MOVE, None),
+    ]
+}
 
 /// 「ファイル」の、「移動…」のすぐ後の項目（名前, ID）。キーを当てない（docs/spec/files.md の「最後に保存した版に
 /// 戻す」）。前にある文書のウィンドウの選んでいるタブの文書に効き、「名称変更…」を押せるときのうえ、その文書が未保存の
 /// ときだけ押せる（[`set_revert_item_enabled`]）。
-pub const REVERT_ITEM: (&str, &str) = (revert::MENU_LABEL, id::REVERT);
+pub fn revert_item() -> (&'static str, &'static str) {
+    (t("menu.file.revert"), id::REVERT)
+}
 
 /// 「名称変更…」を選んだら、前にある文書のウィンドウに送るイベント。画面がそのウィンドウの中に名称変更の枠を出す。
 pub const MENU_RENAME: &str = "menu-rename";
 
 /// 「ファイル」の最後の、文字コードを指定して開き直すサブメニューの名前。
-pub const REOPEN_MENU_LABEL: &str = "文字コードを指定して開き直す";
+pub fn reopen_menu_label() -> &'static str {
+    t("encoding.reopenWith")
+}
 
 /// 開き直すサブメニューの項目の ID の頭。後ろに文字コードの名前を付ける（`reopen-encoding:Shift_JIS`）。
 pub const REOPEN_PREFIX: &str = "reopen-encoding:";
@@ -645,7 +711,9 @@ pub fn reopen_choice(item_id: &str) -> Option<Charset> {
 /// 「ファイル」の最後の、区切りのあとの項目（名前, ID, ショートカット）（docs/spec/app.md の「メニュー」・
 /// docs/spec/editor.md の「プリント」）。前にあるウィンドウが文書のウィンドウで、選んでいるタブがあるときだけ押せる
 /// （[`set_print_item_enabled`]）。
-pub const PRINT_ITEM: (&str, &str, &str) = ("プリント…", id::PRINT, "CmdOrCtrl+P");
+pub fn print_item() -> (&'static str, &'static str, &'static str) {
+    (t("menu.file.print"), id::PRINT, "CmdOrCtrl+P")
+}
 
 /// 前にある文書のウィンドウ（`front`。なければ `None`）と、そのウィンドウがタブが 0 個のフォルダのウィンドウか
 /// （`empty`）での、「プリント…」を押せるか。
@@ -655,10 +723,16 @@ pub fn print_item_enabled(front: Option<&str>, empty: bool) -> bool {
 
 /// 「ウィンドウ」の先頭のタブの項目（名前, ID, ショートカット）。この順に並べる（docs/spec/app.md の「メニュー」）。
 /// Cmd+Shift+]・Cmd+Shift+[ でも同じ動きにする（画面がキーを受け取る）。
-pub const TAB_ITEMS: [(&str, &str, &str); 2] = [
-    ("次のタブを表示", id::NEXT_TAB, "Ctrl+Tab"),
-    ("前のタブを表示", id::PREVIOUS_TAB, "Ctrl+Shift+Tab"),
-];
+pub fn tab_items() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        (t("menu.window.nextTab"), id::NEXT_TAB, "Ctrl+Tab"),
+        (
+            t("menu.window.previousTab"),
+            id::PREVIOUS_TAB,
+            "Ctrl+Shift+Tab",
+        ),
+    ]
+}
 
 /// 「新規作成」「開く…」「フォルダを開く…」「最近使った項目を開く」・区切り・「タブを閉じる」「ウィンドウを閉じる」「保存」
 /// 「すべて保存」「別名で保存…」「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」・区切り・「文字コードを指定して
@@ -671,29 +745,29 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
             .build(app)
     };
     let mut menu = SubmenuBuilder::new(app, name);
-    for entry in FILE_ITEMS {
+    for entry in file_items() {
         menu = menu.item(&item(entry)?);
     }
     // 開始ウィンドウだけのときも押せる。中身は `crate::recent::update_menu` が入れる。
     menu = menu.item(&crate::recent::build_menu(app)?).separator();
-    for entry in DOCUMENT_ITEMS {
+    for entry in document_items() {
         menu = menu.item(&item(entry)?);
     }
-    for (text, item_id, accelerator) in SAVE_AS_ITEMS.into_iter().chain(RELOCATE_ITEMS) {
+    for (text, item_id, accelerator) in save_as_items().into_iter().chain(relocate_items()) {
         let mut entry = MenuItemBuilder::with_id(item_id, text).enabled(false);
         if let Some(accelerator) = accelerator {
             entry = entry.accelerator(accelerator);
         }
         menu = menu.item(&entry.build(app)?);
     }
-    let (text, item_id) = REVERT_ITEM;
+    let (text, item_id) = revert_item();
     menu = menu.item(
         &MenuItemBuilder::with_id(item_id, text)
             .enabled(false)
             .build(app)?,
     );
     let mut reopen_menu =
-        SubmenuBuilder::with_id(app, REOPEN_PREFIX, REOPEN_MENU_LABEL).enabled(false);
+        SubmenuBuilder::with_id(app, REOPEN_PREFIX, reopen_menu_label()).enabled(false);
     for choice in reopen::choices(None) {
         if choice.separator_before {
             reopen_menu = reopen_menu.separator();
@@ -704,7 +778,7 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .build(app)?,
         );
     }
-    let (text, item_id, accelerator) = PRINT_ITEM;
+    let (text, item_id, accelerator) = print_item();
     menu.separator()
         .item(&reopen_menu.build()?)
         .separator()
@@ -720,25 +794,28 @@ fn file_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
 fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     SubmenuBuilder::new(app, name)
         .item(
-            &MenuItemBuilder::with_id(id::UNDO, "取り消す")
+            &MenuItemBuilder::with_id(id::UNDO, t("menu.edit.undo"))
                 .accelerator("CmdOrCtrl+Z")
                 .build(app)?,
         )
         .item(
-            &MenuItemBuilder::with_id(id::REDO, "やり直す")
+            &MenuItemBuilder::with_id(id::REDO, t("menu.edit.redo"))
                 .accelerator("CmdOrCtrl+Shift+Z")
                 .build(app)?,
         )
         .separator()
-        .item(&PredefinedMenuItem::cut(app, Some("カット"))?)
-        .item(&PredefinedMenuItem::copy(app, Some("コピー"))?)
-        .item(&PredefinedMenuItem::paste(app, Some("ペースト"))?)
-        .item(&PredefinedMenuItem::select_all(app, Some("すべてを選択"))?)
+        .item(&PredefinedMenuItem::cut(app, Some(t("menu.edit.cut")))?)
+        .item(&PredefinedMenuItem::copy(app, Some(t("menu.edit.copy")))?)
+        .item(&PredefinedMenuItem::paste(app, Some(t("menu.edit.paste")))?)
+        .item(&PredefinedMenuItem::select_all(
+            app,
+            Some(t("menu.edit.selectAll")),
+        )?)
         .separator()
         .item(&find_menu(app)?)
         .separator()
         .item(
-            &MenuItemBuilder::with_id(id::ADD_COMMENT, ADD_COMMENT_LABEL)
+            &MenuItemBuilder::with_id(id::ADD_COMMENT, add_comment_label())
                 .accelerator(ADD_COMMENT_ACCELERATOR)
                 .enabled(false)
                 .build(app)?,
@@ -750,8 +827,8 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
 
 /// 「編集」の「エージェントの編集」のサブメニュー。開いたときは項目を押せない（[`set_agent_edit_items`]）。
 fn agent_edit_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
-    let mut menu = SubmenuBuilder::with_id(app, id::AGENT_EDIT_MENU, AGENT_EDIT_MENU_LABEL);
-    for (index, (text, item_id, accelerator, _)) in AGENT_EDIT_ITEMS.into_iter().enumerate() {
+    let mut menu = SubmenuBuilder::with_id(app, id::AGENT_EDIT_MENU, agent_edit_menu_label());
+    for (index, (text, item_id, accelerator, _)) in agent_edit_items().into_iter().enumerate() {
         if index == AGENT_EDIT_ITEMS_BEFORE_SEPARATOR {
             menu = menu.separator();
         }
@@ -767,8 +844,8 @@ fn agent_edit_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> 
 
 /// 「編集」の「検索」のサブメニュー。開いたときは項目を押せない（[`set_find_items_enabled`]）。
 fn find_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
-    let mut menu = SubmenuBuilder::with_id(app, id::FIND_MENU, FIND_MENU_LABEL);
-    for (text, item_id, accelerator, _) in FIND_ITEMS {
+    let mut menu = SubmenuBuilder::with_id(app, id::FIND_MENU, find_menu_label());
+    for (text, item_id, accelerator, _) in find_items() {
         menu = menu.item(
             &MenuItemBuilder::with_id(item_id, text)
                 .accelerator(accelerator)
@@ -795,7 +872,7 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .build(app)?,
         )
         .separator();
-    for (text, item_id) in VIEW_MODE_ITEMS {
+    for (text, item_id) in view_mode_items() {
         menu = menu.item(
             &CheckMenuItemBuilder::with_id(item_id, text)
                 .enabled(false)
@@ -804,7 +881,7 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         );
     }
     menu = menu.separator();
-    for (text, item_id, accelerator) in PREVIEW_ITEMS {
+    for (text, item_id, accelerator) in preview_items() {
         let mut item = CheckMenuItemBuilder::with_id(item_id, text)
             .enabled(false)
             .checked(false);
@@ -815,14 +892,14 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
     }
     menu = menu.separator();
     // 押せるかとチェックは、設定を読んだあとに合わせる（set_editor_display_items）。
-    for (text, item_id, accelerator) in ZOOM_ITEMS {
+    for (text, item_id, accelerator) in zoom_items() {
         menu = menu.item(
             &MenuItemBuilder::with_id(item_id, text)
                 .accelerator(accelerator)
                 .build(app)?,
         );
     }
-    let (text, item_id, accelerator) = LINE_WRAPPING_ITEM;
+    let (text, item_id, accelerator) = line_wrapping_item();
     menu = menu.separator().item(
         &CheckMenuItemBuilder::with_id(item_id, text)
             .accelerator(accelerator)
@@ -830,14 +907,14 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
             .build(app)?,
     );
     menu = menu.separator();
-    for (text, item_id, accelerator) in VIEW_ITEMS {
+    for (text, item_id, accelerator) in view_items() {
         menu = menu.item(
             &MenuItemBuilder::with_id(item_id, text)
                 .accelerator(accelerator)
                 .build(app)?,
         );
     }
-    let (text, item_id, accelerator) = CHAT_ITEM;
+    let (text, item_id, accelerator) = chat_item();
     menu.separator()
         .item(
             &MenuItemBuilder::with_id(item_id, text)
@@ -851,7 +928,7 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
 /// 文書のウィンドウにタブが 2 つ以上あるときだけ押せる（[`set_tab_items_enabled`]）。開いたときは押せない。
 fn window_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu<R>> {
     let mut menu = SubmenuBuilder::new(app, name);
-    for (text, item_id, accelerator) in TAB_ITEMS {
+    for (text, item_id, accelerator) in tab_items() {
         menu = menu.item(
             &MenuItemBuilder::with_id(item_id, text)
                 .accelerator(accelerator)
@@ -860,12 +937,18 @@ fn window_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Subm
         );
     }
     menu.separator()
-        .item(&PredefinedMenuItem::minimize(app, Some("しまう"))?)
-        .item(&PredefinedMenuItem::maximize(app, Some("拡大／縮小"))?)
+        .item(&PredefinedMenuItem::minimize(
+            app,
+            Some(t("menu.window.minimize")),
+        )?)
+        .item(&PredefinedMenuItem::maximize(
+            app,
+            Some(t("menu.window.zoom")),
+        )?)
         .separator()
         .item(&PredefinedMenuItem::bring_all_to_front(
             app,
-            Some("すべてを手前に移動"),
+            Some(t("menu.window.bringAllToFront")),
         )?)
         .build()
 }
@@ -1050,7 +1133,7 @@ pub fn set_tab_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
         return;
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
-        for (_, item_id, _) in TAB_ITEMS {
+        for (_, item_id, _) in tab_items() {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -1091,7 +1174,7 @@ pub fn set_document_view_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: 
         return;
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
-        for (_, item_id, _) in VIEW_ITEMS {
+        for (_, item_id, _) in view_items() {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -1112,7 +1195,7 @@ pub fn set_save_as_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool, 
         return;
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
-        for (_, item_id, _) in SAVE_AS_ITEMS {
+        for (_, item_id, _) in save_as_items() {
             let enabled = enabled && (item_id != id::DUPLICATE || duplicable);
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
@@ -1133,7 +1216,7 @@ pub fn set_relocate_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool)
         return;
     };
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
-        for (_, item_id, _) in RELOCATE_ITEMS {
+        for (_, item_id, _) in relocate_items() {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -1195,7 +1278,7 @@ pub fn set_find_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
         let Some(find) = find.as_submenu() else {
             continue;
         };
-        for (_, item_id, _, _) in FIND_ITEMS {
+        for (_, item_id, _, _) in find_items() {
             if let Some(item) = find.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -1206,7 +1289,7 @@ pub fn set_find_items_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     }
 }
 
-/// 「編集」の「エージェントの編集」の項目を、[`AGENT_EDIT_ITEMS`] の順の押せるか `states` に合わせる。
+/// 「編集」の「エージェントの編集」の項目を、[`agent_edit_items()`] の順の押せるか `states` に合わせる。
 pub fn set_agent_edit_items<R: Runtime>(app: &AppHandle<R>, states: [bool; 4]) {
     let Some(menu) = app.menu() else {
         return;
@@ -1221,7 +1304,7 @@ pub fn set_agent_edit_items<R: Runtime>(app: &AppHandle<R>, states: [bool; 4]) {
         let Some(agent_edits) = agent_edits.as_submenu() else {
             continue;
         };
-        for ((_, item_id, _, _), enabled) in AGENT_EDIT_ITEMS.into_iter().zip(states) {
+        for ((_, item_id, _, _), enabled) in agent_edit_items().into_iter().zip(states) {
             if let Some(item) = agent_edits.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -1260,7 +1343,7 @@ pub fn set_editor_display_items<R: Runtime>(app: &AppHandle<R>, settings: Editor
     };
     let states = zoom_item_states(settings.editor_font_size);
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
-        for ((_, item_id, _), enabled) in ZOOM_ITEMS.into_iter().zip(states) {
+        for ((_, item_id, _), enabled) in zoom_items().into_iter().zip(states) {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_menuitem()
                 && let Err(e) = item.set_enabled(enabled)
@@ -1287,7 +1370,7 @@ pub fn set_view_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<ViewMode
     };
     let states = view_mode_states(mode);
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
-        for ((_, item_id), (enabled, checked)) in VIEW_MODE_ITEMS.into_iter().zip(states) {
+        for ((_, item_id), (enabled, checked)) in view_mode_items().into_iter().zip(states) {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_check_menuitem()
                 && let Err(e) = item
@@ -1311,7 +1394,7 @@ pub fn set_preview_mode_items<R: Runtime>(app: &AppHandle<R>, mode: Option<Previ
     };
     let states = preview_mode_states(mode);
     for submenu in items.iter().filter_map(|item| item.as_submenu()) {
-        for ((_, item_id, _), (enabled, checked)) in PREVIEW_ITEMS.into_iter().zip(states) {
+        for ((_, item_id, _), (enabled, checked)) in preview_items().into_iter().zip(states) {
             if let Some(item) = submenu.get(item_id)
                 && let Some(item) = item.as_check_menuitem()
                 && let Err(e) = item
@@ -1341,7 +1424,7 @@ pub fn set_reopen_items<R: Runtime>(app: &AppHandle<R>, current: Option<Charset>
             continue;
         };
         if let Err(e) = reopen_menu.set_enabled(current.is_some()) {
-            eprintln!("{REOPEN_MENU_LABEL} を切り替えられない: {e}");
+            eprintln!("{REOPEN_PREFIX} を切り替えられない: {e}");
         }
         for choice in reopen::choices(current) {
             let item_id = reopen_item_id(choice.charset);
@@ -1398,7 +1481,7 @@ mod tests {
     #[test]
     fn 最上位のメニューは_spec_の順に並ぶ() {
         assert_eq!(
-            TOP_LEVEL,
+            top_level(),
             [
                 "with-editor",
                 "ファイル",
@@ -1434,7 +1517,7 @@ mod tests {
 
     #[test]
     fn ファイルの先頭は新規作成と開くとフォルダを開く() {
-        let items: Vec<_> = FILE_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = file_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [
@@ -1455,7 +1538,7 @@ mod tests {
 
     #[test]
     fn 開くのあとに区切りとタブを閉じる_ウィンドウを閉じる_保存_すべて保存が並ぶ() {
-        let items: Vec<_> = DOCUMENT_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = document_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [
@@ -1469,33 +1552,33 @@ mod tests {
 
     #[test]
     fn すべて保存のすぐ後に別名で保存と複製が並ぶ() {
-        let items: Vec<_> = SAVE_AS_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = save_as_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [("別名で保存…", Some("CmdOrCtrl+Shift+S")), ("複製…", None)]
         );
         assert_eq!(
-            DOCUMENT_ITEMS.last().map(|(t, _, _)| *t),
+            document_items().last().map(|(t, _, _)| *t),
             Some("すべて保存")
         );
     }
 
     #[test]
     fn 複製のすぐ後に名称変更と移動がキーなしで並ぶ() {
-        let items: Vec<_> = RELOCATE_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = relocate_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(items, [("名称変更…", None), ("移動…", None)]);
-        assert_eq!(SAVE_AS_ITEMS.last().map(|(t, _, _)| *t), Some("複製…"));
+        assert_eq!(save_as_items().last().map(|(t, _, _)| *t), Some("複製…"));
     }
 
     #[test]
     fn 移動のすぐ後に最後に保存した版に戻すがキーなしで並ぶ() {
-        assert_eq!(REVERT_ITEM, ("最後に保存した版に戻す", id::REVERT));
-        assert_eq!(RELOCATE_ITEMS.last().map(|(t, _, _)| *t), Some("移動…"));
+        assert_eq!(revert_item(), ("最後に保存した版に戻す", id::REVERT));
+        assert_eq!(relocate_items().last().map(|(t, _, _)| *t), Some("移動…"));
     }
 
     #[test]
     fn ファイルの最後はプリントで_cmd_p() {
-        assert_eq!(PRINT_ITEM, ("プリント…", id::PRINT, "CmdOrCtrl+P"));
+        assert_eq!(print_item(), ("プリント…", id::PRINT, "CmdOrCtrl+P"));
     }
 
     #[test]
@@ -1520,12 +1603,12 @@ mod tests {
         );
         assert_eq!(reopen_choice(id::SAVE_ALL), None);
         assert_eq!(reopen_choice("reopen-encoding:sjis"), None);
-        assert_eq!(REOPEN_MENU_LABEL, "文字コードを指定して開き直す");
+        assert_eq!(reopen_menu_label(), "文字コードを指定して開き直す");
     }
 
     #[test]
     fn ウィンドウの先頭は次のタブと前のタブ() {
-        let items: Vec<_> = TAB_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = tab_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [
@@ -1537,7 +1620,7 @@ mod tests {
 
     #[test]
     fn 表示にはエージェントの編集とコメントがこの順で並ぶ() {
-        let items: Vec<_> = VIEW_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = view_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [
@@ -1549,7 +1632,7 @@ mod tests {
 
     #[test]
     fn 表示の大きさの項目は拡大_縮小_実際のサイズの順で_折り返しは_option_z() {
-        let items: Vec<_> = ZOOM_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = zoom_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [
@@ -1559,7 +1642,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            LINE_WRAPPING_ITEM,
+            line_wrapping_item(),
             ("行を折り返す", id::LINE_WRAPPING, "Alt+Z")
         );
     }
@@ -1596,8 +1679,8 @@ mod tests {
     #[test]
     fn 編集のエージェントの編集には_4_つの項目がこの順で並ぶ() {
         // APP-097: 「次のエージェントの編集」・「前のエージェントの編集」・区切り・「確認済みにする」・「取り消す」。
-        assert_eq!(AGENT_EDIT_MENU_LABEL, "エージェントの編集");
-        let items: Vec<_> = AGENT_EDIT_ITEMS
+        assert_eq!(agent_edit_menu_label(), "エージェントの編集");
+        let items: Vec<_> = agent_edit_items()
             .iter()
             .map(|(t, _, a, _)| (*t, *a))
             .collect();
@@ -1654,7 +1737,7 @@ mod tests {
     #[test]
     fn 編集の最後はコメントを追加で_cmd_shift_k() {
         assert_eq!(
-            (ADD_COMMENT_LABEL, ADD_COMMENT_ACCELERATOR),
+            (add_comment_label(), ADD_COMMENT_ACCELERATOR),
             ("コメントを追加", "CmdOrCtrl+Shift+K")
         );
         assert_ne!(EDITOR_ADD_COMMENT, id::ADD_COMMENT);
@@ -1664,8 +1747,8 @@ mod tests {
     #[test]
     fn 編集の検索には_5_つの項目がこの順で並ぶ() {
         // APP-088
-        assert_eq!(FIND_MENU_LABEL, "検索");
-        let items: Vec<_> = FIND_ITEMS.iter().map(|(t, _, a, _)| (*t, *a)).collect();
+        assert_eq!(find_menu_label(), "検索");
+        let items: Vec<_> = find_items().iter().map(|(t, _, a, _)| (*t, *a)).collect();
         assert_eq!(
             items,
             [
@@ -1695,7 +1778,7 @@ mod tests {
 
     #[test]
     fn 表示の最後はチャットで_ctrl_cmd_i() {
-        let (text, item_id, accelerator) = CHAT_ITEM;
+        let (text, item_id, accelerator) = chat_item();
         assert_eq!((text, accelerator), ("チャット", "Ctrl+Cmd+I"));
         assert_eq!(item_id, id::CHAT);
         assert_eq!(
@@ -1707,7 +1790,7 @@ mod tests {
 
     #[test]
     fn 表示の先頭は表で表示とテキストで表示() {
-        let items: Vec<_> = VIEW_MODE_ITEMS.iter().map(|(t, _)| *t).collect();
+        let items: Vec<_> = view_mode_items().iter().map(|(t, _)| *t).collect();
         assert_eq!(items, ["表で表示", "テキストで表示"]);
     }
 
@@ -1726,7 +1809,7 @@ mod tests {
 
     #[test]
     fn 表で表示のあとにプレビューを横に表示とプレビューだけを表示が並ぶ() {
-        let items: Vec<_> = PREVIEW_ITEMS.iter().map(|(t, _, a)| (*t, *a)).collect();
+        let items: Vec<_> = preview_items().iter().map(|(t, _, a)| (*t, *a)).collect();
         assert_eq!(
             items,
             [

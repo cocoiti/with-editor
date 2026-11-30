@@ -7,6 +7,7 @@
 //! `encoding` で復元するときは、指定した文字コードで読み、BOM はその文字コードの BOM があるかで決める
 //! （[`decode_with`]）。推測の順と読み書きのしかたは `docs/adr/2026-11-29-detect-encoding-and-reopen-by-choice.md`。
 
+use crate::i18n::tf;
 use std::fmt;
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
@@ -68,7 +69,7 @@ impl Charset {
     /// 表示の名前（`docs/spec/files.md` の用語）。`bom` で、BOM のある文字コードなら名前に `（BOM 付き）` を続ける。
     pub fn display_name(self, bom: bool) -> String {
         if bom && !self.bom().is_empty() {
-            format!("{}（BOM 付き）", self.name())
+            tf("encoding.withBom", &[("name", &self.name())])
         } else {
             self.name().to_owned()
         }
@@ -431,11 +432,15 @@ pub struct Unrepresentable {
 
 impl fmt::Display for Unrepresentable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} で表せない文字があります（{} 行 {} 列の「{}」）",
-            self.charset, self.line, self.column, self.ch
-        )
+        f.write_str(&tf(
+            "encoding.unrepresentable",
+            &[
+                ("charset", &self.charset),
+                ("line", &self.line),
+                ("column", &self.column),
+                ("ch", &self.ch),
+            ],
+        ))
     }
 }
 

@@ -6,27 +6,16 @@
 //! 文書を新しいパスの文書に付け替えるのは `crate::save::Saver::relocate`（書き込みと同じロックの中で動かす）、
 //! 名前・移動先を確かめるのは `crate::sync::DocumentWindows::rename`・`crate::sync::DocumentWindows::move_to`。
 
+use crate::i18n::{t, tf};
 use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    files::{ALREADY_OPEN_MESSAGE, Notice},
+    files::Notice,
     save::{SaveError, temp_path},
 };
-
-/// 名称変更の枠の題名。
-pub const RENAME_TITLE: &str = "名称変更";
-
-/// 移動できないときのダイアログの題名。
-pub const CANNOT_MOVE_TITLE: &str = "移動できません";
-
-/// 名称変更で使えない名前の理由の文。
-pub const INVALID_NAME_MESSAGE: &str = "この名前は使えません";
-
-/// 移動のフォルダを選ぶ画面の、決めるボタンの文言。
-pub const MOVE_PROMPT: &str = "移動";
 
 /// 名称変更の枠に入れた `input` から、新しいファイル名を決める。前後の空白を除き、空・`.`・`..`・`/` か `:` を含む
 /// 名前は [`RenameError::InvalidName`]。拡張子は絞らず、拡張子のない名前に `.md` を足さない。
@@ -55,12 +44,10 @@ impl RenameError {
     /// 名称変更の枠の入力欄の下に出す理由の文。
     pub fn message(&self) -> String {
         match self {
-            Self::InvalidName => INVALID_NAME_MESSAGE.to_owned(),
-            Self::Exists { name } => {
-                format!("“{name}” はすでにあります。別の名前にしてください。")
-            }
-            Self::AlreadyOpen { .. } => ALREADY_OPEN_MESSAGE.to_owned(),
-            Self::Io(e) => format!("名称変更できません: {}", e.reason()),
+            Self::InvalidName => t("files.rename.invalidName").to_owned(),
+            Self::Exists { name } => tf("files.rename.exists", &[("name", &name)]),
+            Self::AlreadyOpen { .. } => t("files.alreadyOpen").to_owned(),
+            Self::Io(e) => tf("files.rename.failed", &[("reason", &e.reason())]),
         }
     }
 }
@@ -88,11 +75,13 @@ impl MoveError {
     /// 知らせるダイアログ（題名 `移動できません`）。
     pub fn notice(&self) -> Notice {
         let body = match self {
-            Self::Exists { folder, name } => format!("{folder} に “{name}” がすでにあります"),
-            Self::AlreadyOpen { .. } => ALREADY_OPEN_MESSAGE.to_owned(),
-            Self::Io(e) => format!("移動できません: {}", e.reason()),
+            Self::Exists { folder, name } => {
+                tf("files.move.exists", &[("folder", &folder), ("name", &name)])
+            }
+            Self::AlreadyOpen { .. } => t("files.alreadyOpen").to_owned(),
+            Self::Io(e) => tf("files.move.failed", &[("reason", &e.reason())]),
         };
-        Notice::new(CANNOT_MOVE_TITLE, body)
+        Notice::new(t("files.move.cannotTitle"), body)
     }
 }
 
@@ -119,8 +108,8 @@ impl Relocated {
         match self {
             Self::Moved => None,
             Self::OriginalLeft(e) => Some(Notice::new(
-                CANNOT_MOVE_TITLE,
-                format!("元のファイルを削除できません: {}", e.reason()),
+                t("files.move.cannotTitle"),
+                tf("files.move.originalLeft", &[("reason", &e.reason())]),
             )),
         }
     }

@@ -27,6 +27,7 @@ import {
   setCell,
   type Table,
 } from "./table";
+import { t } from "../i18n";
 
 /** 表の大きさ（docs/spec/table.md の「表の表示」）。 */
 export const HEADER_HEIGHT = 24;
@@ -45,7 +46,7 @@ const FALLBACK_VIEWPORT = { width: 1200, height: 800 };
 export const TABLE_ORIGIN = "with-editor:table";
 
 /** 人間が編集しているセルの行がほかの変更で消えたときの知らせ（docs/spec/table.md の「同時の変更」）。 */
-export const EDITED_ROW_DELETED_MESSAGE = "編集していた行がほかの変更で消えました";
+export const EDITED_ROW_DELETED_MESSAGE = t("table.editedRowDeleted");
 export const EDITED_ROW_DELETED_MS = 3000;
 
 export interface TableViewOptions {

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 /**
  * 下端の欄の文字コードの要素（docs/spec/app.md の「ウィンドウ」）と、文字コードを指定して開き直す一覧
  * （docs/spec/files.md の「文字コード」の「開き直す」）。
@@ -15,7 +16,8 @@ export const DOCUMENT_REOPENED = "document-reopened";
 export const REOPENED_NOTICE_MS = 3000;
 
 /** 開き直したときの知らせ。`displayName` は開き直したあとの表示の名前。 */
-export const reopenedMessage = (displayName: string) => `${displayName} で開き直しました`;
+export const reopenedMessage = (displayName: string) =>
+  t("encoding.reopened", { name: displayName });
 
 /** 開き直す一覧の文字コードの名前。この順に並べ、`windows-1252` の前に区切りを置く。 */
 export const REOPEN_ENCODINGS = [
@@ -39,15 +41,14 @@ const BOM_ENCODINGS = new Set(["UTF-8", "UTF-16 LE", "UTF-16 BE"]);
 
 /** 表示の名前（docs/spec/files.md の用語）。BOM 付きなら名前に `（BOM 付き）` を続ける。 */
 export function displayName(encoding: string, bom: boolean): string {
-  return bom && BOM_ENCODINGS.has(encoding) ? `${encoding}（BOM 付き）` : encoding;
+  return bom && BOM_ENCODINGS.has(encoding) ? t("encoding.withBom", { name: encoding }) : encoding;
 }
 
 /** 要素のツールチップ。 */
-export const ENCODING_TOOLTIP = "文字コードを指定して開き直す";
+export const ENCODING_TOOLTIP = t("encoding.reopenWith");
 
 /** 要素の読み上げの名前。 */
-export const encodingLabel = (display: string) =>
-  `文字コード: ${display}。押すと文字コードを指定して開き直せます`;
+export const encodingLabel = (display: string) => t("encoding.statusLabel", { name: display });
 
 /** ポップアップのメニューの読み上げの名前。 */
 const MENU_LABEL = ENCODING_TOOLTIP;

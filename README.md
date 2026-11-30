@@ -15,8 +15,11 @@ MCP サーバと人間が同時編集できるエディタ。人間がデスク�
 | `src/` | 画面（素の TypeScript。枠組みは使わない）。Vite でビルドする |
 | `src-tauri/` | デスクトップアプリ（Tauri 2）。ウィンドウ・IPC など Tauri に依存する部分だけ |
 | `crates/with-editor-core/` | 本体のうち Tauri に依存しない部分（文書の操作・MCP サーバ）。Tauri なしでビルドとテストができる |
+| `locales/` | 人に見せる文言の表（`ja.json`・`en.json`。同じキーを持つ）。画面（`src/i18n.ts`）と本体（`with_editor_core::i18n`）が同じキーで引く |
 | `e2e/` | 画面の受け入れテスト（Playwright） |
 | `docs/manual-tests/` | 自動化できない受け入れ条件を手で確かめる手順 |
+
+人に見せる文言（メニュー・ダイアログ・帯・知らせ・画面の欄とボタン）はコードに直接書かず、`locales/` の表にキーを足して引く（`docs/spec/app.md` の「表示の言語」）。MCP がエージェントに返す文・ツールの説明・フックの応答とログは表に入れず、日本語のまま書く。
 
 画面の枠組みは使わない（素の TypeScript）。画面はエディタ（CodeMirror 6）と小さな一覧だけなので、枠組みが要るほどの状態の管理がない（`docs/design/concept.md` の 7 章）。
 

@@ -4,6 +4,7 @@
  * どちらもボタンにも `role="status"` にもしない、ふつうの文字にする（カーソルが動くたびに読み上げさせないため）。
  */
 import type { Text } from "@codemirror/state";
+import { t } from "../i18n";
 
 /** 保存するときに書く改行コード（本体の `with_editor_core::document::LineEnding`）。 */
 export type LineEnding = "LF" | "CRLF";
@@ -31,14 +32,14 @@ export function codePointCount(text: string): number {
 export function cursorLabel(doc: Text, anchor: number, head: number): string {
   const line = doc.lineAt(head);
   const column = codePointCount(line.text.slice(0, head - line.from)) + 1;
-  const position = `行 ${line.number}、列 ${column}`;
+  const position = t("document.cursor.position", { line: line.number, column });
   if (anchor === head) return position;
   const selected = codePointCount(doc.sliceString(Math.min(anchor, head), Math.max(anchor, head)));
-  return `${position}（${selected} 文字を選択）`;
+  return t("document.cursor.selected", { position, count: selected });
 }
 
 /** 表で表示しているときの、選んでいるセルの番地 `address` の文言。 */
-export const cellLabel = (address: string) => `セル ${address}`;
+export const cellLabel = (address: string) => t("document.cursor.cell", { address });
 
 /** 下端の欄の 1 つの文字の要素。 */
 export interface StatusText {
@@ -62,7 +63,8 @@ function createStatusText(className: string, initial: string | null): StatusText
 }
 
 /** 下端の欄の行と列の要素を作る（はじめは文書の先頭の `行 1、列 1`）。 */
-export const createCursorStatus = (): StatusText => createStatusText("cursor-status", "行 1、列 1");
+export const createCursorStatus = (): StatusText =>
+  createStatusText("cursor-status", t("document.cursor.position", { line: 1, column: 1 }));
 
 /** 下端の欄の改行コードの要素。 */
 export interface LineEndingStatus {

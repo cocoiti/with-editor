@@ -1152,3 +1152,87 @@ async fn app_115_unwritable_settings_still_change_the_editor_settings() -> anyho
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
     result
 }
+
+#[test]
+fn app_134_language_is_first_japanese_or_english_in_preferred_list() {
+    use with_editor_core::i18n::{Language, choose_language};
+    let cases: [(&[&str], Language); 7] = [
+        (&["ja-JP"], Language::Ja),
+        (&["ja"], Language::Ja),
+        (&["en-US"], Language::En),
+        (&["fr-FR", "ja-JP"], Language::Ja),
+        (&["zh-Hans-CN", "en-GB", "ja-JP"], Language::En),
+        (&["fr-FR"], Language::En),
+        (&[], Language::En),
+    ];
+    for (preferred, expected) in cases {
+        assert_eq!(choose_language(preferred), expected, "{preferred:?}");
+    }
+}
+
+#[test]
+fn app_135_english_and_japanese_tables_have_same_non_empty_keys() {
+    use std::collections::BTreeSet;
+    use with_editor_core::i18n::{EN_JSON, JA_JSON};
+    let ja: serde_json::Map<String, Value> = serde_json::from_str(JA_JSON).unwrap();
+    let en: serde_json::Map<String, Value> = serde_json::from_str(EN_JSON).unwrap();
+    let ja_keys: BTreeSet<&String> = ja.keys().collect();
+    let en_keys: BTreeSet<&String> = en.keys().collect();
+    assert_eq!(
+        ja_keys.symmetric_difference(&en_keys).collect::<Vec<_>>(),
+        Vec::<&&String>::new(),
+        "片方にしかないキー"
+    );
+    assert!(!ja_keys.is_empty());
+    for (name, table) in [("ja", &ja), ("en", &en)] {
+        for (key, value) in table {
+            let text = value
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: {key} が文字列でない"));
+            assert!(!text.trim().is_empty(), "{name}: {key} が空");
+        }
+    }
+}
+
+/// APP-137 の比べる元: 日本語のまま動かしたときの `NOT_OPEN` のエラーとフックの理由の文。
+/// 英語にして動かす側は `tests/language_en.rs` で、同じ文と比べる。
+#[tokio::test]
+async fn app_137_japanese_baseline_of_not_open_and_hook_reason() -> anyhow::Result<()> {
+    use crate::support::{TOKEN, TestServer, borrow, call, error_text, path_str};
+    assert_eq!(
+        with_editor_core::i18n::language(),
+        with_editor_core::i18n::Language::Ja
+    );
+    let server = TestServer::start().await?;
+    let a = server.open("a.md", "一\n")?;
+    let client = server.connect().await?;
+
+    let result = call(&client, "read_document", json!({"documentId": "doc-999"})).await?;
+    assert_eq!(
+        error_text(&result),
+        "NOT_OPEN: doc-999 はアプリで開いていません。list_documents で開いている文書を確かめてください。"
+    );
+
+    let mut headers = server.headers(Some(TOKEN));
+    headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    let response = server
+        .http(
+            "POST",
+            "/hooks/claude-code/pre-tool-use",
+            &borrow(&headers),
+            &json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}}).to_string(),
+        )
+        .await?;
+    assert_eq!(response.status, 200, "{response:?}");
+    let output: Value = serde_json::from_str(&response.body)?;
+    assert_eq!(output["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(
+        output["hookSpecificOutput"]["permissionDecisionReason"],
+        format!(
+            "{} は with-editor で開いている文書で、人間が同時に編集しています。Edit・Write などでファイルを書き換えず、MCP の with-editor のツールを使ってください（read_document で読み、replace_text・insert_text・replace_section で編集。表の文書は read_table・set_cells などを使う）。",
+            path_str(&a)
+        )
+    );
+    client.cancel().await?;
+    server.stop().await
+}

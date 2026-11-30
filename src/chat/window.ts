@@ -1,10 +1,10 @@
 import { type ChatBackend, tauriChatBackend } from "./backend";
 import { type Composer, createComposer } from "./composer";
 import { createHistoryView, type HistoryView } from "./history";
+import { t } from "../i18n";
 
 /** MCP のセッションもイベントの流れの接続もないときに出す帯。 */
-export const NO_AGENT_MESSAGE =
-  "エージェントが接続していません。送ったメッセージは、エージェントが読みに来るまで「未受け取り」のまま残ります。";
+export const NO_AGENT_MESSAGE = t("chat.noAgent");
 
 export interface ChatWindow {
   readonly history: HistoryView;
