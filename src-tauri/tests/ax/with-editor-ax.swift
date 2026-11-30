@@ -14,7 +14,9 @@
 //   windows <pid>                    ウィンドウの一覧（[{title, x, y, width, height}]）
 //   dialog <pid>                     シート・ダイアログの文と押せるボタン（{texts, buttons}。なければ null）
 //   press-button <pid> <名前>        シート・ダイアログ（なければ前面のウィンドウ）の名前のボタンを押す
-//   set-field <pid> <値>             シート・ダイアログの中の最初の文字の欄に値を入れる
+//   set-field <pid> <値>             シート・ダイアログの文字の欄（検索の欄を除き、重なったシートの欄が先）に値を入れ、
+//                                    入れた欄を出す（{role, subrole, title, value, identifier, focused}）
+//   tree <pid>                       診断: シート・ダイアログ（なければ前面のウィンドウ）の部品の木（行の配列）
 //   close-window <pid>               前面のウィンドウの閉じるボタンを押す
 
 import AppKit
@@ -185,6 +187,23 @@ func describeDialog(_ dialog: AXUIElement) -> [String: Any] {
     return ["texts": texts, "buttons": buttons]
 }
 
+/// 部品の役割・サブロール・名前・値・識別子・フォーカス（診断と `set-field` の結果に出す）。空のものは出さない。
+func describeElement(_ element: AXUIElement) -> [String: Any] {
+    var d: [String: Any] = ["role": role(element)]
+    for (key, name) in [
+        ("subrole", kAXSubroleAttribute), ("title", kAXTitleAttribute),
+        ("identifier", kAXIdentifierAttribute),
+    ] {
+        if let value = string(element, name), !value.isEmpty { d[key] = value }
+    }
+    if let value = attribute(element, kAXValueAttribute) {
+        let text = (value as? String) ?? "\(value)"
+        if !text.isEmpty { d["value"] = String(text.prefix(120)) }
+    }
+    if (attribute(element, kAXFocusedAttribute) as? Bool) == true { d["focused"] = true }
+    return d
+}
+
 func run(_ arguments: [String]) throws {
     guard let command = arguments.first else { fail("使い方は with-editor-ax.swift の先頭") }
     let rest = Array(arguments.dropFirst())
@@ -261,20 +280,48 @@ func run(_ arguments: [String]) throws {
         }
         throw Failure(description: "ボタン「\(title)」がない")
     case "set-field":
+        // 開く画面には検索の欄（AXSearchField）もあり、木の順では「フォルダへ移動」の欄より先に来ることがある
+        // （macOS 15）。検索の欄は除き、ダイアログの中に重なったシート（「フォルダへ移動」）の欄を先に選ぶ。
         let application = app(argument(0))
+        func isTextField(_ element: AXUIElement) -> Bool {
+            ["AXTextField", "AXComboBox"].contains(role(element))
+                && string(element, kAXSubroleAttribute) != "AXSearchField"
+        }
+        var candidates: [AXUIElement] = []
         for scope in dialogs(application) {
-            if let field = descendants(scope).first(where: {
-                ["AXTextField", "AXComboBox"].contains(role($0))
-            }) {
-                AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                let error = AXUIElementSetAttributeValue(
-                    field, kAXValueAttribute as CFString, argument(1) as CFString)
-                if error != .success { throw Failure(description: "欄に入れられない（AXError \(error.rawValue)）") }
-                output(true)
-                return
+            for sheet in descendants(scope).dropFirst() where role(sheet) == "AXSheet" {
+                candidates += descendants(sheet).filter(isTextField)
             }
         }
-        throw Failure(description: "シート・ダイアログに文字の欄がない")
+        for scope in dialogs(application) {
+            candidates += descendants(scope).filter(isTextField)
+        }
+        guard let field = candidates.first else {
+            throw Failure(description: "シート・ダイアログに文字の欄がない")
+        }
+        AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        let error = AXUIElementSetAttributeValue(
+            field, kAXValueAttribute as CFString, argument(1) as CFString)
+        if error != .success { throw Failure(description: "欄に入れられない（AXError \(error.rawValue)）") }
+        output(describeElement(field))
+    case "tree":
+        // 診断: シート・ダイアログ（なければ前面のウィンドウ）の木を、深さと役割・名前・値で出す。
+        let application = app(argument(0))
+        var scopes = dialogs(application)
+        if scopes.isEmpty, let front = frontWindow(application) { scopes = [front] }
+        var lines: [String] = []
+        func walk(_ element: AXUIElement, _ depth: Int) {
+            if depth > 14 { return }
+            let d = describeElement(element)
+            let text = ["role", "subrole", "title", "value", "identifier", "focused"].compactMap { key in
+                d[key].map { "\(key)=\($0)" }
+            }.joined(separator: " ")
+            lines.append(String(repeating: "  ", count: depth) + text)
+            if role(element) == "AXWebArea" { return }
+            for child in children(element) { walk(child, depth + 1) }
+        }
+        for scope in scopes { walk(scope, 0) }
+        output(lines)
     case "close-window":
         guard let window = frontWindow(app(argument(0))),
             let button = attribute(window, kAXCloseButtonAttribute)

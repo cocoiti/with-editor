@@ -146,16 +146,20 @@ impl Ax {
     /// Return で選び、開く画面が閉じるまで待つ。Return で開く画面ごと閉じることも、ファイルを選んだだけで開く画面が
     /// 残ることもあるので、決まった長さは待たず、開く画面が残っている間は「開く」を押し直す（押せないうちは
     /// 「フォルダへ移動」の欄が閉じる途中か、「開く」がまだ押せない。閉じる途中の画面に押しても害はない）。
+    ///
+    /// 落ちたときは、入れた欄と開く画面の部品の木をエラーに足す（ホストの runner の macOS でしか出ない違いを CI の
+    /// ログで見るため）。
     pub async fn open_in_panel(&self, pid: u32, path: &Path) -> anyhow::Result<()> {
         let path = path.to_string_lossy();
         self.wait_dialog(pid).await?;
         self.key(pid, "cmd+shift+g")?;
-        eventually(
+        let field = eventually(
             "「フォルダへ移動」の欄に入れられない",
             WAIT,
-            || async { self.run_pid("set-field", pid, &[&path]).map(|_| Some(())) },
+            || async { self.run_pid("set-field", pid, &[&path]).map(Some) },
         )
-        .await?;
+        .await
+        .map_err(|e| self.with_tree(pid, e))?;
         self.key(pid, "return")?;
         eventually(
             &format!("開く画面で {path} を開けない（開く画面が閉じない）"),
@@ -171,6 +175,21 @@ impl Ax {
             },
         )
         .await
+        .map_err(|e| self.with_tree(pid, e.context(format!("パスを入れた欄: {field}"))))
+    }
+
+    /// 診断: `error` に、シート・ダイアログ（なければ前面のウィンドウ）の部品の木を足す。
+    fn with_tree(&self, pid: u32, error: anyhow::Error) -> anyhow::Error {
+        let tree = match self.run_pid("tree", pid, &[]) {
+            Ok(Value::Array(lines)) => lines
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Ok(other) => other.to_string(),
+            Err(e) => format!("（木を取れない: {e}）"),
+        };
+        error.context(format!("開く画面の部品の木:\n{tree}"))
     }
 }
 

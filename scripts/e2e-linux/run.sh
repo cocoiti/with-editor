@@ -30,7 +30,9 @@ docker info >/dev/null
 # イメージはソースを入れないので、Dockerfile だけを渡して作る（中身が変わらなければ取り置きを使う）。
 docker build --quiet --tag "$image" - <"$root/Dockerfile" >/dev/null
 
-mkdir -p "$cache"
+# 写したソースの置き場（/cache/src）もホストで先に作る。Dockerfile の WORKDIR が /cache/src なので、ないまま起動すると
+# Docker が root の持ち物として作り、--user で動くコンテナの中から書けなくなる（新しい runner の最初の回）。
+mkdir -p "$cache/src"
 # Linux の rootful の Docker では、コンテナの中をホストのユーザーで動かす（target/linux-e2e/ を root のものにしない）。
 # rootless の Docker と Docker Desktop（macOS）は、コンテナの root がホストのユーザーに当たるので付けない。
 user=
