@@ -60,7 +60,7 @@ check-dist:
 e2e-app:
 	cargo test -p with-editor --features webdriver,tauri/custom-protocol --test webdriver --test native_ui -- --ignored --test-threads=1 --nocapture
 
-## 配るビルドに WebDriver の口がないこと（APP-139。src-tauri/tests/release_build.rs）。npx tauri build で with-editor.app を
+## 配るビルドに WebDriver の口がないこと（APP-141。src-tauri/tests/release_build.rs）。npx tauri build で with-editor.app を
 ## 作り、依存に tauri-plugin-webdriver が入っていないことを cargo tree で確かめてから、その .app を起動して確かめる
 check-release-app:
 	npx tauri build --bundles app

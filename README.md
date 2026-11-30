@@ -2,7 +2,7 @@
 
 MCP サーバと人間が同時編集できるエディタ。人間がデスクトップアプリ（macOS）で開いている Markdown／テキスト／CSV・TSV のファイルを、AI エージェント（Claude Code など）が MCP のツールで同時に読み書きできる。エージェントの編集は誰が書いたか分かる形で現れ、1 件ずつ取り消せる。
 
-**使う人は [マニュアル（`docs/manual/ja/`）](docs/manual/ja/README.md) を読む**（はじめに・入れ方・MCP の接続・チャット・Claude Code のフック・設定とデータ・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
+**使う人はマニュアル（[日本語: `docs/manual/ja/`](docs/manual/ja/README.md)・[English: `docs/manual/en/`](docs/manual/en/README.md)）を読む**（はじめに・入れ方・MCP の接続・チャット・Claude Code のフック・設定とデータ・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
 
 - 構成: Tauri。画面は TypeScript（CodeMirror 6・Yjs）、本体は Rust（yrs・rmcp）
 - 企画: `docs/design/concept.md`
@@ -72,7 +72,7 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
 | `make proptest` | 同期の乱数のテスト（SYNC-016、`crates/with-editor-core/tests/acceptance/sync_property.rs`）を 5000 回ずつ回す（`PROPTEST_CASES=5000 cargo test -p with-editor-core --test acceptance sync_016`）。`cargo test` では各 64 回。回数は `PROPTEST_CASES` で変えられる。失敗の出力に出る種で `PROPTEST_RNG_SEED={種} PROPTEST_CASES={回数} cargo test -p with-editor-core --test acceptance sync_016` と流すと同じ場合を再現できる。失敗した入力は `tests/acceptance/proptest-regressions/sync_property.txt` に書かれ、次から先に流れる（コミットする） |
 | `make e2e`（`npm run test:e2e`） | 画面の受け入れテスト（Playwright・Chromium）。ポートは `E2E_PORT`（既定 3100） |
 | `make e2e-app` | 開発用のビルドの E2E（`src-tauri/tests/webdriver.rs`・`src-tauri/tests/native_ui.rs`）。画面のビルド（`dist/`）を埋め込んだ開発用のビルドを一時の `HOME` で起動し、WebDriver の口（`127.0.0.1:4445`）で画面を、MCP のクライアントでエージェントを、アクセシビリティの API の小さなツール（`src-tauri/tests/ax/with-editor-ax.swift`。初回に `swiftc` でビルドする）でメニュー・シート・開く画面・キーを操作する。`4445` を使い、ウィンドウを前に出すので 1 つずつ流す。先に `npm run build` を流しておく。`4445` を開発用のビルドのアプリが使っていると失敗する |
-| `make check-release-app` | 配るビルドに WebDriver の口がないこと（APP-139、`src-tauri/tests/release_build.rs`）。`npx tauri build --bundles app` で作った `with-editor.app` の依存（`cargo tree`）と実行ファイルに `tauri-plugin-webdriver` がなく、起動すると `4445` への接続が拒まれ、待ち受けが MCP のポートだけであることを確かめる。ほかの `.app` は `WITH_EDITOR_RELEASE_APP` で渡せる |
+| `make check-release-app` | 配るビルドに WebDriver の口がないこと（APP-141、`src-tauri/tests/release_build.rs`）。`npx tauri build --bundles app` で作った `with-editor.app` の依存（`cargo tree`）と実行ファイルに `tauri-plugin-webdriver` がなく、起動すると `4445` への接続が拒まれ、待ち受けが MCP のポートだけであることを確かめる。ほかの `.app` は `WITH_EDITOR_RELEASE_APP` で渡せる |
 | `make fmt` | フォーマットを直す（Prettier と `cargo fmt`） |
 
 Playwright のブラウザは初回に `npx playwright install chromium` で入れる。

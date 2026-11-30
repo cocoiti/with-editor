@@ -24,7 +24,7 @@ mod terminate;
 mod webdriver;
 mod windows;
 
-// 配るビルド（リリースのビルド）に WebDriver の口を入れない（docs/spec/app.md、APP-139）。
+// 配るビルド（リリースのビルド）に WebDriver の口を入れない（docs/spec/app.md、APP-141）。
 #[cfg(all(feature = "webdriver", not(debug_assertions)))]
 compile_error!(
     "webdriver の feature はデバッグのビルドでだけ付ける（配るビルドに WebDriver の口を入れない。docs/spec/app.md）"

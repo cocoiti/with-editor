@@ -2120,6 +2120,40 @@ async fn mcp_096_hook_script_is_bundled_and_manual_points_to_it() -> anyhow::Res
     server.stop().await
 }
 
+/// マニュアルのページの最初の `json` の囲みのコードを JSON として読む。
+fn manual_json_example(page: &str) -> anyhow::Result<serde_json::Value> {
+    let text = std::fs::read_to_string(repo_root().join(page))?;
+    let block = text
+        .split("```json\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .ok_or_else(|| anyhow::anyhow!("{page} に json の設定例がない"))?;
+    Ok(serde_json::from_str(block)?)
+}
+
+/// 設定例の PreToolUse のフックの `command` の一覧。
+fn pre_tool_use_commands(settings: &serde_json::Value) -> Vec<String> {
+    settings["hooks"]["PreToolUse"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
+        .filter_map(|hook| hook["command"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn mcp_097_english_manual_hook_example_is_json_with_bundled_command() -> anyhow::Result<()> {
+    let bundled = format!("/Applications/with-editor.app/Contents/Resources/{BUNDLED_HOOK_SCRIPT}");
+    let en = manual_json_example("docs/manual/en/claude-code-hook.md")?;
+    assert_eq!(pre_tool_use_commands(&en), vec![bundled.clone()], "{en}");
+    // 日本語のページと同じ。
+    let ja = manual_json_example("docs/manual/ja/claude-code-hook.md")?;
+    assert_eq!(pre_tool_use_commands(&ja), vec![bundled]);
+    assert_eq!(en, ja);
+    Ok(())
+}
+
 #[tokio::test]
 async fn mcp_092_hook_script_reads_all_of_a_large_input_before_passing() -> anyhow::Result<()> {
     let server = TestServer::start().await?;

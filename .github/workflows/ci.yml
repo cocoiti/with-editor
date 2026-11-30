@@ -59,7 +59,7 @@ jobs:
     # （docs/adr/2026-11-28-ci-excludes-tauri-crate.md、docs/adr/2026-11-30-file-drop-replace-webview-methods.md）。
     #
     # 同じジョブで、開発用のビルドの E2E（make e2e-app。src-tauri/tests/webdriver.rs・native_ui.rs）と、配るビルドに
-    # WebDriver の口がないこと（make check-release-app、APP-139）も流す
+    # WebDriver の口がないこと（make check-release-app、APP-141）も流す
     # （docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md）。native_ui.rs はアクセシビリティの許可を使う。
     # 許可がないうちは各テストが理由を ::warning:: で出して飛ばす。人間が runner に許可を与えたら、リポジトリの変数
     # WITH_EDITOR_REQUIRE_AX を 1 にして必須にする（許可がなければ失敗）。

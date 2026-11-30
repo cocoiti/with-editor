@@ -1,7 +1,7 @@
 # アプリの起動・設定
 
 ## 概要
-with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask）と、開発用のビルドだけが持つテストの口を扱う。
+with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask・利用者向けのマニュアル）と、開発用のビルドだけが持つテストの口を扱う。
 
 ファイルの開き方・保存は [files.md](files.md)、フォルダを開くこととフォルダのウィンドウのサイドバーは [folders.md](folders.md)、MCP の接続の規則（認証・Origin）とツールは [mcp.md](mcp.md) で扱う。
 
@@ -27,7 +27,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - 対象は macOS だけ。Windows は扱わない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
 
 ### 配布
-アプリは GitHub Releases の版ごとのリリースと、Homebrew の自前の tap（`cocoiti/homebrew-tap`）の cask `with-editor` で配る。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方は [マニュアルの「入れ方」](../manual/ja/install.md)。
+アプリは GitHub Releases の版ごとのリリースと、Homebrew の自前の tap（`cocoiti/homebrew-tap`）の cask `with-editor` で配る。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。
 
 #### 配る物
 - 版ごとに、Apple シリコン（arm64）向けのディスクイメージ `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
@@ -57,6 +57,14 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - tap の `Casks/with-editor.rb` に、版・ディスクイメージの sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
 - `caveats` に、署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
 - 正式の版のリリースのあと、ワークフローは tap のリポジトリへの書き込みの資格情報（環境変数）があるときだけ、新しい版と sha256 の cask で tap のリポジトリに PR を出す。ないときは、作った cask の中身をワークフローの結果（ジョブの概要）に出し、手で更新する
+
+#### マニュアル
+利用者向けの使い方は、リポジトリの `docs/manual/` に日本語（`docs/manual/ja/`）と英語（`docs/manual/en/`）のマニュアルとして置く。SPEC と ADR は訳さない（日本語だけ）。
+
+- 日本語と英語のマニュアルは同じページの構成にする。どちらのフォルダにも同じ名前のページ（`README.md` と、はじめに・入れ方・MCP の接続・チャットとイベントの流れ・Claude Code のフック・設定とデータ・トラブルの対処の各ページ）を置き、各ページは同じ節の並びで同じ手順を書く。目次（各フォルダの `README.md`）は同じページを同じ順に並べ、もう一方の言語のマニュアルへのリンクを持つ
+- リポジトリの `README.md` の先頭（最初の節の見出しより前）から、英語（English）と日本語の両方のマニュアルの目次を指す
+- 英語のマニュアルに書く画面の名前（メニュー・項目・ボタン・ウィンドウ・欄の名前。「File」「Edit」「View」、「Save」「Don’t Save」「Cancel」、`Untitled` など）は、上の「表示の言語」の英語の表の文言にそろえる。日本語のマニュアルに書く画面の名前は日本語の表の文言にそろえる
+- 言語によって変えないもの（上の「表示の言語」の「言語によって変えないもの」。MCP のツールの結果とエラーの文、Claude Code のフックの理由の文など）は、英語のマニュアルでも日本語の文のまま引き、英語を選んで起動しても日本語の文が返ることを書く
 
 ### 起動と終了
 - 起動すると、MCP サーバの待ち受けを始め、前回のウィンドウを開き直すか（下の「ウィンドウの復元」の「開き直すかどうか」）を決める。開き直さないときは開始ウィンドウを出す。開き直すときは開始ウィンドウを出さずに前回のウィンドウを開き直し、1 つも開けなかったときだけ開始ウィンドウを出す
@@ -538,5 +546,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-136**: 英語を選んで起動したとき、メニューの最上位が「with-editor」「File」「Edit」「View」「Window」「Help」の順に出て、アプリのメニューに「About with-editor」「Settings…」「Hide Others」「Quit with-editor」が出て、開始ウィンドウ・設定のウィンドウ・接続情報のウィンドウ・文書のウィンドウの文言と、未保存の文書を閉じるときのシートのボタン（「Save」「Don’t Save」「Cancel」）が英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-137**: 英語を選んで起動したとき、MCP の `read_document` で開いていない文書の ID を指すと、日本語を選んで起動したときと同じ `NOT_OPEN` のコードと同じ日本語の `message` のエラーが返り、開いている文書のパスで `POST /hooks/claude-code/pre-tool-use` に `Edit` を送ると、`permissionDecisionReason` が日本語を選んだときと同じ本文になる。新しく作った名称未設定の文書は、`list_documents` の `name` が `名称未設定` になり、ウィンドウのタイトルは `Untitled` になる
 - **APP-138**: 日本語を選んで起動したあとに、macOS の優先する言語の先頭を English にしたとき、起動している間のメニュー・画面の文言は日本語のままで、終了して起動し直すと英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
-- **APP-139**: 配るビルド（`npx tauri build` で作った `with-editor.app`）を起動して開始ウィンドウが出たとき、`127.0.0.1:4445` への TCP の接続は拒まれ、アプリのプロセスが TCP で待ち受けているのは MCP のポート（既定 `39217`）だけになる。アプリの実行ファイルには WebDriver の口の処理が入っていない
-- **APP-140**: 開発用のビルドを `WITH_EDITOR_WEBDRIVER=1` を付けて起動して開始ウィンドウが出たとき、`127.0.0.1:4445` に WebDriver のセッションを作れ、そのセッションで開始ウィンドウの要素（「ファイルを開く」のボタン）を見つけられる。待ち受けているアドレスは `127.0.0.1` だけで、マシンの `127.0.0.1` 以外のアドレスの `4445` への接続は拒まれる。`4445` をほかのプログラムが使っている状態で起動したときも開始ウィンドウが出て、MCP の `list_documents` が成功する。`WITH_EDITOR_WEBDRIVER` を付けずに開発用のビルドを起動したときは、開始ウィンドウが出て MCP の `list_documents` が成功し、`127.0.0.1:4445` への接続は拒まれる
+- **APP-139**: `docs/manual/ja/` と `docs/manual/en/` の Markdown のファイルの名前の集まりが同じで、両方に `README.md` があり、2 つの `README.md` の目次が同じページ（同じファイルの名前）を同じ順にリンクし、それぞれがもう一方の言語の `README.md` へのリンクを持つ。2 つのフォルダの各ページのリンクのうちリポジトリの中を指すもの（URL でないもの）は、どれもあるファイルを指す
+- **APP-140**: リポジトリの `README.md` の最初の `## ` の見出しより前に、`docs/manual/en/README.md` へのリンクと `docs/manual/ja/README.md` へのリンクがどちらもある
+- **APP-141**: 配るビルド（`npx tauri build` で作った `with-editor.app`）を起動して開始ウィンドウが出たとき、`127.0.0.1:4445` への TCP の接続は拒まれ、アプリのプロセスが TCP で待ち受けているのは MCP のポート（既定 `39217`）だけになる。アプリの実行ファイルには WebDriver の口の処理が入っていない
+- **APP-142**: 開発用のビルドを `WITH_EDITOR_WEBDRIVER=1` を付けて起動して開始ウィンドウが出たとき、`127.0.0.1:4445` に WebDriver のセッションを作れ、そのセッションで開始ウィンドウの要素（「ファイルを開く」のボタン）を見つけられる。待ち受けているアドレスは `127.0.0.1` だけで、マシンの `127.0.0.1` 以外のアドレスの `4445` への接続は拒まれる。`4445` をほかのプログラムが使っている状態で起動したときも開始ウィンドウが出て、MCP の `list_documents` が成功する。`WITH_EDITOR_WEBDRIVER` を付けずに開発用のビルドを起動したときは、開始ウィンドウが出て MCP の `list_documents` が成功し、`127.0.0.1:4445` への接続は拒まれる

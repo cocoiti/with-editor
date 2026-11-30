@@ -46,7 +46,7 @@ fn other_addresses() -> anyhow::Result<Vec<Ipv4Addr>> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
-async fn app_140_development_build_serves_webdriver_on_loopback_only() -> anyhow::Result<()> {
+async fn app_142_development_build_serves_webdriver_on_loopback_only() -> anyhow::Result<()> {
     let home = Home::new()?;
     let mut app = App::start(&home, Launch::default()).await?;
 
@@ -81,7 +81,7 @@ async fn app_140_development_build_serves_webdriver_on_loopback_only() -> anyhow
     let others = other_addresses()?;
     if others.is_empty() {
         println!(
-            "\n::warning title=APP-140::127.0.0.1 以外の IPv4 のアドレスがないので、ほかのアドレスへの接続は確かめない"
+            "\n::warning title=APP-142::127.0.0.1 以外の IPv4 のアドレスがないので、ほかのアドレスへの接続は確かめない"
         );
     }
     for address in others {
@@ -99,7 +99,7 @@ async fn app_140_development_build_serves_webdriver_on_loopback_only() -> anyhow
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
-async fn app_140_port_4445_in_use_still_starts_with_start_window_and_mcp() -> anyhow::Result<()> {
+async fn app_142_port_4445_in_use_still_starts_with_start_window_and_mcp() -> anyhow::Result<()> {
     // ほかのプログラムが 4445 を使っている状態にする。
     let other = TcpListener::bind((Ipv4Addr::LOCALHOST, WEBDRIVER_PORT))?;
     let home = Home::new()?;
@@ -135,7 +135,7 @@ async fn app_140_port_4445_in_use_still_starts_with_start_window_and_mcp() -> an
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
-async fn app_140_without_env_development_build_does_not_open_webdriver_port() -> anyhow::Result<()>
+async fn app_142_without_env_development_build_does_not_open_webdriver_port() -> anyhow::Result<()>
 {
     anyhow::ensure!(
         !support::accepts(WEBDRIVER_PORT),

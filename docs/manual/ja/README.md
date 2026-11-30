@@ -4,6 +4,8 @@ with-editor は、あなたが macOS のアプリで開いて編集している�
 
 このマニュアルは使う人向けです。開発の手順は [README](../../../README.md)、細かい振る舞いは [SPEC](../../spec/README.md)、変更の履歴は [CHANGELOG](../../../CHANGELOG.md) にあります。
 
+English: [with-editor manual](../en/README.md)
+
 ## 目次
 
 1. [はじめに](introduction.md)
