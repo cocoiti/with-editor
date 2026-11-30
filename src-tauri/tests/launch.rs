@@ -14,7 +14,11 @@
 //!   読み替える（Finder・`open -a` から渡すには .app の束を LaunchServices に登録することになり、手元のアプリと
 //!   同じ ID でぶつかる）
 //! - ウィンドウが出ていることは、CoreGraphics の画面に出ているウィンドウの一覧に、そのプロセスの通常の層の
-//!   ウィンドウがあることで確かめる。文書のウィンドウが出たままであることは、`list_documents` の一覧にその文書が
+//!   ウィンドウがあることで確かめる。ウィンドウの一覧が取れない環境（`CGWindowListCopyWindowInfo` が null。CI の
+//!   runner で起きる）と、環境変数 `WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1` で一覧を取らないときは、ウィンドウの
+//!   確かめだけを飛ばし、理由と `::warning::`（GitHub Actions の注記）を出して、プロセスの生死と MCP の応答で
+//!   判定する（ウィンドウが出ることは、確かめられる環境で確かめる。`#150` のクラッシュはウィンドウがキーになった
+//!   ときに起きたので、10 秒たってもプロセスが動いていることが一番の確かめになる）。文書のウィンドウが出たままであることは、`list_documents` の一覧にその文書が
 //!   あることで確かめる（文書のウィンドウを閉じると、その文書は登録簿から閉じる）。ファイルを渡さないときに
 //!   出ているのが開始ウィンドウであることは、文書が 1 つもないことで確かめる
 #![cfg(target_os = "macos")]
@@ -46,6 +50,8 @@ const ALIVE_FOR: Duration = Duration::from_secs(10);
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// `tauri.conf.json` の `identifier`。アプリのデータのフォルダの名前になる。
 const IDENTIFIER: &str = "local.with-editor.desktop";
+/// `1` にすると、ウィンドウの一覧を取らない（一覧が取れない環境の経路を手元で通す）。
+const NO_WINDOW_LIST_ENV: &str = "WITH_EDITOR_LAUNCH_NO_WINDOW_LIST";
 
 /// 一時の `HOME` で起動したアプリ。落としたらプロセスを止める。
 struct LaunchedApp {
@@ -116,12 +122,18 @@ impl LaunchedApp {
         Ok(())
     }
 
-    /// 画面に出ているこのプロセスのウィンドウが 1 つ以上になるまで、`ALIVE_FOR` まで待つ。
+    /// 画面に出ているこのプロセスのウィンドウが 1 つ以上になるまで、`ALIVE_FOR` まで待つ。ウィンドウの一覧が
+    /// 取れないときは、理由を出して飛ばす。
     async fn wait_for_window(&mut self) -> anyhow::Result<()> {
         while self.started.elapsed() < ALIVE_FOR {
             self.assert_running()?;
-            if on_screen_windows(self.child.id()) > 0 {
-                return Ok(());
+            match on_screen_windows(self.child.id()) {
+                Err(reason) => {
+                    skip_window_check("ウィンドウが出ること", &reason);
+                    return Ok(());
+                }
+                Ok(count) if count > 0 => return Ok(()),
+                Ok(_) => {}
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -206,10 +218,7 @@ async fn app_127_launch_without_file_stays_alive_with_start_window() -> anyhow::
     app.wait_for_window().await?;
     app.stay_alive().await?;
 
-    assert!(
-        on_screen_windows(app.child.id()) > 0,
-        "開始ウィンドウが出たまま"
-    );
+    assert_window_stays(&app, "開始ウィンドウが出たまま");
     let list = app.list_documents().await?;
     assert_eq!(
         list["documents"],
@@ -231,10 +240,7 @@ async fn app_127_launch_with_markdown_file_stays_alive_with_document_window() ->
     app.wait_for_window().await?;
     app.stay_alive().await?;
 
-    assert!(
-        on_screen_windows(app.child.id()) > 0,
-        "ウィンドウが出たまま"
-    );
+    assert_window_stays(&app, "文書のウィンドウが出たまま");
     let list = app.list_documents().await?;
     assert!(
         document_paths(&list).contains(&fs::canonicalize(&file)?),
@@ -243,16 +249,82 @@ async fn app_127_launch_with_markdown_file_stays_alive_with_document_window() ->
     app.assert_running()
 }
 
-/// 画面に出ている、プロセス `pid` の通常の層（0）のウィンドウの数。ウィンドウの名前は見ない（名前は画面収録の
-/// 許可がないと取れないことがある。持ち主の PID と層は許可なしで取れる）。
-fn on_screen_windows(pid: u32) -> usize {
-    window_list(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS)
-        .map_or(0, |windows| {
-            windows
-                .iter()
-                .filter(|&&(owner, layer)| owner == Some(i64::from(pid)) && layer == Some(0))
-                .count()
-        })
+/// ウィンドウが出たままであることを確かめる。ウィンドウの一覧が取れないときは、理由を出して飛ばす。
+fn assert_window_stays(app: &LaunchedApp, what: &str) {
+    match on_screen_windows(app.child.id()) {
+        Ok(count) => assert!(count > 0, "{what}"),
+        Err(reason) => skip_window_check(what, &reason),
+    }
+}
+
+/// ウィンドウの確かめを飛ばしたことを、理由と GitHub Actions の `::warning::` で出す（`make check-launch` は
+/// `--nocapture` で流すので、通ったテストの出力も CI のログに出る）。
+fn skip_window_check(what: &str, reason: &str) {
+    // libtest の「test 名前 ... 」の行の途中に出ないよう、改行してから出す（`::warning::` は行の頭でだけ効く）。
+    println!("\n{}", skip_message(what, reason));
+}
+
+fn skip_message(what: &str, reason: &str) -> String {
+    format!(
+        "::warning title=APP-127::ウィンドウの確かめ（{what}）を飛ばした: {reason}。プロセスの生死と MCP の応答で判定する"
+    )
+}
+
+/// ウィンドウの一覧を取らない理由。`no_window_list` は環境変数 `WITH_EDITOR_LAUNCH_NO_WINDOW_LIST` の値、
+/// `listed` は一覧が取れたか。取ってよく、取れたら `None`。
+fn window_list_unavailable(no_window_list: Option<&str>, listed: bool) -> Option<String> {
+    if no_window_list == Some("1") {
+        Some(format!(
+            "{NO_WINDOW_LIST_ENV}=1 でウィンドウの一覧を取らない"
+        ))
+    } else if !listed {
+        Some("ウィンドウの一覧が取れない（CGWindowListCopyWindowInfo が null）".to_owned())
+    } else {
+        None
+    }
+}
+
+/// 画面に出ている、プロセス `pid` の通常の層（0）のウィンドウの数。一覧が取れないときは、その理由を返す。
+/// ウィンドウの名前は見ない（名前は画面収録の許可がないと取れないことがある。持ち主の PID と層は許可なしで取れる）。
+fn on_screen_windows(pid: u32) -> Result<usize, String> {
+    let no_window_list = std::env::var(NO_WINDOW_LIST_ENV).ok();
+    let windows = if no_window_list.as_deref() == Some("1") {
+        None
+    } else {
+        window_list(
+            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+        )
+    };
+    if let Some(reason) = window_list_unavailable(no_window_list.as_deref(), windows.is_some()) {
+        return Err(reason);
+    }
+    Ok(windows
+        .into_iter()
+        .flatten()
+        .filter(|&(owner, layer)| owner == Some(i64::from(pid)) && layer == Some(0))
+        .count())
+}
+
+#[test]
+fn window_check_is_skipped_when_window_list_is_unavailable() {
+    assert_eq!(window_list_unavailable(None, true), None);
+    assert_eq!(window_list_unavailable(Some("0"), true), None);
+    assert!(
+        window_list_unavailable(None, false)
+            .is_some_and(|reason| reason.contains("CGWindowListCopyWindowInfo が null"))
+    );
+    assert!(
+        window_list_unavailable(Some("1"), true)
+            .is_some_and(|reason| reason.contains(NO_WINDOW_LIST_ENV))
+    );
+}
+
+#[test]
+fn skip_message_is_a_github_actions_warning_with_reason() {
+    let message = skip_message("開始ウィンドウが出たまま", "理由");
+    assert!(message.starts_with("::warning"), "{message}");
+    assert!(message.contains("開始ウィンドウが出たまま"), "{message}");
+    assert!(message.contains("理由"), "{message}");
 }
 
 /// 診断のための CGWindowList の数: 画面に出ているウィンドウの全体の数と、そのうちの `pid` のもの（層ごと）、
