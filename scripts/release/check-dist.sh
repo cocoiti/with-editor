@@ -34,8 +34,8 @@ trap cleanup EXIT
 hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mount" "$dmg" >/dev/null
 app="$mount/with-editor.app"
 
-echo "== MCP-096: 同梱したフックのスクリプト（$app）"
+echo "== MCP-096: 同梱したフックのスクリプト（${app}）"
 WITH_EDITOR_APP_BUNDLE="$app" cargo test -p with-editor-core --test acceptance mcp_096
 
-echo "== APP-127: 起動して落ちないこと（$app）"
+echo "== APP-127: 起動して落ちないこと（${app}）"
 WITH_EDITOR_LAUNCH_APP="$app" cargo test -p with-editor --test launch -- --ignored --test-threads=1

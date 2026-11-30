@@ -139,4 +139,4 @@ jobs:
           git push origin "$branch"
           GH_TOKEN="$TAP_TOKEN" gh pr create --repo cocoiti/homebrew-tap --head "$branch" \
             --title "with-editor $VERSION" \
-            --body "cocoiti/with-editor の $TAG のリリース（$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG）の cask。"
+            --body "cocoiti/with-editor の $TAG のリリース（$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/${TAG}）の cask。"
