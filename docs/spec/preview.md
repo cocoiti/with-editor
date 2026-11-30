@@ -105,7 +105,7 @@
 
 ### 安全
 - 文書の中の HTML のタグ（ブロック・インラインのどちらも）は解釈せず、文字のまま出す（`<script>…</script>` も `<img src=x onerror="…">` も、その文字が見える）。Mermaid の図の中の文字に書いた HTML のタグも解釈せず、図の中のリンクとクリックの動き（`click`）は働かない
-- プレビューの中でスクリプトは動かない。ウィンドウのコンテンツセキュリティポリシーは `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` にし、スクリプトを許す範囲を広げない。`img-src` に `http:`・`https:` は入れない
+- プレビューの中でスクリプトは動かない。ウィンドウのコンテンツセキュリティポリシーは `default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` にし、スクリプトを許す範囲を広げない。`img-src` に `http:`・`https:` は入れない。`connect-src` が許すのはアプリ自身と Tauri の IPC（`ipc:`・`http://ipc.localhost`。画面と本体のやりとり）だけで、外のホスト（`http:`・`https:` など）は入れない
 - プレビューの中のリンクを押しても、文書のウィンドウは別のページに移らない（押したときの既定の動きをいつも止める）
 - 外部の資源（画像・フォント・スタイル）を読み込まない。プレビューを出しても、アプリの外へのリクエストは起きない。手元の画像は、本体が画像の拡張子と大きさを確かめてから読み、画面に渡す（画面は画像のファイルを直に読まない。下の「画像」）。図を描く仕組み（Mermaid）はアプリに同梱し、図を描くときも外へは通信しない（文書の内容を外に送らない）
 

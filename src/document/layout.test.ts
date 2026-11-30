@@ -7,22 +7,37 @@ describe("createDocumentLayout", () => {
     const parts = createTabParts();
 
     layout.showTab(parts);
+    const dropFrame = layout.element.querySelector(".document-drop-frame");
 
+    // 隠している右の欄は文書から外す（切り替えの tablist がタブの列と並んで残らない）。
+    expect(layout.side.hidden).toBe(true);
+    expect(layout.side.isConnected).toBe(false);
+    expect(Array.from(layout.element.children)).toEqual([
+      layout.tabBar,
+      parts.banners,
+      parts.editor,
+      layout.statusBar,
+      dropFrame,
+    ]);
+    expect(Array.from(layout.side.children)).toEqual([layout.switcher, layout.sideContent]);
+    expect(Array.from(layout.sideContent.children)).toEqual([parts.side, parts.comments]);
+    expect(layout.statusBar.firstElementChild).toBe(parts.statusBar);
+    expect(parts.banners.childElementCount).toBe(0);
+
+    layout.setSideVisible(true);
+    expect(layout.side.hidden).toBe(false);
     expect(Array.from(layout.element.children)).toEqual([
       layout.tabBar,
       parts.banners,
       parts.editor,
       layout.side,
       layout.statusBar,
-      layout.element.querySelector(".document-drop-frame"),
+      dropFrame,
     ]);
-    expect(Array.from(layout.side.children)).toEqual([layout.switcher, layout.sideContent]);
-    expect(Array.from(layout.sideContent.children)).toEqual([parts.side, parts.comments]);
-    expect(layout.statusBar.firstElementChild).toBe(parts.statusBar);
-    expect(parts.banners.childElementCount).toBe(0);
+
+    layout.setSideVisible(false);
     expect(layout.side.hidden).toBe(true);
-    layout.setSideVisible(true);
-    expect(layout.side.hidden).toBe(false);
+    expect(layout.side.parentElement).toBeNull();
   });
 
   it("タブを切り替えると前のタブの部品を外し、右の欄の出す・隠すは変えない（APP-050）", () => {

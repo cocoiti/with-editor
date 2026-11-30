@@ -4,6 +4,7 @@
 
 | ADR | 決定の要点 | 状態 |
 |-----|-----------|------|
+| [2026-11-28-acceptance-test-layers](../2026-11-28-acceptance-test-layers.md) | 受け入れテストは、本体を rmcp のクライアントから操作する cargo test を中心にし、画面は Vite で起動して IPC を模した Playwright（Chromium）で、自動化できない条件は docs/manual-tests/ の手順で確かめる | 置き換え済み → [2026-11-30-macos-e2e-embedded-webdriver-and-ax](../2026-11-30-macos-e2e-embedded-webdriver-and-ax.md) |
 | [2026-11-28-agent-edit-events-to-window](../2026-11-28-agent-edit-events-to-window.md) | エージェントの編集の記録とセッションの変化は、同期の Channel とは別の Tauri のイベントで文書のウィンドウに送り、範囲は Yjs の RelativePosition の符号化（base64）で渡して画面が絶対位置に直し、エージェントの色は画面（ウィンドウ）で割り当てる | 置き換え済み → [2026-11-29-tabs-address-documents-by-id](../2026-11-29-tabs-address-documents-by-id.md) |
 | [2026-11-28-agent-edit-revert-in-window](../2026-11-28-agent-edit-revert-in-window.md) | エージェントの編集の取り消しと状態（変更済み・取り消し済み）の判定は画面（文書のウィンドウの Y.Doc）で行い、取り消しは人間の取り消しの履歴（Y.UndoManager）に 1 項目として積む人間の編集にし、本体には同期で届ける | 置き換え済み → [2026-11-30-agent-edit-revert-in-window](../2026-11-30-agent-edit-revert-in-window.md) |
 | [2026-11-28-crdt-yjs-yrs](../2026-11-28-crdt-yjs-yrs.md) | 人間とエージェントの同時編集は CRDT で収束させ、画面は Yjs、本体の正本は yrs にする（OT・ロックは却下） | 置き換え済み → [2026-11-30-crdt-yjs-yrs](../2026-11-30-crdt-yjs-yrs.md) |

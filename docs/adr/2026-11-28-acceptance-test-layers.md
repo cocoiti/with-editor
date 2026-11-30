@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-30-macos-e2e-embedded-webdriver-and-ax
 domain: cross
 summary: 受け入れテストは、本体を rmcp のクライアントから操作する cargo test を中心にし、画面は Vite で起動して IPC を模した Playwright（Chromium）で、自動化できない条件は docs/manual-tests/ の手順で確かめる
 related: [crates/with-editor-core/tests/acceptance, e2e, playwright.config.ts, docs/manual-tests, docs/design/concept.md]

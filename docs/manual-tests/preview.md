@@ -46,7 +46,7 @@ SPEC: [docs/spec/preview.md](../spec/preview.md)。アプリの WebView（WKWebV
 
 準備
 - 中身が ```` ```mermaid\ngraph TD\n  A-->B\n``` ```` と、その下に ```` ```mermaid\nsequenceDiagram\n  A->>B: こんにちは\n``` ```` を含む `a.md` を作る
-- `src-tauri/tauri.conf.json` の `app.security.csp` が `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` であることを確かめる（`script-src` を足していない・`img-src` に `http:`・`https:` がない）
+- `src-tauri/tauri.conf.json` の `app.security.csp` が `default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` であることを確かめる（`script-src` を足していない・`img-src` に `http:`・`https:` がない）
 - Mac の Wi-Fi を切る（オフラインにする）
 - `npm run tauri build` で作ったアプリ（`src-tauri/target/release/bundle/macos/`）を `WITH_EDITOR_OPEN=<a.md の絶対パス>` を付けて起動する（開発サーバーではなく、同梱した画面で確かめる）
 
@@ -86,7 +86,7 @@ SPEC: [docs/spec/preview.md](../spec/preview.md)。アプリの WebView（WKWebV
 準備
 - フォルダ `x` に、中身が `![絵](img/b.png "題")\n\n![図](img%20c/c.svg)\n\n![外](https://example.com/a.png)\n` の `a.md` を作る
 - `x/img/b.png`（100×50 の PNG）と、`x/img c/c.svg`（`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="#2563eb"/><script>alert(1)</script></svg>`）を置く
-- `src-tauri/tauri.conf.json` の `app.security.csp` が `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` であることを確かめる
+- `src-tauri/tauri.conf.json` の `app.security.csp` が `default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:` であることを確かめる
 - Mac の Wi-Fi を切る（オフラインにする）
 - `npm run tauri build` で作ったアプリを `WITH_EDITOR_OPEN=<a.md の絶対パス>` を付けて起動する（開発サーバーではなく、同梱した画面で確かめる）
 
