@@ -2,7 +2,7 @@
 
 MCP サーバと人間が同時編集できるエディタ。人間がデスクトップアプリ（macOS）で開いている Markdown／テキスト／CSV・TSV のファイルを、AI エージェント（Claude Code など）が MCP のツールで同時に読み書きできる。エージェントの編集は誰が書いたか分かる形で現れ、1 件ずつ取り消せる。
 
-**使う人は [マニュアル（`docs/manual/ja/`）](docs/manual/ja/README.md) を読む**（はじめに・入れ方・MCP の接続・チャット・Claude Code のフック・設定とデータ・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
+**使う人はマニュアル（[日本語: `docs/manual/ja/`](docs/manual/ja/README.md)・[English: `docs/manual/en/`](docs/manual/en/README.md)）を読む**（はじめに・入れ方・MCP の接続・チャット・Claude Code のフック・設定とデータ・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
 
 - 構成: Tauri。画面は TypeScript（CodeMirror 6・Yjs）、本体は Rust（yrs・rmcp）
 - 企画: `docs/design/concept.md`
