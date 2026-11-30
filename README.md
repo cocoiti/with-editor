@@ -62,7 +62,8 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
 | コマンド | 中身 |
 |---|---|
 | `make check` | 下の全部（画面 → 本体 → 起動）。手元（macOS）で PR の前に流す |
-| `make check-ci` | `make check` から Tauri のクレートを除いたもの。CI（Linux）が流す |
+| `make check-ci` | `make check` から Tauri のクレートを除いたもの。CI（Linux）の `check` のジョブが流す |
+| `make check-linux` | Tauri のクレートを含めた Linux のビルド・lint・単体テスト（`cargo clippy --workspace --all-targets -- -D warnings`、`webdriver` の feature を付けた clippy、`cargo test -p with-editor --features webdriver`）を、リポジトリの `Dockerfile` のイメージの中で流す（`scripts/e2e-linux/run.sh check`）。macOS の部品を使うコードを `#[cfg(target_os = "macos")]` で分けたことを確かめる。Docker が要る（初回はイメージとビルドに時間がかかる）。ビルドの置き場は `target/linux-e2e/`（`WITH_EDITOR_LINUX_CACHE` で変えられる） |
 | `npm run check` | 画面: Prettier（`format:check`）・型チェック（`tsc --noEmit`）・単体テスト（Vitest）・ビルド |
 | `cargo fmt --all --check` | 本体: フォーマット |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 本体: lint |
@@ -72,6 +73,7 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
 | `make proptest` | 同期の乱数のテスト（SYNC-016、`crates/with-editor-core/tests/acceptance/sync_property.rs`）を 5000 回ずつ回す（`PROPTEST_CASES=5000 cargo test -p with-editor-core --test acceptance sync_016`）。`cargo test` では各 64 回。回数は `PROPTEST_CASES` で変えられる。失敗の出力に出る種で `PROPTEST_RNG_SEED={種} PROPTEST_CASES={回数} cargo test -p with-editor-core --test acceptance sync_016` と流すと同じ場合を再現できる。失敗した入力は `tests/acceptance/proptest-regressions/sync_property.txt` に書かれ、次から先に流れる（コミットする） |
 | `make e2e`（`npm run test:e2e`） | 画面の受け入れテスト（Playwright・Chromium）。ポートは `E2E_PORT`（既定 3100） |
 | `make e2e-app` | 開発用のビルドの E2E（`src-tauri/tests/webdriver.rs`・`src-tauri/tests/native_ui.rs`）。画面のビルド（`dist/`）を埋め込んだ開発用のビルドを一時の `HOME` で起動し、WebDriver の口（`127.0.0.1:4445`）で画面を、MCP のクライアントでエージェントを、アクセシビリティの API の小さなツール（`src-tauri/tests/ax/with-editor-ax.swift`。初回に `swiftc` でビルドする）でメニュー・シート・開く画面・キーを操作する。`4445` を使い、ウィンドウを前に出すので 1 つずつ流す。先に `npm run build` を流しておく。`4445` を開発用のビルドのアプリが使っていると失敗する |
+| `make e2e-app-linux` | Linux の開発用のビルドの E2E（`src-tauri/tests/webdriver.rs`。APP-143 と、FILE-001・FILE-061・AGENT-001・CHAT-018・APP-038・APP-142）。`Dockerfile` のイメージの中で画面と開発用のビルドを作り、xvfb の仮想の画面（ウィンドウマネージャは openbox）の中で一時の `HOME` で起動して、`make e2e-app` と同じ WebDriver の口（コンテナの中の `127.0.0.1:4445`）と MCP のクライアントで操作する。メニューのショートカット（Ctrl+S など）は `xdotool` で送る。メニュー・シート・開く画面を使う `native_ui.rs` は流さない。コンテナの中なので手元の `4445` とはぶつからない。`scripts/e2e-linux/run.sh shell` でビルドしたあとのコンテナに入れる |
 | `make check-release-app` | 配るビルドに WebDriver の口がないこと（APP-141、`src-tauri/tests/release_build.rs`）。`npx tauri build --bundles app` で作った `with-editor.app` の依存（`cargo tree`）と実行ファイルに `tauri-plugin-webdriver` がなく、起動すると `4445` への接続が拒まれ、待ち受けが MCP のポートだけであることを確かめる。ほかの `.app` は `WITH_EDITOR_RELEASE_APP` で渡せる |
 | `make fmt` | フォーマットを直す（Prettier と `cargo fmt`） |
 
@@ -79,17 +81,19 @@ Playwright のブラウザは初回に `npx playwright install chromium` で入�
 
 ### 受け入れテスト
 
-SPEC の受け入れ条件（`docs/spec/`）だけを根拠に書き、テストの名前に条件の ID を付ける。macOS では tauri-driver（WebDriver）が使えないので、本物のアプリを操作する E2E は、開発用のビルドに入れた WebDriver の口（`tauri-plugin-webdriver`）とアクセシビリティの API の組み合わせで書く（`docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md`）。
+SPEC の受け入れ条件（`docs/spec/`）だけを根拠に書き、テストの名前に条件の ID を付ける。macOS では tauri-driver（WebDriver）が使えないので、本物のアプリを操作する E2E は、開発用のビルドに入れた WebDriver の口（`tauri-plugin-webdriver`）とアクセシビリティの API の組み合わせで書く（`docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md`）。Linux（Docker のイメージの中）でも同じ WebDriver の口と同じテストを流し、tauri-driver は使わない（`docs/adr/2026-11-30-linux-e2e-docker-embedded-webdriver.md`）。
 
 1. **本体を MCP のクライアントから操作する**（中心）: `crates/with-editor-core/tests/acceptance/`。本体を 127.0.0.1 の空いているポートで起動し、rmcp のクライアントをエージェントの代わりにしてツールを呼び、結果を確かめる。領域ごとに 1 モジュールにし、関数の名前は ID で始める（例 `mcp_045_...`）。`cargo test` で流れる
 2. **画面を Vite で起動し、IPC を模して確かめる**: `e2e/`。本体との IPC は `e2e/support/mock-ipc.ts` で模す。エディタだけを確かめるときは、IPC を使わない入口 `/e2e/fixtures/editor.html?name=a.md&content=...` を開く（`window.__editor` で文書の内容を読める。本番のビルドには入らない）。テストの名前は ID で始める（例 `APP-003: ...`）。`make e2e` で流れる
 3. **アプリを起動して、落ちないことだけを確かめる**: `src-tauri/tests/launch.rs`（APP-127）。操作はせず、プロセスが動き続けることとウィンドウ・MCP の応答を見る。`make check-launch`（`make check` の段と、CI の `launch` のジョブ）で流れる
-4. **本物のアプリを開発用のビルドで操作する**: `src-tauri/tests/webdriver.rs`（WebDriver の口だけで確かめられるもの）と `src-tauri/tests/native_ui.rs`（メニュー・メニューのショートカット・シート・開く画面・閉じるボタンを、アクセシビリティの API のツールで操作するもの）。補助は `src-tauri/tests/support/`。1 と 2 で確かめた条件のうち、本物のウィンドウ・WKWebView・ネイティブの部品を通して確かめたいものを選んで書く。アクセシビリティの許可（システム設定の「プライバシーとセキュリティ」の「アクセシビリティ」で、テストを流すターミナル・runner に与える）がないときは、`native_ui.rs` の各テストが理由と `::warning::` を出して飛ばす（`WITH_EDITOR_REQUIRE_AX=1` なら失敗）。`make e2e-app` で流れる。配るビルドに WebDriver の口がないことは `src-tauri/tests/release_build.rs`（`make check-release-app`）
+4. **本物のアプリを開発用のビルドで操作する**: `src-tauri/tests/webdriver.rs`（WebDriver の口だけで確かめられるもの）と `src-tauri/tests/native_ui.rs`（メニュー・メニューのショートカット・シート・開く画面・閉じるボタンを、アクセシビリティの API のツールで操作するもの）。補助は `src-tauri/tests/support/`。1 と 2 で確かめた条件のうち、本物のウィンドウ・WKWebView・ネイティブの部品を通して確かめたいものを選んで書く。アクセシビリティの許可（システム設定の「プライバシーとセキュリティ」の「アクセシビリティ」で、テストを流すターミナル・runner に与える）がないときは、`native_ui.rs` の各テストが理由と `::warning::` を出して飛ばす（`WITH_EDITOR_REQUIRE_AX=1` なら失敗）。`make e2e-app` で流れる。`webdriver.rs` は Linux でも `make e2e-app-linux` で流れる（メニューのショートカットは `xdotool`。`tests/support/xdo.rs`）。配るビルドに WebDriver の口がないことは `src-tauri/tests/release_build.rs`（`make check-release-app`）
 5. **手で確かめる**: 日本語の IME・WKWebView に固有の表示など自動化できないものは `docs/manual-tests/` に手順を書く（書き方は `docs/manual-tests/README.md`）
 
 ## CI
 
-`.github/workflows/ci.yml`。PR と main への push で、Mac mini の self-hosted runner（`[self-hosted, linux, mac-mini]`、Lima の VM の Ubuntu・arm64）で `make check-ci` と `make e2e` を流す。Linux なので、このジョブ（`check`）では Tauri のクレート（`src-tauri/`）をビルドしない。Tauri のクレートは手元の `make check` で確かめる。
+`.github/workflows/ci.yml`。PR と main への push で、Mac mini の self-hosted runner（`[self-hosted, linux, mac-mini]`、Lima の VM の Ubuntu・arm64）で `make check-ci` と `make e2e` を流す。VM には Tauri の開発用のライブラリを入れないので、このジョブ（`check`）では Tauri のクレート（`src-tauri/`）をビルドしない。
+
+同じ VM の runner の別のジョブ（`linux-app`）が、リポジトリの `Dockerfile` のイメージの中で Tauri のクレートを含めた Linux のビルド・lint・単体テスト（`make check-linux`）と、開発用のビルドの E2E（`make e2e-app-linux`）を流す。VM の rootless の Docker を使い（`DOCKER_HOST` がなければ `/run/user/<uid>/docker.sock`）、ビルドの置き場は runner のホームの `~/.cache/with-editor-linux-e2e`（`WITH_EDITOR_LINUX_CACHE`）に置く。このジョブが落ちたら CI 全体を失敗にする（`docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md`）。
 
 もう 1 つのジョブ（`launch`）は、Mac mini の macOS 本体の self-hosted runner（`[self-hosted, with-editor-macos]`、ログインしたユーザーの GUI のセッションで動く）で、画面をビルドしてから起動のテスト（`make check-launch`、APP-127）を流す。アプリのウィンドウを出すので GUI のセッションが要る。アクセシビリティ・画面収録の許可は使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の持ち主と層・MCP の応答だけを見る）。runner ではウィンドウの一覧が取れない（`CGWindowListCopyWindowInfo` が null）ので、ウィンドウの確かめだけを飛ばして `::warning::` を出し、プロセスの生死と MCP の応答で判定する（`docs/adr/2026-11-30-launch-test-skips-window-check.md`）。同じジョブで、開発用のビルドの E2E（`make e2e-app`）と、配るビルドに WebDriver の口がないこと（`make check-release-app`）も流す。`native_ui.rs` のテストはアクセシビリティの許可を使うので、許可がないうちは `::warning::` を出して飛ばす。runner に許可を与えたら、リポジトリの変数（Actions の Variables）`WITH_EDITOR_REQUIRE_AX` を `1` にして必須にする。このジョブが落ちたら CI 全体を失敗にする。テストが落ちたときは、プロセスが動いているか・CGWindowList の数・セッションのロック・MCP の応答を出すので、アプリのせいか環境のせいかを見分けられる。
 

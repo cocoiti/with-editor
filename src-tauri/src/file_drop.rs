@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use tauri::{Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
 
 /// ウィンドウへのファイルのドラッグ（ファイルを含むドラッグだけ。文字のドラッグは WebView が受ける）。
+// macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileDrag {
     /// ファイルをドラッグしてウィンドウの上に入れた。

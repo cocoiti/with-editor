@@ -1,5 +1,5 @@
 //! 表示の言語を起動のときに決める（`docs/spec/app.md` の「表示の言語」）。決め方は
-//! `with_editor_core::i18n::choose_language`。ここでは macOS の優先する言語の一覧を読むだけにする。
+//! `with_editor_core::i18n::choose_language`。ここでは macOS の優先する言語の一覧（Linux の開発用のビルドではロケールの環境変数）を読むだけにする。
 
 use with_editor_core::i18n::{self, Language};
 
@@ -18,7 +18,8 @@ fn preferred_languages() -> Vec<String> {
         .collect()
 }
 
+/// Linux の開発用のビルド（E2E）では、POSIX のロケールの環境変数（`LANGUAGE`・`LC_ALL`・`LC_MESSAGES`・`LANG`）を読む。
 #[cfg(not(target_os = "macos"))]
 fn preferred_languages() -> Vec<String> {
-    Vec::new()
+    i18n::posix_preferred_languages(|name| std::env::var(name).ok())
 }

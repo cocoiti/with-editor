@@ -2,50 +2,78 @@
 //! （`docs/spec/app.md` の「開発用のビルドのテストの口」）で画面を、MCP のクライアントでエージェントを操作する。
 //!
 //! `webdriver` の feature を付けたデバッグのビルドでだけビルドする。ウィンドウを出し、`127.0.0.1:4445` を使うので、
-//! `make e2e-app` から 1 つずつ流す（`#[ignore]`、`--test-threads=1`）。CI では Mac mini の macOS 本体の runner の
-//! `e2e-app` のジョブ（`.github/workflows/ci.yml`）。メニュー・シート・NSOpenPanel を使う条件は `tests/native_ui.rs`。
+//! `make e2e-app`（macOS）と `make e2e-app-linux`（Linux の Docker のイメージの xvfb の中）から 1 つずつ流す
+//! （`#[ignore]`、`--test-threads=1`）。CI では Mac mini の macOS 本体の runner の `launch` のジョブと、Linux の VM の
+//! `e2e-app-linux` のジョブ（`.github/workflows/ci.yml`）。同じテストを両方で流し、OS で分けるのは、メニューの
+//! ショートカットを送る道具（macOS はアクセシビリティの API のツール `tests/support/ax.rs`、Linux は `xdotool`
+//! の `tests/support/xdo.rs`）と、macOS の部品に頼る条件（APP-072 のウィンドウを残す設定）・Linux だけの条件
+//! （APP-143）だけ。メニュー・シート・NSOpenPanel を使う条件は `tests/native_ui.rs`（macOS だけ）。
 //!
 //! 読み替え（`tests/support/mod.rs` の先頭も）:
 //! - APP-038 の「APP-037 のあと」（Cmd+O の NSOpenPanel で `b.md` を開いたあと）は、`a.md`・`b.md` のタブがある
 //!   ウィンドウの記録（`session.json`）を置いて起動することに読み替える（NSOpenPanel は `tests/native_ui.rs` の
 //!   APP-037 で確かめる）
-//! - FILE-061 のうち Cmd+S の保存（メニューのショートカット）は `tests/native_ui.rs` で確かめる。ここでは打ってから
-//!   3 秒たっても書かれず、未保存の印が出ることを確かめる
+//! - FILE-061 のうち Cmd+S の保存（メニューのショートカット）は、macOS では `tests/native_ui.rs` で確かめる。
+//!   ここでは打ってから 3 秒たっても書かれず、未保存の印が出ることを確かめ、Linux ではそのあとに Ctrl+S
+//!   （`CmdOrCtrl+S`）を `xdotool` で送って保存を確かめる
+//! - CHAT-018 のチャットのウィンドウは、macOS ではメニューの「表示」の「チャット」をアクセシビリティの API のツールで
+//!   押して開き（許可がなければ飛ばす）、Linux ではそのショートカット（`Ctrl+Cmd+I`）を `xdotool` で送って開く
+//! - Linux の APP-142 の「マシンの 127.0.0.1 以外のアドレス」は、コンテナのアドレス（`ip -4 addr show`）
 //! - APP-072 は、終了のときに書いた形の `session.json` を置いて起動し直す後半を確かめる（前半の Cmd+Q は
 //!   `tests/native_ui.rs`）
 //! - ウィンドウの題名・位置・大きさは、画面から Tauri の IPC（`core:default` の権限で読める `title`・
 //!   `outer_position`・`inner_size`）で読む
-#![cfg(all(target_os = "macos", feature = "webdriver"))]
+#![cfg(feature = "webdriver")]
 
 mod support;
 
 use std::{
     fs,
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
-    os::unix::fs::PermissionsExt,
     process::Command,
     time::Duration,
 };
 
 use serde_json::{Value, json};
 use support::{
-    App, Home, Launch, WAIT, WEBDRIVER_PORT, call, document_window, eventually, listening,
-    wait_lines, write_session,
+    App, Home, Launch, WAIT, WEBDRIVER_PORT, WebDriver, call, document_window, eventually,
+    listening, wait_lines, write_session,
 };
 
-/// `127.0.0.1` 以外の、このマシンの IPv4 のアドレス（`ifconfig` の `inet`）。
+/// `127.0.0.1` 以外の、このマシンの IPv4 のアドレス（macOS は `ifconfig`、Linux は `ip -4 addr show` の `inet`）。
 fn other_addresses() -> anyhow::Result<Vec<Ipv4Addr>> {
-    let output = Command::new("ifconfig").output()?;
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let output = if cfg!(target_os = "macos") {
+        Command::new("ifconfig").output()?
+    } else {
+        Command::new("ip").args(["-4", "addr", "show"]).output()?
+    };
+    Ok(inet_addresses(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// `ifconfig`・`ip addr show` の出力の `inet` の行のアドレスのうち、`127.0.0.1` 以外のもの。
+fn inet_addresses(output: &str) -> Vec<Ipv4Addr> {
+    output
         .lines()
         .filter_map(|line| line.trim().strip_prefix("inet "))
-        .filter_map(|rest| rest.split_whitespace().next()?.parse::<Ipv4Addr>().ok())
+        .filter_map(|rest| {
+            let address = rest.split_whitespace().next()?;
+            // `ip` は `172.17.0.2/16` のように接頭辞の長さを付ける。
+            address.split('/').next()?.parse::<Ipv4Addr>().ok()
+        })
         .filter(|address| !address.is_loopback())
-        .collect())
+        .collect()
+}
+
+#[test]
+fn inet_addresses_reads_ifconfig_and_ip_output() {
+    let ifconfig = "lo0: flags=8049<UP>\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags=8863<UP>\n\tinet 192.168.1.5 netmask 0xffffff00 broadcast 192.168.1.255\n";
+    assert_eq!(inet_addresses(ifconfig), [Ipv4Addr::new(192, 168, 1, 5)]);
+    let ip = "1: lo: <LOOPBACK,UP>\n    inet 127.0.0.1/8 scope host lo\n2: eth0@if5: <UP>\n    inet 172.17.0.2/16 brd 172.17.255.255 scope global eth0\n";
+    assert_eq!(inet_addresses(ip), [Ipv4Addr::new(172, 17, 0, 2)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
 async fn app_142_development_build_serves_webdriver_on_loopback_only() -> anyhow::Result<()> {
     let home = Home::new()?;
     let mut app = App::start(&home, Launch::default()).await?;
@@ -98,7 +126,7 @@ async fn app_142_development_build_serves_webdriver_on_loopback_only() -> anyhow
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
 async fn app_142_port_4445_in_use_still_starts_with_start_window_and_mcp() -> anyhow::Result<()> {
     // ほかのプログラムが 4445 を使っている状態にする。
     let other = TcpListener::bind((Ipv4Addr::LOCALHOST, WEBDRIVER_PORT))?;
@@ -134,7 +162,7 @@ async fn app_142_port_4445_in_use_still_starts_with_start_window_and_mcp() -> an
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
 async fn app_142_without_env_development_build_does_not_open_webdriver_port() -> anyhow::Result<()>
 {
     anyhow::ensure!(
@@ -176,7 +204,7 @@ async fn app_142_without_env_development_build_does_not_open_webdriver_port() ->
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
 async fn file_001_opening_a_md_shows_window_titled_a_md_with_its_content() -> anyhow::Result<()> {
     let home = Home::new()?;
     let a = home.write_doc("a.md", "# 見出し\n本文\n")?;
@@ -197,7 +225,7 @@ async fn file_001_opening_a_md_shows_window_titled_a_md_with_its_content() -> an
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
 async fn app_038_switching_tabs_keeps_cursor_and_scroll_of_a_md() -> anyhow::Result<()> {
     let home = Home::new()?;
     let a_text: String = (1..=200).map(|n| format!("元の{n}行目\n")).collect();
@@ -300,9 +328,8 @@ async fn app_038_switching_tabs_keeps_cursor_and_scroll_of_a_md() -> anyhow::Res
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
-async fn file_061_typing_marks_title_and_tab_unsaved_without_writing_the_file() -> anyhow::Result<()>
-{
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
+async fn file_061_typing_marks_title_and_tab_unsaved_until_saved() -> anyhow::Result<()> {
     let home = Home::new()?;
     let a = home.write_doc("a.md", "# 見出し\n本文\n")?;
     let app = App::start(
@@ -333,11 +360,33 @@ async fn file_061_typing_marks_title_and_tab_unsaved_without_writing_the_file() 
     let tabs = wd.tabs().await?;
     assert_eq!(tabs.len(), 1);
     assert!(tabs[0].dirty, "タブの × の位置に ● が出る: {tabs:?}");
+
+    // Linux では続けて保存のショートカット（CmdOrCtrl+S）を送る（macOS の Cmd+S は tests/native_ui.rs）。
+    #[cfg(target_os = "linux")]
+    {
+        support::xdo::key(app.pid(), "a.md ●", "ctrl+s")?;
+        eventually(
+            "1 秒以内にファイルの末尾が 追記 にならない",
+            Duration::from_secs(1),
+            || async {
+                Ok((fs::read_to_string(&a)? == "# 見出し\n本文\n追記").then_some(()))
+            },
+        )
+        .await?;
+        eventually("題名が a.md に戻らない", WAIT, || async {
+            Ok((wd.native_title(&label).await? == "a.md").then_some(()))
+        })
+        .await?;
+        eventually("タブの ● が消えない", WAIT, || async {
+            Ok((!wd.tabs().await?[0].dirty).then_some(()))
+        })
+        .await?;
+    }
     wd.close().await
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
 async fn agent_001_insert_text_by_claude_code_is_highlighted_with_cursor_label_and_presence()
 -> anyhow::Result<()> {
     let home = Home::new()?;
@@ -419,10 +468,14 @@ async fn agent_001_insert_text_by_claude_code_is_highlighted_with_cursor_label_a
     wd.close().await
 }
 
+// ウィンドウを残す設定（macOS の NSQuitAlwaysKeepsWindows）を使うので macOS だけ。
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
 async fn app_072_relaunch_restores_window_frame_tabs_and_documents_from_session_json()
 -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
     let home = Home::new()?;
     let a = home.write_doc("a.md", "エー\n")?;
     let b = home.write_doc("b.md", "ビー\n")?;
@@ -483,4 +536,170 @@ async fn app_072_relaunch_restores_window_frame_tabs_and_documents_from_session_
         ]
     );
     wd.close().await
+}
+
+// Linux の Docker のイメージ（xvfb の仮想の画面）の中で流す（make e2e-app-linux）。
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "アプリのウィンドウを出す。make e2e-app-linux で流す"]
+async fn app_143_linux_development_build_keeps_running_with_webdriver_and_mcp() -> anyhow::Result<()>
+{
+    let home = Home::new()?;
+    let mut app = App::start(&home, Launch::default()).await?;
+
+    let wd = app.webdriver().await?;
+    eventually("開始ウィンドウが出ない", WAIT, || async {
+        Ok(wd
+            .handles()
+            .await?
+            .contains(&"main".to_owned())
+            .then_some(()))
+    })
+    .await?;
+    wd.switch_to("main").await?;
+    eventually(
+        "「ファイルを開く」のボタンが見つからない",
+        WAIT,
+        || async {
+            Ok(wd
+                .find_xpath("//button[normalize-space()='ファイルを開く']")
+                .await
+                .ok())
+        },
+    )
+    .await?;
+    let documents = eventually("MCP の list_documents が成功しない", WAIT, || async {
+        Ok(app.list_documents().await.ok())
+    })
+    .await?;
+    assert_eq!(documents, Vec::<Value>::new(), "0 件");
+    // 落ちずに動き続ける（起動のテスト APP-127 と同じく、しばらく待ってからも確かめる）。
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    app.assert_running()?;
+    app.list_documents().await?;
+    wd.close().await
+}
+
+/// チャットのウィンドウを開く（メニューの「表示」の「チャット」、`Ctrl+Cmd+I`）。macOS ではアクセシビリティの API の
+/// ツールでメニューを押す（許可がなければ理由を `::warning::` で出して `false` を返す）。Linux ではそのショートカットを
+/// 開始ウィンドウに `xdotool` で送る。
+async fn open_chat(app: &App, wd: &WebDriver) -> anyhow::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = wd;
+        let Some(ax) = support::ax::Ax::get("CHAT-018")? else {
+            return Ok(false);
+        };
+        ax.activate(app.pid())?;
+        ax.press_menu(app.pid(), "表示", "チャット")?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // 開始ウィンドウ（題名 with-editor）が出てから送る。
+        eventually("開始ウィンドウが出ない", WAIT, || async {
+            Ok(wd
+                .handles()
+                .await?
+                .contains(&"main".to_owned())
+                .then_some(()))
+        })
+        .await?;
+        support::xdo::key(app.pid(), "with-editor", CHAT_SHORTCUT)?;
+    }
+    Ok(true)
+}
+
+/// メニューの「チャット」のショートカット（`Ctrl+Cmd+I`）の、Linux の xdotool の書き方（`Cmd` は `Meta_L`。
+/// `tests/support/xdo.rs`）。
+#[cfg(target_os = "linux")]
+const CHAT_SHORTCUT: &str = "ctrl+Meta_L+i";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "アプリのウィンドウを出す。make e2e-app・make e2e-app-linux で流す"]
+async fn chat_018_enter_sends_message_and_read_chat_messages_marks_it_received()
+-> anyhow::Result<()> {
+    let home = Home::new()?;
+    let app = App::start(&home, Launch::default()).await?;
+    let wd = app.webdriver().await?;
+    if !open_chat(&app, &wd).await? {
+        return wd.close().await;
+    }
+    eventually("チャットのウィンドウが出ない", WAIT, || async {
+        Ok(wd
+            .handles()
+            .await?
+            .contains(&"chat".to_owned())
+            .then_some(()))
+    })
+    .await?;
+    wd.switch_to("chat").await?;
+    let field = eventually("送る欄が出ない", WAIT, || async {
+        Ok(wd.find("textarea[aria-label='メッセージ']").await.ok())
+    })
+    .await?;
+
+    wd.send_keys(&field, "直して").await?;
+    wd.press_key("\u{E007}").await?;
+    let last = "const log = document.querySelector('[role=log][aria-label=\"チャットの履歴\"]');\
+        const items = log ? [...log.children].filter((e) => e.innerText.trim() !== '') : [];\
+        const field = document.querySelector(\"textarea[aria-label='メッセージ']\");\
+        return {\
+            last: items.length ? items[items.length - 1].innerText : '',\
+            value: field.value,\
+            focused: document.activeElement === field,\
+        };";
+    let state = eventually("履歴の一番下に 直して が出ない", WAIT, || async {
+        let state = wd.execute(last, json!([])).await?;
+        Ok(state["last"]
+            .as_str()
+            .is_some_and(|t| t.contains("直して"))
+            .then_some(state))
+    })
+    .await?;
+    assert_eq!(state["value"], "", "欄が空になる");
+    assert_eq!(state["focused"], true, "フォーカスが欄に残る");
+    let text = state["last"].as_str().unwrap_or_default();
+    assert!(text.contains("あなた"), "{text}");
+    assert!(text.contains("未受け取り"), "{text}");
+    assert!(
+        text.split_whitespace().any(is_hh_mm),
+        "HH:MM の時刻: {text}"
+    );
+
+    let agent = app.mcp("claude-code").await?;
+    let read = call(&agent, "read_chat_messages", json!({})).await?;
+    let received_at = read["messages"][0]["receivedAt"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    // receivedAt はローカルの時差付き（例 2026-11-29T10:16:00+09:00）なので、その HH:MM がローカルの時刻。
+    let want = format!(
+        "受け取り済み {}",
+        received_at.get(11..16).unwrap_or_default()
+    );
+    eventually(
+        &format!("0.5 秒以内に {want} にならない"),
+        Duration::from_millis(500),
+        || async {
+            let state = wd.execute(last, json!([])).await?;
+            let text = state["last"].as_str().unwrap_or_default();
+            Ok((text.contains(&want) && !text.contains("未受け取り")).then_some(()))
+        },
+    )
+    .await?;
+    agent.cancel().await?;
+    wd.close().await
+}
+
+/// `HH:MM` の形か。
+fn is_hh_mm(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    bytes.len() == 5 && bytes[2] == b':' && [0, 1, 3, 4].iter().all(|&i| bytes[i].is_ascii_digit())
+}
+
+#[test]
+fn hh_mm_is_two_digits_colon_two_digits() {
+    assert!(is_hh_mm("10:15"));
+    assert!(!is_hh_mm("1:15"));
+    assert!(!is_hh_mm("10:1a"));
 }

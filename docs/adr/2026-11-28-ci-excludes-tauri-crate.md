@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-11-30-ci-builds-tauri-crate-in-linux-docker
 domain: cross
 summary: 本体のうち Tauri に依存しないロジックを with-editor-core のクレートに分け、Linux の CI では Tauri のクレートを除いてビルド・テストする（Tauri のクレートは手元の macOS で確かめる）
 related: [Cargo.toml, crates/with-editor-core, src-tauri, Makefile, .github/workflows/ci.yml]

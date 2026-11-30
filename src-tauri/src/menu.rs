@@ -536,6 +536,8 @@ fn app_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submenu
 
 /// 最上位の「ヘルプ」を macOS のヘルプのメニュー（`NSApp.helpMenu`）にし、OS にメニューの項目を探す欄を出させる。
 /// 名前が「Help」でないので OS は自分では見つけない。メニューを OS に渡したあと、main thread で呼ぶ。
+/// macOS のほか（Linux の開発用のビルド）には、OS のヘルプのメニューがないので何もしない。
+#[cfg(target_os = "macos")]
 pub fn set_help_menu<R: Runtime>(app: &AppHandle<R>) {
     let help = top_level()[top_level().len() - 1];
     let Some(menu) = app.menu() else {
@@ -552,6 +554,9 @@ pub fn set_help_menu<R: Runtime>(app: &AppHandle<R>) {
         }
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_help_menu<R: Runtime>(_app: &AppHandle<R>) {}
 
 /// 「with-editor を終了」の名前。
 pub fn quit_label() -> &'static str {

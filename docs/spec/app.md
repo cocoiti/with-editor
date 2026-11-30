@@ -27,6 +27,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - 対象は macOS だけ。Windows は扱わない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
 - 開発用のビルド（下の「開発用のビルドのテストの口」）は、本物のアプリの流れを確かめる E2E のために Linux（WebKitGTK）でもビルドして起動できる。Linux 向けには配らない（配る物は下の「配る物」の macOS のディスクイメージだけ）
 - Linux の開発用のビルドでは、macOS の部品に頼る機能（シート（NSAlert）・ファイルやフォルダを選ぶ画面・ファイルのブックマークでの追いかけ・システムの色・アクセシビリティの API での操作など）は、何もしないか Tauri の既定の動きになる。これらの機能の振る舞いはこの SPEC の macOS での振る舞いだけを定め、Linux では確かめない（仮定）。ウィンドウの中の画面・本体との IPC・MCP・文書の扱いは macOS と同じに動く
+- Linux の開発用のビルドの表示の言語（下の「表示の言語」）は、macOS の優先する言語の一覧の代わりに、ロケールの環境変数の `LANGUAGE`（`:` で区切った一覧）、続けて `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に値のあるものを並べた一覧で、同じ決め方で決める
 
 ### 配布
 アプリは GitHub Releases の版ごとのリリースと、Homebrew の自前の tap（`cocoiti/homebrew-tap`）の cask `with-editor` で配る。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。

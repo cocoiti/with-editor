@@ -14,9 +14,9 @@ mod support;
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use support::{
-    App, Home, Launch, WAIT, WebDriver, ax::Ax, call, document_names, document_window, eventually,
+    App, Home, Launch, WAIT, WebDriver, ax::Ax, document_names, document_window, eventually,
     wait_lines,
 };
 
@@ -353,97 +353,4 @@ async fn app_072_cmd_q_with_keep_windows_writes_session_json_and_relaunch_restor
         .collect();
     assert_eq!(ids, ["doc-1", "doc-2"]);
     wd.close().await
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
-async fn chat_018_enter_sends_message_and_read_chat_messages_marks_it_received()
--> anyhow::Result<()> {
-    let Some(ax) = Ax::get("CHAT-018")? else {
-        return Ok(());
-    };
-    let home = Home::new()?;
-    let app = App::start(&home, Launch::default()).await?;
-    let wd = app.webdriver().await?;
-    // チャットのウィンドウは、メニューの「表示」の「チャット」で開く。
-    ax.activate(app.pid())?;
-    ax.press_menu(app.pid(), "表示", "チャット")?;
-    eventually("チャットのウィンドウが出ない", WAIT, || async {
-        Ok(wd
-            .handles()
-            .await?
-            .contains(&"chat".to_owned())
-            .then_some(()))
-    })
-    .await?;
-    wd.switch_to("chat").await?;
-    let field = eventually("送る欄が出ない", WAIT, || async {
-        Ok(wd.find("textarea[aria-label='メッセージ']").await.ok())
-    })
-    .await?;
-
-    wd.send_keys(&field, "直して").await?;
-    wd.press_key("\u{E007}").await?;
-    let last = "const log = document.querySelector('[role=log][aria-label=\"チャットの履歴\"]');\
-        const items = log ? [...log.children].filter((e) => e.innerText.trim() !== '') : [];\
-        const field = document.querySelector(\"textarea[aria-label='メッセージ']\");\
-        return {\
-            last: items.length ? items[items.length - 1].innerText : '',\
-            value: field.value,\
-            focused: document.activeElement === field,\
-        };";
-    let state = eventually("履歴の一番下に 直して が出ない", WAIT, || async {
-        let state = wd.execute(last, json!([])).await?;
-        Ok(state["last"]
-            .as_str()
-            .is_some_and(|t| t.contains("直して"))
-            .then_some(state))
-    })
-    .await?;
-    assert_eq!(state["value"], "", "欄が空になる");
-    assert_eq!(state["focused"], true, "フォーカスが欄に残る");
-    let text = state["last"].as_str().unwrap_or_default();
-    assert!(text.contains("あなた"), "{text}");
-    assert!(text.contains("未受け取り"), "{text}");
-    assert!(
-        text.split_whitespace().any(is_hh_mm),
-        "HH:MM の時刻: {text}"
-    );
-
-    let agent = app.mcp("claude-code").await?;
-    let read = call(&agent, "read_chat_messages", json!({})).await?;
-    let received_at = read["messages"][0]["receivedAt"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    // receivedAt はローカルの時差付き（例 2026-11-29T10:16:00+09:00）なので、その HH:MM がローカルの時刻。
-    let want = format!(
-        "受け取り済み {}",
-        received_at.get(11..16).unwrap_or_default()
-    );
-    eventually(
-        &format!("0.5 秒以内に {want} にならない"),
-        Duration::from_millis(500),
-        || async {
-            let state = wd.execute(last, json!([])).await?;
-            let text = state["last"].as_str().unwrap_or_default();
-            Ok((text.contains(&want) && !text.contains("未受け取り")).then_some(()))
-        },
-    )
-    .await?;
-    agent.cancel().await?;
-    wd.close().await
-}
-
-/// `HH:MM` の形か。
-fn is_hh_mm(word: &str) -> bool {
-    let bytes = word.as_bytes();
-    bytes.len() == 5 && bytes[2] == b':' && [0, 1, 3, 4].iter().all(|&i| bytes[i].is_ascii_digit())
-}
-
-#[test]
-fn hh_mm_is_two_digits_colon_two_digits() {
-    assert!(is_hh_mm("10:15"));
-    assert!(!is_hh_mm("1:15"));
-    assert!(!is_hh_mm("10:1a"));
 }
