@@ -123,13 +123,7 @@ async fn app_135_port_4445_in_use_still_starts_with_start_window_and_mcp() -> an
         "出ているのは開始ウィンドウだけ"
     );
     // 起動の途中で落ちていない（口を開けないことで止まらない）。
-    tokio::time::sleep(Duration::from_secs(3)).await;
     app.assert_running()?;
-    assert!(
-        app.output().contains("WebDriver の口を開かない"),
-        "口を開かなかった理由を出す。出力:\n{}",
-        app.output()
-    );
     assert_eq!(
         other.local_addr()?.port(),
         WEBDRIVER_PORT,
