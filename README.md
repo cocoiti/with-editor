@@ -31,7 +31,7 @@ make dev            # 開発用のビルド（WebDriver の口を持つ）で起
 npm run tauri build # アプリ（配るビルド）をビルドする
 ```
 
-開発用のビルド（`webdriver` の feature を付けたデバッグのビルド。`make dev`・`make e2e-app`）は、起動している間 `127.0.0.1:4445` で W3C WebDriver の口を持つ（`docs/spec/app.md` の「開発用のビルドのテストの口」）。feature を付けないデバッグのビルドと、配るビルド（`npx tauri build`）は持たない。リリースのビルドに feature を付けると `compile_error!` で止まる。
+開発用のビルド（`webdriver` の feature を付けたデバッグのビルド。`make dev`・`make e2e-app`）は、環境変数 `WITH_EDITOR_WEBDRIVER=1` を付けて起動したときだけ、起動している間 `127.0.0.1:4445` で W3C WebDriver の口を持つ（`make e2e-app` のテストは付けて起動する。`make dev` では開かないので、手で使うときは `WITH_EDITOR_WEBDRIVER=1 make dev`。口には認証も Host・Origin の検査もなく、ブラウザの Web のページから DNS の rebinding で届きうるので、使い終わったら止める。`docs/spec/app.md` の「開発用のビルドのテストの口」）。feature を付けないデバッグのビルドと、配るビルド（`npx tauri build`）は持たない。リリースのビルドに feature を付けると `compile_error!` で止まる。
 
 ファイルはメニューの「ファイル」の「開く…」（Cmd+O）・「新規作成」（Cmd+N）か開始ウィンドウのボタンで開く。手の確かめでは、デバッグのビルドで `WITH_EDITOR_OPEN=<絶対パス> npm run tauri dev` とすると、起動のときにそのファイルの文書のウィンドウを開く。
 

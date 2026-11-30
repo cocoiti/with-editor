@@ -41,7 +41,7 @@ check-launch:
 	cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --test-threads=1 --nocapture
 
 ## 開発用のビルドの E2E（src-tauri/tests/webdriver.rs・native_ui.rs）。本物のアプリを一時の HOME で起動し、開発用のビルド
-## だけが持つ WebDriver の口（127.0.0.1:4445）とアクセシビリティの API のツール（src-tauri/tests/ax/）で操作する。
+## だけが持つ WebDriver の口（127.0.0.1:4445。テストが WITH_EDITOR_WEBDRIVER=1 を付けて起動する）とアクセシビリティの API のツール（src-tauri/tests/ax/）で操作する。
 ## アクセシビリティの許可がなければ native_ui.rs のテストは ::warning:: を出して飛ばす（WITH_EDITOR_REQUIRE_AX=1 なら失敗）。
 ## 4445 を使い、ウィンドウを前に出すので 1 つずつ流す。画面のビルド（dist/）を埋め込むため check-web のあとに流す
 ## （docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md）
@@ -56,7 +56,8 @@ check-release-app:
 		echo "配るビルドの依存に tauri-plugin-webdriver が入っている"; exit 1; fi
 	cargo test -p with-editor --test release_build -- --ignored --nocapture
 
-## アプリを開発用のビルドで起動する（WebDriver の口を持つ。画面の開発サーバーは 1420 番）
+## アプリを開発用のビルドで起動する（画面の開発サーバーは 1420 番）。WebDriver の口は WITH_EDITOR_WEBDRIVER=1 を
+## 付けたときだけ開く（WITH_EDITOR_WEBDRIVER=1 make dev。docs/adr/2026-11-30-webdriver-port-opt-in-env.md）
 dev:
 	npx tauri dev --features webdriver
 

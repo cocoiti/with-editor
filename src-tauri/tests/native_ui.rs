@@ -37,11 +37,14 @@ async fn open_a_md(home: &Home) -> anyhow::Result<(App, WebDriver, String, std::
     Ok((app, wd, label, a))
 }
 
-/// 文書の末尾に `text` を打つ。
+/// [`open_a_md`] で開いた `a.md` の末尾（3 行目の空の行）に `text` を打ち、エディタの行に出るまで待つ。カーソルは
+/// キーで動かし、下端の欄で末尾に来たことを確かめてから打つ（アプリのウィンドウがキーのウィンドウでないと、DOM の
+/// 選択を動かしてもエディタのカーソルは動かない。`WebDriver::move_caret_down`）。
 async fn type_at_end(wd: &WebDriver, text: &str) -> anyhow::Result<()> {
-    wd.place_caret(None, 0).await?;
+    wd.move_caret_down(2, "行 3、列 1").await?;
     let content = wd.find(".cm-content").await?;
-    wd.send_keys(&content, text).await
+    wd.send_keys(&content, text).await?;
+    wait_lines(wd, &["# 見出し", "本文", text]).await
 }
 
 /// ファイル `path` の中身が `want` になるまで `timeout` まで待つ。

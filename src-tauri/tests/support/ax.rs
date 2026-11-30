@@ -143,7 +143,9 @@ impl Ax {
     }
 
     /// 開く画面（NSOpenPanel）で `path` のファイルを選んで開く: 「フォルダへ移動」（Cmd+Shift+G）の欄にパスを入れて
-    /// Return で選び、「開く」を押す。
+    /// Return で選び、開く画面が閉じるまで待つ。Return で開く画面ごと閉じることも、ファイルを選んだだけで開く画面が
+    /// 残ることもあるので、決まった長さは待たず、開く画面が残っている間は「開く」を押し直す（押せないうちは
+    /// 「フォルダへ移動」の欄が閉じる途中か、「開く」がまだ押せない。閉じる途中の画面に押しても害はない）。
     pub async fn open_in_panel(&self, pid: u32, path: &Path) -> anyhow::Result<()> {
         let path = path.to_string_lossy();
         self.wait_dialog(pid).await?;
@@ -155,12 +157,20 @@ impl Ax {
         )
         .await?;
         self.key(pid, "return")?;
-        // Return で開く画面ごと閉じることもあるので、残っているときだけ「開く」を押す。
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        if self.dialog(pid)?.is_some() {
-            self.press_button(pid, "開く").await?;
-        }
-        Ok(())
+        eventually(
+            &format!("開く画面で {path} を開けない（開く画面が閉じない）"),
+            WAIT,
+            || async {
+                if self.dialog(pid)?.is_none() {
+                    return Ok(Some(()));
+                }
+                // 押せなかったら次の回にもう一度確かめる。
+                let _ = self.run_pid("press-button", pid, &["開く"]);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Ok(None)
+            },
+        )
+        .await
     }
 }
 

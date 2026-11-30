@@ -74,6 +74,7 @@ async fn app_134_release_build_has_no_webdriver_port_and_listens_only_on_mcp_por
         "127.0.0.1:{WEBDRIVER_PORT} をほかのプログラムが使っている（開発用のビルドのアプリが動いていないか確かめる）"
     );
     let home = Home::new()?;
+    // 開発用のビルドが口を開く環境変数（WITH_EDITOR_WEBDRIVER=1）は付けて起動する（付けても口がないことを確かめる）。
     let mut app = App::start_binary(
         &home,
         &binary,

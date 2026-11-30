@@ -43,6 +43,8 @@ pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456
 pub const IDENTIFIER: &str = "local.with-editor.desktop";
 /// 開発用のビルドの WebDriver の口（`docs/spec/app.md` の「開発用のビルドのテストの口」）。
 pub const WEBDRIVER_PORT: u16 = 4445;
+/// `1` のときだけ開発用のビルドが WebDriver の口を開く環境変数（`src-tauri/src/webdriver.rs`）。
+pub const WEBDRIVER_ENV: &str = "WITH_EDITOR_WEBDRIVER";
 /// アプリが起動してウィンドウを出し、WebDriver の口が応えるまで待つ長さ。
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -111,6 +113,8 @@ pub struct Launch<'a> {
     pub keep_windows: bool,
     /// WebDriver の口が使えるまで待たない（4445 をほかのプログラムが使っているとき）。
     pub without_webdriver: bool,
+    /// 口を開く環境変数（[`WEBDRIVER_ENV`]）を付けずに起動する（`make dev` と同じ。`without_webdriver` も付ける）。
+    pub without_webdriver_env: bool,
 }
 
 /// 起動したアプリ。落としたらプロセスを止める。
@@ -152,6 +156,11 @@ impl App {
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
+        if launch.without_webdriver_env {
+            command.env_remove(WEBDRIVER_ENV);
+        } else {
+            command.env(WEBDRIVER_ENV, "1");
+        }
         if let Some(open) = launch.open {
             command.env("WITH_EDITOR_OPEN", open);
         }

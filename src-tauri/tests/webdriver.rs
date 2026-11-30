@@ -44,23 +44,6 @@ fn other_addresses() -> anyhow::Result<Vec<Ipv4Addr>> {
         .collect())
 }
 
-/// エディタにフォーカスを置き、下の矢印のキーを `rows` 回押して、下端の欄が `want`（例 `行 5、列 1`）になるまで待つ。
-/// テストから起動したアプリのウィンドウは前面（キーのウィンドウ）にならないことがあり、そのときは DOM の選択を
-/// 動かしてもエディタのカーソルは動かないので、人が打つのと同じくキーでカーソルを動かす。
-async fn move_caret_down(wd: &support::WebDriver, rows: usize, want: &str) -> anyhow::Result<()> {
-    wd.execute("document.querySelector('.cm-content').focus();", json!([]))
-        .await?;
-    for _ in 0..rows {
-        wd.press_key("\u{E015}").await?;
-    }
-    eventually(
-        &format!("カーソルが {want} に行かない"),
-        WAIT,
-        || async { Ok(wd.status_text().await?.contains(want).then_some(())) },
-    )
-    .await
-}
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
 async fn app_135_development_build_serves_webdriver_on_loopback_only() -> anyhow::Result<()> {
@@ -152,6 +135,48 @@ async fn app_135_port_4445_in_use_still_starts_with_start_window_and_mcp() -> an
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
+async fn app_135_without_env_development_build_does_not_open_webdriver_port() -> anyhow::Result<()>
+{
+    anyhow::ensure!(
+        !support::accepts(WEBDRIVER_PORT),
+        "127.0.0.1:{WEBDRIVER_PORT} をほかのプログラムが使っている（開発用のビルドのアプリが動いていないか確かめる）"
+    );
+    let home = Home::new()?;
+    let mut app = App::start(
+        &home,
+        Launch {
+            without_webdriver: true,
+            without_webdriver_env: true,
+            ..Launch::default()
+        },
+    )
+    .await?;
+
+    // 開始ウィンドウが出た（MCP が応え、文書がない。tests/launch.rs と同じ読み替え）。
+    let documents = eventually("MCP の list_documents が成功しない", WAIT, || async {
+        Ok(app.list_documents().await.ok())
+    })
+    .await?;
+    assert_eq!(
+        documents,
+        Vec::<Value>::new(),
+        "出ているのは開始ウィンドウだけ"
+    );
+    app.assert_running()?;
+    assert!(
+        !support::accepts(WEBDRIVER_PORT),
+        "環境変数なしで 127.0.0.1:{WEBDRIVER_PORT} に繋がった"
+    );
+    let webdriver: Vec<String> = listening(app.pid())?
+        .into_iter()
+        .filter(|address| address.ends_with(&format!(":{WEBDRIVER_PORT}")))
+        .collect();
+    assert!(webdriver.is_empty(), "4445 で待ち受けている: {webdriver:?}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "アプリのウィンドウを出す。make e2e-app で流す"]
 async fn file_001_opening_a_md_shows_window_titled_a_md_with_its_content() -> anyhow::Result<()> {
     let home = Home::new()?;
     let a = home.write_doc("a.md", "# 見出し\n本文\n")?;
@@ -203,7 +228,7 @@ async fn app_038_switching_tabs_keeps_cursor_and_scroll_of_a_md() -> anyhow::Res
     .await?;
 
     // 5 行目にカーソルを置き、エディタをスクロールする。
-    move_caret_down(&wd, 4, "行 5、列 1").await?;
+    wd.move_caret_down(4, "行 5、列 1").await?;
     let hidden = wd
         .execute("return document.visibilityState === 'hidden';", json!([]))
         .await?
@@ -293,7 +318,7 @@ async fn file_061_typing_marks_title_and_tab_unsaved_without_writing_the_file() 
     wait_lines(&wd, &["# 見出し", "本文", ""]).await?;
 
     // 末尾（3 行目の空の行）に動かす。
-    move_caret_down(&wd, 2, "行 3、列 1").await?;
+    wd.move_caret_down(2, "行 3、列 1").await?;
     let content = wd.find(".cm-content").await?;
     wd.send_keys(&content, "追記").await?;
     wait_lines(&wd, &["# 見出し", "本文", "追記"]).await?;

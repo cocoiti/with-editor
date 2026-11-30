@@ -320,35 +320,21 @@ impl WebDriver {
         Ok(text.as_str().unwrap_or_default().to_owned())
     }
 
-    /// エディタにフォーカスを置き、テキストが `line` の行の `column` 文字目の前（0 から）にカーソルを置く。
-    /// `line` が `None` なら文書の末尾に置く。
-    pub async fn place_caret(&self, line: Option<&str>, column: usize) -> anyhow::Result<()> {
-        let placed = self
-            .execute(
-                "const [text, column] = arguments;\
-                const content = document.querySelector('.cm-content');\
-                content.focus();\
-                const lines = [...content.querySelectorAll('.cm-line')];\
-                const line = text === null ? lines[lines.length - 1] : lines.find((l) => l.textContent === text);\
-                if (!line) return false;\
-                const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);\
-                let node = walker.nextNode();\
-                const range = document.createRange();\
-                if (!node) { range.setStart(line, 0); }\
-                else if (text === null) {\
-                    let last = node; while ((node = walker.nextNode())) last = node;\
-                    range.setStart(last, last.length);\
-                } else { range.setStart(node, Math.min(column, node.length)); }\
-                range.collapse(true);\
-                const selection = getSelection();\
-                selection.removeAllRanges();\
-                selection.addRange(range);\
-                return true;",
-                json!([line, column]),
-            )
+    /// エディタにフォーカスを置き、下の矢印のキーを `rows` 回押して、下端の欄が `want`（例 `行 5、列 1`）になるまで待つ。
+    /// テストから起動したアプリのウィンドウは前面（キーのウィンドウ）にならないことがあり、そのときは DOM の選択を
+    /// 動かしてもエディタのカーソルは動かないので、人が打つのと同じくキーでカーソルを動かす。
+    pub async fn move_caret_down(&self, rows: usize, want: &str) -> anyhow::Result<()> {
+        self.execute("document.querySelector('.cm-content').focus();", json!([]))
             .await?;
-        anyhow::ensure!(placed == true, "カーソルを置く行がない: {line:?}");
-        Ok(())
+        for _ in 0..rows {
+            self.press_key("\u{E015}").await?;
+        }
+        super::eventually(
+            &format!("カーソルが {want} に行かない"),
+            super::WAIT,
+            || async { Ok(self.status_text().await?.contains(want).then_some(())) },
+        )
+        .await
     }
 
     /// セッションを閉じる。
