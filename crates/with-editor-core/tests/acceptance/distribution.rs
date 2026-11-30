@@ -267,9 +267,20 @@ fn app_128_dmg_has_app_and_applications_alias_with_version_and_hook() -> anyhow:
         return Ok(());
     };
     let dmg = PathBuf::from(dmg);
+    // 版は決め打ちせず、リポジトリの 3 か所（そろっていること）から読む。SPEC の 0.1.0 は例。
+    let versions = with_editor_core::release::read_versions(&repo_root())?;
+    let version = versions[0].version.clone();
+    assert!(
+        versions.iter().all(|v| v.version == version),
+        "3 か所の版がそろっていない: {:?}",
+        versions
+            .iter()
+            .map(|v| format!("{} = {}", v.file, v.version))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         dmg.file_name().and_then(|n| n.to_str()),
-        Some("with-editor_0.1.0_aarch64.dmg")
+        Some(format!("with-editor_{version}_aarch64.dmg").as_str())
     );
     let mounted = MountedDmg::attach(&dmg)?;
     let root = mounted.mount.path();
@@ -283,16 +294,16 @@ fn app_128_dmg_has_app_and_applications_alias_with_version_and_hook() -> anyhow:
         "Applications の別名が /Applications を指す"
     );
 
-    let version = Command::new("plutil")
+    let bundle_version = Command::new("plutil")
         .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
         .arg(app.join("Contents/Info.plist"))
         .output()?;
     assert!(
-        version.status.success(),
+        bundle_version.status.success(),
         "{}",
-        String::from_utf8_lossy(&version.stderr)
+        String::from_utf8_lossy(&bundle_version.stderr)
     );
-    assert_eq!(String::from_utf8(version.stdout)?.trim(), "0.1.0");
+    assert_eq!(String::from_utf8(bundle_version.stdout)?.trim(), version);
 
     let script = app.join("Contents/Resources/scripts/claude-code/pre-tool-use.sh");
     {
