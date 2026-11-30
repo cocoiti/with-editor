@@ -90,7 +90,12 @@ impl WebDriver {
 
     async fn value(response: reqwest::Response) -> anyhow::Result<Value> {
         let status = response.status();
-        let body: Value = response.json().await?;
+        let url = response.url().to_string();
+        let text = response.text().await?;
+        // 口が要求を読めないときは JSON でない文で断る（axum の Json の取り出し）。状態コードと本文を出す。
+        let body: Value = serde_json::from_str(&text).map_err(|e| {
+            anyhow::anyhow!("WebDriver の口の応答が JSON でない（{url}・{status}）: {e}: {text}")
+        })?;
         anyhow::ensure!(
             status.is_success(),
             "WebDriver の口がエラーを返した（{status}）: {body}"
@@ -256,13 +261,15 @@ impl WebDriver {
             outer[key].as_f64().unwrap_or(0.0) - inner[inner_key].as_f64().unwrap_or(0.0)
         };
         let px = |points: f64| (points * scale).round();
+        // 口は整数（x・y は i32、width・height は u32）でしか受けない。200.0 のような小数を送ると JSON の読み取りで断られる。
+        let int = |value: f64| value.round() as i64;
         self.post(
             "/window/rect",
             json!({
-                "x": px(x),
-                "y": px(y),
-                "width": px(width) + chrome("width", "width"),
-                "height": px(height) + chrome("height", "height"),
+                "x": int(px(x)),
+                "y": int(px(y)),
+                "width": int(px(width) + chrome("width", "width")),
+                "height": int(px(height) + chrome("height", "height")),
             }),
         )
         .await?;
