@@ -70,7 +70,7 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | folders | 1 | [index/folders.md](index/folders.md) |
 | mcp | 10 | [index/mcp.md](index/mcp.md) |
 | preview | 2 | [index/preview.md](index/preview.md) |
-| sync | 1 | [index/sync.md](index/sync.md) |
+| sync | 2 | [index/sync.md](index/sync.md) |
 | table | 3 | [index/table.md](index/table.md) |
 | （置き換え済み・廃止・取り下げ） | 21 | [index/inactive.md](index/inactive.md) |
 <!-- adr-index:end -->

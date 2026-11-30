@@ -160,11 +160,20 @@ export function createDocumentLayout(): DocumentLayout {
   switcher.setAttribute("aria-label", SIDE_SWITCHER_LABEL);
   const sideContent = part("document-side-body");
   side.append(switcher, sideContent);
-  side.hidden = true;
   // ドロップの枠。エディタの場所に重ね、押す・ドラッグを邪魔しない（style.css の .document-drop-frame）。
   const dropFrame = part("document-drop-frame");
   dropFrame.setAttribute("aria-hidden", "true");
-  element.append(tabBar, side, statusBar, dropFrame);
+  element.append(tabBar, statusBar, dropFrame);
+  /**
+   * 右の欄を出す・隠す。隠している間は文書から外す（切り替えの `tablist` がタブの列と並んで文書に残らないように。
+   * 中身の部品は持ったままなので、出し直すと元の状態で戻る）。並びは「…・エディタ・右の欄・下端の欄」。
+   */
+  const setSideHidden = (hidden: boolean) => {
+    side.hidden = hidden;
+    if (hidden) side.remove();
+    else if (side.parentElement !== element) statusBar.before(side);
+  };
+  setSideHidden(true);
   let current: TabParts | null = null;
   let mode: SideMode = "agent-edits";
   let noticeButton: HTMLElement | null = null;
@@ -276,7 +285,7 @@ export function createDocumentLayout(): DocumentLayout {
       element.prepend(sidebar);
     },
     setSideVisible(visible) {
-      side.hidden = !visible;
+      setSideHidden(!visible);
       sideChanged();
     },
     get sideMode() {
@@ -285,17 +294,17 @@ export function createDocumentLayout(): DocumentLayout {
     setSideMode,
     showSide(next) {
       setSideMode(next);
-      side.hidden = false;
+      setSideHidden(false);
       sideChanged();
     },
     toggleSide(next) {
       if (!side.hidden && mode === next) {
-        side.hidden = true;
+        setSideHidden(true);
         sideChanged();
         return;
       }
       setSideMode(next);
-      side.hidden = false;
+      setSideHidden(false);
       sideChanged();
     },
     onSideChange(listener) {

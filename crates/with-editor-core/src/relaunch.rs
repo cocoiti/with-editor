@@ -354,13 +354,20 @@ pub fn selected_after_skips(selected: Option<usize>, kept: &[bool]) -> Option<us
 
 /// 開き直すウィンドウの位置と大きさ。`frame` がどれかの画面の見える範囲 `work_areas` に収まればそのまま、収まらなければ
 /// 大きさを `default_size` にして主の画面の見える範囲 `primary` の中央に置く（`primary` がなければ左上を原点にする）。
+/// 画面の一覧 `work_areas` が空のとき（画面が眠っている・ロックされているときに macOS が画面の一覧を返さないことがある）は、
+/// `primary` を画面の一覧として扱う。
 pub fn fit_frame(
     frame: Frame,
     work_areas: &[Frame],
     primary: Option<Frame>,
     default_size: (f64, f64),
 ) -> Frame {
-    if work_areas.iter().any(|area| frame.is_within(area)) {
+    let fits = if work_areas.is_empty() {
+        primary.is_some_and(|area| frame.is_within(&area))
+    } else {
+        work_areas.iter().any(|area| frame.is_within(area))
+    };
+    if fits {
         return frame;
     }
     let (width, height) = default_size;
@@ -1095,6 +1102,40 @@ mod tests {
         assert_eq!(
             fit_frame(across, &[SCREEN], Some(SCREEN), (1200.0, 800.0)).width,
             1200.0
+        );
+    }
+
+    #[test]
+    fn 画面の一覧が空なら主の画面に収まるかで決める() {
+        let inside = Frame {
+            x: 100.0,
+            y: 80.0,
+            width: 1000.0,
+            height: 700.0,
+        };
+        assert_eq!(fit_frame(inside, &[], Some(SCREEN), (960.0, 720.0)), inside);
+        let far = Frame {
+            x: 20000.0,
+            ..inside
+        };
+        assert_eq!(
+            fit_frame(far, &[], Some(SCREEN), (960.0, 720.0)),
+            Frame {
+                x: 240.0,
+                y: 102.5,
+                width: 960.0,
+                height: 720.0
+            }
+        );
+        // 主の画面も分からなければ、既定の大きさで左上に置く。
+        assert_eq!(
+            fit_frame(inside, &[], None, (960.0, 720.0)),
+            Frame {
+                x: 0.0,
+                y: 0.0,
+                width: 960.0,
+                height: 720.0
+            }
         );
     }
 
