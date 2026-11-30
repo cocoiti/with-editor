@@ -13,7 +13,8 @@ xattr -dr com.apple.quarantine /Applications/with-editor.app
 If you use [Homebrew](https://brew.sh/), this is the easiest way.
 
 ```sh
-brew install --cask cocoiti/tap/with-editor
+brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
+brew install --cask with-editor
 xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```
 

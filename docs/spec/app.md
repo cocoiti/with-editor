@@ -30,7 +30,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - Linux の開発用のビルドの表示の言語（下の「表示の言語」）は、macOS の優先する言語の一覧の代わりに、ロケールの環境変数の `LANGUAGE`（`:` で区切った一覧）、続けて `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に値のあるものを並べた一覧で、同じ決め方で決める
 
 ### 配布
-アプリは GitHub Releases の版ごとのリリースと、Homebrew の自前の tap（`cocoiti/homebrew-tap`）の cask `with-editor` で配る。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。
+アプリは GitHub Releases の版ごとのリリースと、Homebrew の cask `with-editor` で配る。tap は with-editor のリポジトリ自体（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`）で、cask はリポジトリの `Casks/with-editor.rb` に置く（別の tap のリポジトリは作らない）。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。
 
 #### 配る物
 - 版ごとに、Apple シリコン（arm64）向けのディスクイメージ `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
@@ -58,9 +58,10 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - リリースを上げたあとに cask の更新が失敗したときは、リリースはそのまま残し、cask は前の版のまま。手で更新する手順は [docs/release.md](../release.md)
 
 #### Homebrew の cask
-- tap の `Casks/with-editor.rb` に、版・ディスクイメージの sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
+- リポジトリの `Casks/with-editor.rb` に、版・ディスクイメージの sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
 - `caveats` に、署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
-- 正式の版のリリースのあと、ワークフローは tap のリポジトリへの書き込みの資格情報（環境変数）があるときだけ、新しい版と sha256 の cask で tap のリポジトリに PR を出す。ないときは、作った cask の中身をワークフローの結果（ジョブの概要）に出し、手で更新する
+- 正式の版のリリースのあと、ワークフローは main の最新に新しい版と sha256 の cask を書いたコミットを作り、ワークフローの token（`GITHUB_TOKEN`）で main に直接 push する（PR にしない）。push が先に進んだ main とぶつかったら、main を取り込み直して 1 回だけやり直す。main の cask がすでに同じ中身なら何もしない。やり直しても push できなかったときは、作った cask の中身をワークフローの結果（ジョブの概要）に出して失敗で終え、手で更新する
+- 利用者は `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor` で入れる
 
 #### マニュアル
 利用者向けの使い方は、リポジトリの `docs/manual/` に日本語（`docs/manual/ja/`）と英語（`docs/manual/en/`）のマニュアルとして置く。SPEC と ADR は訳さない（日本語だけ）。

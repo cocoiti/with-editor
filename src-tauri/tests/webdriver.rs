@@ -3,8 +3,8 @@
 //!
 //! `webdriver` の feature を付けたデバッグのビルドでだけビルドする。ウィンドウを出し、`127.0.0.1:4445` を使うので、
 //! `make e2e-app`（macOS）と `make e2e-app-linux`（Linux の Docker のイメージの xvfb の中）から 1 つずつ流す
-//! （`#[ignore]`、`--test-threads=1`）。CI では Mac mini の macOS 本体の runner の `launch` のジョブと、Linux の VM の
-//! `e2e-app-linux` のジョブ（`.github/workflows/ci.yml`）。同じテストを両方で流し、OS で分けるのは、メニューの
+//! （`#[ignore]`、`--test-threads=1`）。CI では macOS の runner（`macos-15`）の `launch` のジョブと、Linux の runner
+//! （`ubuntu-latest`）の `linux-app` のジョブ（`.github/workflows/ci.yml`）。同じテストを両方で流し、OS で分けるのは、メニューの
 //! ショートカットを送る道具（macOS はアクセシビリティの API のツール `tests/support/ax.rs`、Linux は `xdotool`
 //! の `tests/support/xdo.rs`）と、macOS の部品に頼る条件（APP-072 のウィンドウを残す設定）・Linux だけの条件
 //! （APP-143）だけ。メニュー・シート・NSOpenPanel を使う条件は `tests/native_ui.rs`（macOS だけ）。

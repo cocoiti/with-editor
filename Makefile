@@ -1,7 +1,7 @@
 # 開発のコマンドの入口。`make check` で、手元（macOS）のテスト・lint・フォーマットの確かめを全部流す。
 # CI（Linux）は Tauri のクレートを除いた `make check-ci` を流し、別のジョブで Tauri のクレートを含めた確かめと本物のアプリの
 # E2E を Docker のイメージ（Dockerfile）の中で流す（`make check-linux`・`make e2e-app-linux`。
-# docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md）。
+# docs/adr/2026-12-01-ci-on-github-hosted-runners.md）。
 
 CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
 # アプリの版（package.json。Cargo.toml・src-tauri/tauri.conf.json とそろえる。docs/release.md）

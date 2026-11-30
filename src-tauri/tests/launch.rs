@@ -2,9 +2,9 @@
 //!
 //! アプリ（このクレートの `with-editor` のバイナリ）を本当に起動し、10 秒待ってからプロセスが動いていること・
 //! ウィンドウが出ていること・MCP の `list_documents` が成功することを確かめる。ウィンドウを出してキーにするので、
-//! `make check-launch` からだけ流す（`#[ignore]`）。手元の macOS では `make check` の段の 1 つ、CI では Mac mini の
-//! macOS 本体の runner の `launch` のジョブ（`.github/workflows/ci.yml`）。CI の Linux の `check` のジョブは Tauri の
-//! クレートをビルドしない（Linux のビルドは `linux-app` のジョブ。`docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md`）。
+//! `make check-launch` からだけ流す（`#[ignore]`）。手元の macOS では `make check` の段の 1 つ、CI では GitHub が
+//! ホストする macOS の runner（`macos-15`）の `launch` のジョブ（`.github/workflows/ci.yml`）。CI の Linux の `check` のジョブは Tauri の
+//! クレートをビルドしない（Linux のビルドは `linux-app` のジョブ。`docs/adr/2026-12-01-ci-on-github-hosted-runners.md`）。
 //! `make check-launch` は
 //! `tauri/custom-protocol` を付けてビルドし、画面のビルド（`dist/`）を埋め込む（付けないと開発用の URL を開く）。
 //!
@@ -16,7 +16,7 @@
 //!   同じ ID でぶつかる）
 //! - ウィンドウが出ていることは、CoreGraphics の画面に出ているウィンドウの一覧に、そのプロセスの通常の層の
 //!   ウィンドウがあることで確かめる。ウィンドウの一覧が取れない環境（`CGWindowListCopyWindowInfo` が null。CI の
-//!   runner で起きる）と、環境変数 `WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1` で一覧を取らないときは、ウィンドウの
+//!   runner で起きうる）と、環境変数 `WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1` で一覧を取らないときは、ウィンドウの
 //!   確かめだけを飛ばし、理由と `::warning::`（GitHub Actions の注記）を出して、プロセスの生死と MCP の応答で
 //!   判定する（ウィンドウが出ることは、確かめられる環境で確かめる。`#150` のクラッシュはウィンドウがキーになった
 //!   ときに起きたので、10 秒たってもプロセスが動いていることが一番の確かめになる）。文書のウィンドウが出たままであることは、`list_documents` の一覧にその文書が

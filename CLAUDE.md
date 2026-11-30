@@ -32,11 +32,11 @@ CI（`.github/workflows/ci.yml`）のジョブ:
 
 | ジョブ | runner | 流すもの |
 |--------|--------|----------|
-| `check` | Mac mini の Linux の VM | `make check-ci`（Tauri のクレートを除く） |
-| `linux-app` | 同じ Linux の VM（Docker） | `make check-linux`・`make e2e-app-linux` |
-| `launch` | Mac mini の macOS 本体（`[self-hosted, with-editor-macos]`、GUI のセッション） | `make check-launch`・`make e2e-app`・`make check-release-app` |
+| `check` | `ubuntu-latest` | `make check-ci`（Tauri のクレートを除く）・`make e2e` |
+| `linux-app` | `ubuntu-latest`（Docker） | `make check-linux`・`make e2e-app-linux` |
+| `launch` | `macos-15`（GUI のセッション） | `make check-launch`・`make e2e-app`・`make check-release-app` |
 
-リリースは `.github/workflows/release.yml`（タグの push、手順は `docs/release.md`）。
+どのジョブも GitHub がホストする runner で動かし、自前の runner には頼らない（APP-144）。リリースは `.github/workflows/release.yml`（タグの push、`macos-15`、手順は `docs/release.md`）。
 
 受け入れテスト:
 

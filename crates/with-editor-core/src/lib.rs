@@ -1,7 +1,7 @@
 //! with-editor の本体のうち、Tauri に依存しない部分。
 //!
 //! 文書の操作や MCP サーバなど、アプリの枠組みに依らないロジックをここに置き、
-//! Tauri なしでビルドとテストができるようにする（`docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md`）。
+//! Tauri なしでビルドとテストができるようにする（`docs/adr/2026-12-01-ci-on-github-hosted-runners.md`）。
 
 pub mod agent_edits;
 pub mod chat;

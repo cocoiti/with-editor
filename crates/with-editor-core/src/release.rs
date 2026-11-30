@@ -3,14 +3,14 @@
 //! リリースのワークフロー（`.github/workflows/release.yml`）が `with-editor-release` のコマンド
 //! （`src/bin/with-editor-release.rs`）から呼ぶ。ファイルを読むのは [`read_versions`] だけで、確かめと cask を作るのは
 //! 渡された文字列だけで決める（テストで版・`CHANGELOG.md` の中身を差し替える）。
-//! 理由は `docs/adr/2026-11-30-release-workflow-self-hosted-macos.md`。
+//! 理由は `docs/adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md`。
 
 use std::{fmt, fs, io, path::Path};
 
 /// 版をそろえるファイル（リポジトリのルートからのパス）。この順に確かめ、理由にもこの順で出す。
 pub const VERSION_FILES: [&str; 3] = ["package.json", "Cargo.toml", "src-tauri/tauri.conf.json"];
 
-/// tap の cask の名前と、置き場所（tap のリポジトリのルートからのパス）。
+/// tap の cask の名前と、置き場所（tap であるこのリポジトリのルートからのパス）。
 pub const CASK_NAME: &str = "with-editor";
 pub const CASK_PATH: &str = "Casks/with-editor.rb";
 
