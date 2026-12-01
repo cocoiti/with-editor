@@ -9,7 +9,7 @@ English: [with-editor manual](../en/README.md)
 ## 目次
 
 1. [はじめに](introduction.md)
-2. [入れ方](install.md)
+2. [インストール](install.md)
 3. [MCP の接続](mcp.md)
 4. [チャットとイベントの流れ](chat.md)
 5. [Claude Code のフック](claude-code-hook.md)

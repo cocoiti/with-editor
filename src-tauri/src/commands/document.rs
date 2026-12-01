@@ -63,7 +63,7 @@ pub struct DocumentWindowInfo {
 
 /// `path` の文書を登録簿に開き、最後に前面にあった文書のウィンドウのタブで出す（文書のウィンドウがなければ作る）。
 /// すでに開いていれば、そのタブを選んでウィンドウを前に出す。
-/// 開けなかったときは、知らせのダイアログの本文を返す。
+/// 開けなかったときは、警告のダイアログの本文を返す。
 #[tauri::command]
 pub fn open_document_window<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
     open_document_window_at(&app, Path::new(&path))

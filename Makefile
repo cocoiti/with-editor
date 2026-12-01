@@ -45,12 +45,12 @@ check-rust-ci:
 check-launch:
 	cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --test-threads=1 --nocapture
 
-## 配る物（アプリのバンドルとディスクイメージ）をビルドする（docs/release.md）。CI=true で、ディスクイメージの
+## 配る物（アプリのバンドルと DMG）をビルドする（docs/release.md）。CI=true で、DMG の
 ## アイコンの並びを Finder の AppleScript で決める段を飛ばす（リリースのワークフローと同じ）
 dist:
 	CI=true npx tauri build --bundles app,dmg
 
-## ビルドしたディスクイメージを確かめる（APP-128・MCP-096・APP-127 をディスクイメージの中のアプリで。ウィンドウを出す）
+## ビルドした DMG を確かめる（APP-128・MCP-096・APP-127 を DMG の中のアプリで。ウィンドウを出す）
 check-dist:
 	scripts/release/check-dist.sh $(DMG)
 

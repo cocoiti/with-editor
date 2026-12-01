@@ -561,7 +561,7 @@ mod tests {
         );
         assert_eq!(
             PortChangeError::Invalid.to_string(),
-            "1024〜65535 の整数を入れてください"
+            "1024〜65535 の整数を入力してください"
         );
         assert_eq!(
             PortChangeError::InUse { port: 40001 }.to_string(),
@@ -614,7 +614,7 @@ mod tests {
         );
         assert_eq!(
             EditorSettingsError::InvalidFontSize.to_string(),
-            "9〜36 の整数を入れてください"
+            "9〜36 の整数を入力してください"
         );
         assert_eq!(
             apply(EditorSettingsChange::FontFamily("Menlo".to_owned()))

@@ -207,9 +207,9 @@ export interface DocumentWindowOptions {
   requestFrame?: (callback: () => void) => unknown;
   /** 単体テストで時計を差し替える。 */
   setTimer?: (callback: () => void, ms: number) => unknown;
-  /** 単体テストで今の時刻（知らせの一覧の行の時刻）を差し替える。 */
+  /** 単体テストで今の時刻（通知の一覧の行の時刻）を差し替える。 */
   now?: () => Date;
-  /** 単体テストで視差効果を減らす設定（知らせのフェード）を差し替える。 */
+  /** 単体テストで視差効果を減らす設定（通知のフェード）を差し替える。 */
   reducedMotion?: () => boolean;
 }
 
@@ -252,7 +252,7 @@ export interface DocumentWindow {
   readonly printRoot: HTMLElement;
   /** 見えない読み上げの要素（docs/spec/agent-edits.md の「読み上げ」）。 */
   readonly liveRegion: HTMLElement;
-  /** 知らせの一覧（docs/spec/app.md の「知らせ」の「知らせの一覧」）。 */
+  /** 通知の一覧（docs/spec/app.md の「通知」の「通知の一覧」）。 */
   readonly noticeLog: NoticeLog;
   /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
   applyTabs(state: TabsState): Promise<void>;
@@ -394,7 +394,7 @@ export async function mountDocumentWindow(
   root.append(layout.element);
   const toast = createToast({ setTimer, reducedMotion });
   layout.element.append(toast.element);
-  // 知らせの一覧は、ウィンドウで実際に出した知らせだけを覚える（docs/spec/app.md の「知らせ」）。
+  // 通知の一覧は、ウィンドウで実際に出した通知だけを覚える（docs/spec/app.md の「通知」）。
   const noticeLog = createNoticeLog({ now });
   layout.setNoticeButton(noticeLog.button);
   // 読み上げの要素（docs/spec/agent-edits.md の「読み上げ」）。ウィンドウに 1 つ置き、すべてのタブが使う。
@@ -525,7 +525,7 @@ export async function mountDocumentWindow(
       previewBackend: previewBackend(documentId),
       notify: (message, ms) => {
         toast.show(message, ms);
-        // タブが 2 つ以上あるときは、どの文書の知らせかを行の頭に書く。
+        // タブが 2 つ以上あるときは、どの文書の通知かを行の頭に書く。
         const name =
           order.length >= 2
             ? (order.find((info) => info.documentId === documentId)?.name ?? null)
@@ -582,7 +582,7 @@ export async function mountDocumentWindow(
     shown?.deactivate();
     layout.showTab(tab.parts);
     shown = tab;
-    // タブを切り替えても知らせの一覧の枠は閉じない（docs/spec/app.md の「知らせ」）。
+    // タブを切り替えても通知の一覧の枠は閉じない（docs/spec/app.md の「通知」）。
     noticeLog.hold(() => tab.activate());
     reportViewMode(tab);
     reportCommentTarget();
@@ -706,11 +706,11 @@ export async function mountDocumentWindow(
         layout.side,
         layout.switcher.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'),
       );
-    // 文字コードの要素がないとき（タブが 0 個のフォルダのウィンドウ）は、知らせの一覧のボタン。
+    // 文字コードの要素がないとき（タブが 0 個のフォルダのウィンドウ）は、通知の一覧のボタン。
     add("status", layout.statusBar, tab ? tab.encoding.element : noticeLog.button);
     return list;
   };
-  /** シート・ダイアログを出しているか（その間は F6 が効かない）。知らせの一覧の枠は数えない。 */
+  /** シート・ダイアログを出しているか（その間は F6 が効かない）。通知の一覧の枠は数えない。 */
   const dialogShown = () =>
     renameDialog !== null ||
     document.querySelector('dialog[open], [role="dialog"]:not(.notice-log-panel)') !== null;
@@ -720,7 +720,7 @@ export async function mountDocumentWindow(
     if (forward === null || dialogShown()) return;
     event.preventDefault();
     event.stopPropagation();
-    // 知らせの一覧の枠を出しているときは、閉じてから、下端の欄から数えて次・前の欄に移す。
+    // 通知の一覧の枠を出しているときは、閉じてから、下端の欄から数えて次・前の欄に移す。
     let from = document.activeElement;
     if (noticeLog.panel) {
       noticeLog.close();
@@ -845,10 +845,10 @@ export async function mountDocumentWindow(
         ]
       : []),
   ]);
-  // 受け取り始めたあとに読む。読んでいる間に変わった知らせのほうが新しければ、読んだ値では戻さない。
+  // 受け取り始めたあとに読む。読んでいる間に変わった通知のほうが新しければ、読んだ値では戻さない。
   const loadedDisplay = await loadEditorDisplay(editorDisplay);
   if (!displayReceived) applyDisplay(loadedDisplay);
-  // 読み込んでいる間に変わっていれば、新しい知らせのほうが先に当たり、古いものは捨てる。
+  // 読み込んでいる間に変わっていれば、新しい通知のほうが先に当たり、古いものは捨てる。
   const latest = await tabsBackend.current();
   await enqueue(latest);
   const first = latest.selected === null ? undefined : entries.get(latest.selected);

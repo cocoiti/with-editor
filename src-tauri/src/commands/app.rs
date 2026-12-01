@@ -25,7 +25,7 @@ pub fn connection_info(controller: State<'_, McpServerController>) -> Connection
 }
 
 /// ポートを `input`（設定のウィンドウの入力）に変え、変えたあとの接続情報を返す。
-/// 変えられなかったときは理由の文（「1024〜65535 の整数を入れてください」など）を返す。
+/// 変えられなかったときは理由の文（「1024〜65535 の整数を入力してください」など）を返す。
 #[tauri::command]
 pub async fn change_port(
     controller: State<'_, McpServerController>,

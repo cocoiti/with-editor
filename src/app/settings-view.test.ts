@@ -48,7 +48,7 @@ describe("createSettingsView", () => {
     form.requestSubmit();
 
     await expect.poll(() => error.hidden).toBe(false);
-    expect(error.textContent).toBe("1024〜65535 の整数を入れてください");
+    expect(error.textContent).toBe("1024〜65535 の整数を入力してください");
     expect(input.value).toBe("80");
     expect(fake.current().port).toBe(39217);
   });
@@ -145,7 +145,7 @@ describe("createSettingsView", () => {
     size.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
 
     await expect.poll(() => sizeError.hidden).toBe(false);
-    expect(sizeError.textContent).toBe("9〜36 の整数を入れてください");
+    expect(sizeError.textContent).toBe("9〜36 の整数を入力してください");
     expect(size.value).toBe("40");
     expect(size.getAttribute("aria-invalid")).toBe("true");
     expect(display.current().editorFontSize).toBe(14);

@@ -4,11 +4,11 @@ import { emitEvent } from "./support/mock-ipc";
 
 // アプリの外での名前の変更・移動を追いかける（docs/spec/files.md の「名前の変更・移動を追いかける」）の、文書のウィンドウの側。
 // 文書のウィンドウ（入口は本番と同じ `/`、ラベル `window-1`）を開き、タブと文書は e2e/support/fake-tabs.ts で模す。
-// 本体が追いかけたことは、付け替えたタブの並び（`document-tabs` の名前・パス）と知らせ `document-followed`
+// 本体が追いかけたことは、付け替えたタブの並び（`document-tabs` の名前・パス）と通知 `document-followed`
 // （`{ documentId, name }`）に、追いかけなかったこと（ゴミ箱・別のボリューム・ほかの開いている文書のパス）は保存の状態の
 // `missing` に読み替える。いつ追いかけるか・パスの変わり方・list_documents・控え・最近使った項目は本体の側
 // crates/with-editor-core/tests/acceptance/follow.rs で、Finder とゴミ箱・別のボリュームは docs/manual-tests/files.md で
-// 確かめる。知らせが消える 3 秒は実時間で待たず、止めた時計を進める。
+// 確かめる。通知が消える 3 秒は実時間で待たず、止めた時計を進める。
 
 const FOLLOWED_B = "ファイルの名前または場所が変わりました: b.md";
 const MISSING = "ファイルが見つかりません";
@@ -59,7 +59,7 @@ function saveStatus(documentId: string, status: Record<string, unknown>): Record
   };
 }
 
-test("FILE-217: mv a.md b.md を追いかけると、タブの名前が b.md になり、右下に名前の変更の知らせが出て 3 秒で消え、ファイルが見つかりません の帯は出ない", async ({
+test("FILE-217: mv a.md b.md を追いかけると、タブの名前が b.md になり、右下に名前の変更の通知が出て 3 秒で消え、ファイルが見つかりません の帯は出ない", async ({
   page,
 }) => {
   const tabs = await openWindow(page, [{ name: "a.md", content: "一\n" }]);
@@ -85,7 +85,7 @@ test("FILE-217: mv a.md b.md を追いかけると、タブの名前が b.md に
   await expect(toast).toBeHidden();
 });
 
-test("FILE-219: ゴミ箱に動かされて本体が追いかけなかったとき、ファイルが見つかりません の帯が出て、タブの名前は a.md のまま、名前の変更の知らせは出ない", async ({
+test("FILE-219: ゴミ箱に動かされて本体が追いかけなかったとき、ファイルが見つかりません の帯が出て、タブの名前は a.md のまま、名前の変更の通知は出ない", async ({
   page,
 }) => {
   const tabs = await openWindow(page, [{ name: "a.md", content: "一\n" }]);

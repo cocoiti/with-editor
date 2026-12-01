@@ -33,10 +33,10 @@ const rows = (log: NoticeLog) =>
 
 describe("noticeLogLabel", () => {
   it("まだ見ていない数を括弧に書き、100 以上は 99+ にする（APP-104）", () => {
-    expect(noticeLogLabel(0)).toBe("知らせ");
-    expect(noticeLogLabel(2)).toBe("知らせ（2）");
-    expect(noticeLogLabel(99)).toBe("知らせ（99）");
-    expect(noticeLogLabel(100)).toBe("知らせ（99+）");
+    expect(noticeLogLabel(0)).toBe("通知");
+    expect(noticeLogLabel(2)).toBe("通知（2）");
+    expect(noticeLogLabel(99)).toBe("通知（99）");
+    expect(noticeLogLabel(100)).toBe("通知（99+）");
   });
 });
 
@@ -52,7 +52,7 @@ describe("createNoticeLog", () => {
   it("ボタンは button で、ツールチップを出し、閉じているときは aria-expanded=false", () => {
     const log = setup();
     expect(log.button.tagName).toBe("BUTTON");
-    expect(log.button.textContent).toBe("知らせ");
+    expect(log.button.textContent).toBe("通知");
     expect(log.button.title).toBe(NOTICE_LOG_TOOLTIP);
     expect(log.button.getAttribute("aria-expanded")).toBe("false");
   });
@@ -61,30 +61,30 @@ describe("createNoticeLog", () => {
     const log = setup();
     log.add("一つ目", null);
     log.add("二つ目", null);
-    expect(log.button.textContent).toBe("知らせ（2）");
+    expect(log.button.textContent).toBe("通知（2）");
 
     log.button.click();
     const panel = log.panel!;
     expect(panel.getAttribute("role")).toBe("dialog");
-    expect(panel.getAttribute("aria-label")).toBe("知らせの一覧");
+    expect(panel.getAttribute("aria-label")).toBe("通知の一覧");
     expect(panel.querySelector('[role="list"]')).not.toBeNull();
     expect(rows(log)).toEqual(["09:01 二つ目", "09:00 一つ目"]);
     expect(document.activeElement).toBe(panel);
-    expect(log.button.textContent).toBe("知らせ");
+    expect(log.button.textContent).toBe("通知");
     expect(log.button.getAttribute("aria-expanded")).toBe("true");
 
-    // 開いている間に出た知らせは、いちばん上に足し、数えない。
+    // 開いている間に出た通知は、いちばん上に足し、数えない。
     log.add("三つ目", null);
     expect(rows(log)).toEqual(["09:02 三つ目", "09:01 二つ目", "09:00 一つ目"]);
-    expect(log.button.textContent).toBe("知らせ");
+    expect(log.button.textContent).toBe("通知");
 
     log.button.click();
     expect(log.panel).toBeNull();
     expect(log.button.getAttribute("aria-expanded")).toBe("false");
-    expect(log.button.textContent).toBe("知らせ");
+    expect(log.button.textContent).toBe("通知");
   });
 
-  it("1 件もなければ「知らせはありません」を出し、開いている間に出たら一覧にする（APP-102）", () => {
+  it("1 件もなければ「通知はありません」を出し、開いている間に出たら一覧にする（APP-102）", () => {
     const log = setup();
     log.button.click();
     expect(log.panel?.textContent).toBe(NOTICE_LOG_EMPTY);
@@ -122,22 +122,22 @@ describe("createNoticeLog", () => {
 
   it("新しい方から 20 件だけを覚え、数は 20 を超えて数える（APP-104）", () => {
     const log = setup();
-    for (let i = 1; i <= 21; i += 1) log.add(`知らせ ${i}`, null);
-    expect(log.button.textContent).toBe("知らせ（21）");
+    for (let i = 1; i <= 21; i += 1) log.add(`通知 ${i}`, null);
+    expect(log.button.textContent).toBe("通知（21）");
 
     log.button.click();
     const list = rows(log);
     expect(list).toHaveLength(20);
-    expect(list[0]).toBe("09:20 知らせ 21");
-    expect(list.at(-1)).toBe("09:01 知らせ 2");
+    expect(list[0]).toBe("09:20 通知 21");
+    expect(list.at(-1)).toBe("09:01 通知 2");
 
-    log.add("知らせ 22", null);
+    log.add("通知 22", null);
     expect(rows(log)).toHaveLength(20);
-    expect(rows(log).at(-1)).toBe("09:02 知らせ 3");
+    expect(rows(log).at(-1)).toBe("09:02 通知 3");
 
     log.close();
     for (let i = 0; i < 100; i += 1) log.add("もう一度", null);
-    expect(log.button.textContent).toBe("知らせ（99+）");
+    expect(log.button.textContent).toBe("通知（99+）");
   });
 
   it("枠はボタンの上に出し、右端がウィンドウからはみ出すときは右端から 8px 内側にそろえる", () => {

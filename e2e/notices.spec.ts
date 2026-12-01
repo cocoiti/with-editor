@@ -4,20 +4,20 @@ import { FakeFolder, file } from "./support/fake-folder";
 import { FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
 
-// 知らせの出し方・知らせの一覧・アクセシビリティの設定（docs/spec/app.md の「知らせ」「アクセシビリティの設定」。
+// 通知の出し方・通知の一覧・アクセシビリティの設定（docs/spec/app.md の「通知」「アクセシビリティの設定」。
 // APP-101〜APP-108）の、文書のウィンドウの側の受け入れテスト。
 // 画面を Vite で起動し、タブが 1 つの文書のウィンドウは e2e/support/fake-canonical.ts（タブ `a.md`）、タブが 2 つの
-// ウィンドウは e2e/support/fake-tabs.ts、フォルダのウィンドウは e2e/support/fake-folder.ts で模す。知らせは、本体が
+// ウィンドウは e2e/support/fake-tabs.ts、フォルダのウィンドウは e2e/support/fake-folder.ts で模す。通知は、本体が
 // 外部の変更を取り込んだと知らせるイベント `document-imported`（タブの文書を指すときは `documentId` 付き）で出す。
 // 帯は `document-save-status` の `error` で出す。視差効果を減らす・コントラストを上げるは page.emulateMedia で模す。
-// 知らせが消える 3 秒は実時間で待たず、止めた時計を進める。フェード（CSS の遷移）は CDP の Animation で止めて調べる。
+// 通知が消える 3 秒は実時間で待たず、止めた時計を進める。フェード（CSS の遷移）は CDP の Animation で止めて調べる。
 // VoiceOver の読み上げと macOS のシステム設定の切り替えは docs/manual-tests/app.md で手で確かめる。
 
 test.use({ viewport: { width: 960, height: 720 }, timezoneId: "Asia/Tokyo" });
 
 const IMPORTED = "アプリの外での変更を取り込みました";
 const NO_PERMISSION = "保存できません: 書き込みの権限がありません";
-const EMPTY = "知らせはありません";
+const EMPTY = "通知はありません";
 /** 時計の始まり（Asia/Tokyo の 2026-11-30 09:00）。 */
 const START = new Date("2026-11-30T00:00:00.000Z");
 const MINUTE = 60_000;
@@ -25,7 +25,7 @@ const MINUTE = 60_000;
 const editor = (page: Page): Locator => page.locator(".cm-content");
 const noticeButton = (page: Page, label: string): Locator =>
   page.getByRole("button", { name: label, exact: true });
-const noticeList = (page: Page): Locator => page.getByRole("dialog", { name: "知らせの一覧" });
+const noticeList = (page: Page): Locator => page.getByRole("dialog", { name: "通知の一覧" });
 const listRows = (page: Page): Locator => noticeList(page).getByRole("listitem");
 const toast = (page: Page): Locator => page.getByText(IMPORTED, { exact: true });
 
@@ -46,7 +46,7 @@ async function importExternal(page: Page, canonical: FakeCanonical): Promise<voi
   await emitEvent(page, "document-imported", null);
 }
 
-/** 知らせを出して、消える（3 秒とフェード）まで時計を進める。 */
+/** 通知を出して、消える（3 秒とフェード）まで時計を進める。 */
 async function importAndWait(page: Page, canonical: FakeCanonical): Promise<void> {
   await importExternal(page, canonical);
   await expect(toast(page)).toBeVisible();
@@ -187,18 +187,18 @@ function documentTab(page: Page, name: string): Locator {
     .getByRole("tab", { name: new RegExp(`^${escapeRegExp(name)}( |$)`) });
 }
 
-test("APP-101: 外部の変更を 2 回取り込むと 知らせ（2） のボタンが出て、押すと枠に 2 行（新しい方が上）が出てボタンが 知らせ に戻り、開いたまま 3 回目を取り込むといちばん上に行が足される", async ({
+test("APP-101: 外部の変更を 2 回取り込むと 通知（2） のボタンが出て、押すと枠に 2 行（新しい方が上）が出てボタンが 通知 に戻り、開いたまま 3 回目を取り込むといちばん上に行が足される", async ({
   page,
 }) => {
   const canonical = await openSingleWindow(page);
-  await expect(noticeButton(page, "知らせ")).toBeVisible();
+  await expect(noticeButton(page, "通知")).toBeVisible();
 
   // 09:05 に 1 回目、消えてから 09:06 に 2 回目。
   await importAndWait(page, canonical);
   await page.clock.runFor(MINUTE - 3_500);
   await importAndWait(page, canonical);
 
-  const button = noticeButton(page, "知らせ（2）");
+  const button = noticeButton(page, "通知（2）");
   await expect(button).toBeVisible();
   await expect(button).toHaveAttribute("aria-expanded", "false");
   // 下端の欄の、接続中のエージェントと 行 1、列 1 の間。
@@ -218,7 +218,7 @@ test("APP-101: 外部の変更を 2 回取り込むと 知らせ（2） のボ�
   expect(listBox.width).toBeCloseTo(320, 0);
   expect(listBox.y + listBox.height).toBeLessThanOrEqual(buttonBox.y + 1);
   await expect.poll(() => rowTexts(page)).toEqual([`09:06 ${IMPORTED}`, `09:05 ${IMPORTED}`]);
-  const opened = noticeButton(page, "知らせ");
+  const opened = noticeButton(page, "通知");
   await expect(opened).toBeVisible();
   await expect(opened).toHaveAttribute("aria-expanded", "true");
 
@@ -229,12 +229,12 @@ test("APP-101: 外部の変更を 2 回取り込むと 知らせ（2） のボ�
   await expect
     .poll(() => rowTexts(page))
     .toEqual([`09:07 ${IMPORTED}`, `09:06 ${IMPORTED}`, `09:05 ${IMPORTED}`]);
-  await expect(noticeButton(page, "知らせ")).toBeVisible();
-  await expect(noticeButton(page, "知らせ")).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByRole("button", { name: /^知らせ（/ })).toHaveCount(0);
+  await expect(noticeButton(page, "通知")).toBeVisible();
+  await expect(noticeButton(page, "通知")).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("button", { name: /^通知（/ })).toHaveCount(0);
 });
 
-test("APP-102: タブが 0 個のフォルダのウィンドウに 知らせ のボタンがあり、押すと 知らせの一覧 の dialog に 知らせはありません が出てフォーカスが枠に移り、Esc で閉じてボタンに戻り、エディタの場所を押しても閉じる", async ({
+test("APP-102: タブが 0 個のフォルダのウィンドウに 通知 のボタンがあり、押すと 通知の一覧 の dialog に 通知はありません が出てフォーカスが枠に移り、Esc で閉じてボタンに戻り、エディタの場所を押しても閉じる", async ({
   page,
 }) => {
   const root = "/Users/u/notes";
@@ -246,7 +246,7 @@ test("APP-102: タブが 0 個のフォルダのウィンドウに 知らせ の
   const placeholder = page.getByText("サイドバーからファイルを選んでください", { exact: true });
   await expect(placeholder).toBeVisible();
 
-  const button = noticeButton(page, "知らせ");
+  const button = noticeButton(page, "通知");
   await expect(button).toBeVisible();
   await expect(button).toHaveAttribute("aria-expanded", "false");
   await button.click();
@@ -274,7 +274,7 @@ test("APP-102: タブが 0 個のフォルダのウィンドウに 知らせ の
   await expect(button).toHaveAttribute("aria-expanded", "false");
 });
 
-test("APP-103: タブ a.md・b.md で a.md を選んでいるときに a.md と b.md に外部の変更を取り込むと、知らせ（1） になり、a.md: 付きの 1 行だけが出る", async ({
+test("APP-103: タブ a.md・b.md で a.md を選んでいるときに a.md と b.md に外部の変更を取り込むと、通知（1） になり、a.md: 付きの 1 行だけが出る", async ({
   page,
 }) => {
   await page.clock.install({ time: START });
@@ -301,14 +301,14 @@ test("APP-103: タブ a.md・b.md で a.md を選んでいるときに a.md と 
   await tabs.sent();
   await emitEvent(page, "document-imported", { documentId: b });
 
-  const button = noticeButton(page, "知らせ（1）");
+  const button = noticeButton(page, "通知（1）");
   await expect(button).toBeVisible();
   await button.click();
   await expect(noticeList(page)).toBeVisible();
   await expect.poll(() => rowTexts(page)).toEqual([`09:05 a.md: ${IMPORTED}`]);
 });
 
-test("APP-104: 知らせを 21 回出すと 知らせ（21） になり、枠に 20 行（最初の知らせはない）が出て高さ 240px で縦にスクロールでき、閉じてから 100 回出すと 知らせ（99+） になる", async ({
+test("APP-104: 通知を 21 回出すと 通知（21） になり、枠に 20 行（最初の通知はない）が出て高さ 240px で縦にスクロールでき、閉じてから 100 回出すと 通知（99+） になる", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 960, height: 1000 });
@@ -326,7 +326,7 @@ test("APP-104: 知らせを 21 回出すと 知らせ（21） になり、枠に
     await page.clock.runFor(MINUTE);
   }
 
-  const button = noticeButton(page, "知らせ（21）");
+  const button = noticeButton(page, "通知（21）");
   await expect(button).toBeVisible();
   await button.click();
   const list = noticeList(page);
@@ -354,21 +354,21 @@ test("APP-104: 知らせを 21 回出すと 知らせ（21） になり、枠に
 
   await page.keyboard.press("Escape");
   await expect(list).toBeHidden();
-  await expect(noticeButton(page, "知らせ")).toBeVisible();
+  await expect(noticeButton(page, "通知")).toBeVisible();
 
   for (let i = 0; i < 100; i++) {
     await importExternal(page, canonical);
   }
-  await expect(noticeButton(page, "知らせ（99+）")).toBeVisible();
+  await expect(noticeButton(page, "通知（99+）")).toBeVisible();
 });
 
-test("APP-105: 知らせの一覧に行がある文書のウィンドウを閉じて同じファイルを開き直すと、ボタンが 知らせ で、押すと 知らせはありません が出る", async ({
+test("APP-105: 通知の一覧に行がある文書のウィンドウを閉じて同じファイルを開き直すと、ボタンが 通知 で、押すと 通知はありません が出る", async ({
   page,
   context,
 }) => {
   const canonical = await openSingleWindow(page);
   await importAndWait(page, canonical);
-  await expect(noticeButton(page, "知らせ（1）")).toBeVisible();
+  await expect(noticeButton(page, "通知（1）")).toBeVisible();
   await page.close();
 
   // 同じファイルを開き直した新しいウィンドウ（同じブラウザの記憶を使う）。
@@ -378,15 +378,15 @@ test("APP-105: 知らせの一覧に行がある文書のウィンドウを閉�
   await reopened.goto("/");
   await expect(editor(reopened)).toContainText("二");
 
-  const button = noticeButton(reopened, "知らせ");
+  const button = noticeButton(reopened, "通知");
   await expect(button).toBeVisible();
-  await expect(reopened.getByRole("button", { name: /^知らせ（/ })).toHaveCount(0);
+  await expect(reopened.getByRole("button", { name: /^通知（/ })).toHaveCount(0);
   await button.click();
   await expect(noticeList(reopened).getByText(EMPTY, { exact: true })).toBeVisible();
   await expect(listRows(reopened)).toHaveCount(0);
 });
 
-test("APP-106: 知らせ アプリの外での変更を取り込みました の要素が role=status を持ち、帯 保存できません: 書き込みの権限がありません の要素が role=alert を持つ", async ({
+test("APP-106: 通知 アプリの外での変更を取り込みました の要素が role=status を持ち、帯 保存できません: 書き込みの権限がありません の要素が role=alert を持つ", async ({
   page,
 }) => {
   const canonical = await openSingleWindow(page);
@@ -402,7 +402,7 @@ test("APP-106: 知らせ アプリの外での変更を取り込みました の
   await expect(page.getByRole("alert").filter({ hasText: NO_PERMISSION })).toBeVisible();
 });
 
-test("APP-107: ふだんの設定では知らせの不透明度が 200 ms かけて 0 から 1 になり、3 秒たってから 200 ms かけて 0 になって消える", async ({
+test("APP-107: ふだんの設定では通知の不透明度が 200 ms かけて 0 から 1 になり、3 秒たってから 200 ms かけて 0 になって消える", async ({
   page,
 }) => {
   const canonical = await openSingleWindow(page);
@@ -432,7 +432,7 @@ test("APP-107: ふだんの設定では知らせの不透明度が 200 ms かけ
   await expect(toast(page)).toBeHidden();
 });
 
-test("APP-107: 視差効果を減らす設定では、知らせは出たときから不透明度が 1 で、3 秒たったときにすぐ消える", async ({
+test("APP-107: 視差効果を減らす設定では、通知は出たときから不透明度が 1 で、3 秒たったときにすぐ消える", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -456,7 +456,7 @@ test("APP-107: 視差効果を減らす設定では、知らせは出たとき�
   await expect(toast(page)).toBeHidden();
 });
 
-test("APP-108: コントラストを上げる設定で、選んでいないタブの文字の不透明度が 1、帯・知らせ・知らせの一覧の枠に文字の色の 1px の枠線、F6 のフォーカスの輪が 3px。設定を外すと開き直さずに 0.7・帯は枠線なし・知らせと一覧の枠はふだんの薄い灰色の枠線・2px に戻る", async ({
+test("APP-108: コントラストを上げる設定で、選んでいないタブの文字の不透明度が 1、帯・通知・通知の一覧の枠に文字の色の 1px の枠線、F6 のフォーカスの輪が 3px。設定を外すと開き直さずに 0.7・帯は枠線なし・通知と一覧の枠はふだんの薄い灰色の枠線・2px に戻る", async ({
   page,
 }) => {
   await page.emulateMedia({ contrast: "more" });
@@ -474,7 +474,7 @@ test("APP-108: コントラストを上げる設定で、選んでいないタ�
   await expect(documentTab(page, "b.md")).toHaveAttribute("aria-selected", "true");
   const unselected = documentTab(page, "a.md");
 
-  // 帯・知らせ・知らせの一覧の枠を出す。
+  // 帯・通知・通知の一覧の枠を出す。
   await emitEvent(page, "document-save-status", {
     documentId: b,
     dirty: true,
@@ -487,7 +487,7 @@ test("APP-108: コントラストを上げる設定で、選んでいないタ�
   await expect(band).toBeVisible();
   await emitEvent(page, "document-imported", { documentId: b });
   await expect(toast(page)).toBeVisible();
-  await noticeButton(page, "知らせ（1）").click();
+  await noticeButton(page, "通知（1）").click();
   const list = noticeList(page);
   await expect(list).toBeVisible();
 
@@ -527,8 +527,8 @@ test("APP-108: コントラストを上げる設定で、選んでいないタ�
 
   await expect.poll(() => tabTextAlpha(unselected)).toBeCloseTo(1, 2);
   await expectFramed(band, "帯");
-  await expectFramed(toast(page), "知らせ");
-  await expectFramed(list, "知らせの一覧の枠");
+  await expectFramed(toast(page), "通知");
+  await expectFramed(list, "通知の一覧の枠");
 
   // F6 でタブの列に移したフォーカスの輪。
   await page.keyboard.press("Escape");
@@ -549,8 +549,8 @@ test("APP-108: コントラストを上げる設定で、選んでいないタ�
   await expect.poll(ringWidth).toBe("2px");
   await expect.poll(() => tabTextAlpha(unselected)).toBeCloseTo(0.7, 2);
   await expectUnframed(band, "帯");
-  await expectNormalFrame(toast(page), "知らせ");
-  await noticeButton(page, "知らせ").click();
+  await expectNormalFrame(toast(page), "通知");
+  await noticeButton(page, "通知").click();
   await expect(list).toBeVisible();
-  await expectNormalFrame(list, "知らせの一覧の枠");
+  await expectNormalFrame(list, "通知の一覧の枠");
 });

@@ -975,7 +975,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         // 「終了してウィンドウを保持」「終了してすべてのウィンドウを閉じる」（docs/spec/app.md の「開き直すかどうか」）。
         id::QUIT_ALTERNATE => crate::relaunch::quit_alternate(app),
         // 開けない・作れないことは、選んだときに前にあったウィンドウのシートで知らせる（docs/spec/files.md の
-        // 「知らせのダイアログ」の「出す先」）。
+        // 「警告のダイアログ」の「出す先」）。
         id::NEW_FILE => crate::files::new_file(app, crate::windows::front_sheet_window(app)),
         id::OPEN_FILE => crate::files::open_file(app, crate::windows::front_sheet_window(app)),
         id::OPEN_FOLDER => {

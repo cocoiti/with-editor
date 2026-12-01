@@ -333,7 +333,7 @@ impl fmt::Display for InvalidSha256 {
 
 impl std::error::Error for InvalidSha256 {}
 
-/// 版 `version` のディスクイメージの sha256 `sha256` の cask（tap の [`CASK_PATH`]）の中身
+/// 版 `version` の DMG の sha256 `sha256` の cask（tap の [`CASK_PATH`]）の中身
 /// （`docs/spec/app.md` の「Homebrew の cask」）。
 pub fn cask(version: &str, sha256: &str) -> Result<String, InvalidSha256> {
     let sha256 = sha256.to_ascii_lowercase();

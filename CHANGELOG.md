@@ -20,7 +20,7 @@
 - 「プリント…」（Cmd+P）で印刷できる
 - フォントと文字の大きさの設定、Cmd++／Cmd+-／Cmd+0 での文字の拡大・縮小、行の折り返しの切り替えがある
 - 画面の色が macOS のアクセントカラー・強調表示色・外観（ライト／ダーク）に従う
-- 知らせの一覧に知らせが残る。帯と知らせを VoiceOver が読み上げ、「視差効果を減らす」「コントラストを上げる」の設定に合わせる。F6 で欄を移れる
+- 通知の一覧に通知が残る。帯と通知を VoiceOver が読み上げ、「視差効果を減らす」「コントラストを上げる」の設定に合わせる。F6 で欄を移れる
 
 #### ファイル
 
@@ -28,7 +28,7 @@
 - 新規作成（Cmd+N）は名称未設定の文書をすぐ開き、最初の保存で場所と名前を決める
 - 保存は人間が保存したときだけ行う（自動保存はしない）。閉じる・終了のときに未保存の変更を確かめる。「すべて保存」「別名で保存…」「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」がある
 - アプリの外での変更を取り込む。未保存の間の外部の変更は、自分の変更と重ならなければ取り込み、重なるときだけ帯で選ばせる。保存の前に上書きを確かめる
-- ファイルがなくなったら帯で知らせ、別の場所に保存できる。アプリの外で名前を変えた・移動したファイルを追いかける
+- ファイルがなくなったら帯で通知、別の場所に保存できる。アプリの外で名前を変えた・移動したファイルを追いかける
 - 未保存の変更を控えに書き、正しく終わらなかったあとの起動で復元を尋ねる
 - 終了のときのウィンドウとタブを、macOS の設定に合わせて次の起動で開き直す
 - 開けない・保存できないことを、始めたウィンドウのシートで知らせる
@@ -61,6 +61,6 @@
 - アプリの ID を `local.with-editor.desktop` にした。前の版（`local.with-editor.app`）のデータのフォルダがあれば、初めての起動で写して引き継ぐ
 - Claude Code のフックのスクリプトをアプリに同梱した（`/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`）
 - MIT ライセンスで公開し、0.1 から自分以外の人にも Homebrew の tap と GitHub Releases で配る前提にした。署名・公証はしていないため、ダウンロードしたアプリは quarantine の属性を外してから開く
-- Apple シリコンの Mac 向けのディスクイメージを GitHub Releases で配り、Homebrew の cask（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor`）でも入れられるようにした。署名・公証をしていないので、初めて開く前に quarantine の属性を外す
+- Apple シリコンの Mac 向けの DMG を GitHub Releases で配り、Homebrew の cask（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor`）でもインストールできるようにした。署名・公証をしていないので、初めて開く前に quarantine の属性を外す
 
 [Unreleased]: https://github.com/cocoiti/with-editor/commits/main

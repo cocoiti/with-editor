@@ -332,8 +332,8 @@ pub fn is_document_label(label: &str) -> bool {
     label.starts_with(DOCUMENT_LABEL_PREFIX)
 }
 
-/// 知らせのダイアログをシートで出すウィンドウ（文書のウィンドウ・フォルダのウィンドウ・開始ウィンドウ）か
-/// （`docs/spec/files.md` の「知らせのダイアログ」の「出す先」）。設定・MCP の接続情報・チャットのウィンドウには出さない。
+/// 警告のダイアログをシートで出すウィンドウ（文書のウィンドウ・フォルダのウィンドウ・開始ウィンドウ）か
+/// （`docs/spec/files.md` の「警告のダイアログ」の「出す先」）。設定・MCP の接続情報・チャットのウィンドウには出さない。
 pub fn holds_sheets(label: &str) -> bool {
     label == AppWindow::Start.label() || is_document_label(label)
 }

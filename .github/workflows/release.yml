@@ -2,7 +2,7 @@ name: Release
 
 # アプリの配布（docs/spec/app.md の「配布」、手順は docs/release.md）。
 # タグ v* の push か、タグを指定した手での実行（workflow_dispatch）で、GitHub がホストする macOS（Apple シリコン）の
-# runner（macos-15）でアプリとディスクイメージをビルドし、確かめてから GitHub Releases に上げる。正式の版のタグなら
+# runner（macos-15）でアプリと DMG をビルドし、確かめてから GitHub Releases に上げる。正式の版のタグなら
 # Homebrew の tap の cask を更新する。理由は docs/adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md。
 on:
   push:
@@ -85,11 +85,11 @@ jobs:
             fi
           done
 
-      - name: アプリとディスクイメージをビルドする
+      - name: アプリと DMG をビルドする
         run: make dist
 
-      - name: ディスクイメージを確かめる（APP-128・MCP-096・APP-127）
-        # APP-127 は make check-launch と同じ起動のテストを、ディスクイメージの中のアプリで流す（ウィンドウを出すので
+      - name: DMG を確かめる（APP-128・MCP-096・APP-127）
+        # APP-127 は make check-launch と同じ起動のテストを、DMG の中のアプリで流す（ウィンドウを出すので
         # runner の GUI のセッションが要る）。ここが落ちたら後のステップは流れず、リリースは作られない。
         # ウィンドウの一覧が取れない runner では、CI の launch のジョブと同じくウィンドウの確かめだけを飛ばして
         # ::warning:: を出し、プロセスの生死と MCP の応答で判定する（docs/adr/2026-11-30-launch-test-skips-window-check.md）。

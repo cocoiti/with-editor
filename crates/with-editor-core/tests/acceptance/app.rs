@@ -372,7 +372,7 @@ async fn app_014_non_integer_ports_are_rejected_and_spaces_trimmed() -> anyhow::
 
     for input in ["", "40a", "4e4"] {
         let error = app.controller.change_port(input).await.unwrap_err();
-        assert_eq!(error.to_string(), "1024〜65535 の整数を入れてください");
+        assert_eq!(error.to_string(), "1024〜65535 の整数を入力してください");
         assert_eq!(app.settings_json()["port"], port);
         assert_eq!(app.info().port, port);
     }
@@ -536,7 +536,7 @@ async fn app_023_invalid_port_shows_the_reason_and_keeps_the_url() -> anyhow::Re
         .change_port("80")
         .await
         .expect_err("80 は保存されない");
-    assert_eq!(error.to_string(), "1024〜65535 の整数を入れてください");
+    assert_eq!(error.to_string(), "1024〜65535 の整数を入力してください");
     assert_eq!(app.info().url, url);
 
     let new = free_port();
@@ -1090,7 +1090,7 @@ async fn app_112_font_size_input_is_checked_saved_and_stepped() -> anyhow::Resul
         .await
         .unwrap_err();
     assert_eq!(error, EditorSettingsError::InvalidFontSize);
-    assert_eq!(error.to_string(), "9〜36 の整数を入れてください");
+    assert_eq!(error.to_string(), "9〜36 の整数を入力してください");
     assert_eq!(app.settings_json()["editorFontSize"], 14);
     assert!(!windows.has_changed()?);
 

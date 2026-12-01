@@ -46,7 +46,7 @@ export function fakeBackend(initial = connectionInfo()) {
       const trimmed = input.trim();
       const port = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
       if (!(port >= 1024 && port <= 65535)) {
-        throw "1024〜65535 の整数を入れてください";
+        throw "1024〜65535 の整数を入力してください";
       }
       emit(connectionInfo(port, info.token));
       return info;
@@ -110,7 +110,7 @@ export function fakeEditorDisplayBackend(initial: EditorDisplay = DEFAULT_EDITOR
       calls.push(`size:${input}`);
       const trimmed = input.trim();
       const size = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
-      if (!(size >= 9 && size <= 36)) throw "9〜36 の整数を入れてください";
+      if (!(size >= 9 && size <= 36)) throw "9〜36 の整数を入力してください";
       return change({ ...display, editorFontSize: size });
     },
     stepFontSize: async (delta) => {
