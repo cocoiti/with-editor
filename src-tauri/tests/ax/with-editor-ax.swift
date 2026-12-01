@@ -21,7 +21,8 @@
 //                                    入れた欄を出す（{role, subrole, title, value, identifier, focused}）
 //   field <pid>                      set-field が入れる欄（なければ null）
 //   confirm-field <pid>              その欄を AXConfirm で確定する（効かなければシートの確定のボタンを押す）
-//   tree <pid>                       診断: シート・ダイアログ（なければ前面のウィンドウ）の部品の木（行の配列）
+//   tree <pid> [web]                 診断: シート・ダイアログ（なければ前面のウィンドウ）の部品の木（行の配列）。
+//                                    web を付けると WebView の中（AXWebArea の下）もたどる（画面の文を読む）
 //   close-window <pid>               前面のウィンドウの閉じるボタンを押す
 
 import AppKit
@@ -355,17 +356,18 @@ func run(_ arguments: [String]) throws {
     case "tree":
         // 診断: シート・ダイアログ（なければ前面のウィンドウ）の木を、深さと役割・名前・値で出す。
         let application = app(argument(0))
+        let web = rest.count > 1 && rest[1] == "web"
         var scopes = dialogs(application)
         if scopes.isEmpty, let front = frontWindow(application) { scopes = [front] }
         var lines: [String] = []
         func walk(_ element: AXUIElement, _ depth: Int) {
-            if depth > 14 { return }
+            if depth > (web ? 60 : 14) { return }
             let d = describeElement(element)
             let text = ["role", "subrole", "title", "value", "identifier", "focused"].compactMap { key in
                 d[key].map { "\(key)=\($0)" }
             }.joined(separator: " ")
             lines.append(String(repeating: "  ", count: depth) + text)
-            if role(element) == "AXWebArea" { return }
+            if !web, role(element) == "AXWebArea" { return }
             for child in children(element) { walk(child, depth + 1) }
         }
         for scope in scopes { walk(scope, 0) }

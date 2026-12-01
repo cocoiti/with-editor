@@ -213,7 +213,8 @@ async fn app_168_release_build_keeps_identifier_data_dir_port_and_names() -> any
             "開始ウィンドウの題名が with-editor: {windows}"
         );
         let tree = eventually("接続情報が出ない", WAIT, || async {
-            let tree = ax.run(&["tree", &pid])?.to_string();
+            // URL と登録するコマンドは WebView の中の文なので、AXWebArea の下もたどる（web）。
+            let tree = ax.run(&["tree", &pid, "web"])?.to_string();
             Ok(tree.contains("127.0.0.1").then_some(tree))
         })
         .await?;
@@ -242,10 +243,6 @@ async fn app_169_release_and_dev_builds_run_side_by_side_without_collisions() ->
     );
     ensure_free(RELEASE_PORT)?;
     ensure_free(DEV_PORT)?;
-    anyhow::ensure!(
-        !accepts(WEBDRIVER_PORT),
-        "127.0.0.1:{WEBDRIVER_PORT} をほかのプログラムが使っている"
-    );
     // 同じ HOME（どちらの設定ファイルもない状態）。
     let home = Home::bare(IDENTIFIER)?;
     let mut release = App::start_binary(
@@ -266,10 +263,12 @@ async fn app_169_release_and_dev_builds_run_side_by_side_without_collisions() ->
     )
     .await?;
     let a = home.write_doc("a.md", "# 開発用のビルドで開く\n")?;
+    // check-release-app は webdriver の feature を付けずに組むので、開発用のビルドも WebDriver の口を待たない。
     let mut dev = App::start(
         &home,
         Launch {
             open: Some(&a),
+            without_webdriver: true,
             ..Launch::default()
         },
     )
