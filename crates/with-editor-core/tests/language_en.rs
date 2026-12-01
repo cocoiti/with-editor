@@ -110,3 +110,23 @@ async fn app_137_untitled_name_stays_japanese_for_agents_in_english() -> anyhow:
     client.cancel().await?;
     server.stop().await
 }
+
+#[tokio::test]
+async fn mcp_102_created_untitled_name_stays_japanese_in_english() -> anyhow::Result<()> {
+    english();
+    let server = TestServer::start().await?;
+    let windows = DocumentWindows::new();
+    let tabs = support::SharedTabs::default();
+    let quitting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let created = support::watch_untitled(&server, &tabs, &windows, &quitting);
+    let client = server.connect().await?;
+
+    let result = call(&client, "create_untitled_document", json!({})).await?;
+
+    // エージェントに見せる名前は日本語のまま、人に見せるウィンドウのタイトルは英語。
+    assert_eq!(structured(&result)["name"], "名称未設定");
+    let opened = created.lock().unwrap().last().cloned().expect("作った");
+    assert_eq!(window_title(&opened.document.name(), false), "Untitled");
+    client.cancel().await?;
+    server.stop().await
+}

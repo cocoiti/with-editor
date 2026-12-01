@@ -118,13 +118,35 @@ pub fn build_document_window<R: Runtime>(
     title: &str,
     size: (f64, f64),
 ) -> tauri::Result<WebviewWindow<R>> {
+    build_document_window_focused(app, label, title, size, true)
+}
+
+/// [`build_document_window`] と同じだが、ウィンドウをキーウィンドウにせず、アプリも前面に出さない（エージェントが
+/// 作った名称未設定の文書。`docs/spec/app.md` の「開く先」）。
+pub fn build_document_window_in_background<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    title: &str,
+    size: (f64, f64),
+) -> tauri::Result<WebviewWindow<R>> {
+    build_document_window_focused(app, label, title, size, false)
+}
+
+fn build_document_window_focused<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    title: &str,
+    size: (f64, f64),
+    focused: bool,
+) -> tauri::Result<WebviewWindow<R>> {
     debug_assert!(is_document_label(label));
     let (width, height) = size;
     let builder = file_drop::disable(
         WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
             .initialization_script(with_editor_core::i18n::init_script())
             .title(title)
-            .inner_size(width, height),
+            .inner_size(width, height)
+            .focused(focused),
     );
     let builder = match previous_document_position(app, label) {
         Some(((x, y), area)) => {

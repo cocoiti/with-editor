@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-12-02-agent-creates-untitled-document
 domain: files
 summary: 「新規作成」はファイルを作らずパスのない名称未設定の文書（UTF-8・LF・Markdown として扱う）を開き、人間の最初の保存（別名で保存と同じ保存先の画面）で初めてファイルを書いて同じ文書のままパスを持たせ、それまでは控えにも session.json にも入れない
 related: [docs/spec/files.md, docs/spec/app.md, docs/spec/mcp.md, crates/with-editor-core/src/document.rs, crates/with-editor-core/src/sync.rs, crates/with-editor-core/src/save.rs, crates/with-editor-core/src/closing.rs, crates/with-editor-core/src/relaunch.rs, crates/with-editor-core/src/recovery.rs, crates/with-editor-core/src/mcp.rs, src-tauri/src/files.rs, src-tauri/src/closing.rs, docs/adr/2026-11-28-file-dialogs-from-rust.md, docs/adr/2026-11-30-follow-renamed-file-by-bookmark.md]

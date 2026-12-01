@@ -1,6 +1,8 @@
 //! MCP サーバ（Streamable HTTP）と、そのツール（`docs/spec/mcp.md`）。
 //!
-//! ツールは読み取りの `list_documents`・`read_document`・`get_outline`・`read_table` と、編集の `replace_text`・
+//! ツールは読み取りの `list_documents`・`read_document`・`get_outline`・`read_table` と、名称未設定の文書を作る
+//! `create_untitled_document`（文書のウィンドウに出すのはアプリが [`McpServer::set_untitled_opener`] で入れる関数）と、
+//! 編集の `replace_text`・
 //! `insert_text`・`replace_section`、表のツール（編集）の `set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・
 //! `delete_columns`、チャットのツールの `read_chat_messages`・`post_chat_message`（`docs/spec/chat.md`。履歴は
 //! [`crate::chat`]）、コメントのツールの `list_comments`・`add_comment`・`reply_comment`・`resolve_comment`
@@ -62,7 +64,7 @@ use crate::{
     edit::{self, Edit, EditError, HeadingQuery, Position},
     lines, outline,
     session::{Session, Sessions},
-    sync::DocumentWindows,
+    sync::{DocumentWindows, UntitledUnavailable},
     table::{self, Delimiter, Table},
     tabs::SelectedDocuments,
     versions::Conflict,
@@ -102,6 +104,7 @@ pub enum ErrorCode {
     OutOfRange,
     ValueMismatch,
     ThreadNotFound,
+    Unavailable,
     Conflict,
 }
 
@@ -118,6 +121,7 @@ impl ErrorCode {
             Self::OutOfRange => "OUT_OF_RANGE",
             Self::ValueMismatch => "VALUE_MISMATCH",
             Self::ThreadNotFound => "THREAD_NOT_FOUND",
+            Self::Unavailable => "UNAVAILABLE",
             Self::Conflict => "CONFLICT",
         }
     }
@@ -353,6 +357,77 @@ impl std::fmt::Debug for Selection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Selection").finish_non_exhaustive()
     }
+}
+
+/// `create_untitled_document` で開いた名称未設定の文書に、タブに置く前に最初の本文を入れる関数。
+pub type UntitledPrepare = Box<dyn FnOnce(&Arc<Document>) + Send>;
+
+/// `create_untitled_document` の名称未設定の文書を開き、渡された [`UntitledPrepare`] を呼んでから、最後に前面にあった
+/// 文書のウィンドウのタブに出す関数（`docs/spec/app.md` の「開く先」）。アプリは
+/// [`DocumentWindows::open_untitled_for_agent`] で開く。作れなければその理由を返す。ウィンドウを作るので、ツールは
+/// tokio の実行時の外（`spawn_blocking`）で呼ぶ。
+pub type UntitledOpener =
+    Arc<dyn Fn(UntitledPrepare) -> Result<Arc<Document>, UntitledUnavailable> + Send + Sync>;
+
+/// [`UntitledOpener`] の置き場。MCP サーバを作ったあと（文書のウィンドウの状態を作ったあと）に入れる。複製しても
+/// 同じものを指す。
+#[derive(Clone, Default)]
+struct Untitled(Arc<RwLock<Option<UntitledOpener>>>);
+
+impl Untitled {
+    fn set(&self, opener: UntitledOpener) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(opener);
+    }
+
+    /// 今の開き方。置き場が空なら、文書のウィンドウを開けない。
+    fn current(&self) -> Option<UntitledOpener> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl std::fmt::Debug for Untitled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Untitled").finish_non_exhaustive()
+    }
+}
+
+/// `create_untitled_document` の入力（`inputSchema` を示すためのもの。検査は [`untitled_text_arg`] で行う）。
+#[derive(Debug, JsonSchema)]
+pub struct CreateUntitledDocumentInput {
+    /// 最初の本文（Markdown）。省略・空の文字列なら本文は空。入れた本文はエージェントの編集として記録する。
+    pub text: Option<String>,
+}
+
+/// `create_untitled_document` の結果。
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateUntitledDocumentOutput {
+    /// 作った文書の ID（`doc-{番号}`）。この文書には path がないので、ほかのツールには documentId で渡す。
+    pub document_id: String,
+    /// 文書の名前（`名称未設定`・`名称未設定 2` など。list_documents の name と同じ）。
+    pub name: String,
+    /// text を入れたあとの文書の版。編集のツールの baseVersion に渡せる。
+    pub version: u64,
+}
+
+/// `create_untitled_document` の `text` を取り出し、`\r\n` を `\n` にする。ない・null なら空。文字列でなければエラー。
+fn untitled_text_arg(args: &JsonObject) -> Result<String, ToolError> {
+    match args.get("text") {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => Ok(text.replace("\r\n", "\n")),
+        Some(_) => Err(invalid_argument("text は文字列で指定してください。")),
+    }
+}
+
+/// 名称未設定の文書を作れなかったときのエラー。
+fn untitled_unavailable(reason: UntitledUnavailable) -> ToolError {
+    tool_error(
+        ErrorCode::Unavailable,
+        format!(
+            "名称未設定の文書を作れません（{}）。少し待ってから呼び直してください。",
+            reason.reason()
+        ),
+    )
 }
 
 /// `list_documents` の結果。
@@ -928,6 +1003,7 @@ pub struct WithEditorServer {
     chat: Chat,
     comments: Comments,
     selection: Selection,
+    untitled: Untitled,
     tool_router: ToolRouter<Self>,
 }
 
@@ -955,6 +1031,7 @@ impl WithEditorServer {
             chat,
             comments,
             selection: Selection::default(),
+            untitled: Untitled::default(),
             tool_router,
         }
     }
@@ -962,6 +1039,12 @@ impl WithEditorServer {
     /// `list_documents` の `active`・`focused` を `selection` で決めるハンドラにする。
     fn with_selection(mut self, selection: Selection) -> Self {
         self.selection = selection;
+        self
+    }
+
+    /// `create_untitled_document` の文書を `untitled` の関数で開くハンドラにする。
+    fn with_untitled(mut self, untitled: Untitled) -> Self {
+        self.untitled = untitled;
         self
     }
 
@@ -1004,6 +1087,57 @@ impl WithEditorServer {
             .map(|document| document_summary(document, &selection))
             .collect();
         Ok(Json(ListDocumentsOutput { documents }))
+    }
+
+    #[tool(
+        description = "ファイルを作らずに、人間と下書きする名称未設定の文書（Markdown）をアプリの新しいタブに作り、任意の text を最初の本文として入れます。結果の documentId を path の代わりにほかのツールに渡して読み書きでき（list_documents の path は null）、ファイルにする保存は人間が行います。",
+        input_schema = schema_for_input::<CreateUntitledDocumentInput>().expect("create_untitled_document の inputSchema"),
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false)
+    )]
+    async fn create_untitled_document(
+        &self,
+        extensions: Extensions,
+        args: JsonObject,
+    ) -> Result<Json<CreateUntitledDocumentOutput>, ToolError> {
+        let text = untitled_text_arg(&args)?;
+        let Some(opener) = self.untitled.current() else {
+            return Err(untitled_unavailable(UntitledUnavailable::NoWindow));
+        };
+        let editor = self.editor(&extensions);
+        let registry = self.registry.clone();
+        let (version_tx, version_rx) = std::sync::mpsc::channel();
+        let prepare: UntitledPrepare = Box::new(move |document| {
+            let mut state = document.lock();
+            if !text.is_empty() {
+                let edit = Edit {
+                    start: 0,
+                    end: 0,
+                    insert: text,
+                    lead: 0,
+                };
+                let edit_id = registry.edit_ids().next();
+                state.apply_agent_edit(
+                    None,
+                    edit_id,
+                    editor,
+                    EditTool::CreateUntitledDocument,
+                    &edit,
+                );
+            }
+            let _ = version_tx.send(state.version());
+        });
+        let document = tokio::task::spawn_blocking(move || opener(prepare))
+            .await
+            .unwrap_or(Err(UntitledUnavailable::NoWindow))
+            .map_err(untitled_unavailable)?;
+        let version = version_rx
+            .try_recv()
+            .unwrap_or_else(|_| document.lock().version());
+        Ok(Json(CreateUntitledDocumentOutput {
+            document_id: document.id().to_owned(),
+            name: document.agent_name(),
+            version,
+        }))
     }
 
     #[tool(
@@ -1630,6 +1764,7 @@ pub struct McpServer {
     chat: Chat,
     comments: Comments,
     selection: Selection,
+    untitled: Untitled,
 }
 
 impl McpServer {
@@ -1669,6 +1804,7 @@ impl McpServer {
             chat,
             comments,
             selection: Selection::default(),
+            untitled: Untitled::default(),
         }
     }
 
@@ -1676,6 +1812,12 @@ impl McpServer {
     /// 入れるまでは、どの文書も `active`・`focused` が `false`。
     pub fn set_selection_source(&self, source: SelectionSource) {
         self.selection.set(source);
+    }
+
+    /// `create_untitled_document` の文書を `opener` で開く（すでにあるセッションにも効く）。入れるまでは、
+    /// `create_untitled_document` は `UNAVAILABLE`（文書のウィンドウを開けない）になる。
+    pub fn set_untitled_opener(&self, opener: UntitledOpener) {
+        self.untitled.set(opener);
     }
 
     /// 接続中のセッション。
@@ -1718,6 +1860,7 @@ impl McpServer {
         let chat = self.chat.clone();
         let comments = self.comments.clone();
         let selection = self.selection.clone();
+        let untitled = self.untitled.clone();
         let events_chat = self.chat.clone();
         let events_shutdown = cancellation_token.clone();
         let service: StreamableHttpService<WithEditorServer, TrackedSessionManager> =
@@ -1730,7 +1873,8 @@ impl McpServer {
                         comments.clone(),
                         port,
                     )
-                    .with_selection(selection.clone()))
+                    .with_selection(selection.clone())
+                    .with_untitled(untitled.clone()))
                 },
                 self.session_manager.clone(),
                 // Host・Origin は access で検査する（rmcp の検査はポートと大文字・小文字の扱いが SPEC と違う）。
@@ -1857,6 +2001,7 @@ mod tests {
             names,
             [
                 "add_comment",
+                "create_untitled_document",
                 "delete_columns",
                 "delete_rows",
                 "get_outline",
@@ -2443,6 +2588,120 @@ mod tests {
         assert_eq!(ids, ["edit-1", "edit-2"]);
         assert_eq!(state.agent_edits()[0].editor.name, "agent");
         assert_eq!(state.agent_edits()[0].editor.session_id, None);
+    }
+
+    #[test]
+    fn untitled_text_arg_defaults_to_empty_normalizes_crlf_and_rejects_non_strings() {
+        assert_eq!(untitled_text_arg(&object(json!({}))).unwrap(), "");
+        assert_eq!(
+            untitled_text_arg(&object(json!({"text": null}))).unwrap(),
+            ""
+        );
+        assert_eq!(
+            untitled_text_arg(&object(json!({"text": "# 案\r\n本文\r\n"}))).unwrap(),
+            "# 案\n本文\n"
+        );
+        for bad in [json!(1), json!(["a"]), json!(true)] {
+            assert_eq!(
+                untitled_text_arg(&object(json!({"text": bad}))).unwrap_err(),
+                "INVALID_ARGUMENT: text は文字列で指定してください。"
+            );
+        }
+    }
+
+    #[test]
+    fn untitled_unavailable_names_the_reason() {
+        assert_eq!(
+            untitled_unavailable(UntitledUnavailable::Quitting),
+            "UNAVAILABLE: 名称未設定の文書を作れません（アプリが終了の途中です）。少し待ってから呼び直してください。"
+        );
+        assert_eq!(
+            untitled_unavailable(UntitledUnavailable::NoWindow),
+            "UNAVAILABLE: 名称未設定の文書を作れません（文書のウィンドウを開けませんでした）。少し待ってから呼び直してください。"
+        );
+    }
+
+    /// `windows` で開く（タブには置かない）[`UntitledOpener`]。`quitting` なら断る。
+    fn opener(windows: &DocumentWindows, registry: &Registry, quitting: bool) -> UntitledOpener {
+        let (windows, registry) = (windows.clone(), registry.clone());
+        Arc::new(move |prepare: UntitledPrepare| {
+            windows
+                .open_untitled_for_agent(&registry, quitting, prepare)
+                .map(|opened| opened.document)
+        })
+    }
+
+    #[tokio::test]
+    async fn create_untitled_document_records_the_first_text_as_one_agent_edit() {
+        let registry = Registry::new();
+        let windows = DocumentWindows::new();
+        let server = test_server(registry.clone(), Sessions::new(), test_chat());
+        server.untitled.set(opener(&windows, &registry, false));
+
+        let empty = server
+            .create_untitled_document(Extensions::new(), object(json!({})))
+            .await
+            .unwrap()
+            .0;
+        let filled = server
+            .create_untitled_document(Extensions::new(), object(json!({"text": "a\r\nb"})))
+            .await
+            .unwrap()
+            .0;
+
+        assert_eq!(empty.name, "名称未設定");
+        assert_eq!(filled.name, "名称未設定 2");
+        assert_ne!(empty.document_id, filled.document_id);
+        let empty_doc = registry.find_by_id(&empty.document_id).unwrap();
+        let state = empty_doc.lock();
+        assert_eq!(state.content(), "");
+        assert!(!state.unsaved());
+        assert!(state.agent_edits().is_empty());
+        assert_eq!(empty.version, state.version());
+        drop(state);
+        let filled_doc = registry.find_by_id(&filled.document_id).unwrap();
+        let state = filled_doc.lock();
+        assert_eq!(state.content(), "a\nb");
+        assert!(state.unsaved());
+        assert_eq!(filled.version, state.version());
+        let edits = state.agent_edits();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].tool, EditTool::CreateUntitledDocument);
+        assert_eq!(edits[0].path, None);
+        assert_eq!(edits[0].editor.name, "agent");
+    }
+
+    #[tokio::test]
+    async fn create_untitled_document_checks_arguments_first_and_is_unavailable_otherwise() {
+        let registry = Registry::new();
+        let windows = DocumentWindows::new();
+        let without_app = test_server(registry.clone(), Sessions::new(), test_chat());
+        let quitting = test_server(registry.clone(), Sessions::new(), test_chat());
+        quitting.untitled.set(opener(&windows, &registry, true));
+
+        let bad = quitting
+            .create_untitled_document(Extensions::new(), object(json!({"text": 1})))
+            .await
+            .err()
+            .unwrap();
+        let refused = quitting
+            .create_untitled_document(Extensions::new(), object(json!({"text": "x"})))
+            .await
+            .err()
+            .unwrap();
+        let no_window = without_app
+            .create_untitled_document(Extensions::new(), object(json!({})))
+            .await
+            .err()
+            .unwrap();
+
+        assert_eq!(bad, "INVALID_ARGUMENT: text は文字列で指定してください。");
+        assert!(refused.contains("アプリが終了の途中です"), "{refused}");
+        assert!(
+            no_window.contains("文書のウィンドウを開けませんでした"),
+            "{no_window}"
+        );
+        assert!(registry.list().is_empty());
     }
 
     #[test]

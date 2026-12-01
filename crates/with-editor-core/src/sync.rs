@@ -283,6 +283,25 @@ struct Window {
     saver: Arc<Saver>,
 }
 
+/// エージェントが名称未設定の文書を作れない理由（`docs/spec/mcp.md` の「create_untitled_document」の `UNAVAILABLE`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UntitledUnavailable {
+    /// アプリが終了の手順の途中（終了を始めてから、終わるかキャンセルされるまで）。
+    Quitting,
+    /// 文書のウィンドウを開けなかった。
+    NoWindow,
+}
+
+impl UntitledUnavailable {
+    /// エラーの文の括弧の中に入れる理由。
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Quitting => "アプリが終了の途中です",
+            Self::NoWindow => "文書のウィンドウを開けませんでした",
+        }
+    }
+}
+
 /// [`DocumentWindows::open`] の結果。
 #[derive(Debug, Clone)]
 pub struct OpenedWindow {
@@ -496,6 +515,23 @@ impl DocumentWindows {
     /// （`docs/spec/files.md` の「新しく作る」）。ファイルは作らず、監視も控えもしない。
     pub fn open_untitled(&self, registry: &Registry) -> OpenedWindow {
         self.add(registry.open_untitled()).0
+    }
+
+    /// エージェントの `create_untitled_document`（`docs/spec/mcp.md` の「create_untitled_document」）で、空の名称未設定の
+    /// 文書を開き（[`DocumentWindows::open_untitled`]）、タブに置く前に `prepare` で最初の本文を入れる。アプリが終了の
+    /// 手順の途中（`quitting`）なら開かずに [`UntitledUnavailable::Quitting`] を返す（文書の ID も振らない）。
+    pub fn open_untitled_for_agent(
+        &self,
+        registry: &Registry,
+        quitting: bool,
+        prepare: impl FnOnce(&Arc<Document>),
+    ) -> Result<OpenedWindow, UntitledUnavailable> {
+        if quitting {
+            return Err(UntitledUnavailable::Quitting);
+        }
+        let opened = self.open_untitled(registry);
+        prepare(&opened.document);
+        Ok(opened)
     }
 
     /// 名称未設定の文書 `label` を、保存先の画面で決めた `chosen` に書き、文書をそのパスのファイルのある文書にする
@@ -1290,6 +1326,36 @@ mod tests {
         text.insert(&mut state.doc().transact_mut(), 0, content);
         drop(state);
         opened
+    }
+
+    #[test]
+    fn open_untitled_for_agent_prepares_the_document_and_refuses_while_quitting() {
+        let registry = Registry::new();
+        let windows = DocumentWindows::new();
+
+        let refused =
+            windows.open_untitled_for_agent(&registry, true, |_| panic!("終了の途中は開かない"));
+        let opened = windows
+            .open_untitled_for_agent(&registry, false, |document| {
+                let state = document.lock();
+                let text = state.doc().get_or_insert_text(CONTENT);
+                text.insert(&mut state.doc().transact_mut(), 0, "下書き");
+            })
+            .unwrap();
+
+        assert_eq!(refused.err(), Some(UntitledUnavailable::Quitting));
+        assert_eq!(registry.list().len(), 1);
+        assert_eq!(
+            opened.document.id(),
+            "doc-1",
+            "断ったときは文書の ID を振らない"
+        );
+        assert_eq!(opened.document.name(), "名称未設定");
+        assert_eq!(opened.document.lock().content(), "下書き");
+        assert_eq!(
+            windows.save_status(&opened.label).map(|s| s.dirty),
+            Some(true)
+        );
     }
 
     #[test]

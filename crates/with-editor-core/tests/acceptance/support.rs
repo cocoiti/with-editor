@@ -34,7 +34,7 @@ use with_editor_core::{
     closing::{Answer, CloseFlow, Step, Target},
     document::Registry,
     files::Notice,
-    mcp::{HumanSelection, McpOptions, McpServer},
+    mcp::{HumanSelection, McpOptions, McpServer, UntitledPrepare},
     sync::{DocumentWindows, OpenedWindow, Sender},
     tabs::{Tabs, document_tab_names},
 };
@@ -570,6 +570,42 @@ pub fn watch_selection(server: &TestServer, tabs: &SharedTabs, windows: &Documen
     }));
 }
 
+/// `create_untitled_document` で開いた文書（開いた順）。
+pub type CreatedUntitled = Arc<Mutex<Vec<OpenedWindow>>>;
+
+/// `server` の `create_untitled_document` を、アプリ（`src-tauri/src/commands/document.rs` の `untitled_opener`）と
+/// 同じく `DocumentWindows::open_untitled_for_agent` で開き、`tabs` の最後に前面にあった文書のウィンドウのタブに
+/// 置く（`Tabs::place`）ようにする。`quitting` が `true` の間は、終了の手順の途中として断る。開いた文書は返り値に入る。
+pub fn watch_untitled(
+    server: &TestServer,
+    tabs: &SharedTabs,
+    windows: &DocumentWindows,
+    quitting: &Arc<AtomicBool>,
+) -> CreatedUntitled {
+    let created = CreatedUntitled::default();
+    let (tabs, windows, registry, quitting, record) = (
+        tabs.clone(),
+        windows.clone(),
+        server.registry.clone(),
+        quitting.clone(),
+        created.clone(),
+    );
+    server
+        .mcp
+        .set_untitled_opener(Arc::new(move |prepare: UntitledPrepare| {
+            let opened = windows.open_untitled_for_agent(
+                &registry,
+                quitting.load(Ordering::SeqCst),
+                prepare,
+            )?;
+            tabs.lock().unwrap().place(&opened.label);
+            let document = opened.document.clone();
+            record.lock().unwrap().push(opened);
+            Ok(document)
+        }));
+    created
+}
+
 /// パスを結果の JSON の文字列と比べる形にする。
 pub fn path_str(path: &Path) -> String {
     path.display().to_string()
@@ -609,7 +645,7 @@ impl FakeWindow {
     }
 
     /// 開いた文書 `opened` のウィンドウを正本につなぎ、SyncStep1 から同期を済ませる。
-    fn connect(windows: &DocumentWindows, opened: OpenedWindow) -> anyhow::Result<Self> {
+    pub fn connect(windows: &DocumentWindows, opened: OpenedWindow) -> anyhow::Result<Self> {
         // 画面の Yjs と同じく、位置は UTF-16 で数える。
         let doc = Doc::with_options(Options {
             client_id: yrs::block::ClientID::new(100),

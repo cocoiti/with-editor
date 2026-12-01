@@ -271,6 +271,9 @@ pub fn run() {
             app.state::<McpServerController>()
                 .mcp()
                 .set_selection_source(tabs::selection_source(app.handle().clone()));
+            app.state::<McpServerController>()
+                .mcp()
+                .set_untitled_opener(commands::document::untitled_opener(app.handle().clone()));
             app.manage(tabs::ViewModes::default());
             app.manage(tabs::PreviewModes::default());
             app.manage(commands::comments::CommentTargets::default());

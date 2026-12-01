@@ -65,13 +65,13 @@ related: [docs/spec/mcp.md, src-tauri/src/mcp.rs]
 | app | 14 | [index/app.md](index/app.md) |
 | chat | 2 | [index/chat.md](index/chat.md) |
 | comments | 2 | [index/comments.md](index/comments.md) |
-| cross | 8 | [index/cross.md](index/cross.md) |
+| cross | 9 | [index/cross.md](index/cross.md) |
 | editor | 3 | [index/editor.md](index/editor.md) |
-| files | 17 | [index/files.md](index/files.md) |
+| files | 16 | [index/files.md](index/files.md) |
 | folders | 1 | [index/folders.md](index/folders.md) |
 | mcp | 10 | [index/mcp.md](index/mcp.md) |
 | preview | 2 | [index/preview.md](index/preview.md) |
 | sync | 2 | [index/sync.md](index/sync.md) |
 | table | 3 | [index/table.md](index/table.md) |
-| （置き換え済み・廃止・取り下げ） | 28 | [index/inactive.md](index/inactive.md) |
+| （置き換え済み・廃止・取り下げ） | 29 | [index/inactive.md](index/inactive.md) |
 <!-- adr-index:end -->
