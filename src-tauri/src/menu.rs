@@ -56,7 +56,7 @@ use tauri::{
         Submenu, SubmenuBuilder,
     },
 };
-use with_editor_core::i18n::t;
+use with_editor_core::{build::BuildKind, i18n::t};
 
 use with_editor_core::{
     relaunch, reopen,
@@ -426,7 +426,7 @@ pub fn chat_item() -> (&'static str, &'static str, &'static str) {
 /// 最上位のメニューの名前（並びの順）。
 pub fn top_level() -> [&'static str; 6] {
     [
-        "with-editor",
+        crate::BUILD.app_name(),
         t("menu.file"),
         t("menu.edit"),
         t("menu.view"),
@@ -486,23 +486,24 @@ pub const APP_ITEMS: [AppItem; 12] = [
 impl AppItem {
     /// 名前とショートカット（区切りは `None`）。OS の既定の項目のショートカットは OS が付ける（muda の既定と同じ）。
     pub fn label(self) -> Option<(&'static str, Option<&'static str>)> {
+        self.label_for(crate::BUILD)
+    }
+
+    /// `build` のビルドの名前とショートカット。開発用のビルドは名前の中のアプリの名前を `with-editor Dev` にする
+    /// （docs/spec/app.md の「メニュー」）。
+    pub fn label_for(self, build: BuildKind) -> Option<(&'static str, Option<&'static str>)> {
         Some(match self {
-            Self::About => (about_label(), None),
+            Self::About => (build.named(t("menu.app.about")), None),
             Self::Settings => (t("menu.app.settings"), Some("CmdOrCtrl+,")),
             Self::Connection => (t("menu.app.connection"), None),
             Self::Services => (t("menu.app.services"), None),
-            Self::Hide => (t("menu.app.hide"), Some("CmdOrCtrl+H")),
+            Self::Hide => (build.named(t("menu.app.hide")), Some("CmdOrCtrl+H")),
             Self::HideOthers => (t("menu.app.hideOthers"), Some("Alt+CmdOrCtrl+H")),
             Self::ShowAll => (t("menu.app.showAll"), None),
-            Self::Quit => (quit_label(), Some("CmdOrCtrl+Q")),
+            Self::Quit => (build.named(t("menu.app.quit")), Some("CmdOrCtrl+Q")),
             Self::Separator => return None,
         })
     }
-}
-
-/// 「with-editor について」の名前。
-pub fn about_label() -> &'static str {
-    t("menu.app.about")
 }
 
 /// 「with-editor について」で出す枠の中身: 名前・版（アプリの版）・アイコン。著作権の行は出さない（`copyright` を
@@ -591,7 +592,7 @@ pub fn set_help_menu<R: Runtime>(_app: &AppHandle<R>) {}
 
 /// 「with-editor を終了」の名前。
 pub fn quit_label() -> &'static str {
-    t("menu.app.quit")
+    crate::BUILD.named(t("menu.app.quit"))
 }
 
 /// Option を押している間だけ出る終了の項目のショートカット。
@@ -1537,7 +1538,7 @@ mod tests {
         assert_eq!(
             top_level(),
             [
-                "with-editor",
+                crate::BUILD.app_name(),
                 "ファイル",
                 "編集",
                 "表示",
@@ -1549,7 +1550,10 @@ mod tests {
 
     #[test]
     fn app_117_アプリのメニューは_hig_の順に並ぶ() {
-        let items: Vec<_> = APP_ITEMS.iter().map(|item| item.label()).collect();
+        let items: Vec<_> = APP_ITEMS
+            .iter()
+            .map(|item| item.label_for(BuildKind::Release))
+            .collect();
         assert_eq!(
             items,
             [
@@ -1565,6 +1569,28 @@ mod tests {
                 Some(("すべてを表示", None)),
                 None,
                 Some(("with-editor を終了", Some("CmdOrCtrl+Q"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn app_167_開発用のビルドのアプリのメニューはアプリの名前を_with_editor_dev_にする() {
+        let names: Vec<_> = APP_ITEMS
+            .iter()
+            .filter_map(|item| item.label_for(BuildKind::Dev))
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "with-editor Dev について",
+                "設定…",
+                "MCP の接続情報",
+                "サービス",
+                "with-editor Dev を隠す",
+                "ほかを隠す",
+                "すべてを表示",
+                "with-editor Dev を終了",
             ]
         );
     }

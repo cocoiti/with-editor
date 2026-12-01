@@ -132,7 +132,9 @@ def free_port():
 class App:
     def __init__(self, dark, open_file, chat_open, right_pane):
         self.home = Path(tempfile.mkdtemp(prefix="we-shot-"))
-        data = self.home / "Library" / "Application Support" / "local.with-editor.desktop"
+        # target/debug の開発用のビルドを起動するので、開発用のビルドのデータのフォルダ（docs/spec/app.md の
+        # 「開発用のビルドと配るビルドの分け方」）に設定と記録を置く。
+        data = self.home / "Library" / "Application Support" / "local.with-editor.desktop.dev"
         data.mkdir(parents=True)
         self.port = free_port()
         settings = {"port": self.port, "token": TOKEN, "chatPanelOpen": chat_open, "chatPanelWidth": 360}

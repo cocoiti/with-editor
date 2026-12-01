@@ -9,6 +9,8 @@
 //   trusted                          アクセシビリティの許可があるか（{"trusted": true|false}）
 //   activate <pid>                   アプリを前面に出す
 //   menu <pid> <メニュー>            メニューの項目の一覧（[{title, key, modifiers, enabled}]。区切りは title が ""）
+//                                    <メニュー> が @app なら、アップルのメニューの次のアプリのメニュー（メニューバーの題名は
+//                                    バンドルの名前かプロセスの名前で、Tauri のメニューの題名とは限らない）
 //   press-menu <pid> <メニュー> <項目>  メニューの項目を押す
 //   key <pid> <キー>                 キーを押す（例: cmd+s・cmd+shift+g・slash・return。アプリのプロセスに送る）
 //   key-global <pid> <キー>          キーを前面のアプリへシステム全体のイベントとして送る（別のプロセスが描く開く画面）
@@ -19,7 +21,8 @@
 //                                    入れた欄を出す（{role, subrole, title, value, identifier, focused}）
 //   field <pid>                      set-field が入れる欄（なければ null）
 //   confirm-field <pid>              その欄を AXConfirm で確定する（効かなければシートの確定のボタンを押す）
-//   tree <pid>                       診断: シート・ダイアログ（なければ前面のウィンドウ）の部品の木（行の配列）
+//   tree <pid> [web]                 診断: シート・ダイアログ（なければ前面のウィンドウ）の部品の木（行の配列）。
+//                                    web を付けると WebView の中（AXWebArea の下）もたどる（画面の文を読む）
 //   close-window <pid>               前面のウィンドウの閉じるボタンを押す
 
 import AppKit
@@ -122,8 +125,14 @@ func menuItems(_ app: AXUIElement, _ menuTitle: String) throws -> [AXUIElement] 
     guard let bar = attribute(app, kAXMenuBarAttribute) else {
         throw Failure(description: "メニューバーが取れない")
     }
-    let barItem = children(bar as! AXUIElement).first { string($0, kAXTitleAttribute) == menuTitle }
-    guard let barItem else { throw Failure(description: "メニュー「\(menuTitle)」がない") }
+    let barItems = children(bar as! AXUIElement)
+    let barItem = menuTitle == "@app"
+        ? (barItems.count > 1 ? barItems[1] : nil)
+        : barItems.first { string($0, kAXTitleAttribute) == menuTitle }
+    guard let barItem else {
+        let titles = barItems.map { string($0, kAXTitleAttribute) ?? "" }
+        throw Failure(description: "メニュー「\(menuTitle)」がない（あるもの: \(titles)）")
+    }
     guard let menu = children(barItem).first(where: { role($0) == "AXMenu" }) else {
         throw Failure(description: "メニュー「\(menuTitle)」の中身が取れない")
     }
@@ -347,17 +356,18 @@ func run(_ arguments: [String]) throws {
     case "tree":
         // 診断: シート・ダイアログ（なければ前面のウィンドウ）の木を、深さと役割・名前・値で出す。
         let application = app(argument(0))
+        let web = rest.count > 1 && rest[1] == "web"
         var scopes = dialogs(application)
         if scopes.isEmpty, let front = frontWindow(application) { scopes = [front] }
         var lines: [String] = []
         func walk(_ element: AXUIElement, _ depth: Int) {
-            if depth > 14 { return }
+            if depth > (web ? 60 : 14) { return }
             let d = describeElement(element)
             let text = ["role", "subrole", "title", "value", "identifier", "focused"].compactMap { key in
                 d[key].map { "\(key)=\($0)" }
             }.joined(separator: " ")
             lines.append(String(repeating: "  ", count: depth) + text)
-            if role(element) == "AXWebArea" { return }
+            if !web, role(element) == "AXWebArea" { return }
             for child in children(element) { walk(child, depth + 1) }
         }
         for scope in scopes { walk(scope, 0) }

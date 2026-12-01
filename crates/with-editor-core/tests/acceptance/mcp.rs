@@ -2053,6 +2053,38 @@ async fn mcp_095_hook_script_falls_back_to_the_legacy_settings_file() -> anyhow:
     server.stop().await
 }
 
+#[tokio::test]
+async fn mcp_098_hook_script_reads_the_dev_build_settings_only_when_given() -> anyhow::Result<()> {
+    let token = "0123456789abcdef".repeat(4);
+    let server = TestServer::start().await?;
+    server.mcp.replace_token(token.clone()).await;
+    let a = server.open("a.md", "一\n")?;
+    let input = json!({"tool_name": "Edit", "tool_input": {"file_path": path_str(&a)}});
+    let home = tempfile::tempdir()?;
+    let support = home.path().join("Library/Application Support");
+    // 開発用のビルドのアプリのデータのフォルダにだけ、今のポートとトークンがある。
+    let dev = support.join("local.with-editor.desktop.dev");
+    std::fs::create_dir_all(&dev)?;
+    let dev_settings = dev.join("settings.json");
+    std::fs::write(
+        &dev_settings,
+        format!("{{\"port\": {}, \"token\": \"{token}\"}}\n", server.port()),
+    )?;
+
+    // 環境変数がなければ、開発用のビルドのフォルダは読まない（止めない）。
+    let default = run_hook_script_in_home(home.path(), &input).await?;
+    assert_eq!(default.code, Some(0), "{}", default.stderr);
+    assert_eq!(default.stdout, "");
+
+    // WITH_EDITOR_SETTINGS で開発用のビルドの設定ファイルを渡すと、開発用のビルドに問い合わせる。
+    let given = run_hook_script(&dev_settings, &input).await?;
+    assert_eq!(given.code, Some(0), "{}", given.stderr);
+    deny_reason(&serde_json::from_str(&given.stdout)?);
+    assert!(!support.join("local.with-editor.desktop").exists());
+    assert!(!support.join("local.with-editor.app").exists());
+    server.stop().await
+}
+
 /// アプリのバンドルに同梱するフックのスクリプトの置き場所（バンドルの中の `Contents/Resources/` からのパス）。
 const BUNDLED_HOOK_SCRIPT: &str = "scripts/claude-code/pre-tool-use.sh";
 

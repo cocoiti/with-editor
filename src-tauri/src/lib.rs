@@ -41,9 +41,11 @@ use std::{
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use with_editor_core::{
+    build::BuildKind,
     clock::SystemClock,
     data_dir,
     document::Registry,
+    mcp::McpOptions,
     opening::LaunchRequests,
     recovery::{Backups, RecoveryDir},
     save::SaveStatus,
@@ -55,6 +57,14 @@ use with_editor_core::{
 use crate::{
     tabs::TabState,
     windows::{AppWindow, is_document_label},
+};
+
+/// このビルドが配るビルドか開発用のビルドか（`docs/spec/app.md` の「開発用のビルドと配るビルドの分け方」）。
+/// デバッグのビルドが開発用のビルド。アプリの ID と名前は、同じ条件で `build.rs` が `tauri.dev.conf.json` を重ねて決める。
+pub(crate) const BUILD: BuildKind = if cfg!(debug_assertions) {
+    BuildKind::Dev
+} else {
+    BuildKind::Release
 };
 
 /// デバッグのビルドだけ、起動のときにこのパスの文書を開く（手の確かめ用）。
@@ -211,14 +221,23 @@ pub fn run() {
             // macOS では ~/Library/Application Support/local.with-editor.desktop（`identifier`）。なければ以前のデータの
             // フォルダ（local.with-editor.app）から写して引き継ぎ、写せなければこの起動の間は以前のデータのフォルダを使う
             // （docs/spec/app.md の「アプリのデータのフォルダ」）。設定・記録・控えはどれもこのフォルダから読む。
+            // 開発用のビルドは local.with-editor.desktop.dev を使い、引き継がない（「開発用のビルドと配るビルドの分け方」）。
+            // どちらのビルドかは、データのフォルダの名前になるアプリの ID で見分ける。
+            let build = BuildKind::from_identifier(&app.config().identifier);
+            debug_assert_eq!(build, BUILD, "tauri.dev.conf.json が重なっていない");
             let app_data = app.path().app_data_dir()?;
-            let resolved = data_dir::resolve(&app_data, &data_dir::legacy_dir(&app_data));
+            let resolved = data_dir::resolve_for(build, &app_data);
             let data_dir = resolved.path;
             let settings_path = data_dir.join(FILE_NAME);
             let registry = Registry::new();
             let controller = tauri::async_runtime::block_on(async {
-                let controller =
-                    McpServerController::start(registry.clone(), settings_path).await?;
+                let controller = McpServerController::start_for_build(
+                    registry.clone(),
+                    settings_path,
+                    McpOptions::default(),
+                    build,
+                )
+                .await?;
                 if let Some(e) = &resolved.migration_error {
                     eprintln!("{}", data_dir::migration_error_message(e));
                     controller.report_migration_error(e).await;

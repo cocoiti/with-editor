@@ -66,11 +66,11 @@ E2E_APP_ARGS = --ignored --test-threads=1 --nocapture
 OPEN_PANEL_TESTS = app_037_cmd_o_opens_b_md_as_tab_in_same_window app_072_cmd_q_with_keep_windows_writes_session_json_and_relaunch_restores
 
 e2e-app:
-	$(E2E_APP_TEST) --test webdriver --test native_ui -- $(E2E_APP_ARGS)
+	$(E2E_APP_TEST) --test webdriver --test native_ui --test dev_build -- $(E2E_APP_ARGS)
 
 ## CI の launch のジョブの必須の段: e2e-app から開く画面を使う 2 件を外したもの
 e2e-app-required:
-	$(E2E_APP_TEST) --test webdriver --test native_ui -- $(E2E_APP_ARGS) $(addprefix --skip ,$(OPEN_PANEL_TESTS))
+	$(E2E_APP_TEST) --test webdriver --test native_ui --test dev_build -- $(E2E_APP_ARGS) $(addprefix --skip ,$(OPEN_PANEL_TESTS))
 
 ## CI の launch のジョブの任意の段: 開く画面を使う 2 件だけ（--exact で名前が同じものだけ）
 e2e-app-open-panel:
@@ -92,11 +92,12 @@ e2e-app-linux:
 
 ## 配るビルドに WebDriver の口がないこと（APP-141。src-tauri/tests/release_build.rs）。npx tauri build で with-editor.app を
 ## 作り、依存に tauri-plugin-webdriver が入っていないことを cargo tree で確かめてから、その .app を起動して確かめる
+## （APP-168・APP-169 はどちらも配るビルドを 39217 で起動するので、1 本ずつ流す）
 check-release-app:
 	npx tauri build --bundles app
 	@if cargo tree -p with-editor -e normal,build --features tauri/custom-protocol --prefix none | grep -q '^tauri-plugin-webdriver '; then \
 		echo "配るビルドの依存に tauri-plugin-webdriver が入っている"; exit 1; fi
-	cargo test -p with-editor --test release_build -- --ignored --nocapture
+	cargo test -p with-editor --test release_build -- --ignored --test-threads=1 --nocapture
 
 ## アプリを開発用のビルドで起動する（画面の開発サーバーは 1420 番）。WebDriver の口は WITH_EDITOR_WEBDRIVER=1 を
 ## 付けたときだけ開く（WITH_EDITOR_WEBDRIVER=1 make dev。docs/adr/2026-11-30-webdriver-port-opt-in-env.md）

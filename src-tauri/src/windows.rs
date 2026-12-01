@@ -34,8 +34,13 @@ impl AppWindow {
 
     /// 題名。
     pub fn title(self) -> &'static str {
+        self.title_for(crate::BUILD)
+    }
+
+    /// `build` のビルドの題名。開始ウィンドウはアプリの名前（開発用のビルドは `with-editor Dev`）。
+    pub fn title_for(self, build: with_editor_core::build::BuildKind) -> &'static str {
         match self {
-            Self::Start => "with-editor",
+            Self::Start => build.app_name(),
             Self::Settings => t("app.window.settings"),
             Self::Connection => t("app.window.connection"),
         }
@@ -247,6 +252,8 @@ pub fn should_reopen_start<'a>(mut labels: impl Iterator<Item = &'a str>) -> boo
 
 #[cfg(test)]
 mod tests {
+    use with_editor_core::build::BuildKind;
+
     use super::*;
 
     const ALL: [AppWindow; 3] = [AppWindow::Start, AppWindow::Settings, AppWindow::Connection];
@@ -269,7 +276,15 @@ mod tests {
 
     #[test]
     fn 題名と大きさは_spec_の表のとおり() {
-        assert_eq!(AppWindow::Start.title(), "with-editor");
+        assert_eq!(
+            AppWindow::Start.title_for(BuildKind::Release),
+            "with-editor"
+        );
+        assert_eq!(
+            AppWindow::Start.title_for(BuildKind::Dev),
+            "with-editor Dev"
+        );
+        assert_eq!(AppWindow::Settings.title_for(BuildKind::Dev), "設定");
         assert_eq!(AppWindow::Start.size(), (640.0, 520.0));
         assert_eq!(AppWindow::Settings.title(), "設定");
         assert_eq!(AppWindow::Settings.size(), (480.0, 420.0));

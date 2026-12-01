@@ -33,6 +33,28 @@ make dev            # 開発用のビルド（WebDriver の口を持つ）で起
 npm run tauri build # アプリ（配るビルド）をビルドする
 ```
 
+### 開発用のビルドと配るビルドの分け方
+
+デバッグのビルド（`make dev`・`npx tauri dev`・`make e2e-app`・`make e2e-app-linux`・`cargo build`。feature の有無に依らない）は開発用のビルドで、配るビルド（`npx tauri build`）と同じマシンで同時に動かしてもぶつからないよう、次の値だけが違う（`docs/spec/app.md` の「開発用のビルドと配るビルドの分け方」、`docs/adr/2026-12-01-dev-build-separate-identifier.md`）。
+
+| 値 | 配るビルド | 開発用のビルド |
+|---|---|---|
+| アプリの ID | `local.with-editor.desktop` | `local.with-editor.desktop.dev` |
+| アプリのデータのフォルダ（macOS） | `~/Library/Application Support/local.with-editor.desktop/` | `~/Library/Application Support/local.with-editor.desktop.dev/` |
+| ポートの既定値 | `39217` | `39218` |
+| アプリの名前 | `with-editor` | `with-editor Dev` |
+| Claude Code に登録する名前 | `with-editor` | `with-editor-dev` |
+
+- アプリの ID と名前は `src-tauri/tauri.dev.conf.json` にあり、デバッグのビルドのときだけ `src-tauri/build.rs` が `tauri.conf.json` に重ねる（`TAURI_CONFIG`）。`tauri.conf.json` は配るビルドの値のまま
+- 開発用のビルドは、以前のデータのフォルダ（`local.with-editor.app`）からの引き継ぎをせず、配るビルドのフォルダも読まない。初めて起動するとポート `39218` と新しいトークンで設定ファイルを作るので、開始ウィンドウに出るコマンド（`claude mcp add --transport http with-editor-dev ...`）で Claude Code に別に登録する
+- フックのスクリプト（`scripts/claude-code/pre-tool-use.sh`）は、環境変数がなければ配るビルドの設定ファイルを読む。開発用のビルドに問い合わせるときは、フックの `command` に `WITH_EDITOR_SETTINGS` を付ける:
+
+  ```sh
+  WITH_EDITOR_SETTINGS="$HOME/Library/Application Support/local.with-editor.desktop.dev/settings.json" /path/to/with-editor/scripts/claude-code/pre-tool-use.sh
+  ```
+
+### 開発用のビルドのテストの口
+
 開発用のビルド（`webdriver` の feature を付けたデバッグのビルド。`make dev`・`make e2e-app`）は、環境変数 `WITH_EDITOR_WEBDRIVER=1` を付けて起動したときだけ、起動している間 `127.0.0.1:4445` で W3C WebDriver の口を持つ（`make e2e-app` のテストは付けて起動する。`make dev` では開かないので、手で使うときは `WITH_EDITOR_WEBDRIVER=1 make dev`。口には認証も Host・Origin の検査もなく、ブラウザの Web のページから DNS の rebinding で届きうるので、使い終わったら止める。`docs/spec/app.md` の「開発用のビルドのテストの口」）。feature を付けないデバッグのビルドと、配るビルド（`npx tauri build`）は持たない。リリースのビルドに feature を付けると `compile_error!` で止まる。
 
 アプリのアイコンの元は `src-tauri/icons/icon.svg`。直したら `npx tauri icon src-tauri/icons/icon.svg` で各サイズの PNG と `icon.icns` を作り直し、`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたものと `icon.png` をコミットする（macOS で使わない Windows・Android・iOS 向けのものは `src-tauri/icons/.gitignore` で外す。`docs/spec/app.md` の「アプリのアイコン」）。
@@ -60,7 +82,7 @@ python3 scripts/screenshots/capture.py
 
 PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.sh`。アプリのバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh` に同じものを同梱する（`src-tauri/tauri.conf.json` の `bundle.resources`）。利用者向けの設定の手順は マニュアルの [「Claude Code のフック」（`docs/manual/ja/claude-code-hook.md`）](manual/ja/claude-code-hook.md)、振る舞いは `docs/spec/mcp.md` の「Claude Code のフック」。
 
-- ソースから動かすとき（`npm run tauri dev`）は、設定例の `command` をこのリポジトリの `scripts/claude-code/pre-tool-use.sh` の絶対パスに読み替える
+- ソースから動かすとき（`npm run tauri dev`）は、設定例の `command` をこのリポジトリの `scripts/claude-code/pre-tool-use.sh` の絶対パスに読み替え、`WITH_EDITOR_SETTINGS` に開発用のビルドの設定ファイルを渡す（上の「開発用のビルドと配るビルドの分け方」。渡さなければ配るビルドに問い合わせる）
 - ビルドしたバンドルに同梱できているかは、`npx tauri build --debug --bundles app` のあとに `WITH_EDITOR_APP_BUNDLE="$PWD/target/debug/bundle/macos/with-editor.app" cargo test -p with-editor-core --test acceptance mcp_096` で確かめる（MCP-096。環境変数がなければバンドルの確かめは飛ばし、設定とマニュアルのフックのページだけを確かめる）
 
 ターミナルから開くコマンド `wedt` は `scripts/cli/wedt`（POSIX sh）。アプリのバンドルの `Contents/Resources/bin/wedt` に同じものを同梱し（`bundle.resources`）、Homebrew の cask の `binary` で PATH に入れる。振る舞いは `docs/spec/app.md` の「コマンド（wedt）」、受け入れテストは `crates/with-editor-core/tests/acceptance/wedt.rs`（`open` を差し替えて引数を確かめる）。
