@@ -34,6 +34,10 @@ export async function mountChatWindow(
     onSent: (message) => history.add(message, { own: true }),
   });
   root.append(banner, history.element, composer.element);
+  // 打ちかけの文字を取っている間に人が打った（送ったあとで欄が空のときも含む）なら、取った文字で欄を上書きしない。
+  // 取る要求より先に打った文字の保存が本体で済むと、送ったあとの空の欄に送った文字が戻ってしまう（#181）。
+  let typed = false;
+  composer.field.addEventListener("input", () => (typed = true), { once: true });
 
   // 数を取り直すたびに番号を振り、古い応答で新しい状態を上書きしない。
   let presenceRequest = 0;
@@ -64,7 +68,7 @@ export async function mountChatWindow(
   for (const message of messages) history.add(message);
   history.scrollToBottom();
   // 取っている間に打ち始めていたら、その文字を残す。
-  if (composer.field.value === "") composer.setValue(draft);
+  if (!typed && composer.field.value === "") composer.setValue(draft);
   composer.focus();
   return { history, composer, banner };
 }

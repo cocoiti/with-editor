@@ -53,6 +53,26 @@ describe("mountChatWindow", () => {
     expect(root.querySelector(".chat-receipt")!.textContent).toBe("受け取り済み 09:06");
   });
 
+  it("打ちかけの文字を取っている間に打って送ったとき、遅れて届いた打ちかけの文字で欄を戻さない（#181）", async () => {
+    const fake = fakeChatBackend();
+    let resolveDraft!: (text: string) => void;
+    fake.backend.draft = () => new Promise((r) => (resolveDraft = r));
+    const root = document.createElement("div");
+    document.body.replaceChildren(root);
+    const mounted = mountChatWindow(root, fake.backend);
+    const field = root.querySelector<HTMLTextAreaElement>("textarea")!;
+    field.value = "直して";
+    field.dispatchEvent(new InputEvent("input"));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+    await vi.waitFor(() => expect(fake.state.sent).toEqual(["直して"]));
+    expect(field.value).toBe("");
+    // 本体が、打った文字の保存を済ませてから打ちかけの文字の要求に答えた。
+    await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+    resolveDraft("直して");
+    await mounted;
+    expect(field.value).toBe("");
+  });
+
   it("エージェントのメッセージの知らせを足す", async () => {
     const { texts, emitAdded } = await setup();
     emitAdded(agentMessage("直しました"));

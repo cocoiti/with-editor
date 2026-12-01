@@ -108,6 +108,31 @@ describe("createComposer", () => {
     expect(error.hidden).toBe(true);
   });
 
+  it("送りの応答を待つ前に欄を空にし、待っている間に打った文字を応答のあとで消さない", async () => {
+    let resolve!: (m: ReturnType<typeof humanMessage>) => void;
+    const send = vi.fn(() => new Promise<ReturnType<typeof humanMessage>>((r) => (resolve = r)));
+    const { field, write, key, onSent } = setup(send);
+    write("直して");
+    key({});
+    expect(field.value).toBe("");
+    write("次も");
+    resolve(humanMessage("直して"));
+    await vi.waitFor(() => expect(onSent).toHaveBeenCalled());
+    expect(field.value).toBe("次も");
+  });
+
+  it("送れなかったとき、待っている間に打った文字があればそれを残す", async () => {
+    let reject!: (e: unknown) => void;
+    const send = vi.fn(() => new Promise<never>((_, r) => (reject = r)));
+    const { field, error, write, key } = setup(send);
+    write("直して");
+    key({});
+    write("次も");
+    reject("本体が止まっています。");
+    await vi.waitFor(() => expect(error.hidden).toBe(false));
+    expect(field.value).toBe("次も");
+  });
+
   it("「送信」のボタンでも送る", async () => {
     const { button, write, send } = setup();
     write("見て");

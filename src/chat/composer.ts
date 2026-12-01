@@ -20,7 +20,7 @@ export interface ComposerOptions {
   send(text: string): Promise<ChatMessage>;
   /** 欄の今の値を本体に覚えさせる（ウィンドウを開き直したときに戻す）。 */
   saveDraft(text: string): void;
-  /** 送れたとき（欄を空にしたあと）に呼ばれる。 */
+  /** 送れたときに呼ばれる（欄は送りを待つ前に空にしている）。 */
   onSent(message: ChatMessage): void;
 }
 
@@ -98,17 +98,24 @@ export function createComposer({ send, saveDraft, onSent }: ComposerOptions): Co
     const text = field.value;
     if (sending || !canSend(text)) return;
     sending = true;
+    // 送りの応答を待つ前に欄を空にする。待っている間に打った文字を、応答のあとで消さない（#181）。
+    field.value = "";
+    history.reset();
+    showError(null);
+    refresh();
+    saveDraft("");
+    field.focus();
     try {
       const message = await send(text);
-      field.value = "";
-      history.reset();
-      showError(null);
-      refresh();
-      saveDraft("");
-      field.focus();
       onSent(message);
     } catch (e) {
-      // 欄の内容は残し、次に打ったときに消す。
+      // 欄に送ろうとした文字を戻し、理由を出す（次に打ったときに消す）。待っている間に打ち始めていたらその文字を残す。
+      if (field.value === "") {
+        field.value = text;
+        field.setSelectionRange(text.length, text.length);
+        refresh();
+        saveDraft(text);
+      }
       showError(sendErrorText(errorMessage(e)));
     } finally {
       sending = false;
