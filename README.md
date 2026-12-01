@@ -18,6 +18,11 @@ This README is written in English; [README.ja.md](README.ja.md) is its Japanese 
 
 Only you can save. Agents can’t save; they are told whether a document has unsaved changes. The app runs on Macs with Apple silicon (macOS only).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/agent-edits-dark.png">
+  <img alt="The with-editor window: a Markdown document with edits by the agent claude-code highlighted, and the Agent Edits list in the right sidebar with Revert buttons" src="docs/images/agent-edits-light.png">
+</picture>
+
 ## Install
 
 ```sh
@@ -55,6 +60,11 @@ Choose File > New (Cmd+N) to open an Untitled document. Agents can read and edit
 
 Choose View > Chat (Ctrl+Cmd+I) to show the chat panel at the right edge of the window and type a request. Agents read it through `read_chat_messages` or the event stream, and reply with `post_chat_message`. To point an agent at what you are looking at without typing, select text and choose Edit > Notify Agents (Cmd+Shift+Enter). See [Chat and the event stream](docs/manual/en/chat.md).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
+  <img alt="The chat panel at the right edge of the window: a request from you and a reply from claude-code, next to the document the agent edited" src="docs/images/chat-light.png">
+</picture>
+
 ### Discuss in comments
 
 Select text and choose Add Comment (Cmd+Shift+K) to start a thread on that range. Agents see open threads, can reply, and can resolve them. The Comments panel is in the right sidebar.
@@ -62,6 +72,11 @@ Select text and choose Add Comment (Cmd+Shift+K) to start a thread on that range
 ### Agent colors and revert
 
 Each agent name gets one fixed color (from a set of eight) for as long as the app runs, so you can tell agents apart; reconnecting keeps the color. Agent edits are highlighted in that color and listed in the right sidebar, where you can mark them as reviewed or Revert them one at a time (Edit > Revert Agent Edit).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/table-dark.png">
+  <img alt="A TSV file open as a table, with two cells changed by claude-code highlighted and listed in the right sidebar" src="docs/images/table-light.png">
+</picture>
 
 ## FAQ
 
