@@ -41,6 +41,21 @@ npm run tauri build # アプリ（配るビルド）をビルドする
 
 Yjs と yrs の更新の互換のテストのデータ（`crates/with-editor-core/tests/fixtures/yjs-compat/`）は、`WITH_EDITOR_UPDATE_FIXTURES=1` を付けて `cargo test -p with-editor-core compat` と `npx vitest run src/document/compat.test.ts` を流すと書き直す。
 
+## README の画像を撮り直す
+
+README.md・README.ja.md の画像（`docs/images/` の `agent-edits`・`chat`・`table` のライトとダーク各 1 枚、計 6 枚）は、開発用のビルドの本物のアプリを `scripts/screenshots/capture.py` で撮ったものです。画面を変えて README の見た目と食い違ったら撮り直します。
+
+```sh
+npm run build
+cargo build -p with-editor --features webdriver,tauri/custom-protocol
+python3 scripts/screenshots/capture.py
+```
+
+- アプリは一時の `HOME`・見本の文書（`scripts/screenshots/notes.md`・`metrics.tsv`。個人の情報を入れない）・空いているポートで起動する。ウィンドウの大きさ・右の欄・チャットの欄は、`session.json` を書いて開き直す形で決める（`docs/spec/app.md` の「ウィンドウの復元」）。エージェントの操作は MCP の HTTP、撮影は WebDriver の口（`WITH_EDITOR_WEBDRIVER=1`、`127.0.0.1:4445`）の Take Screenshot で WebView の中身だけを撮り、`sips` で幅 1100px に縮める（1 枚 300KB 以内）
+- ライトとダークは、起動の引数（ライトは `-NSRequiresAquaSystemAppearance YES`、ダークは `-AppleInterfaceStyle Dark`）でそのプロセスだけ外観を変える。macOS の外観の設定は変えないので、手元の作業を邪魔しない。言語は `-AppleLanguages (en-US)` で英語にする（日本語の README も同じ画像を使う）
+- `4445` を別のアプリが使っているときは失敗する。macOS 専用（`sips` を使う）。画像は都度、撮り直した差分をそのままコミットする
+- 開始ウィンドウの MCP の接続情報は、トークンが出るので撮らない
+
 ## Claude Code のフック
 
 PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.sh`。アプリのバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh` に同じものを同梱する（`src-tauri/tauri.conf.json` の `bundle.resources`）。利用者向けの設定の手順は マニュアルの [「Claude Code のフック」（`docs/manual/ja/claude-code-hook.md`）](manual/ja/claude-code-hook.md)、振る舞いは `docs/spec/mcp.md` の「Claude Code のフック」。

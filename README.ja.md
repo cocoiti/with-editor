@@ -18,6 +18,11 @@
 
 保存できるのはあなただけです。エージェントは保存できず、未保存の変更があるかを知らされます。動くのは Apple シリコンの Mac（macOS のみ）です。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/agent-edits-dark.png">
+  <img alt="with-editor のウィンドウ。エージェント claude-code の編集が強調された Markdown の文書と、右のサイドバーの「エージェントの編集」の一覧（取り消しのボタン付き。画面の表示は英語）" src="docs/images/agent-edits-light.png">
+</picture>
+
 ## インストール
 
 ```sh
@@ -55,6 +60,11 @@ Streamable HTTP に対応したほかのクライアントも、同じ URL と `
 
 「表示」の「チャット」（Ctrl+Cmd+I）でウィンドウの右端にチャットの欄を出し、頼みを書きます。エージェントは `read_chat_messages` かイベントの流れで受け取り、`post_chat_message` で返事を書きます。何も打たずに、見ている文書と選んだ範囲を知らせるには、範囲を選んで「編集」の「エージェントに知らせる」（Cmd+Shift+Enter）を選びます。[チャットとイベントの流れ](docs/manual/ja/chat.md)を参照。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
+  <img alt="ウィンドウの右端のチャットの欄。あなたの頼みと claude-code の返事が、エージェントが編集した文書の隣に並ぶ（画面の表示は英語）" src="docs/images/chat-light.png">
+</picture>
+
 ### コメントで相談する
 
 範囲を選んで「コメントを追加」（Cmd+Shift+K）を選ぶと、その範囲にスレッドができます。エージェントは未解決のスレッドを見て、返信や解決ができます。コメントは右のサイドバーにあります。
@@ -62,6 +72,11 @@ Streamable HTTP に対応したほかのクライアントも、同じ URL と `
 ### エージェントの色と取り消し
 
 エージェントの名前ごとに、アプリが動いている間は決まった 1 色（8 色の中から）が付き、見分けられます。接続し直しても同じ色です。エージェントの編集はその色で強調され、右のサイドバーの一覧で確認済みにしたり、1 件ずつ取り消したりできます（「編集」の「取り消す」）。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/table-dark.png">
+  <img alt="表として開いた TSV。claude-code が変えた 2 つのセルが強調され、右のサイドバーの一覧に出る（画面の表示は英語）" src="docs/images/table-light.png">
+</picture>
 
 ## よくある質問
 
