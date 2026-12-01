@@ -6,7 +6,7 @@
 
 人間と AI エージェントが同じ文書を同時に編集できるエディタです。macOS のデスクトップアプリで開いた Markdown・テキスト・CSV/TSV のファイルを、Claude Code などのエージェントが MCP のツールで読み書きできます。エージェントの編集は誰が書いたか分かる形で現れ、1 件ずつ取り消せます。
 
-マニュアル: [English](docs/manual/en/README.md) | [日本語](docs/manual/ja/README.md)。変更の履歴: [CHANGELOG](CHANGELOG.md)。アプリの開発の仕方: [docs/development.md](docs/development.md)。
+マニュアル: [English](docs/manual/en/README.md) | [日本語](docs/manual/ja/README.md)。変更の履歴: [CHANGELOG](CHANGELOG.md)。アプリの開発の仕方: [docs/development.md](docs/development.md)。AI エージェントは [docs/agents.ja.md](docs/agents.ja.md)（英語が正: [docs/agents.md](docs/agents.md)）を読んでください。
 
 ## できること
 
@@ -79,27 +79,7 @@ Streamable HTTP に対応したほかのクライアントも、同じ URL と `
 
 ## エージェント向け
 
-あなたは with-editor の MCP サーバを使う AI エージェントです。これらの文書は人間が開いていて、今も入力している最中かもしれません。
-
-- 1 つの MCP のセッションを使い回す。`initialize` は 1 回だけ呼んで `Mcp-Session-Id` を保ち、呼ぶたびに初期化しない。アプリは接続中のエージェント・カーソル・色をセッションごとに出す。リクエストが 10 分ないとセッションは終わる
-- 終わるときは、`Mcp-Session-Id` を付けた HTTP の `DELETE /mcp` でセッションを終える
-- `clientInfo.name` は役が分かるもの（`claude-code`・`reviewer` など）にする。編集とチャットに出る名前で、色もこれで決まる。同じ名前のセッションは同じ色で、`名前 #2`・`名前 #3` と区別される
-- 触れるのはアプリで開いている文書だけ。まず `list_documents` を呼び、文書は `documentId` で指す
-- `read_document`（や `get_outline`・`read_table`）で読む。結果に `version` がある。編集は `replace_text`・`insert_text`・`replace_section`・表のツールで、読んだ版を `baseVersion` に付ける。`CONFLICT` が返ったら、読んだあとにその範囲を誰かが変えている。何も書かれていないので、読み直してやり直す
-- 編集はすぐ文書に入り、人間の画面にあなたの色で出て、1 件ずつ取り消せる。開いている文書のファイルを `Edit`・`Write` で書き換えない（フックが止める）
-- 人間の新しいメッセージは `GET /events`（SSE）をつないで待つ: `curl -N -H "Authorization: Bearer {トークン}" http://127.0.0.1:{ポート}/events | grep --line-buffered "^data: "`。Claude Code では Monitor で流す。`data:` の行は JSON で、`type` が `chat.message` かコメントのイベント。`message.text` が空の `chat.message` は「`message.focusedDocumentId` の文書の `message.selection` を見て」の合図
-- 返事は `post_chat_message`。`read_chat_messages` はまだ受け取っていないメッセージを返す
-- 保存はできない。`list_documents`・`read_document` の `unsaved` で、人間の未保存の変更があるかが分かる
-
-### Claude Code での最小の流れ
-
-1. 1 回だけ登録する: `claude mcp add --transport http with-editor ...`（上の手順）
-2. Monitor で `curl -N ... /events` を流し、`chat.message` を待つ
-3. `list_documents` を呼び、メッセージの `documentId`（`message.focusedDocumentId`）で `read_document` を呼んで `version` を控える
-4. その `documentId`・`at: "end"`・`text`、`baseVersion` にその版を付けて `insert_text` を呼ぶ。`CONFLICT` なら 3 に戻る
-5. 何を変えたかを短く書いて `post_chat_message` を呼ぶ
-
-正確な振る舞いは [`docs/spec/mcp.md`](docs/spec/mcp.md)・[`docs/spec/chat.md`](docs/spec/chat.md)。
+with-editor の MCP サーバを使う AI エージェントは、まず [docs/agents.ja.md](docs/agents.ja.md)（英語が正: [docs/agents.md](docs/agents.md)）を読んでください。要点: これらの文書は人間が開いていて、今も入力している最中かもしれません。1 つの MCP のセッションを使い回し、終わったら `DELETE /mcp` で終える。まず `list_documents` を呼ぶ。`read_document` で読み、編集のときはその `version` を `baseVersion` に渡す。`CONFLICT` なら読み直す。保存はできず、開いている文書のファイルを直接書き換えない。
 
 ## ライセンス
 

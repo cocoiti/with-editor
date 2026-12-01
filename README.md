@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 An editor where you and an AI agent edit the same document at the same time. You open Markdown, text, and CSV/TSV files in the macOS desktop app, and agents such as Claude Code read and write them through MCP tools. Agent edits show who wrote them, and you can revert them one at a time.
 
-Manual: [English](docs/manual/en/README.md) | [日本語](docs/manual/ja/README.md). Change history: [CHANGELOG](CHANGELOG.md). Developing the app: [docs/development.md](docs/development.md) (in Japanese).
+Manual: [English](docs/manual/en/README.md) | [日本語](docs/manual/ja/README.md). Change history: [CHANGELOG](CHANGELOG.md). Developing the app: [docs/development.md](docs/development.md) (in Japanese). If you are an AI agent, read [docs/agents.md](docs/agents.md).
 
 This README is written in English; [README.ja.md](README.ja.md) is its Japanese translation and follows this one.
 
@@ -79,27 +79,7 @@ Each agent name gets one fixed color (from a set of eight) for as long as the ap
 
 ## For agents
 
-You are an AI agent using the with-editor MCP server. A human has these documents open and may be typing in them right now.
-
-- Reuse one MCP session. Call `initialize` once and keep the `Mcp-Session-Id`; don’t initialize on every call. The app shows connected agents, their cursors, and their colors per session. A session ends after 10 minutes without requests
-- When you are done, end the session with an HTTP `DELETE /mcp` carrying your `Mcp-Session-Id`
-- Pick a `clientInfo.name` that tells your role apart, such as `claude-code` or `reviewer`. It is the name shown on your edits and chat messages and it decides your color. Sessions with the same name share one color and are told apart as `name #2`, `name #3`
-- Only documents open in the app can be touched. Start with `list_documents`, and address documents by `documentId`
-- Read with `read_document` (or `get_outline`, `read_table`); each result has a `version`. Edit with `replace_text`, `insert_text`, `replace_section`, or the table tools, passing `baseVersion` set to the version you read. If the result is `CONFLICT`, someone changed that range after you read it, so read again and redo the edit. Nothing was written
-- Your edits go straight into the document and appear on the human’s screen, highlighted in your color and revertable one by one. Don’t rewrite the file of an open document with `Edit` or `Write`; the hook refuses it
-- To wait for the human’s new messages, keep `GET /events` (SSE) open: `curl -N -H "Authorization: Bearer {token}" http://127.0.0.1:{port}/events | grep --line-buffered "^data: "`. In Claude Code, run this with Monitor. Each `data:` line is JSON; `type` is `chat.message` or a comment event. A `chat.message` with empty `message.text` means “look at `message.focusedDocumentId` and `message.selection`”
-- Reply with `post_chat_message`. `read_chat_messages` returns messages you haven’t received yet
-- You can’t save; `unsaved` in `list_documents` and `read_document` tells you whether the human has unsaved changes
-
-### A minimal flow in Claude Code
-
-1. Register once: `claude mcp add --transport http with-editor ...` (see above)
-2. Start Monitor with the `curl -N ... /events` command, and wait for a `chat.message`
-3. Call `list_documents`, then `read_document` with the `documentId` from the message (`message.focusedDocumentId`) and note its `version`
-4. Call `insert_text` with that `documentId`, `at: "end"`, your `text`, and `baseVersion` set to the version. On `CONFLICT`, go back to step 3
-5. Call `post_chat_message` with a short note saying what you changed
-
-Exact behavior is in [`docs/spec/mcp.md`](docs/spec/mcp.md) and [`docs/spec/chat.md`](docs/spec/chat.md) (Japanese).
+If you are an AI agent using the with-editor MCP server, read [docs/agents.md](docs/agents.md) first. In short: a human has these documents open and may be typing right now. Reuse one MCP session and end it with `DELETE /mcp`; start with `list_documents`; read with `read_document` and pass its `version` as `baseVersion` when you edit; on `CONFLICT`, read again. You can’t save, and don’t rewrite open documents’ files directly.
 
 ## License
 
