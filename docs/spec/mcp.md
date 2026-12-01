@@ -1,7 +1,7 @@
 # MCP サーバ
 
 ## 概要
-アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。文書はファイルのパス（`path`）か、パスが変わっても変わらない文書の ID（`documentId`）で指す（[ADR](../adr/2026-11-29-mcp-address-documents-by-id.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し（[ADR](../adr/2026-11-30-mcp-text-anchor-positioning.md)）、表のツールは行・列の番号と今の値の照合で指す。読み取りのツールは文書の版（`version`）を返し、テキストの編集のツールに任意の `baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なる書き込みを `CONFLICT` で断る（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）、本文の範囲に付けるコメントのスレッドの読み取り・作成・返信・解決（[comments.md](comments.md)）ができる。同じ待ち受けで、エージェントへの通知を `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
+アプリは MCP サーバを内蔵し、起動している間 `http://127.0.0.1:{ポート}/mcp` で Streamable HTTP の接続を待ち受ける（内蔵・Streamable HTTP。stdio は扱わない。[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。文書はファイルのパス（`path`）か、パスが変わっても変わらない文書の ID（`documentId`）で指す（[ADR](../adr/2026-11-29-mcp-address-documents-by-id.md)）。テキストの編集の位置はテキストのアンカーと見出しのパスで指定し（[ADR](../adr/2026-11-30-mcp-text-anchor-positioning.md)）、表のツールは行・列の番号と今の値の照合で指す。読み取りのツールは文書の版（`version`）を返し、テキストの編集のツールに任意の `baseVersion` を渡すと、その版のあとにほかの人が変えた範囲に重なる書き込みを `CONFLICT` で断る（[ADR](../adr/2026-11-29-mcp-edit-base-version-conflict.md)）。エージェントは、アプリで開いている文書の一覧・読み取り・目次と、ファイルを持たない名称未設定の文書の作成（[ADR](../adr/2026-12-02-agent-creates-untitled-document.md)）、テキストの置き換え・挿入・節の置き換え、表の文書（[table.md](table.md)）の表としての読み取りと、セルの書き換え・行と列の挿入と削除、チャットのメッセージの読み取りと返事の書き込み（[chat.md](chat.md)）、本文の範囲に付けるコメントのスレッドの読み取り・作成・返信・解決（[comments.md](comments.md)）ができる。同じ待ち受けで、エージェントへの通知を `http://127.0.0.1:{ポート}/events` の SSE（イベントの流れ。[chat.md](chat.md)）で出す。また同じ待ち受けの `http://127.0.0.1:{ポート}/hooks/claude-code/pre-tool-use` で Claude Code の PreToolUse のフックの問い合わせに答え、開いている文書への `Edit`・`Write` などによるファイルの直接の書き換えを止めて MCP のツールに誘導する（下の「Claude Code のフック」。[ADR](../adr/2026-11-29-claude-code-pre-tool-use-hook.md)）。この領域は、接続の規則・セッションとエージェントの名前・ツールの入出力とエラーを扱う。
 
 ポートとトークンの設定は [app.md](app.md)、編集が同時の変更とどう収束するかは [sync.md](sync.md)、編集が人間にどう見えるかは [agent-edits.md](agent-edits.md) で扱う。
 
@@ -47,8 +47,8 @@
 - 始まったときに決めた名前は、そのセッションが終わるまで変えない（ほかのセッションが終わって番号が空いても付け直さない）
 
 ### 文書の範囲
-- ツールで扱えるのは、アプリで開いている文書だけ。開いていないパス・文書の ID を指したら `NOT_OPEN` のエラーにする。エージェントがファイルを開く・作るツールはない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
-- MCP のツールは開いている文書（エディタの中の内容）を操作するもので、ファイルを操作しない。エージェントが文書をファイルに保存するツールはなく、保存は人間が行う（[files.md](files.md) の「保存」、[ADR](../adr/2026-11-29-agent-cannot-save.md)）。エージェントの編集は、人間が保存するまでファイルに書かれない。名称未設定の文書（ファイルを持たない文書）も、エージェントは作れず保存もできない。ファイルにするのは人間の最初の保存だけ（[files.md](files.md) の「新しく作る」の「最初の保存」）
+- ツールで扱えるのは、アプリで開いている文書だけ。開いていないパス・文書の ID を指したら `NOT_OPEN` のエラーにする。エージェントがファイルを開く・作るツールはない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。エージェントが作れるのは、ファイルを持たない名称未設定の文書だけ（下の「create_untitled_document」）
+- MCP のツールは開いている文書（エディタの中の内容）を操作するもので、ファイルを操作しない。エージェントが文書をファイルに保存するツールはなく、保存は人間が行う（[files.md](files.md) の「保存」、[ADR](../adr/2026-11-29-agent-cannot-save.md)）。エージェントの編集は、人間が保存するまでファイルに書かれない。名称未設定の文書（ファイルを持たない文書）は、エージェントも `create_untitled_document` で作れる（[ADR](../adr/2026-12-02-agent-creates-untitled-document.md)）が、保存はできない。ファイルにするのは人間の最初の保存だけ（[files.md](files.md) の「新しく作る」の「最初の保存」）
 
 ### 文書の指し方
 文書を受けるツールは、ファイルのパス（`path`）か文書の ID（`documentId`）のどちらかで文書を指す（[ADR](../adr/2026-11-29-mcp-address-documents-by-id.md)）。
@@ -72,6 +72,7 @@
 | ツール | 入力 | 成功の結果 |
 |---|---|---|
 | `list_documents` | なし | `{"documents": [{"documentId", "path", "name", "lineCount", "kind", "unsaved", "version", "active", "focused"}]}`。`documentId` は文書の ID（上の「文書の指し方」）。`path` は開いている文書のパス（解決した先）、`name` はファイル名。名称未設定の文書は `path` が `null`、`name` が `名称未設定`・`名称未設定 2` などの名前（[files.md](files.md) の「新しく作る」。表示の言語が英語でも日本語のまま。[app.md](app.md) の「表示の言語」）。`kind` は表の文書（[table.md](table.md)）なら `"table"`、それ以外は `"text"`。`unsaved` は未保存かどうか（下の `unsaved`）。`version` はその文書の版（下の「版と重なりの確かめ」）。`active`・`focused` は人間が選んでいるかどうか（下の「`active` と `focused`」）。開いた順。開いている文書がなければ `documents` は空の配列 |
+| `create_untitled_document` | 任意で `text`（最初の本文） | `{"documentId", "name", "version"}`。作った名称未設定の文書の ID・名前（`list_documents` の `name` と同じ。`名称未設定`・`名称未設定 2` など）・版（`text` を入れたあとの版）。ファイルは作らない。細部は下の「create_untitled_document」 |
 | `read_document` | `path` か `documentId`、任意で `startLine`・`endLine`（両端を含む） | `{"documentId", "path", "lineCount", "content", "unsaved", "version"}`。`documentId` は文書の ID。`path` は開いている文書のパス（シンボリックリンクで指したときも解決した先）。名称未設定の文書は `null`。`content` は各行を `{行番号}\t{行の内容}` にして `\n` でつなぎ、末尾に改行を付けないもの。範囲の指定がなければ全体。`unsaved` は未保存かどうか（下の `unsaved`）で、範囲を指定したときも文書全体の状態。`version` も範囲に依らず文書の版 |
 | `get_outline` | `path` か `documentId` | `{"headings": [{"level", "text", "line", "path"}], "version"}`。見出しは文書の中の順。`version` は文書の版 |
 | `replace_text` | `path` か `documentId`、`oldText`・`newText`、任意で `baseVersion` | `{"editId", "startLine", "endLine", "version"}`。編集後に `newText` が入った範囲の行（`newText` が空なら、消した位置の行を `startLine`・`endLine` の両方に）と、編集を入れたあとの文書の版 |
@@ -112,7 +113,20 @@
 - `replace_section`: `heading` は見出しのパスの全体か、末尾の部分（例 `リスク` は `企画 > リスク` に当たる）。ちょうど 1 つの見出しに当たったら、その節の本文を `content` に置き換える。見出しの行は残す。`content` が空でなく改行で終わらず、置き換えた後ろに見出しが続くときは、改行を 1 つ足す
 - `sectionEnd` の見出しの指定は `replace_section` の `heading` と同じ規則
 - 入力のテキストの CRLF は LF にしてから扱う
-- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。読み取りのツール・チャットのツール（`read_chat_messages`・`post_chat_message`）・コメントのツール（`list_comments`・`add_comment`・`reply_comment`・`resolve_comment`）とエラーになった呼び出しは記録しない
+- 成功した編集は、エージェントの編集として記録する（[agent-edits.md](agent-edits.md)）。`create_untitled_document` は、`text` が空でないときだけその本文をエージェントの編集として記録する（下の「create_untitled_document」）。読み取りのツール・チャットのツール（`read_chat_messages`・`post_chat_message`）・コメントのツール（`list_comments`・`add_comment`・`reply_comment`・`resolve_comment`）とエラーになった呼び出しは記録しない
+
+### create_untitled_document
+エージェントは、ファイルを作らずに人間と下書きする場として、名称未設定の文書を作れる（[ADR](../adr/2026-12-02-agent-creates-untitled-document.md)）。
+
+- 人間の「新規作成」（Cmd+N。[files.md](files.md) の「新しく作る」）と同じ名称未設定の文書を作る。名前の決め方（`名称未設定`・`名称未設定 2` … の使われていない最小の番号）・文字コード（UTF-8、BOM なし）・改行（LF）・Markdown として扱うこと・表の文書でないこと（`kind` は `"text"`）・控えと `session.json` に入れないことは人間が作ったものと同じ。ファイルも保存先の画面も作らない
+- 開く先と前面にするかは [app.md](app.md) の「タブ」の「開く先」の「エージェントが作った名称未設定の文書」のとおり。最後に前面にあった文書のウィンドウに新しいタブで足して選び、アプリを前面に出さない
+- 文書の ID は新しく振る（上の「文書の指し方」）。作った文書は、ほかの名称未設定の文書と同じく `documentId` だけで指せる
+- `text` は任意の文字列。省略・空の文字列なら本文は空。`\r\n` を `\n` にしてから入れる。文字列でないときは `INVALID_ARGUMENT`
+- 版: 文書を開いたときに新しい版を振る（上の「版と重なりの確かめ」）。`text` が空でなければ、続けてその本文を入れる変更でもう 1 つ進める。結果の `version` は `text` を入れたあとの版で、続けて編集するときの `baseVersion` に使える
+- 最初の本文: `text` が空でなければ、空の文書の先頭に `text` を入れた 1 回のエージェントの編集として記録する（呼んだセッションのエージェントの名前、ツール名 `create_untitled_document`、消したテキストは空。[agent-edits.md](agent-edits.md)）。強調・編集の一覧・「取り消す」はほかのエージェントの編集と同じに効き、人間が取り消すと本文が空に戻る。最後に書いた内容は空のままなので、`text` が空でなければ作った時点で未保存（`unsaved: true`、タブに `●`）。空なら未保存でなく、エージェントの編集も記録しない
+- 作れないとき（アプリが終了の手順の途中、文書のウィンドウを開けない）は `UNAVAILABLE` のエラーにし、文書を作らず、文書の ID も版も進めない
+- 判定の順: 入力の形の `INVALID_ARGUMENT` → `UNAVAILABLE`
+- 説明（`description`）は 1〜2 文にし、ファイルを作らない名称未設定の文書を作ること、結果の `documentId` で読み書きすること、保存は人間が行うことを入れる。`outputSchema` には `documentId`（string）・`name`（string）・`version`（integer）を必須で入れる。`inputSchema` の `text`（string）は必須にしない
 
 ### 編集のツールの細部
 - 入力のテキスト（`oldText`・`newText`・`text`・`before`・`after`・`content`・`heading`・`sectionEnd`）は、`\r\n` を `\n` にしてから一致を探し、文書に入れる
@@ -265,6 +279,7 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 | `OUT_OF_RANGE` | 表のツールで、行の番号が `rowCount` より大きい・列の番号が `columnCount` より大きい・0 行の表で列を指した | 今の `rowCount`・`columnCount` と、行・列を足すツール（`insert_rows`・`insert_columns`） |
 | `VALUE_MISMATCH` | 表のツールで、指した場所の今の値が照合に使った値と違う | 最初に外れた場所の番号・今の値・照合に使った値と、`read_table` で読み直すこと |
 | `THREAD_NOT_FOUND` | `threadId` のコメントのスレッドがない（閉じた文書のスレッドを含む。[comments.md](comments.md)） | `list_comments` で今のスレッドを確かめること |
+| `UNAVAILABLE` | `create_untitled_document` で文書を作れない（アプリが終了の手順の途中、文書のウィンドウを開けない） | 作れなかった理由と、少し待ってから呼び直すこと |
 | `CONFLICT` | `baseVersion` を渡し、その版のあとにほかの人が書く範囲に重なる変更をした（または確かめられない） | 書く範囲・最初に重なった変更の誰・文書の今の version と、読み直して新しい version で呼び直すこと |
 
 エラーの文の例（文の中の `{path}` は、名称未設定の文書を `documentId` で指したときは `{documentId}` にする。`NOT_OPEN` と同じ）:
@@ -281,6 +296,8 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - `HEADING_AMBIGUOUS: 見出し「まとめ」が 2 つに当たります（A > まとめ、B > まとめ）。親の見出しを " > " でつないで足してください。`（当たった見出しのパスを文書の中の順に「、」でつなぐ）
 - `INVALID_ARGUMENT: before と at を同時に指定できません。位置はちょうど 1 つにしてください。`
 - `INVALID_ARGUMENT: oldText は空にできません。`
+- `INVALID_ARGUMENT: text は文字列で指定してください。`（`create_untitled_document` の `text` が文字列でないとき）
+- `UNAVAILABLE: 名称未設定の文書を作れません（アプリが終了の途中です）。少し待ってから呼び直してください。`（括弧の中は作れなかった理由。ウィンドウを開けないときは `文書のウィンドウを開けませんでした`）
 - `THREAD_NOT_FOUND: {threadId} はありません。list_comments で今のスレッドを確かめてください。`
 - `UNSUPPORTED_DOCUMENT: {path} は表の文書ではありません（.csv・.tsv だけ）。read_document を使ってください。`（表の文書でない文書に `read_table`・表のツールを呼んだとき）
 - `OUT_OF_RANGE: 行 12 はありません（今の rowCount は 10）。行を足すときは insert_rows を使ってください。`（列は `OUT_OF_RANGE: 列 5 はありません（今の columnCount は 3）。列を足すときは insert_columns を使ってください。`）
@@ -366,7 +383,7 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-077**: MCP-045 の `a.csv` で v を読んだあと、人間が 2 行 2 列を `4` に書き換えたとき、`insert_rows` を `after: {row: 2, values: ["りんご", "4"]}`・`rows: [["ぶどう", "7"]]`・`baseVersion: v` で呼ぶと、`CONFLICT: 2 行を` で始まるエラーになり、文書は変わらない。`at: "end"`・`rows: [["ぶどう", "7"]]`・`baseVersion: v` で呼ぶと成功し、文書の末尾に `ぶどう,7\n` が入る
 - **MCP-078**: MCP-045 の `a.csv` で v を読んだあと、人間が 2 行 2 列を `4` に書き換えたとき、`delete_columns` を `columns: [{column: 2, firstRowValue: "数"}]`・`baseVersion: v` で呼ぶと、`CONFLICT: 2 列を` で始まるエラーになり、文書は変わらない。`insert_columns` を `before: {column: 1, firstRowValue: "名前"}`・`columns: [["番号", "1", "2"]]`・`baseVersion: v` で呼ぶと成功し、文書が `番号,名前,数\n1,りんご,4\n2,みかん,5\n` になる
 - **MCP-079**: MCP-045 の `a.csv` に `set_cells`（`cells: [{row: 2, column: 2, oldValue: "3", value: "4"}]`）を `baseVersion: 0`・`baseVersion: "3"` で呼んだときは、どれも `INVALID_ARGUMENT: baseVersion は read_document などが返した version（1 以上の整数）で指定してください。` のエラーになる。今の `read_table` の `version` より 1000 大きい値を渡したときは、説明に今の `version` を含む `INVALID_ARGUMENT` のエラーになる。`a.csv` を閉じて開き直したあとに、閉じる前の `read_table` の `version` を渡したときは、text が `CONFLICT: version {v} のあとの変更を確かめられません` で始まり `read_table` を含むエラーになる。どれも文書は変わらない
-- **MCP-080**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`read_chat_messages`・`post_chat_message`・`list_comments`・`add_comment`・`reply_comment`・`resolve_comment` の 18 個が出て、どれにも説明と `outputSchema` が付く。`read_chat_messages` と `list_comments` の説明に、そのとき待ち受けているポートの `http://127.0.0.1:{ポート}/events` が入り、`list_comments` の説明に `comment.added`、`add_comment` の説明に本文を変えないことが入る
+- **MCP-080**: 正しいトークンで初期化したとき成功し、`tools/list` に `list_documents`・`create_untitled_document`・`read_document`・`get_outline`・`replace_text`・`insert_text`・`replace_section`・`read_table`・`set_cells`・`insert_rows`・`delete_rows`・`insert_columns`・`delete_columns`・`read_chat_messages`・`post_chat_message`・`list_comments`・`add_comment`・`reply_comment`・`resolve_comment` の 19 個が出て、どれにも説明と `outputSchema` が付く。`read_chat_messages` と `list_comments` の説明に、そのとき待ち受けているポートの `http://127.0.0.1:{ポート}/events` が入り、`list_comments` の説明に `comment.added`、`add_comment` の説明に本文を変えないことが入る
 - **MCP-081**: `add_comment` の `anchorText` が文書にないとき `NOT_FOUND: anchorText に一致する箇所がありません。` で始まるエラー、3 か所にあるとき説明に `3` と `anchorText` を含む `AMBIGUOUS` のエラー、`anchorText: ""` のとき `INVALID_ARGUMENT` のエラーになり、どれも `list_comments` のスレッドは増えず、文書は変わらない
 - **MCP-082**: 1 つの文書のウィンドウのタブ `a.md`・`b.md` で `b.md` を選んでいるとき、`list_documents` が `a.md` に `active: false`・`focused: false`、`b.md` に `active: true`・`focused: true` を返す。`a.md` のタブを選んで 0.5 秒以内に呼ぶと、`a.md` が `active: true`・`focused: true`、`b.md` が `active: false`・`focused: false` になる
 - **MCP-083**: 文書のウィンドウ 1 のタブ `a.md`（選んでいる）・`b.md` と、文書のウィンドウ 2 のタブ `c.md` があり、ウィンドウ 2 を前面にしたとき、`list_documents` で `a.md` と `c.md` が `active: true`、`b.md` が `active: false` になり、`focused` は `c.md` だけが `true` になる。そのあと設定のウィンドウを前面にしても `c.md` だけが `focused: true` のまま。続けてウィンドウ 2 を閉じると、`list_documents` が `a.md`・`b.md` を返し、`a.md` が `focused: true` になる
@@ -385,3 +402,8 @@ Claude Code の PreToolUse のフックから、開いている文書をファ�
 - **MCP-096**: `npx tauri build --debug --bundles app` で作ったアプリのバンドル（`with-editor.app`）の `Contents/Resources/scripts/claude-code/pre-tool-use.sh` があり、実行できる権限が付き、中身がリポジトリの `scripts/claude-code/pre-tool-use.sh` と同じになる。`WITH_EDITOR_SETTINGS` に今のポートとトークンの設定ファイルを渡し、開いている文書への MCP-060 の `Edit` の入力を標準入力に渡してそのファイルを起動すると、標準出力に `permissionDecision` が `deny` の JSON が出て終了コード 0 になる。マニュアルの「Claude Code のフック」のページ（`docs/manual/ja/claude-code-hook.md`）の `.claude/settings.json` の設定例の `command` は `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` になる
 - **MCP-097**: 英語のマニュアルの「Claude Code のフック」のページ（`docs/manual/en/claude-code-hook.md`）の `.claude/settings.json` の設定例が JSON として読め、PreToolUse のフックの `command` が `/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh` になる（日本語のページと同じ）
 - **MCP-098**: `WITH_EDITOR_SETTINGS` を付けずに `HOME` を空のフォルダにして `scripts/claude-code/pre-tool-use.sh` を起動し、MCP-060 の `Edit` の入力を標準入力に渡したとき、`$HOME/Library/Application Support/local.with-editor.desktop.dev/settings.json` にだけ今のポートとトークンがある（`local.with-editor.desktop`・`local.with-editor.app` の `settings.json` はない）なら、標準出力が空で終了コード 0 になる。同じ状態で `WITH_EDITOR_SETTINGS` にその `local.with-editor.desktop.dev/settings.json` を渡すと、標準出力に `permissionDecision` が `deny` の JSON が出て終了コード 0 になる
+- **MCP-099**: 名称未設定の文書が 1 つも開いていないとき、`create_untitled_document` を引数なしで呼ぶと成功し、`documentId`・`name: "名称未設定"`・`version` が返る。続けて `list_documents` を呼ぶと、その `documentId` の文書が `path: null`・`name: "名称未設定"`・`kind: "text"`・`lineCount: 1`・`unsaved: false`・`focused: true` で出る。その `documentId` で `insert_text` を `at: "end"`・`text: "下書き\n"` で呼ぶと成功し、`read_document` の `content` が `1\t下書き` になり `unsaved: true` が返る。呼ぶ前と後で、アプリのデータのフォルダ・作業のフォルダ・ホームのフォルダのどこにもファイルが増えない
+- **MCP-100**: `claude-code` のセッションが `create_untitled_document` を `text: "# 案\r\n本文\r\n"` で呼ぶと成功し、`read_document` の `content` が `1\t# 案\n2\t本文` になり、`unsaved: true`、`version` が結果の `version` と同じになる。エージェントの編集の一覧（[agent-edits.md](agent-edits.md)）に名前 `claude-code`・ツール名 `create_untitled_document`・テキスト `# 案` の 1 件が出て、タブに `●` が出る。その編集を「取り消す」と本文が空になり、`unsaved: false` になる。結果の `version` を `baseVersion` にして `insert_text`（`at: "end"`）を呼ぶと `CONFLICT` にならず成功する
+- **MCP-101**: `名称未設定` と `名称未設定 3` が開いているとき、`create_untitled_document` を呼ぶと結果の `name` が `名称未設定 2` になり、もう一度呼ぶと `名称未設定 4` になる。結果の `documentId` はそれまでに振ったどの文書の ID とも違う。`text: 1` で呼ぶと text が `INVALID_ARGUMENT: text は文字列で指定してください。` のエラーになり、文書は増えない（`list_documents` の数が変わらない）
+- **MCP-102**: `tools/list` の `create_untitled_document` に、ファイルを作らないこと・保存は人間が行うことを含む説明と、`documentId`（`string`）・`name`（`string`）・`version`（`integer`）を必須にした `outputSchema` があり、`inputSchema` の `text`（`string`）は必須でない。英語を選んで起動したときも、結果の `name` は `名称未設定`
+- **MCP-103**: 終了の手順を始め、未保存の文書の確かめのダイアログが出ている間に `create_untitled_document` を呼ぶと、text が `UNAVAILABLE: 名称未設定の文書を作れません` で始まるエラーになり、`list_documents` の文書は増えない。確かめのダイアログで「キャンセル」を押したあとに呼ぶと成功する
