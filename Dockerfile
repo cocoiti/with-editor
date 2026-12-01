@@ -15,7 +15,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Tauri の Linux の依存（https://v2.tauri.app/start/prerequisites/#linux）と、E2E で使う道具。
 # webkit2gtk-driver・tauri-driver は入れない（WebDriver の口はアプリに埋め込んだ tauri-plugin-webdriver）。
-RUN apt-get update \
+# ミラーの一時的な失敗や取りこぼしで落ちないよう、取得を再試行し、止まったままにならないよう待ちの時間を区切る（#205）。
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' >/etc/apt/apt.conf.d/80-retries \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \

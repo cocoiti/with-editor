@@ -28,7 +28,14 @@ cache=${WITH_EDITOR_LINUX_CACHE:-$root/target/linux-e2e}
 docker info >/dev/null
 
 # イメージはソースを入れないので、Dockerfile だけを渡して作る（中身が変わらなければ取り置きを使う）。
-docker build --quiet --tag "$image" - <"$root/Dockerfile" >/dev/null
+# 出力は取っておき、失敗のときだけ見せる（--quiet だと apt のエラーが CI のログに残らず、原因が読めない。#205）。
+build_log=$(mktemp)
+trap 'rm -f "$build_log"' EXIT
+if ! docker build --progress=plain --tag "$image" - <"$root/Dockerfile" >"$build_log" 2>&1; then
+  cat "$build_log" >&2
+  echo "docker build が失敗した（上のログを見る）" >&2
+  exit 1
+fi
 
 # 写したソースの置き場（/cache/src）もホストで先に作る。Dockerfile の WORKDIR が /cache/src なので、ないまま起動すると
 # Docker が root の持ち物として作り、--user で動くコンテナの中から書けなくなる（新しい runner の最初の回）。
