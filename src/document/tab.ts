@@ -638,11 +638,13 @@ export async function mountDocumentTab({
     if (next === "table" && tableView) {
       // テキストで表示から表で表示にしたら、カーソルのある位置を含むセルを選ぶ（開いたときは A1）。
       const offset = previous === "text" ? view.state.selection.main.head : undefined;
-      view.dom.style.display = "none";
+      // 表の後ろにテキストの行が透けないよう、テキストのエディタを隠す。CodeMirror の基本のテーマは `.cm-editor` に
+      // `display: flex !important` を付けるので、important で隠す（docs/spec/table.md の「切り替え」）。
+      view.dom.style.setProperty("display", "none", "important");
       tableView.show(offset);
       if (isSelected()) tableView.activate();
     } else {
-      view.dom.style.display = "";
+      view.dom.style.removeProperty("display");
       if (tableView?.visible) {
         // 表で表示からテキストで表示にしたら、選んでいたセルのテキストの先頭にカーソルを置く。
         const offset = Math.min(tableView.selectedOffset(), view.state.doc.length);
@@ -672,6 +674,9 @@ export async function mountDocumentTab({
     ensureTable(initialDelimiter);
     switchTo("table");
   }
+  // 開いた直後は正本の内容がまだ届いていないことがあるので、届いたら列の最初の幅を中身で決め直す
+  // （docs/spec/table.md の「列の幅」）。
+  void synced.then(() => tableView?.refitInitialWidths());
   // 開き直したタブは、終了のときの出し方にする。文書の種類に合わない出し方は無視する（docs/spec/app.md の「開き直す」）。
   if (restore?.view === "text" && mode === "table") switchTo("text");
   if (markdown && (restore?.view === "split" || restore?.view === "preview"))

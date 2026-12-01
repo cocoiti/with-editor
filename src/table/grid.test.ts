@@ -4,13 +4,18 @@ import { createAgentEditsStore } from "../agent-edits/store";
 import { agentEdit, session } from "../agent-edits/test-support";
 import { createHumanUndoManager } from "../editor/editor";
 import type { ContextMenuItem } from "./context-menu";
+import { parseTable } from "./table";
 import {
   createTableView,
   EDITED_ROW_DELETED_MESSAGE,
   EDITED_ROW_DELETED_MS,
+  DEFAULT_COLUMN_WIDTH,
   MAX_COLUMN_WIDTH,
+  MAX_INITIAL_COLUMN_WIDTH,
   MIN_COLUMN_WIDTH,
+  MIN_INITIAL_COLUMN_WIDTH,
   type TableView,
+  widestValue,
 } from "./grid";
 
 const FRUITS = "名前,数\nりんご,3\n";
@@ -18,6 +23,10 @@ const FRUITS = "名前,数\nりんご,3\n";
 const AGENT = "with-editor:backend";
 
 const views: TableView[] = [];
+
+/** 単体テストの文字の幅: 1 文字 10px（canvas のない環境の代わり）。 */
+const CHAR_WIDTH = 10;
+const measureText = (text: string) => [...text].length * CHAR_WIDTH;
 
 function setup(content = FRUITS, delimiter: "," | "\t" = ",") {
   const doc = new Y.Doc();
@@ -41,6 +50,7 @@ function setup(content = FRUITS, delimiter: "," | "\t" = ",") {
     onUnclosedQuoteChange,
     showContextMenu,
     agentEdits: { store, revert },
+    measureText,
   });
   document.body.append(view.element);
   views.push(view);
@@ -194,6 +204,123 @@ describe("表の表示", () => {
     expect(view.columnWidth(0)).toBe(MIN_COLUMN_WIDTH);
     drag(1000);
     expect(view.columnWidth(0)).toBe(MAX_COLUMN_WIDTH);
+  });
+});
+
+describe("列の幅", () => {
+  /** 値の幅（1 文字 10px ＋左右の余白 16px）。 */
+  const valueWidth = (value: string) => [...value].length * CHAR_WIDTH + 16;
+  const handle = (view: TableView, column: number) =>
+    view.element.querySelector<HTMLElement>(`.table-column-resize[data-column="${column}"]`)!;
+  const doubleClick = (view: TableView, column: number) =>
+    handle(view, column).dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 }),
+    );
+
+  it("値の幅は 1 行にした値の幅に余白の 16px を足して切り上げ、空でない値がなければ null", () => {
+    const table = parseTable("a\tb\nx\ny\nz\n", "\t");
+    expect(widestValue(table, 0, 100, () => 10.2)).toBe(27);
+    expect(widestValue(table, 1, 100, measureText)).toBe(valueWidth("b"));
+    expect(widestValue(table, 2, 100, measureText)).toBeNull();
+    // 改行は空白 1 つとして測る。
+    const multiline = parseTable('"ab\ncd"\n', ",");
+    expect(widestValue(multiline, 0, 100, measureText)).toBe(valueWidth("ab cd"));
+  });
+
+  it("開いたときの幅は先頭の値の幅を 60〜320px に収め、値のない列と足すための列は 120px（TABLE-040）", () => {
+    const long = "とても長い日本語の商品の名前です";
+    const { view, cell } = setup(`商品\t数\tメモ\n${long}\t1\t\n`, "\t");
+    expect(view.columnWidth(0)).toBe(valueWidth(long));
+    expect(view.columnWidth(1)).toBe(MIN_INITIAL_COLUMN_WIDTH);
+    expect(view.columnWidth(2)).toBe(MIN_INITIAL_COLUMN_WIDTH);
+    expect(view.columnWidth(3)).toBe(DEFAULT_COLUMN_WIDTH);
+    expect(cell("A2")!.style.width).toBe(`${valueWidth(long)}px`);
+  });
+
+  it("320px を超える値の列は 320px、値の空でない行がない列は 120px にする（TABLE-040）", () => {
+    const { view } = setup(`${"あ".repeat(50)}\t\tx\n`, "\t");
+    expect(view.columnWidth(0)).toBe(MAX_INITIAL_COLUMN_WIDTH);
+    expect(view.columnWidth(1)).toBe(DEFAULT_COLUMN_WIDTH);
+  });
+
+  it("最初の幅は先頭の 100 行だけで決め、境目のダブルクリックですべての行に合わせる（TABLE-041）", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => (i === 149 ? "あ".repeat(100) : "x"));
+    const { view, selectedAddress, key } = setup(`${rows.join("\n")}\n`, "\t");
+    expect(view.columnWidth(0)).toBe(MIN_INITIAL_COLUMN_WIDTH);
+    key("ArrowDown");
+    doubleClick(view, 0);
+    expect(view.columnWidth(0)).toBe(MAX_COLUMN_WIDTH);
+    expect(selectedAddress()).toBe("A2");
+  });
+
+  it("ダブルクリックは開いたときの幅に戻し、値のない列は 120px にする（TABLE-041）", () => {
+    const long = "とても長い日本語の商品の名前です";
+    const { view, selectedAddress } = setup(`商品\t数\tメモ\n${long}\t1\t\n`, "\t");
+    const opened = view.columnWidth(0);
+    view.setColumnWidth(0, MIN_COLUMN_WIDTH);
+    doubleClick(view, 0);
+    expect(view.columnWidth(0)).toBe(opened);
+    view.setColumnWidth(0, 500);
+    doubleClick(view, 0);
+    expect(view.columnWidth(0)).toBe(opened);
+    // B 列は値が短いので、最初の幅の下限（60px）より狭い 40px になる。
+    doubleClick(view, 1);
+    expect(view.columnWidth(1)).toBe(MIN_COLUMN_WIDTH);
+    view.setColumnWidth(3, 300);
+    doubleClick(view, 3);
+    expect(view.columnWidth(3)).toBe(DEFAULT_COLUMN_WIDTH);
+    expect(selectedAddress()).toBe("A1");
+  });
+
+  it("ダブルクリックの幅は 40px より狭くしない", () => {
+    const { view } = setup("a\n", "\t");
+    doubleClick(view, 0);
+    expect(view.columnWidth(0)).toBe(MIN_COLUMN_WIDTH);
+  });
+
+  it("最初の幅を決めたあとは、セルの編集・エージェントの編集で値が変わっても幅を変えない", () => {
+    const { view, agent, ytext, type, key } = setup("名前,数\nりんご,3\n");
+    type("とても長い名前のセルの値");
+    key("Enter");
+    agent(() => ytext.insert(ytext.length, `${"い".repeat(40)},1\n`));
+    expect(view.columnWidth(0)).toBe(MIN_INITIAL_COLUMN_WIDTH);
+    view.refitInitialWidths();
+    expect(view.columnWidth(0)).toBe(MAX_INITIAL_COLUMN_WIDTH);
+  });
+
+  it("開いた直後に内容が届いたら最初の幅を決め直し、幅を変えたあとは決め直さない", () => {
+    const { view, agent, ytext } = setup("");
+    expect(view.columnWidth(0)).toBe(DEFAULT_COLUMN_WIDTH);
+    agent(() => ytext.insert(0, "名前,数\nりんご,3\n"));
+    view.refitInitialWidths();
+    expect(view.columnWidth(0)).toBe(MIN_INITIAL_COLUMN_WIDTH);
+    view.setColumnWidth(0, 200);
+    view.refitInitialWidths();
+    expect(view.columnWidth(0)).toBe(200);
+  });
+
+  it("テキストで表示から表で表示に戻しても幅を保つ", () => {
+    const { view } = setup();
+    view.setColumnWidth(1, 222);
+    view.hide();
+    view.show();
+    expect(view.columnWidth(1)).toBe(222);
+  });
+
+  it("列を消してから足したとき、新しく出た列は 120px にする", () => {
+    const { view, agent, ytext } = setup("a,b,c\n");
+    view.setColumnWidth(2, 300);
+    view.setColumnWidth(3, 250);
+    agent(() => {
+      ytext.delete(0, ytext.length);
+      ytext.insert(0, "a\n");
+    });
+    agent(() => {
+      ytext.delete(0, ytext.length);
+      ytext.insert(0, "a,b,c,d\n");
+    });
+    expect(view.columnWidth(2)).toBe(DEFAULT_COLUMN_WIDTH);
+    expect(view.columnWidth(3)).toBe(DEFAULT_COLUMN_WIDTH);
   });
 });
 
