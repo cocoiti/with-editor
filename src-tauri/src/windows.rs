@@ -1,16 +1,15 @@
 //! アプリのウィンドウ（`docs/spec/app.md` の「ウィンドウ」）。
 //!
-//! 開始・設定・MCP の接続情報・チャットのウィンドウは 1 つだけ開く。開いているときにもう一度開こうとしたら、
+//! 開始・設定・MCP の接続情報のウィンドウは 1 つだけ開く。開いているときにもう一度開こうとしたら、
 //! 新しく開かずに今のウィンドウを前に出す。文書のウィンドウは文書をタブで開き（`crate::tabs`）、文書のウィンドウが
 //! ないときに文書を開いたら作る（`commands::document`）。
 //! 画面（`src/main.ts`）はウィンドウのラベルで出すものを決める。
 
-use std::sync::{Mutex, MutexGuard};
 use with_editor_core::i18n::t;
 
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::{file_drop, tabs::TabState};
+use crate::file_drop;
 
 /// 1 つだけ開くウィンドウ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,8 +20,6 @@ pub enum AppWindow {
     Settings,
     /// MCP の接続情報のウィンドウ。
     Connection,
-    /// チャットのウィンドウ（`docs/spec/chat.md` の「チャットのウィンドウ」）。
-    Chat,
 }
 
 impl AppWindow {
@@ -32,7 +29,6 @@ impl AppWindow {
             Self::Start => "main",
             Self::Settings => "settings",
             Self::Connection => "connection",
-            Self::Chat => "chat",
         }
     }
 
@@ -42,7 +38,6 @@ impl AppWindow {
             Self::Start => "with-editor",
             Self::Settings => t("app.window.settings"),
             Self::Connection => t("app.window.connection"),
-            Self::Chat => t("app.window.chat"),
         }
     }
 
@@ -53,7 +48,6 @@ impl AppWindow {
             Self::Settings => (480.0, 420.0),
             // 開始ウィンドウの接続情報の部品（幅 640 で折り返したコマンドと状態）が収まる高さ。
             Self::Connection => (640.0, 430.0),
-            Self::Chat => CHAT_WINDOW_SIZE,
         }
     }
 
@@ -72,96 +66,10 @@ impl AppWindow {
                 .title(self.title())
                 .inner_size(width, height),
         );
-        let builder = if self == Self::Chat {
-            let (min_width, min_height) = CHAT_WINDOW_MIN_SIZE;
-            let builder = builder.min_inner_size(min_width, min_height);
-            match chat_placement(app) {
-                Some(area) => builder
-                    .position(area.x, area.y)
-                    .inner_size(area.width, area.height),
-                None => builder.center(),
-            }
-        } else {
-            builder
-        };
         let window = builder.build()?;
         file_drop::watch(&window);
         Ok(window)
     }
-}
-
-/// チャットのウィンドウの大きさ（幅, 高さ）の初め。
-pub const CHAT_WINDOW_SIZE: (f64, f64) = (400.0, 600.0);
-
-/// チャットのウィンドウの最小の大きさ（幅, 高さ）。
-pub const CHAT_WINDOW_MIN_SIZE: (f64, f64) = (320.0, 400.0);
-
-/// 前に閉じたときのチャットのウィンドウの左上の位置と大きさ（論理ピクセル）。アプリを起動している間だけ覚える。
-#[derive(Debug, Default)]
-pub struct ChatPlacement(Mutex<Option<Area>>);
-
-impl ChatPlacement {
-    fn lock(&self) -> MutexGuard<'_, Option<Area>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// 閉じるときのチャットのウィンドウ `window` の位置と大きさを覚える。
-    pub fn remember<R: Runtime>(&self, window: &tauri::Window<R>) {
-        let Ok(scale) = window.scale_factor() else {
-            return;
-        };
-        let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else {
-            return;
-        };
-        let position = position.to_logical::<f64>(scale);
-        let size = size.to_logical::<f64>(scale);
-        *self.lock() = Some(Area {
-            x: position.x,
-            y: position.y,
-            width: size.width,
-            height: size.height,
-        });
-    }
-}
-
-/// チャットのウィンドウを出す位置と大きさ。前に閉じたことがあればそのとき、なければ最後に前面にあった文書の
-/// ウィンドウの右隣（[`chat_position`]）、文書のウィンドウもなければ主の画面の中央。決められなければ `None`
-/// （今の画面の中央に出す）。
-fn chat_placement<R: Runtime>(app: &AppHandle<R>) -> Option<Area> {
-    if let Some(remembered) = *app.state::<ChatPlacement>().lock() {
-        return Some(remembered);
-    }
-    let (width, height) = CHAT_WINDOW_SIZE;
-    let sized = |(x, y): (f64, f64)| Area {
-        x,
-        y,
-        width,
-        height,
-    };
-    let last = app
-        .state::<TabState>()
-        .lock()
-        .last_focused()
-        .map(str::to_owned);
-    if let Some(window) = last.and_then(|label| app.get_webview_window(&label)) {
-        let scale = window.scale_factor().ok()?;
-        let position = window.outer_position().ok()?.to_logical::<f64>(scale);
-        let size = window.outer_size().ok()?.to_logical::<f64>(scale);
-        let document = Area {
-            x: position.x,
-            y: position.y,
-            width: size.width,
-            height: size.height,
-        };
-        let area = window
-            .current_monitor()
-            .ok()
-            .flatten()
-            .map(|m| work_area(&m));
-        return Some(sized(chat_position(document, area)));
-    }
-    let monitor = app.primary_monitor().ok().flatten()?;
-    Some(sized(centered(work_area(&monitor), CHAT_WINDOW_SIZE)))
 }
 
 /// 画面の、メニューバーと Dock を除いた範囲（論理ピクセル）。
@@ -175,27 +83,6 @@ pub fn work_area(monitor: &tauri::Monitor) -> Area {
         width: size.width,
         height: size.height,
     }
-}
-
-/// 文書のウィンドウ `document`（左上の位置と外側の大きさ）の右隣に上端をそろえて置くときの、チャットのウィンドウの
-/// 左上。右隣では画面の使える範囲 `area` の右端からはみ出すときは、上端はそろえたまま右端を範囲の右端に合わせる。
-pub fn chat_position(document: Area, area: Option<Area>) -> (f64, f64) {
-    let x = document.x + document.width;
-    let y = document.y;
-    match area {
-        Some(area) if x + CHAT_WINDOW_SIZE.0 > area.x + area.width => {
-            (area.x + area.width - CHAT_WINDOW_SIZE.0, y)
-        }
-        _ => (x, y),
-    }
-}
-
-/// 範囲 `area` の中央に大きさ `size` を置くときの左上。
-pub fn centered(area: Area, (width, height): (f64, f64)) -> (f64, f64) {
-    (
-        area.x + (area.width - width) / 2.0,
-        area.y + (area.height - height) / 2.0,
-    )
 }
 
 /// 文書のウィンドウのラベルの頭（ラベルは `window-{連番}`。番号は `with_editor_core::tabs::Tabs` が振る）。
@@ -333,7 +220,7 @@ pub fn is_document_label(label: &str) -> bool {
 }
 
 /// 警告のダイアログをシートで出すウィンドウ（文書のウィンドウ・フォルダのウィンドウ・開始ウィンドウ）か
-/// （`docs/spec/files.md` の「警告のダイアログ」の「出す先」）。設定・MCP の接続情報・チャットのウィンドウには出さない。
+/// （`docs/spec/files.md` の「警告のダイアログ」の「出す先」）。設定・MCP の接続情報のウィンドウには出さない。
 pub fn holds_sheets(label: &str) -> bool {
     label == AppWindow::Start.label() || is_document_label(label)
 }
@@ -350,7 +237,7 @@ pub fn front_sheet_window<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 }
 
 /// Dock のアイコンを押したときに開始ウィンドウを出し直すか。開いているウィンドウのラベルを受け取り、
-/// 開始ウィンドウも文書のウィンドウもないときだけ真を返す（設定・接続情報・チャットのウィンドウは数えない）。
+/// 開始ウィンドウも文書のウィンドウもないときだけ真を返す（設定・接続情報のウィンドウは数えない）。
 // macOS の部品（AppKit のドラッグ・開く頼み・Dock）からだけ使う。Linux の開発用のビルド（E2E）では使わない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn should_reopen_start<'a>(mut labels: impl Iterator<Item = &'a str>) -> bool {
@@ -362,17 +249,12 @@ pub fn should_reopen_start<'a>(mut labels: impl Iterator<Item = &'a str>) -> boo
 mod tests {
     use super::*;
 
-    const ALL: [AppWindow; 4] = [
-        AppWindow::Start,
-        AppWindow::Settings,
-        AppWindow::Connection,
-        AppWindow::Chat,
-    ];
+    const ALL: [AppWindow; 3] = [AppWindow::Start, AppWindow::Settings, AppWindow::Connection];
 
     #[test]
     fn ラベルは画面が振り分ける名前で互いに違う() {
         let labels: Vec<_> = ALL.iter().map(|w| w.label()).collect();
-        assert_eq!(labels, ["main", "settings", "connection", "chat"]);
+        assert_eq!(labels, ["main", "settings", "connection"]);
         assert!(labels.iter().all(|l| !is_document_label(l)));
     }
 
@@ -380,7 +262,7 @@ mod tests {
     fn 知らせのシートは文書のウィンドウと開始ウィンドウにだけ出す() {
         assert!(holds_sheets(AppWindow::Start.label()));
         assert!(holds_sheets(&format!("{DOCUMENT_LABEL_PREFIX}1")));
-        for window in [AppWindow::Settings, AppWindow::Connection, AppWindow::Chat] {
+        for window in [AppWindow::Settings, AppWindow::Connection] {
             assert!(!holds_sheets(window.label()));
         }
     }
@@ -393,46 +275,6 @@ mod tests {
         assert_eq!(AppWindow::Settings.size(), (480.0, 420.0));
         assert_eq!(AppWindow::Connection.title(), "MCP の接続情報");
         assert_eq!(AppWindow::Connection.size().0, AppWindow::Start.size().0);
-        assert_eq!(AppWindow::Chat.title(), "チャット");
-        assert_eq!(AppWindow::Chat.size(), (400.0, 600.0));
-        assert_eq!(CHAT_WINDOW_MIN_SIZE, (320.0, 400.0));
-    }
-
-    #[test]
-    fn チャットのウィンドウは文書のウィンドウの右隣に上端をそろえて出す() {
-        let document = Area {
-            x: 40.0,
-            y: 80.0,
-            width: 960.0,
-            height: 748.0,
-        };
-        assert_eq!(chat_position(document, Some(SCREEN)), (1000.0, 80.0));
-        assert_eq!(chat_position(document, None), (1000.0, 80.0));
-    }
-
-    #[test]
-    fn 右隣では画面からはみ出すときは右端を画面の右端に合わせる() {
-        let document = Area {
-            x: 300.0,
-            y: 120.0,
-            width: 960.0,
-            height: 748.0,
-        };
-        assert_eq!(chat_position(document, Some(SCREEN)), (1040.0, 120.0));
-        let offset = Area {
-            x: 1440.0,
-            ..SCREEN
-        };
-        let right = Area {
-            x: 1600.0,
-            ..document
-        };
-        assert_eq!(chat_position(right, Some(offset)), (2480.0, 120.0));
-    }
-
-    #[test]
-    fn 文書のウィンドウがないときは画面の中央に出す() {
-        assert_eq!(centered(SCREEN, CHAT_WINDOW_SIZE), (520.0, 162.5));
     }
 
     #[test]
@@ -518,7 +360,6 @@ mod tests {
         assert!(should_reopen_start([].into_iter()));
         assert!(should_reopen_start(["settings"].into_iter()));
         assert!(should_reopen_start(["connection", "settings"].into_iter()));
-        assert!(should_reopen_start(["chat"].into_iter()));
         assert!(!should_reopen_start(["main"].into_iter()));
         assert!(!should_reopen_start(["settings", "main"].into_iter()));
         assert!(!should_reopen_start(["window-1"].into_iter()));

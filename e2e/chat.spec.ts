@@ -1,16 +1,17 @@
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
-import { emitEvent, mockIpc } from "./support/mock-ipc";
+import { type FakeFile, FakeTabs } from "./support/fake-tabs";
+import { emitEvent } from "./support/mock-ipc";
 import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
 
 // 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
 test.beforeEach(() => resetAgentColors());
 
-// チャットのウィンドウ（docs/spec/chat.md の「チャットのウィンドウ」）の画面の受け入れテスト。
-// 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `chat`）、本体（チャットの履歴・送信・接続の数・打ちかけの
-// 文字）は Node の側の FakeChat で模す。FakeChat は SPEC の振る舞いをまね、履歴にメッセージが入ったら
-// `chat-message-added`、受け取り済みになったら `chat-message-received`、イベントの流れの接続の数が変わったら
-// `chat-connections-changed`、MCP のセッションが始まった・終わったら `agent-session-started`・`agent-session-ended`
-// を、開いているチャットのウィンドウ（ページ）に送る。
+// チャットの欄（docs/spec/chat.md の「チャットの欄」）の画面の受け入れテスト。
+// 画面を Vite で起動し（入口は本番と同じ `/`、文書のウィンドウのラベル `window-1`。タブは e2e/support/fake-tabs.ts で
+// 模す）、本体（チャットの履歴・送信・接続の数・欄の設定）は Node の側の FakeChat で模す。FakeChat は SPEC の振る舞いを
+// まね、履歴にメッセージが入ったら `chat-message-added`、受け取り済みになったら `chat-message-received`、イベントの流れの
+// 接続の数が変わったら `chat-connections-changed`、MCP のセッションが始まった・終わったら `agent-session-started`・
+// `agent-session-ended` を、開いている文書のウィンドウ（ページ）に送る。
 //
 // 次のように読み替える。
 // - 「エージェントが read_chat_messages を呼ぶ」「post_chat_message で書く」: 本体がそのときに画面に送る通知
@@ -18,14 +19,14 @@ test.beforeEach(() => resetAgentColors());
 //   crates/with-editor-core/tests/acceptance/chat.rs で確かめる
 // - 「ローカルの時刻」: ブラウザの時間帯を Asia/Tokyo にし、本体の時刻（sentAt・receivedAt）を +09:00 で渡す
 // - 「0.5 秒以内」: ページの時計を差し替えて止め、知らせてから 0.5 秒だけ進めて、そのあとの表示を確かめる
-// - 「チャットのウィンドウを閉じて開き直す」: ページを閉じ、同じ FakeChat で新しいページを開く
-// - 「前面になる」: 本体がウィンドウに送る `tauri://focus`。メニューの「取り消す」「やり直す」は `menu-undo`・
-//   `menu-redo`
+// - メニューの「表示」の「チャット」（Ctrl+Cmd+I）: 本体が前にある文書のウィンドウに送る `menu-chat`。「取り消す」
+//   「やり直す」は `menu-undo`・`menu-redo`
+// - 別の文書のウィンドウ: 同じ FakeChat につないだ別のページ
 // - IME の変換中の Enter: `isComposing` の付いた keydown を送る（実際の日本語の IME は docs/manual-tests/chat.md）
-// OS のウィンドウ（題名・大きさ・位置・1 つだけ）・メニュー・Cmd+W・Cmd+O は docs/manual-tests/chat.md と
-// docs/manual-tests/app.md で確かめる。
+// メニューの項目を押せるか・Ctrl+Cmd+I・Cmd+W・Cmd+O・ウィンドウの記録は docs/manual-tests/chat.md と
+// docs/manual-tests/app.md・src-tauri/tests/webdriver.rs（CHAT-018）で確かめる。
 
-test.use({ viewport: { width: 400, height: 600 }, timezoneId: "Asia/Tokyo" });
+test.use({ viewport: { width: 1200, height: 800 }, timezoneId: "Asia/Tokyo" });
 
 type Author = { kind: "human" } | { kind: "agent"; name: string };
 
@@ -77,7 +78,8 @@ class FakeChat {
   focused: string | null = null;
   sessions = 0;
   connections = 0;
-  draft = "";
+  /** 設定ファイルの `chatPanelOpen`・`chatPanelWidth`（新しい文書のウィンドウの欄に当てる値）。 */
+  panel = { open: false, width: 360 };
   /** null でないとき、送る入口はこの説明の文で失敗する。 */
   sendError: string | null = null;
 
@@ -90,8 +92,15 @@ class FakeChat {
     return [...this.history];
   }
 
-  /** チャットのウィンドウを開く。送る欄が出るまで待つ。 */
-  async openWindow(context: BrowserContext, setup?: (page: Page) => Promise<void>): Promise<Page> {
+  /**
+   * 文書のウィンドウ（タブ `files`）を開き、チャットの欄を出す（隠れていればメニューの「チャット」）。送る欄が
+   * 出るまで待つ。
+   */
+  async openWindow(
+    context: BrowserContext,
+    setup?: (page: Page) => Promise<void>,
+    files: FakeFile[] = [{ name: "a.md", content: "エー\n" }],
+  ): Promise<Page> {
     const page = await context.newPage();
     await setup?.(page);
     await page.exposeFunction("__fakeChat", (cmd: string, args: unknown) => this.handle(cmd, args));
@@ -110,21 +119,20 @@ class FakeChat {
       new Function(
         `return (args) => window.__callChat(${JSON.stringify(cmd)}, args === undefined ? null : args)`,
       )();
-    await mockIpc(
-      page,
-      {
-        chat_send: call("chat_send"),
-        chat_messages: call("chat_messages"),
-        chat_presence: call("chat_presence"),
-        chat_draft: call("chat_draft"),
-        chat_set_draft: call("chat_set_draft"),
-      },
-      { label: "chat" },
-    );
+    const tabs = new FakeTabs(files);
+    await tabs.attach(page, {
+      chat_send: call("chat_send"),
+      chat_messages: call("chat_messages"),
+      chat_presence: call("chat_presence"),
+      chat_panel_settings: call("chat_panel_settings"),
+      chat_set_panel_settings: call("chat_set_panel_settings"),
+    });
     await page.goto("/");
     await expect(page.locator("#app")).toHaveAttribute("data-ready", "true");
     this.pages.push(page);
     page.on("close", () => this.pages.splice(this.pages.indexOf(page), 1));
+    if (!(await panel(page).isVisible())) await emitEvent(page, "menu-chat", null);
+    await expect(input(page)).toBeVisible();
     return page;
   }
 
@@ -204,10 +212,10 @@ class FakeChat {
         return { value: this.messages() };
       case "chat_presence":
         return { value: { sessions: this.sessions, connections: this.connections } };
-      case "chat_draft":
-        return { value: this.draft };
-      case "chat_set_draft":
-        this.draft = String(a.text);
+      case "chat_panel_settings":
+        return { value: { ...this.panel } };
+      case "chat_set_panel_settings":
+        this.panel = { open: Boolean(a.open), width: Number(a.width) };
         return { value: null };
       default:
         return { error: `模していないコマンド: ${cmd}` };
@@ -215,12 +223,17 @@ class FakeChat {
   }
 }
 
-const log = (page: Page): Locator => page.getByRole("log", { name: "チャットの履歴" });
-const input = (page: Page): Locator => page.getByRole("textbox", { name: "メッセージ" });
-const sendButton = (page: Page): Locator => page.getByRole("button", { name: "送信" });
-const banner = (page: Page): Locator => page.getByRole("status").filter({ hasText: NO_AGENT });
+/** 文書のウィンドウの右端のチャットの欄。 */
+const panel = (page: Page): Locator => page.getByRole("complementary", { name: "チャット" });
+const log = (page: Page): Locator => panel(page).getByRole("log", { name: "チャットの履歴" });
+const input = (page: Page): Locator =>
+  panel(page).getByRole("textbox", { name: "メッセージ", exact: true });
+const sendButton = (page: Page): Locator => panel(page).getByRole("button", { name: "送信" });
+const banner = (page: Page): Locator =>
+  panel(page).getByRole("status").filter({ hasText: NO_AGENT });
 const newMessages = (page: Page): Locator =>
-  page.getByRole("button", { name: "新しいメッセージ ↓" });
+  panel(page).getByRole("button", { name: "新しいメッセージ ↓" });
+const editor = (page: Page): Locator => page.locator(".cm-content");
 
 /** 履歴の一番下が `parts` をこの順に含み、最後の `parts` で終わる。 */
 async function expectLast(page: Page, parts: string[]): Promise<void> {
@@ -264,18 +277,63 @@ function isRed(color: string): boolean {
   return r >= 200 && g <= 110 && b <= 110;
 }
 
-test("CHAT-017: チャットのウィンドウを開くと送る欄にフォーカスがあり、前面に出し直したときも送る欄にフォーカスがある", async ({
+test("CHAT-032: メニューの「チャット」で右端に見出し チャット の欄が出て送る欄にフォーカスがあり、もう一度で隠れてエディタに戻る。隠すボタンでも隠れる", async ({
   context,
 }) => {
   const chat = new FakeChat();
   const page = await chat.openWindow(context);
-
+  await expect(panel(page).getByText("チャット", { exact: true })).toBeVisible();
   await expect(input(page)).toBeFocused();
+  // ウィンドウの右端にある。
+  const box = (await panel(page).boundingBox())!;
+  expect(Math.round(box.x + box.width)).toBe(1200);
 
-  await input(page).evaluate((el) => (el as HTMLElement).blur());
-  await expect(input(page)).not.toBeFocused();
-  await emitEvent(page, "tauri://focus", null);
+  await emitEvent(page, "menu-chat", null);
+  await expect(panel(page)).toHaveCount(0);
+  await expect
+    .poll(() => editor(page).evaluate((el) => el.contains(document.activeElement)))
+    .toBe(true);
+
+  await emitEvent(page, "menu-chat", null);
   await expect(input(page)).toBeFocused();
+  await panel(page).getByRole("button", { name: "チャットを隠す" }).click();
+  await expect(panel(page)).toHaveCount(0);
+});
+
+test("CHAT-033: 欄の幅は 360px で、境目は separator。左に 60px ドラッグで 420px、端の 640px・280px で止まり、隠して出し直すと隠す前の幅", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  const page = await chat.openWindow(context);
+  const separator = panel(page).getByRole("separator");
+  const width = async () => Math.round((await panel(page).boundingBox())!.width);
+  expect(await width()).toBe(360);
+  await expect(separator).toHaveAttribute("aria-orientation", "vertical");
+  await expect(separator).toHaveAttribute("aria-valuenow", "360");
+  await expect(separator).toHaveAttribute("aria-valuemin", "280");
+  await expect(separator).toHaveAttribute("aria-valuemax", "640");
+
+  const drag = async (dx: number) => {
+    const box = (await separator.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(-60);
+  expect(await width()).toBe(420);
+  await drag(-400);
+  expect(await width()).toBe(640);
+  await drag(600);
+  expect(await width()).toBe(280);
+  await expect.poll(() => chat.panel).toEqual({ open: true, width: 280 });
+
+  await emitEvent(page, "menu-chat", null);
+  await emitEvent(page, "menu-chat", null);
+  await expect(input(page)).toBeVisible();
+  expect(await width()).toBe(280);
 });
 
 test("CHAT-018: 直して を Enter で送ると欄が空になりフォーカスが残り、履歴の一番下に あなた・時刻・直して・未受け取り が出て、受け取ると 0.5 秒以内に 受け取り済み HH:MM になる", async ({
@@ -390,24 +448,39 @@ test("CHAT-021: 9 時 5 分に claude-code が 直しました を書くと 0.5 
   );
 });
 
-test("CHAT-022: a.md・b.md を開いて b.md を選んでいるときに 見て を送ると、その下に 開いていた文書: a.md、b.md（選んでいた文書: b.md） が出る", async ({
+test("CHAT-035: A の欄から 見て を送ると、A と B の両方の欄に 見て と手がかりが出て、受け取り済み・エージェントの返事も両方に出る。B の送る欄は空のまま", async ({
   context,
 }) => {
   const chat = new FakeChat();
-  chat.open = documents("a.md", "b.md");
+  chat.open = documents("a.md", "b.md", "c.md");
   chat.focused = "doc-2";
-  const page = await chat.openWindow(context);
-
-  await input(page).fill("見て");
-  await input(page).press("Enter");
-
-  await expectLast(page, [
-    "あなた",
-    "見て",
-    "未受け取り",
-    "開いていた文書: a.md、b.md（選んでいた文書: b.md）",
+  const a = await chat.openWindow(context, undefined, [
+    { name: "a.md", content: "エー\n" },
+    { name: "b.md", content: "ビー\n" },
   ]);
+  const b = await chat.openWindow(context, undefined, [{ name: "c.md", content: "シー\n" }]);
+
+  await input(a).fill("見て");
+  await input(a).press("Enter");
+
+  for (const page of [a, b]) {
+    await expectLast(page, [
+      "あなた",
+      "見て",
+      "未受け取り",
+      "開いていた文書: a.md、b.md、c.md（選んでいた文書: b.md）",
+    ]);
+  }
   expect(chat.messages().at(-1)?.focusedDocumentId).toBe("doc-2");
+
+  const [mine] = chat.messages().filter((m) => m.text === "見て");
+  await chat.receive(mine.messageId, "2026-11-29T10:16:00+09:00");
+  await chat.postAgent("claude-code", "直しました");
+  for (const page of [a, b]) {
+    await expect(log(page).getByText("受け取り済み 10:16", { exact: true })).toBeVisible();
+    await expectLast(page, ["claude-code", "直しました"]);
+  }
+  await expect(input(b)).toHaveValue("");
 });
 
 test("CHAT-023: 5 つ開いていると 開いていた文書: a.md、b.md、c.md ほか 2 件（選んでいた文書: e.md）、開いていないと 開いていた文書: なし、1 件もないと案内が出る", async ({
@@ -584,7 +657,7 @@ test("CHAT-027: 本体がエラーを返すと欄の内容が残り、赤で 送
   await expect(input(page)).toHaveValue("直して!");
 });
 
-test("CHAT-028: 人とエージェントのメッセージがあり 打ちかけ と入れた状態で閉じて開き直すと、履歴がそのまま出て送る欄に 打ちかけ が残る", async ({
+test("CHAT-036: 打ちかけ と入れて欄を隠して出し直すと、履歴がそのまま出て送る欄に 打ちかけ が残り、タブは閉じない。別のウィンドウの送る欄には出ない", async ({
   context,
 }) => {
   const chat = new FakeChat();
@@ -595,15 +668,33 @@ test("CHAT-028: 人とエージェントのメッセージがあり 打ちかけ
   const first = await chat.openWindow(context);
   await expect(log(first).getByText("直しました", { exact: true })).toBeVisible();
   await input(first).fill("打ちかけ");
-  // 本体が覚えるまで待ってから閉じる（Cmd+W で本体がウィンドウを閉じる）。
-  await expect.poll(() => chat.draft).toBe("打ちかけ");
-  await first.close();
+
+  await emitEvent(first, "menu-chat", null);
+  await expect(panel(first)).toHaveCount(0);
+  await expect(first.getByRole("tablist").first().getByRole("tab")).toHaveCount(1);
+  await emitEvent(first, "menu-chat", null);
+  await expect(input(first)).toHaveValue("打ちかけ");
+  await expect(log(first).getByText("直して", { exact: true })).toBeVisible();
+  await expectLast(first, ["claude-code", "直しました"]);
 
   const second = await chat.openWindow(context);
-  await expect(input(second)).toHaveValue("打ちかけ");
-  await expect(log(second).getByText("直して", { exact: true })).toBeVisible();
-  await expect(log(second).getByText("直しました", { exact: true })).toBeVisible();
-  await expectLast(second, ["claude-code", "直しました"]);
+  await expect(input(second)).toHaveValue("");
+});
+
+test("CHAT-037: 右の欄とチャットの欄は同時に出せ、エディタは 2 つの欄の左に出る", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  const page = await chat.openWindow(context);
+  await emitEvent(page, "menu-agent-edits", null);
+  const side = page.getByRole("tablist", { name: "右の欄" });
+  await expect(side).toBeVisible();
+  await expect(panel(page)).toBeVisible();
+  const editorBox = (await editor(page).boundingBox())!;
+  const sideBox = (await side.boundingBox())!;
+  const panelBox = (await panel(page).boundingBox())!;
+  expect(editorBox.x + editorBox.width).toBeLessThanOrEqual(sideBox.x + 1);
+  expect(sideBox.x + sideBox.width).toBeLessThanOrEqual(panelBox.x + 1);
 });
 
 test("CHAT-029: 本体の履歴が 1000 件ある状態でもう 1 件入ると、いちばん古いものが消えて 1000 件が出る", async ({
@@ -653,11 +744,15 @@ test("CHAT-031: 履歴は role=log・aria-live=polite・名前 チャットの�
   expect(await liveOf(received)).toBe("off");
 });
 
-test("APP-065: チャットのウィンドウで かきく と打ってメニューの「取り消す」を選ぶと送る欄から消え、「やり直す」で戻る", async ({
+test("APP-145: エディタで あいう、送る欄で かきく と打ち、送る欄で「取り消す」を選ぶと かきく だけが消え、「やり直す」で戻る。エディタで「取り消す」を選ぶと あいう が消える", async ({
   context,
 }) => {
   const chat = new FakeChat();
-  const page = await chat.openWindow(context);
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: "" }]);
+
+  await editor(page).click();
+  await page.keyboard.insertText("あいう");
+  await expect(editor(page)).toHaveText("あいう");
 
   await input(page).focus();
   // IME で確定した かきく が 1 度に入る。
@@ -666,7 +761,13 @@ test("APP-065: チャットのウィンドウで かきく と打ってメニュ
 
   await emitEvent(page, "menu-undo", null);
   await expect(input(page)).toHaveValue("");
+  await expect(editor(page)).toHaveText("あいう");
   await emitEvent(page, "menu-redo", null);
+  await expect(input(page)).toHaveValue("かきく");
+
+  await editor(page).click();
+  await emitEvent(page, "menu-undo", null);
+  await expect(editor(page)).toHaveText("");
   await expect(input(page)).toHaveValue("かきく");
   expect(chat.sent).toEqual([]);
 });

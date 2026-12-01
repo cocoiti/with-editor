@@ -1,6 +1,6 @@
 # コメント
 
-SPEC: [docs/spec/comments.md](../spec/comments.md)。アプリのウィンドウ・メニュー・macOS の標準のコンテキストメニューと日本語の IME でしか確かめられないことを確かめる。メニューの並び（`APP-069`）は [app.md](app.md) の手順で確かめる。
+SPEC: [docs/spec/comments.md](../spec/comments.md)。アプリのウィンドウ・メニュー・macOS の標準のコンテキストメニューと日本語の IME でしか確かめられないことを確かめる。メニューの並び（`APP-146`）は [app.md](app.md) の手順で確かめる。
 
 ## COMMENT-019: Cmd+Shift+K と右クリックのメニューの「コメントを追加」
 

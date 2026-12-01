@@ -21,7 +21,7 @@
 | [sync.md](sync.md) | 同時の変更の収束 |
 | [agent-edits.md](agent-edits.md) | エージェントの編集の見え方 |
 | [table.md](table.md) | 表の文書 |
-| [chat.md](chat.md) | チャットのウィンドウ |
+| [chat.md](chat.md) | 文書のウィンドウのチャットの欄 |
 | [comments.md](comments.md) | コメント |
 | [preview.md](preview.md) | Markdown のプレビュー |
 

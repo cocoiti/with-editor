@@ -28,8 +28,8 @@ use crate::{
     document::Registry,
     mcp::{McpOptions, McpServer},
     settings::{
-        self, DEFAULT_EDITOR_FONT_SIZE, EditorSettings, MIN_PORT, Settings, editor_font_family,
-        parse_editor_font_size,
+        self, ChatPanelSettings, DEFAULT_EDITOR_FONT_SIZE, EditorSettings, MIN_PORT, Settings,
+        editor_font_family, parse_editor_font_size,
     },
 };
 
@@ -401,6 +401,29 @@ impl McpServerController {
         Ok(next)
     }
 
+    /// 新しい文書のウィンドウのチャットの欄の出す・隠すと幅（設定ファイルの `chatPanelOpen`・`chatPanelWidth`）。
+    pub async fn chat_panel_settings(&self) -> ChatPanelSettings {
+        self.inner.state.lock().await.settings.chat_panel()
+    }
+
+    /// チャットの欄を出した・隠した・幅を変え終えたウィンドウの今の状態 `chat_panel` で、設定ファイルの
+    /// `chatPanelOpen`・`chatPanelWidth` を書き換える（`docs/spec/chat.md` の「覚えておく状態」）。幅は下限・上限に
+    /// 収める。今と同じなら書かない。保存できなくてもメモリの値は変え、接続情報の「設定を保存できません」を出す。
+    pub async fn set_chat_panel_settings(
+        &self,
+        chat_panel: ChatPanelSettings,
+    ) -> ChatPanelSettings {
+        let mut state = self.inner.state.lock().await;
+        let next = chat_panel.clamped();
+        if next == state.settings.chat_panel() {
+            return next;
+        }
+        state.settings.set_chat_panel(next);
+        self.save(&mut state);
+        self.publish(&state);
+        next
+    }
+
     fn publish(&self, state: &State) {
         self.inner.info.send_replace(state.info());
     }
@@ -680,6 +703,40 @@ mod tests {
             controller.info().migration_error.is_some(),
             "その起動の間は出したまま"
         );
+        controller.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chat_panel_settings_are_saved_to_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::settings::FILE_NAME);
+        std::fs::write(&path, r#"{"port": 1024, "token": "x"}"#).unwrap();
+        let controller = McpServerController::start(Registry::new(), &path)
+            .await
+            .unwrap();
+        assert_eq!(
+            controller.chat_panel_settings().await,
+            ChatPanelSettings::default()
+        );
+
+        let saved = controller
+            .set_chat_panel_settings(ChatPanelSettings {
+                open: true,
+                width: 900,
+            })
+            .await;
+
+        assert_eq!(
+            saved,
+            ChatPanelSettings {
+                open: true,
+                width: 640
+            }
+        );
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["chatPanelOpen"], true);
+        assert_eq!(file["chatPanelWidth"], 640);
         controller.shutdown().await;
     }
 }

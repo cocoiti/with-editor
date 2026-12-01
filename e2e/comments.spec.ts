@@ -27,7 +27,7 @@ test.beforeEach(() => resetAgentColors());
 // - 「0.5 秒以内」: ページの時計を差し替えて止め、知らせてから 0.5 秒だけ進めて確かめる（実時間では待たない）
 //
 // メニューの項目の並び・ネイティブのコンテキストメニューの並び・IME の変換中の Enter と Cmd+Enter は
-// docs/manual-tests/comments.md と docs/manual-tests/app.md（APP-069）で手で確かめる。
+// docs/manual-tests/comments.md と docs/manual-tests/app.md（APP-146）で手で確かめる。
 
 // 時刻の文字列が決まるよう、ページのタイムゾーンを決める（FakeComments の時刻は 10:15 になる）。
 test.use({ timezoneId: "Asia/Tokyo" });

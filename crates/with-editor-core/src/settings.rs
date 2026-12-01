@@ -10,7 +10,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::reopen::ReopenConfirmation;
@@ -38,6 +38,8 @@ const TOKEN_KEY: &str = "token";
 const FONT_FAMILY_KEY: &str = "editorFontFamily";
 const FONT_SIZE_KEY: &str = "editorFontSize";
 const LINE_WRAPPING_KEY: &str = "lineWrapping";
+const CHAT_PANEL_OPEN_KEY: &str = "chatPanelOpen";
+const CHAT_PANEL_WIDTH_KEY: &str = "chatPanelWidth";
 
 /// `editorFontFamily` の取りうる値（`docs/spec/app.md` の「設定」の表）。設定のウィンドウのポップアップもこの順に並べる。
 pub const EDITOR_FONT_FAMILIES: [&str; 7] = [
@@ -64,6 +66,58 @@ pub const MAX_EDITOR_FONT_SIZE: u8 = 36;
 
 /// `lineWrapping` の既定値。
 pub const DEFAULT_LINE_WRAPPING: bool = true;
+
+/// チャットの欄の幅の下限・上限・既定値（px。`docs/spec/chat.md` の「幅」）。
+pub const CHAT_PANEL_MIN_WIDTH: u16 = 280;
+pub const CHAT_PANEL_MAX_WIDTH: u16 = 640;
+pub const CHAT_PANEL_DEFAULT_WIDTH: u16 = 360;
+
+/// 新しい文書のウィンドウのチャットの欄の出す・隠すと幅（`docs/spec/chat.md` の「覚えておく状態」）。設定ファイルの
+/// `chatPanelOpen`・`chatPanelWidth`。ウィンドウの記録の `chatPanel` も同じ形（`{"open", "width"}`）で書く。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatPanelSettings {
+    pub open: bool,
+    /// [`CHAT_PANEL_MIN_WIDTH`]〜[`CHAT_PANEL_MAX_WIDTH`]。
+    pub width: u16,
+}
+
+impl Default for ChatPanelSettings {
+    fn default() -> Self {
+        Self {
+            open: false,
+            width: CHAT_PANEL_DEFAULT_WIDTH,
+        }
+    }
+}
+
+impl ChatPanelSettings {
+    /// 幅を下限・上限に収めたもの。
+    pub fn clamped(self) -> Self {
+        Self {
+            width: self.width.clamp(CHAT_PANEL_MIN_WIDTH, CHAT_PANEL_MAX_WIDTH),
+            ..self
+        }
+    }
+
+    /// JSON の `{"open": 真偽値, "width": 整数}` を読む。形が違えば `None`。幅は下限・上限に収める。
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let open = value.get("open")?.as_bool()?;
+        let width = value.get("width")?;
+        let width = match (width.as_u64(), width.as_i64()) {
+            (Some(w), _) => u16::try_from(w).unwrap_or(u16::MAX),
+            (None, Some(_)) => 0,
+            _ => return None,
+        };
+        Some(Self { open, width }.clamped())
+    }
+}
+
+/// 280〜640 の幅なら、その値。
+fn chat_panel_width(width: u64) -> Option<u16> {
+    u16::try_from(width)
+        .ok()
+        .filter(|width| (CHAT_PANEL_MIN_WIDTH..=CHAT_PANEL_MAX_WIDTH).contains(width))
+}
 
 /// エディタの表示の設定（`docs/spec/editor.md` の「文字の種類と大きさ」「折り返し」）。アプリで 1 つだけ持ち、
 /// すべての文書のウィンドウとタブに同じ値が効く。画面にはこの形（項目の名前は設定ファイルと同じ）で送る。
@@ -130,6 +184,7 @@ pub struct Settings {
     port: u16,
     token: String,
     editor: EditorSettings,
+    chat_panel: ChatPanelSettings,
     extra: Map<String, Value>,
 }
 
@@ -148,6 +203,7 @@ impl Settings {
             port: DEFAULT_PORT,
             token: new_token()?,
             editor: EditorSettings::default(),
+            chat_panel: ChatPanelSettings::default(),
             extra: Map::new(),
         })
     }
@@ -175,6 +231,16 @@ impl Settings {
 
     pub fn set_editor(&mut self, editor: EditorSettings) {
         self.editor = editor;
+    }
+
+    /// 新しい文書のウィンドウのチャットの欄の出す・隠すと幅。
+    pub fn chat_panel(&self) -> ChatPanelSettings {
+        self.chat_panel
+    }
+
+    /// 幅は下限・上限に収めて覚える。
+    pub fn set_chat_panel(&mut self, chat_panel: ChatPanelSettings) {
+        self.chat_panel = chat_panel.clamped();
     }
 
     /// `path` の設定ファイルを読む。ない・正しくない項目がある・JSON として読めないときは直して書く。
@@ -246,12 +312,23 @@ impl Settings {
             .remove(LINE_WRAPPING_KEY)
             .as_ref()
             .and_then(Value::as_bool);
+        let chat_open = extra
+            .remove(CHAT_PANEL_OPEN_KEY)
+            .as_ref()
+            .and_then(Value::as_bool);
+        let chat_width = extra
+            .remove(CHAT_PANEL_WIDTH_KEY)
+            .as_ref()
+            .and_then(Value::as_u64)
+            .and_then(chat_panel_width);
         let changed = valid_port.is_none()
             || valid_token.is_none()
             || token.as_ref().and_then(Value::as_str) != valid_token.as_deref()
             || family.is_none()
             || size.is_none()
-            || wrapping.is_none();
+            || wrapping.is_none()
+            || chat_open.is_none()
+            || chat_width.is_none();
         let settings = Self {
             port: valid_port.unwrap_or(DEFAULT_PORT),
             token: match valid_token {
@@ -262,6 +339,10 @@ impl Settings {
                 editor_font_family: family.unwrap_or(DEFAULT_EDITOR_FONT_FAMILY),
                 editor_font_size: size.unwrap_or(DEFAULT_EDITOR_FONT_SIZE),
                 line_wrapping: wrapping.unwrap_or(DEFAULT_LINE_WRAPPING),
+            },
+            chat_panel: ChatPanelSettings {
+                open: chat_open.unwrap_or(false),
+                width: chat_width.unwrap_or(CHAT_PANEL_DEFAULT_WIDTH),
             },
             extra,
         };
@@ -284,6 +365,14 @@ impl Settings {
         object.insert(
             LINE_WRAPPING_KEY.to_owned(),
             Value::from(self.editor.line_wrapping),
+        );
+        object.insert(
+            CHAT_PANEL_OPEN_KEY.to_owned(),
+            Value::from(self.chat_panel.open),
+        );
+        object.insert(
+            CHAT_PANEL_WIDTH_KEY.to_owned(),
+            Value::from(self.chat_panel.width),
         );
         object.extend(self.extra.clone());
         let mut json = serde_json::to_string_pretty(&Value::Object(object))
@@ -416,6 +505,8 @@ mod tests {
             "editorFontFamily": "ui-monospace",
             "editorFontSize": 14,
             "lineWrapping": true,
+            "chatPanelOpen": false,
+            "chatPanelWidth": 360,
         })
     }
 
@@ -456,7 +547,7 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         let token = "0123456789abcdef".repeat(4);
         let original = format!(
-            "{{\"token\":\"{token}\",\"port\":40001,\"editorFontFamily\":\"Menlo\",\"editorFontSize\":20,\"lineWrapping\":false}}"
+            "{{\"token\":\"{token}\",\"port\":40001,\"editorFontFamily\":\"Menlo\",\"editorFontSize\":20,\"lineWrapping\":false,\"chatPanelOpen\":true,\"chatPanelWidth\":420}}"
         );
         fs::write(&path, &original).unwrap();
 
@@ -470,6 +561,13 @@ mod tests {
                 editor_font_family: "Menlo",
                 editor_font_size: 20,
                 line_wrapping: false,
+            }
+        );
+        assert_eq!(
+            loaded.settings.chat_panel(),
+            ChatPanelSettings {
+                open: true,
+                width: 420
             }
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
@@ -497,6 +595,8 @@ mod tests {
             "editorFontFamily": "Hiragino Sans",
             "editorFontSize": 9,
             "lineWrapping": false,
+            "chatPanelOpen": true,
+            "chatPanelWidth": 640,
         });
         for (key, bad, default) in [
             ("editorFontFamily", json!("menlo"), json!("ui-monospace")),
@@ -509,6 +609,12 @@ mod tests {
             ("editorFontSize", json!(-1), json!(14)),
             ("lineWrapping", json!("no"), json!(true)),
             ("lineWrapping", json!(0), json!(true)),
+            ("chatPanelOpen", json!("true"), json!(false)),
+            ("chatPanelOpen", json!(1), json!(false)),
+            ("chatPanelWidth", json!(279), json!(360)),
+            ("chatPanelWidth", json!(641), json!(360)),
+            ("chatPanelWidth", json!(400.5), json!(360)),
+            ("chatPanelWidth", json!("400"), json!(360)),
         ] {
             let mut content = valid.clone();
             content["port"] = json!(40001);
@@ -539,6 +645,8 @@ mod tests {
                 "editorFontFamily": family,
                 "editorFontSize": size,
                 "lineWrapping": true,
+                "chatPanelOpen": false,
+                "chatPanelWidth": 280,
             });
             fs::write(&path, content.to_string()).unwrap();
 
@@ -560,6 +668,63 @@ mod tests {
         ] {
             assert_eq!(parse_editor_font_size(input), None, "{input:?}");
         }
+    }
+
+    #[test]
+    fn chat_panel_record_is_read_with_width_clamped() {
+        let read = |value: Value| ChatPanelSettings::from_value(&value);
+        assert_eq!(
+            read(json!({"open": true, "width": 420})),
+            Some(ChatPanelSettings {
+                open: true,
+                width: 420
+            })
+        );
+        assert_eq!(
+            read(json!({"open": false, "width": 100})).unwrap().width,
+            280
+        );
+        assert_eq!(
+            read(json!({"open": false, "width": -5})).unwrap().width,
+            280
+        );
+        assert_eq!(
+            read(json!({"open": false, "width": 9000})).unwrap().width,
+            640
+        );
+        assert_eq!(
+            read(json!({"open": false, "width": 99999999}))
+                .unwrap()
+                .width,
+            640
+        );
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"open": "true", "width": 360}),
+            json!({"open": true, "width": 360.5}),
+            json!({"open": true, "width": "360"}),
+            json!({"open": true}),
+            json!({"width": 360}),
+        ] {
+            assert_eq!(read(bad.clone()), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn set_chat_panel_clamps_the_width() {
+        let mut settings = Settings::new().unwrap();
+        settings.set_chat_panel(ChatPanelSettings {
+            open: true,
+            width: 1000,
+        });
+        assert_eq!(
+            settings.chat_panel(),
+            ChatPanelSettings {
+                open: true,
+                width: 640
+            }
+        );
     }
 
     #[test]

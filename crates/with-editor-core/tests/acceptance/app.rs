@@ -275,6 +275,8 @@ async fn app_010_invalid_items_are_replaced_and_unknown_items_kept() -> anyhow::
             "editorFontFamily": "ui-monospace",
             "editorFontSize": 14,
             "lineWrapping": true,
+            "chatPanelOpen": false,
+            "chatPanelWidth": 360,
         })
     );
     Ok(())
@@ -316,6 +318,8 @@ async fn app_012_unreadable_json_is_moved_aside_and_recreated() -> anyhow::Resul
             "editorFontFamily": "ui-monospace",
             "editorFontSize": 14,
             "lineWrapping": true,
+            "chatPanelOpen": false,
+            "chatPanelWidth": 360,
         })
     );
     Ok(())
@@ -1023,6 +1027,8 @@ async fn app_109_invalid_editor_settings_are_replaced_and_port_and_token_kept() 
                 "editorFontFamily": "ui-monospace",
                 "editorFontSize": 14,
                 "lineWrapping": true,
+                "chatPanelOpen": false,
+                "chatPanelWidth": 360,
             }),
             "{content}"
         );
@@ -1048,6 +1054,8 @@ async fn app_110_missing_editor_settings_are_added_and_valid_ones_are_used() -> 
             "editorFontFamily": "ui-monospace",
             "editorFontSize": 14,
             "lineWrapping": true,
+            "chatPanelOpen": false,
+            "chatPanelWidth": 360,
         })
     );
     app.stop().await;
@@ -1059,6 +1067,8 @@ async fn app_110_missing_editor_settings_are_added_and_valid_ones_are_used() -> 
         "editorFontFamily": "Menlo",
         "editorFontSize": 20,
         "lineWrapping": false,
+        "chatPanelOpen": false,
+        "chatPanelWidth": 360,
     })
     .to_string();
     fs::write(app_dir.path().join(FILE_NAME), &original)?;
@@ -1126,6 +1136,8 @@ async fn app_115_unwritable_settings_still_change_the_editor_settings() -> anyho
         "editorFontFamily": "ui-monospace",
         "editorFontSize": 14,
         "lineWrapping": true,
+        "chatPanelOpen": false,
+        "chatPanelWidth": 360,
     });
     fs::write(dir.path().join(FILE_NAME), original.to_string())?;
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))?;

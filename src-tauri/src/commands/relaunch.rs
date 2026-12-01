@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use tauri::{Manager, Runtime, WebviewWindow};
-use with_editor_core::relaunch::RightPane;
+use with_editor_core::{relaunch::RightPane, settings::ChatPanelSettings};
 
 use crate::{
     relaunch::{SessionState, TabScreen, WindowRestore},
@@ -22,7 +22,8 @@ pub struct TabScreenState {
     pub screen: TabScreen,
 }
 
-/// 呼んだ文書のウィンドウの表示の状態（タブごとのカーソル・スクロール・出し方、右の欄、サイドバーの幅）を受け取る。
+/// 呼んだ文書のウィンドウの表示の状態（タブごとのカーソル・スクロール・出し方、右の欄、サイドバーの幅、チャットの欄）を
+/// 受け取る。
 /// 1 秒後にウィンドウの記録を書く。ほかのウィンドウのタブの文書は捨てる。
 #[tauri::command]
 pub fn window_session_state<R: Runtime>(
@@ -30,6 +31,7 @@ pub fn window_session_state<R: Runtime>(
     tabs: Vec<TabScreenState>,
     right_pane: Option<RightPane>,
     sidebar_width: Option<f64>,
+    chat_panel: Option<ChatPanelSettings>,
 ) -> Result<(), String> {
     let label = window.label();
     let owned: Vec<String> = window
@@ -43,9 +45,13 @@ pub fn window_session_state<R: Runtime>(
         .filter(|tab| owned.contains(&tab.document_id))
         .map(|tab| (tab.document_id, tab.screen))
         .collect();
-    window
-        .state::<SessionState>()
-        .set_screen(label, tabs, right_pane, sidebar_width);
+    window.state::<SessionState>().set_screen(
+        label,
+        tabs,
+        right_pane,
+        sidebar_width,
+        chat_panel.map(ChatPanelSettings::clamped),
+    );
     Ok(())
 }
 

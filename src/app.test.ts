@@ -40,19 +40,35 @@ describe("mountApp", () => {
     expect(root.querySelector(".connection-info")).toBeNull();
   });
 
-  it("チャットのウィンドウ（ラベル chat）は履歴と送る欄を出し、準備ができた印を付ける", async () => {
+  it("文書のウィンドウは、設定ファイルで出すことになっていればチャットの欄を右端に出す", async () => {
     const root = document.createElement("div");
+    const sync = fakeSyncBackend("本文\n");
+
     await mountApp(root, {
-      label: "chat",
+      label: "window-1",
       backend: fakeBackend().backend,
-      chat: fakeChatBackend().backend,
+      documentWindow: {
+        transport: () => sync.transport,
+        listen: async () => () => {},
+        agentEdits: () => ({ connect: async () => ({ sessions: [], edits: [] }) }),
+        tabs: fakeTabsBackend().backend,
+        chat: fakeChatBackend({ panel: { open: true, width: 360 } }).backend,
+      },
     });
 
-    expect(root.dataset.kind).toBe("chat");
-    expect(root.dataset.ready).toBe("true");
-    expect(root.querySelector('[role="log"]')?.getAttribute("aria-label")).toBe("チャットの履歴");
-    expect(root.querySelector("textarea")?.getAttribute("aria-label")).toBe("メッセージ");
-    expect(root.querySelector(".connection-info")).toBeNull();
+    const panel = root.querySelector<HTMLElement>('[role="complementary"][aria-label="チャット"]');
+    expect(panel?.parentElement?.className).toBe("document-window");
+    expect(panel?.nextElementSibling?.className).toBe("document-status");
+    expect(panel?.querySelector('[role="log"]')?.getAttribute("aria-label")).toBe("チャットの履歴");
+    expect(panel?.querySelector("textarea")?.getAttribute("aria-label")).toBe("メッセージ");
+  });
+
+  it("チャットのウィンドウのラベル chat はもう画面を出さない", async () => {
+    const root = document.createElement("div");
+    await mountApp(root, { label: "chat", backend: fakeBackend().backend });
+
+    expect(root.dataset.kind).toBeUndefined();
+    expect(root.querySelector("textarea")).toBeNull();
   });
 
   it("開始ウィンドウは接続情報と、「ファイルを開く」「フォルダを開く」「新規作成」のボタンを出す", async () => {

@@ -59,6 +59,13 @@ import {
 import { createFolderSidebar, type FolderSidebar } from "../folders/sidebar";
 import { DROP_TARGET, dropTargetActive } from "../app/backend";
 import {
+  type ChatBackend,
+  type ChatPanelState,
+  MENU_CHAT,
+  tauriChatBackend,
+} from "../chat/backend";
+import { type ChatPanel, createChatPanel, DEFAULT_CHAT_PANEL } from "../chat/panel";
+import {
   DEFAULT_EDITOR_DISPLAY,
   type EditorDisplay,
   type EditorDisplayBackend,
@@ -203,6 +210,8 @@ export interface DocumentWindowOptions {
   print?: () => Promise<void>;
   /** エディタの表示の設定（文字の種類と大きさ・行の折り返し）を本体から読み、変わったら受け取る。単体テストでは模したものを渡す。 */
   editorDisplay?: EditorDisplayBackend;
+  /** チャットの欄（docs/spec/chat.md の「チャットの欄」）の本体とのやりとり。単体テストでは模したものを渡す。 */
+  chat?: ChatBackend;
   /** 次の描画を待つ（印刷の中身を入れてから頼むまで）。単体テストでは模したものを渡す。 */
   requestFrame?: (callback: () => void) => unknown;
   /** 単体テストで時計を差し替える。 */
@@ -254,6 +263,8 @@ export interface DocumentWindow {
   readonly liveRegion: HTMLElement;
   /** 通知の一覧（docs/spec/app.md の「通知」の「通知の一覧」）。 */
   readonly noticeLog: NoticeLog;
+  /** ウィンドウの右端のチャットの欄（docs/spec/chat.md の「チャットの欄」）。 */
+  readonly chatPanel: ChatPanel;
   /** 本体から届いたタブの並び（`document-tabs` と同じ）を当て、選んでいるタブを出し終えたら解決する。 */
   applyTabs(state: TabsState): Promise<void>;
   destroy(): void;
@@ -284,12 +295,15 @@ function createEventRouter(
   listen: WindowListen,
   selected: () => string | null,
   blocked: () => boolean,
+  intercept: (event: string) => boolean,
 ) {
   const handlers = new Map<string, Map<string, Set<(payload: unknown) => void>>>();
   const subscriptions = new Map<string, Promise<() => void>>();
   let stopped = false;
   const stops: (() => void)[] = [];
   const deliver = (event: string, payload: unknown) => {
+    // フォーカスがチャットの欄の送る欄にあるときの「取り消す」「やり直す」は、送る欄に効かせて文書には届けない。
+    if (intercept(event)) return;
     const byDocument = handlers.get(event);
     if (!byDocument) return;
     // 名称変更の枠が出ている間は、選んでいるタブの文書を操作するメニューの項目を効かせない。
@@ -382,6 +396,7 @@ export async function mountDocumentWindow(
     session = tauriWindowSession,
     print = tauriPrintWindow,
     editorDisplay = tauriEditorDisplayBackend,
+    chat = tauriChatBackend,
     requestFrame = (callback) => window.requestAnimationFrame(callback),
     setTimer,
     now,
@@ -424,10 +439,19 @@ export async function mountDocumentWindow(
   /** 出ている名称変更の枠と、その枠で名前を変える文書。 */
   let renameDialog: RenameDialog | null = null;
   let renaming: string | null = null;
+  /** チャットの欄（設定ファイル・記録を読んだあとに作る）。 */
+  let chatPanel: ChatPanel | null = null;
   const router = createEventRouter(
     listen,
     () => shown?.documentId ?? null,
     () => renameDialog !== null,
+    (event) => {
+      if ((event !== MENU_UNDO && event !== MENU_REDO) || !chatPanel?.composerFocused())
+        return false;
+      if (event === MENU_UNDO) chatPanel.composer.undo();
+      else chatPanel.composer.redo();
+      return true;
+    },
   );
   const reportViewMode = (tab: DocumentTab | null) => {
     viewMenu(tab?.viewMode ?? null).catch((error: unknown) =>
@@ -496,7 +520,12 @@ export async function mountDocumentWindow(
         ? null
         : (RIGHT_PANES.find(([mode]) => mode === layout.sideMode)?.[1] ?? null);
       session
-        .report({ tabs, rightPane, sidebarWidth: sidebar?.width ?? null })
+        .report({
+          tabs,
+          rightPane,
+          sidebarWidth: sidebar?.width ?? null,
+          chatPanel: chatPanel?.state ?? DEFAULT_CHAT_PANEL,
+        })
         .catch((error: unknown) =>
           console.error("ウィンドウの表示の状態を本体に知らせられません", error),
         );
@@ -706,6 +735,7 @@ export async function mountDocumentWindow(
         layout.side,
         layout.switcher.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'),
       );
+    if (chatPanel?.open) add("chat", chatPanel.element, chatPanel.composer.field);
     // 文字コードの要素がないとき（タブが 0 個のフォルダのウィンドウ）は、通知の一覧のボタン。
     add("status", layout.statusBar, tab ? tab.encoding.element : noticeLog.button);
     return list;
@@ -799,7 +829,13 @@ export async function mountDocumentWindow(
     else shown.agentEdits.focusList();
   };
 
-  const [initial, restored] = await Promise.all([tabsBackend.current(), restoring]);
+  // 開き直したのではないウィンドウのチャットの欄は、設定ファイルの値で出す・隠す（docs/spec/chat.md の「覚えておく状態」）。
+  const chatDefaults = chat.panelSettings().catch((): ChatPanelState => DEFAULT_CHAT_PANEL);
+  const [initial, restored, chatDefault] = await Promise.all([
+    tabsBackend.current(),
+    restoring,
+    chatDefaults,
+  ]);
   for (const tab of restored?.tabs ?? []) restoreTabs.set(tab.documentId, tab);
   const restoredPane = RIGHT_PANES.find(([, name]) => name === restored?.rightPane)?.[0];
   if (restoredPane) layout.showSide(restoredPane);
@@ -814,6 +850,28 @@ export async function mountDocumentWindow(
       })
     : null;
   if (sidebar) layout.setSidebar(sidebar.element);
+  chatPanel = createChatPanel({
+    backend: chat,
+    initial: restored?.chatPanel ?? chatDefault,
+    setVisible: (element, width) => {
+      layout.setChatPanel(element, width !== null);
+      // 知らせ（.toast）はエディタの側の右下に重ねる（docs/spec/app.md の「知らせ」）。
+      layout.element.style.setProperty("--chat-panel-width", `${width ?? 0}px`);
+    },
+    onChange: (state) => {
+      // どのウィンドウでも、出した・隠した・幅を変え終えたら、新しいウィンドウに当てる値を書き換える。
+      chat
+        .setPanelSettings(state)
+        .catch((error: unknown) => console.error("チャットの欄の状態を設定に書けません", error));
+      scheduleReport();
+    },
+    // 隠したときにフォーカスが欄の中にあったら、エディタ（表・プレビューの欄）に戻す。タブが 0 個ならウィンドウ。
+    restoreFocus: () => {
+      if (shown) shown.focus();
+      else (document.activeElement as HTMLElement | null)?.blur?.();
+    },
+  });
+  const panel = chatPanel;
   // 欄にはサイドバーが入るので、サイドバーを作ってから受け取る。
   window.addEventListener("keydown", onPaneKey, true);
   const unlisten = await Promise.all([
@@ -827,6 +885,7 @@ export async function mountDocumentWindow(
     listen(DOCUMENT_TABS, (payload) => void enqueue(payload as TabsState)),
     listen(MENU_AGENT_EDITS, () => toggleAgentEdits()),
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
+    listen(MENU_CHAT, () => panel.toggle()),
     listen(MENU_RENAME, (payload) => openRename(documentIdOf(payload))),
     listen(MENU_PRINT, (payload) => startPrint(documentIdOf(payload))),
     listen(DROP_TARGET, (payload) => layout.setDropTarget(dropTargetActive(payload))),
@@ -910,11 +969,13 @@ export async function mountDocumentWindow(
     printRoot: printRoot.element,
     liveRegion: live.element,
     noticeLog,
+    chatPanel: panel,
     applyTabs: enqueue,
     destroy() {
       destroyed = true;
       renameDialog?.close();
       noticeLog.destroy();
+      panel.destroy();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keydown", onPaneKey, true);
       unlisten.forEach((stop) => stop());

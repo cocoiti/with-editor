@@ -124,8 +124,8 @@ pub fn run() {
             commands::chat::chat_messages,
             commands::chat::chat_connections,
             commands::chat::chat_presence,
-            commands::chat::chat_draft,
-            commands::chat::chat_set_draft,
+            commands::chat::chat_panel_settings,
+            commands::chat::chat_set_panel_settings,
             commands::comments::comments_connect,
             commands::comments::comment_add,
             commands::comments::comment_reply,
@@ -151,12 +151,6 @@ pub fn run() {
                 tabs::update_menu(app, front);
                 // ウィンドウを残す設定はアプリの外で変わるので、前に戻ってきたら Option+Cmd+Q の項目の名前を合わせ直す。
                 menu::update_alternate_quit(app);
-            }
-            // チャットのウィンドウは、次に開くときのために閉じるときの位置と大きさを覚える（docs/spec/chat.md）。
-            if label == AppWindow::Chat.label()
-                && let WindowEvent::CloseRequested { .. } = event
-            {
-                app.state::<windows::ChatPlacement>().remember(window);
             }
             // Finder などからのファイルのドロップは Tauri の受け口（WindowEvent::DragDrop）を切り、crate::file_drop で
             // 受ける（文字のドラッグを WebView に渡すため。docs/spec/files.md の「ほかの開く手段」）。
@@ -263,8 +257,6 @@ pub fn run() {
             app.manage(commands::agent_edits::AgentEditTargets::default());
             app.manage(folders::FolderWatches::default());
             app.manage(folders::SidebarHidden::default());
-            app.manage(windows::ChatPlacement::default());
-            app.manage(commands::chat::ChatDraft::default());
             app.manage(closing::Flushes::default());
             app.manage(closing::Closing::default());
             app.manage(Exiting::default());

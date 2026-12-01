@@ -1,4 +1,11 @@
-import type { ChatBackend, ChatMessage, ChatPresence, ChatReceived, OpenDocument } from "./backend";
+import type {
+  ChatBackend,
+  ChatMessage,
+  ChatPanelState,
+  ChatPresence,
+  ChatReceived,
+  OpenDocument,
+} from "./backend";
 
 let next = 1;
 
@@ -52,20 +59,22 @@ export function agentMessage(
 export function fakeChatBackend({
   history = [] as ChatMessage[],
   presence = { sessions: 0, connections: 0 } as ChatPresence,
-  draft = "",
+  panel = { open: false, width: 360 } as ChatPanelState,
 } = {}) {
   const handlers = {
     added: new Set<(m: ChatMessage) => void>(),
     received: new Set<(r: ChatReceived) => void>(),
     presence: new Set<() => void>(),
-    undo: new Set<() => void>(),
-    redo: new Set<() => void>(),
-    focused: new Set<() => void>(),
   };
   const state = {
     history: [...history],
     presence,
-    draft,
+    /** 設定ファイルの `chatPanelOpen`・`chatPanelWidth`。 */
+    panel,
+    /** `setPanelSettings` に届いた値。 */
+    savedPanels: [] as ChatPanelState[],
+    /** `messages` を呼んだ回数。 */
+    loads: 0,
     sent: [] as string[],
     /** 次の送信の失敗の説明。null なら送れる。 */
     failWith: null as string | null,
@@ -88,18 +97,19 @@ export function fakeChatBackend({
       emitAdded(message);
       return message;
     },
-    messages: async () => [...state.history],
-    presence: async () => state.presence,
-    draft: async () => state.draft,
-    setDraft: async (text) => {
-      state.draft = text;
+    messages: async () => {
+      state.loads++;
+      return [...state.history];
     },
+    presence: async () => state.presence,
     onMessageAdded: on(handlers.added),
     onMessageReceived: on(handlers.received),
     onPresenceChanged: on(handlers.presence),
-    onMenuUndo: on(handlers.undo),
-    onMenuRedo: on(handlers.redo),
-    onFocused: on(handlers.focused),
+    panelSettings: async () => state.panel,
+    setPanelSettings: async (next) => {
+      state.savedPanels.push(next);
+      state.panel = next;
+    },
   };
   return {
     backend,
@@ -110,8 +120,5 @@ export function fakeChatBackend({
       state.presence = next;
       handlers.presence.forEach((h) => h());
     },
-    menuUndo: () => handlers.undo.forEach((h) => h()),
-    menuRedo: () => handlers.redo.forEach((h) => h()),
-    focus: () => handlers.focused.forEach((h) => h()),
   };
 }

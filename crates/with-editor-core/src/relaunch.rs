@@ -33,6 +33,7 @@ use crate::{
     document::{self, Registry},
     folders::{self, FOLDER_WINDOW_SIZE},
     recovery::Backup,
+    settings::ChatPanelSettings,
     sync::DocumentWindows,
     tabs::TabWindow,
     text::Charset,
@@ -81,6 +82,23 @@ pub struct WindowRecord {
     /// フォルダのウィンドウなら、開いたフォルダとサイドバー。
     #[serde(deserialize_with = "nullable")]
     pub folder: Option<FolderRecord>,
+    /// チャットの欄の出す・隠すと幅。前の版の記録にはない。ない・形が違うときは `None`（記録は捨てず、そのウィンドウの
+    /// 欄だけを設定ファイルの値にする。`docs/spec/app.md` の「開き直す」）。
+    #[serde(
+        default,
+        deserialize_with = "lenient_chat_panel",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub chat_panel: Option<ChatPanelSettings>,
+}
+
+/// `chatPanel` を読む。形が違っても記録の全体を壊れたものにせず `None` にする。
+fn lenient_chat_panel<'de, D>(deserializer: D) -> Result<Option<ChatPanelSettings>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(ChatPanelSettings::from_value(&value))
 }
 
 /// 画面の中の矩形（ポイント。主の画面の左上が原点で、下に向かって `y` が増える）。
@@ -607,6 +625,8 @@ pub struct WindowScreen {
     pub sidebar_width: Option<f64>,
     /// フォルダのウィンドウの、見えている開いたフォルダ。
     pub expanded: Vec<String>,
+    /// チャットの欄の出す・隠すと幅。画面がまだ知らせていなければ `None`。
+    pub chat_panel: Option<ChatPanelSettings>,
 }
 
 /// 今の文書のウィンドウ `windows`（前面から順）とタブから、書く時点の記録を作る（`keepWindows` は `false`）。
@@ -701,6 +721,7 @@ fn window_record(
         tabs,
         right_pane: screen.right_pane,
         folder,
+        chat_panel: screen.chat_panel,
     })
 }
 
@@ -721,6 +742,8 @@ pub struct WindowRestore {
     pub right_pane: Option<RightPane>,
     pub sidebar_width: Option<f64>,
     pub expanded: Vec<String>,
+    /// チャットの欄。記録にない・形が違うときは `None`（画面は設定ファイルの値にする）。
+    pub chat_panel: Option<ChatPanelSettings>,
 }
 
 /// 開き直したタブの画面に戻す表示の状態。
@@ -771,6 +794,7 @@ impl PlannedWindow {
             right_pane: restore.right_pane,
             sidebar_width: restore.sidebar_width,
             expanded: restore.expanded,
+            chat_panel: restore.chat_panel,
         }
     }
 
@@ -796,6 +820,7 @@ impl PlannedWindow {
             right_pane: self.record.right_pane,
             sidebar_width: folder.map(|f| clamp_sidebar_width(f.sidebar_width)),
             expanded: folder.map(|f| f.expanded.clone()).unwrap_or_default(),
+            chat_panel: self.record.chat_panel.map(ChatPanelSettings::clamped),
         }
     }
 }
@@ -912,6 +937,7 @@ mod tests {
                 selected: Some(0),
                 right_pane: None,
                 folder: None,
+                chat_panel: None,
             }],
         }
     }
@@ -945,6 +971,50 @@ mod tests {
             })
         );
         assert_eq!(parse(&serde_json::to_vec(&r).unwrap()), Read::Record(r));
+    }
+
+    #[test]
+    fn チャットの欄は_chat_panel_に書き_ないか形が違えば記録を壊さずに読まない() {
+        let mut r = record(&["/a.md"]);
+        r.windows[0].chat_panel = Some(ChatPanelSettings {
+            open: true,
+            width: 420,
+        });
+        let value = serde_json::to_value(&r).unwrap();
+        assert_eq!(
+            value["windows"][0]["chatPanel"],
+            json!({"open": true, "width": 420})
+        );
+        assert_eq!(parse(&serde_json::to_vec(&r).unwrap()), Read::Record(r));
+
+        // 前の版の記録（chatPanel がない）と形の違う chatPanel は、そのウィンドウの欄だけを読まない。
+        let old = serde_json::to_value(record(&["/a.md"])).unwrap();
+        assert!(old["windows"][0].get("chatPanel").is_none());
+        assert_eq!(
+            parse(&serde_json::to_vec(&old).unwrap()),
+            Read::Record(record(&["/a.md"]))
+        );
+        for bad in [
+            json!(null),
+            json!("open"),
+            json!({"open": 1, "width": 420}),
+            json!({"open": true, "width": 420.5}),
+        ] {
+            let mut value = old.clone();
+            value["windows"][0]["chatPanel"] = bad.clone();
+            assert_eq!(
+                parse(&serde_json::to_vec(&value).unwrap()),
+                Read::Record(record(&["/a.md"])),
+                "{bad}"
+            );
+        }
+        // 幅は 280〜640 に収める。
+        let mut value = old.clone();
+        value["windows"][0]["chatPanel"] = json!({"open": true, "width": 1000});
+        let Read::Record(read) = parse(&serde_json::to_vec(&value).unwrap()) else {
+            panic!("読める");
+        };
+        assert_eq!(read.windows[0].chat_panel.unwrap().width, 640);
     }
 
     #[test]
@@ -1270,6 +1340,7 @@ mod tests {
             selected,
             right_pane: None,
             folder: None,
+            chat_panel: None,
         }
     }
 
@@ -1406,6 +1477,10 @@ mod tests {
             expanded: vec![notes.join("sub").to_str().unwrap().to_owned()],
         });
         front.right_pane = Some(RightPane::Comments);
+        front.chat_panel = Some(ChatPanelSettings {
+            open: true,
+            width: 420,
+        });
         let mut back = window_of(&[&a], Some(0));
         back.folder = front.folder.clone();
         let plan = plan_reopen(&documents, &registry, &session(vec![front, back]), &[]);
@@ -1421,6 +1496,14 @@ mod tests {
         assert_eq!(restore.sidebar_width, Some(SIDEBAR_MAX_WIDTH));
         assert_eq!(restore.expanded.len(), 1);
         assert_eq!(restore.right_pane, Some(RightPane::Comments));
+        assert_eq!(
+            restore.chat_panel,
+            Some(ChatPanelSettings {
+                open: true,
+                width: 420
+            })
+        );
+        assert_eq!(plan.windows[1].restore().chat_panel, None);
         assert_eq!(restore.tabs[0].document_id, "doc-1");
         let frame = Frame {
             x: 1.0,
@@ -1432,6 +1515,7 @@ mod tests {
         assert_eq!(screen.frame, Some(frame));
         assert_eq!(screen.tabs["doc-1"], TabScreen::default());
         assert_eq!(screen.sidebar_width, Some(SIDEBAR_MAX_WIDTH));
+        assert_eq!(screen.chat_panel, restore.chat_panel);
     }
 
     #[test]
@@ -1506,6 +1590,10 @@ mod tests {
                     frame: Some(frame),
                     tabs: HashMap::from([(doc_b.clone(), at)]),
                     right_pane: Some(RightPane::Comments),
+                    chat_panel: Some(ChatPanelSettings {
+                        open: true,
+                        width: 420,
+                    }),
                     ..WindowScreen::default()
                 }
             } else {
@@ -1534,7 +1622,15 @@ mod tests {
         assert_eq!(TabScreen::from(&front.tabs[1]), at);
         assert_eq!(front.tabs[0].encoding, "UTF-8");
         assert_eq!(front.right_pane, Some(RightPane::Comments));
+        assert_eq!(
+            front.chat_panel,
+            Some(ChatPanelSettings {
+                open: true,
+                width: 420
+            })
+        );
         let back = &record.windows[1];
+        assert_eq!(back.chat_panel, None);
         assert_eq!(back.selected, None);
         assert_eq!(
             (back.frame.width, back.frame.height),

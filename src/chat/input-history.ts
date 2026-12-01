@@ -20,7 +20,7 @@ function kindOf(inputType: string): EditKind {
 }
 
 /**
- * 入力欄（チャットの送る欄）の取り消し・やり直しの履歴（docs/adr/2026-11-29-menu-undo-to-document-or-chat.md）。
+ * 入力欄（チャットの送る欄）の取り消し・やり直しの履歴（docs/adr/2026-12-01-menu-undo-to-document-window-focus.md）。
  * メニューの「取り消す」（Cmd+Z）はメニューが先に受け取るので、WebView の既定の取り消しの代わりに画面で持つ。
  *
  * 入力の直前（`beforeinput`）の値を手順の始まりとして覚える。続けて打った文字・続けて消した文字は 1 つの手順に

@@ -278,7 +278,10 @@ body {
   margin-bottom: 8px;
 }
 
-/* 文書のウィンドウの枠: 上からタブの列（36px）・帯の欄・エディタ（右に右の欄）、最下段に下端の欄（24px）。 */
+/*
+ * 文書のウィンドウの枠: 上からタブの列（36px）・帯の欄・エディタ（右に右の欄）、右端にチャットの欄（上端から下端の欄の
+ * 上まで）、最下段に下端の欄（24px）。チャットの欄を隠しているときは最後の列の幅がなくなる。
+ */
 html:has(#app[data-kind="document"]),
 html:has(#app[data-kind="document"]) body,
 #app[data-kind="document"] {
@@ -288,13 +291,13 @@ html:has(#app[data-kind="document"]) body,
 .document-window {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-rows: 36px auto minmax(0, 1fr) 24px;
   height: 100%;
 }
 
 .document-tab-bar {
-  grid-column: 1 / -1;
+  grid-column: 1 / -2;
   grid-row: 1;
   min-width: 0;
   border-bottom: 1px solid var(--border);
@@ -302,7 +305,7 @@ html:has(#app[data-kind="document"]) body,
 }
 
 .document-banners {
-  grid-column: 1 / -1;
+  grid-column: 1 / -2;
   grid-row: 2;
   display: flex;
   flex-direction: column;
@@ -392,12 +395,12 @@ html:has(#app[data-kind="document"]) body,
  * 1 列目の幅がなくなってタブの列とエディタが左端から始まる。
  */
 .document-window[data-folder] {
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
 }
 
 .document-window[data-folder] > .document-tab-bar,
 .document-window[data-folder] > .document-banners {
-  grid-column: 2 / -1;
+  grid-column: 2 / -2;
 }
 
 .document-window[data-folder] > .document-editor {
@@ -700,7 +703,8 @@ html:has(#app[data-kind="document"]) body,
 /* 通知: エディタの上に重ねて右下（下端の欄の上）に出す。エディタの広さは変えない。 */
 .toast {
   position: absolute;
-  right: 16px;
+  /* チャットの欄を出しているときは、その左（エディタの側）の右下に出す。 */
+  right: calc(16px + var(--chat-panel-width, 0px));
   bottom: 40px;
   z-index: 10;
   max-width: calc(100% - 32px);
@@ -1240,16 +1244,89 @@ html:has(#app[data-kind="document"]) body,
   color: var(--secondary-label);
 }
 
-/* チャットのウィンドウ（docs/spec/chat.md の「チャットのウィンドウ」）: 上から帯・履歴・送る欄。履歴が残りの高さを使う。 */
-html:has(#app[data-kind="chat"]),
-html:has(#app[data-kind="chat"]) body,
-#app[data-kind="chat"] {
-  height: 100%;
+/*
+ * チャットの欄（docs/spec/chat.md の「チャットの欄」）: 文書のウィンドウの右端（上端から下端の欄の上まで）。左端に幅を
+ * 変える境目、上端に見出しの行（36px。タブの列とそろえる）、その下に帯・履歴・送る欄。履歴が残りの高さを使う。
+ * 幅は画面が style で入れる（既定 360px）。
+ */
+.chat-panel {
+  grid-column: -2 / -1;
+  grid-row: 1 / 4;
+  box-sizing: border-box;
+  min-height: 0;
+  display: flex;
+  background: var(--bg);
+  color: var(--fg);
 }
 
-#app[data-kind="chat"] {
+.chat-panel-separator {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 1px;
+  background: var(--border);
+  outline: none;
+}
+
+.chat-panel-separator::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -2.5px;
+  right: -2.5px;
+  cursor: col-resize;
+}
+
+.chat-panel-separator:focus-visible {
+  background: var(--accent);
+}
+
+.chat-panel-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.chat-panel-header {
+  flex: none;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 4px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.chat-panel-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.chat-panel-hide {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--secondary-label);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chat-panel-hide:hover {
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.chat-panel-hide:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .chat-banner {
