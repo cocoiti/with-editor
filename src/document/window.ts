@@ -62,8 +62,10 @@ import {
   type ChatBackend,
   type ChatPanelState,
   MENU_CHAT,
+  MENU_NOTIFY_AGENT,
   tauriChatBackend,
 } from "../chat/backend";
+import { NOTIFIED_MESSAGE, NOTIFY_NOTICE_MS, notifyFailedMessage } from "../chat/notify";
 import { type ChatPanel, createChatPanel, DEFAULT_CHAT_PANEL } from "../chat/panel";
 import {
   DEFAULT_EDITOR_DISPLAY,
@@ -441,6 +443,18 @@ export async function mountDocumentWindow(
   let renaming: string | null = null;
   /** チャットの欄（設定ファイル・記録を読んだあとに作る）。 */
   let chatPanel: ChatPanel | null = null;
+  /**
+   * 通知を出し、ウィンドウの通知の一覧に覚える（docs/spec/app.md の「通知」）。タブが 2 つ以上あるときは、どの文書の
+   * 通知かを一覧の行の頭に書く。
+   */
+  const showNotice = (message: string, ms: number, documentId: string) => {
+    toast.show(message, ms);
+    const name =
+      order.length >= 2
+        ? (order.find((info) => info.documentId === documentId)?.name ?? null)
+        : null;
+    noticeLog.add(message, name);
+  };
   const router = createEventRouter(
     listen,
     () => shown?.documentId ?? null,
@@ -552,15 +566,7 @@ export async function mountDocumentWindow(
       },
       contextMenu,
       previewBackend: previewBackend(documentId),
-      notify: (message, ms) => {
-        toast.show(message, ms);
-        // タブが 2 つ以上あるときは、どの文書の通知かを行の頭に書く。
-        const name =
-          order.length >= 2
-            ? (order.find((info) => info.documentId === documentId)?.name ?? null)
-            : null;
-        noticeLog.add(message, name);
-      },
+      notify: (message, ms) => showNotice(message, ms, documentId),
       isSelected: () => shown?.documentId === documentId,
       // 選んでいないタブの文書に記録が増えたら、そのタブに印を出す（docs/spec/agent-edits.md の「選んでいないタブの印」）。
       // ウィンドウが前面にあるかに依らず、本体が選んでいるタブには出さない。
@@ -819,6 +825,31 @@ export async function mountDocumentWindow(
   };
 
   /**
+   * メニューの「編集」の「エージェントに知らせる」（Cmd+Shift+Enter。docs/spec/chat.md の「エージェントに知らせる」）:
+   * 選んでいるタブの文書と、そのエディタで今選んでいる範囲を本文なしのメッセージとして本体に送る。フォーカス・選択範囲・
+   * 送る欄の打ちかけの文字は変えない。チャットの欄を出していれば履歴の一番下に足して一番下までスクロールし、隠して
+   * いれば欄は出さずに通知を出す。本体がエラーを返したら、欄を出しているかに関わらず理由の通知を出す。
+   */
+  const notifyAgent = () => {
+    const tab = shown;
+    const panel = chatPanel;
+    if (destroyed || !tab || !panel) return;
+    const documentId = tab.documentId;
+    // 押した時点の範囲で作る（本体が受け取るまでに本文が変わっても、押した時点の位置と文字を送る）。
+    const selection = tab.notifySelection();
+    chat.notify(documentId, selection).then(
+      (message) => {
+        if (destroyed) return;
+        if (panel.open) panel.history.add(message, { own: true });
+        else showNotice(NOTIFIED_MESSAGE, NOTIFY_NOTICE_MS, documentId);
+      },
+      (error: unknown) => {
+        if (!destroyed) showNotice(notifyFailedMessage(error), NOTIFY_NOTICE_MS, documentId);
+      },
+    );
+  };
+
+  /**
    * メニューの「表示」の「エージェントの編集」: 一覧を出したら最初の行に（行がなければ動かさない）、右の欄を隠したら
    * エディタにフォーカスを移す（docs/spec/agent-edits.md の「編集の一覧」）。
    */
@@ -886,6 +917,7 @@ export async function mountDocumentWindow(
     listen(MENU_AGENT_EDITS, () => toggleAgentEdits()),
     listen(MENU_COMMENTS, () => layout.toggleSide("comments")),
     listen(MENU_CHAT, () => panel.toggle()),
+    listen(MENU_NOTIFY_AGENT, () => notifyAgent()),
     listen(MENU_RENAME, (payload) => openRename(documentIdOf(payload))),
     listen(MENU_PRINT, (payload) => startPrint(documentIdOf(payload))),
     listen(DROP_TARGET, (payload) => layout.setDropTarget(dropTargetActive(payload))),

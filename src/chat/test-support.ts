@@ -4,6 +4,7 @@ import type {
   ChatPanelState,
   ChatPresence,
   ChatReceived,
+  ChatSelection,
   OpenDocument,
 } from "./backend";
 
@@ -22,6 +23,7 @@ export function humanMessage(
     sentAt = "2026-11-29T09:05:30+09:00",
     openDocuments = [] as OpenDocument[],
     focusedDocumentId = null as string | null,
+    selection = null as ChatSelection | null,
     receivedAt = null as string | null,
   } = {},
 ): ChatMessage {
@@ -32,6 +34,7 @@ export function humanMessage(
     sentAt,
     openDocuments,
     focusedDocumentId,
+    selection,
     receivedAt,
   };
 }
@@ -48,6 +51,7 @@ export function agentMessage(
     sentAt,
     openDocuments: null,
     focusedDocumentId: null,
+    selection: null,
     receivedAt: null,
   };
 }
@@ -76,7 +80,11 @@ export function fakeChatBackend({
     /** `messages` を呼んだ回数。 */
     loads: 0,
     sent: [] as string[],
-    /** 次の送信の失敗の説明。null なら送れる。 */
+    /** `notify` に届いた文書と範囲。 */
+    notified: [] as { documentId: string; selection: ChatSelection | null }[],
+    /** 開いている文書（`notify` で作るメッセージの手がかり）。 */
+    openDocuments: [] as OpenDocument[],
+    /** 次の送信・知らせの失敗の説明。null なら送れる。 */
     failWith: null as string | null,
   };
   const on =
@@ -94,6 +102,17 @@ export function fakeChatBackend({
       state.sent.push(text);
       if (state.failWith != null) throw state.failWith;
       const message = humanMessage(text.replace(/\r\n/g, "\n").trim());
+      emitAdded(message);
+      return message;
+    },
+    notify: async (documentId, selection) => {
+      state.notified.push({ documentId, selection });
+      if (state.failWith != null) throw state.failWith;
+      const message = humanMessage("", {
+        openDocuments: [...state.openDocuments],
+        focusedDocumentId: documentId,
+        selection,
+      });
       emitAdded(message);
       return message;
     },

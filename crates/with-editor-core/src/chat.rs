@@ -1,7 +1,9 @@
 //! チャット（`docs/spec/chat.md`）: 人とエージェントのメッセージの履歴・受け取り・イベントの流れの知らせ。
 //!
 //! 人がアプリから送ったメッセージ（[`Chat::send_human`]）には、送った時点の開いている文書の一覧と人が選んでいる
-//! 文書の ID（[`ChatContext`]）を付ける。エージェントは MCP のツール（`read_chat_messages`・`post_chat_message`。
+//! 文書の ID（[`ChatContext`]）を付ける。「エージェントに知らせる」（[`Chat::notify_human`]）は文が空の人のメッセージ
+//! （本文なしのメッセージ）で、押した文書のウィンドウの選んでいるタブの文書と、そのエディタで選んでいた範囲
+//! （[`ChatSelection`]）を付ける。エージェントは MCP のツール（`read_chat_messages`・`post_chat_message`。
 //! [`crate::mcp`]）か、`GET /events` の SSE（[`crate::mcp`] の `events`）で受け取る。
 //! 履歴とイベントの記憶はメモリだけに持つ（`docs/adr/2026-12-01-chat-side-panel-in-document-window.md`）。
 //!
@@ -23,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     clock::{Clock, rfc3339},
     document::Registry,
+    i18n::t,
     mcp::{DocumentKind, DocumentSummary, HumanSelection, document_summary},
     sync::DocumentWindows,
     tabs::Tabs,
@@ -151,6 +154,68 @@ pub fn focused_document(tabs: &Tabs) -> Option<String> {
     tabs.selected_documents().focused
 }
 
+/// 本文なしのメッセージに付ける、送った時点にエディタで選んでいた範囲（`docs/spec/chat.md` の「選んでいる範囲」）。
+/// 行は `read_document` と同じく 1 から、列はその行の先頭からの Unicode のコードポイントの数で 1 から数える。
+/// `start` は範囲の最初の文字の位置、`end` は最後の文字の直後の位置（後ろから前へ選んだときも前の端が `start`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSelection {
+    /// 範囲の最初の文字の行（1 から）。
+    pub start_line: usize,
+    /// 範囲の最初の文字の列（1 から。Unicode のコードポイントで数える）。
+    pub start_column: usize,
+    /// 範囲の最後の文字の直後の行（1 から）。
+    pub end_line: usize,
+    /// 範囲の最後の文字の直後の列（1 から。行の末尾の改行の直前は、その行の文字の数＋1）。
+    pub end_column: usize,
+    /// 範囲の本文の文字そのまま（改行は LF）。10000 文字を超えるときは null（位置だけを渡す）。
+    pub text: Option<String>,
+}
+
+impl ChatSelection {
+    /// 位置が正しいか（どれも 1 以上で、`start` が `end` より前）。空の範囲（カーソルだけ）は選んでいる範囲にしない。
+    fn is_valid(&self) -> bool {
+        self.start_line >= 1
+            && self.start_column >= 1
+            && self.end_line >= 1
+            && self.end_column >= 1
+            && (self.start_line, self.start_column) < (self.end_line, self.end_column)
+    }
+
+    /// 文字が 10000 文字（Unicode のコードポイント）を超えるなら null にする。
+    fn capped(mut self) -> Self {
+        if self
+            .text
+            .as_deref()
+            .is_some_and(|text| text.chars().nth(MAX_TEXT_CHARS).is_some())
+        {
+            self.text = None;
+        }
+        self
+    }
+}
+
+/// 「エージェントに知らせる」を受け付けない。どのときも履歴に入れない。説明の文は通知
+/// `知らせられませんでした: {理由}` の `{理由}` に入る（人に見せる文なので表示の言語の表から引く）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyError {
+    /// 知らせる文書が開いていない（文書のウィンドウのタブにない）。
+    NotOpen,
+    /// 選んでいる範囲の位置が正しくない。
+    InvalidSelection,
+}
+
+impl fmt::Display for NotifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotOpen => t("chat.notify.notOpen"),
+            Self::InvalidSelection => t("chat.notify.invalidSelection"),
+        })
+    }
+}
+
+impl std::error::Error for NotifyError {}
+
 /// チャットの 1 件のメッセージ（`docs/spec/chat.md` の「メッセージ」）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +233,10 @@ pub struct ChatMessage {
     /// 人のメッセージを受け取った時点に人が選んでいた文書の ID。開いている文書がなければ null。
     /// エージェントのメッセージは null。
     pub focused_document_id: Option<String>,
+    /// 本文なしのメッセージ（「エージェントに知らせる」）のときだけ、送った時点に `focusedDocumentId` の文書の
+    /// エディタで選んでいた範囲。範囲を選んでいない（カーソルだけ）とき、チャットの欄から送った人のメッセージ、
+    /// エージェントのメッセージは null。
+    pub selection: Option<ChatSelection>,
     /// 人のメッセージをエージェントが受け取った時刻（RFC 3339）。まだなら null。エージェントのメッセージは null。
     pub received_at: Option<String>,
 }
@@ -373,6 +442,36 @@ impl Chat {
     /// イベントの流れの接続に `chat.message` を送る。文が規則に合わなければ履歴に入れずにエラー。
     pub fn send_human(&self, text: &str, context: ChatContext) -> Result<ChatMessage, TextError> {
         let text = normalize_text(text)?;
+        Ok(self.push_human(text, context, None))
+    }
+
+    /// 「エージェントに知らせる」: 文書 `document_id` と、そのエディタで選んでいた範囲 `selection`（カーソルだけなら
+    /// `None`）を、本文なしのメッセージ（`text` が空）として履歴に入れ、イベントの流れの接続に `chat.message` を送る。
+    /// `context` は送った時点の手がかりで、`focused_document_id` が `document_id` になっていること（開いている文書で
+    /// なければ [`ChatContext::capture`] が外す）。範囲の文字が 10000 文字を超えるときは文字を null にして位置だけを
+    /// 入れる。文書が開いていない・範囲の位置が正しくないときは履歴に入れずにエラー。
+    pub fn notify_human(
+        &self,
+        document_id: &str,
+        selection: Option<ChatSelection>,
+        context: ChatContext,
+    ) -> Result<ChatMessage, NotifyError> {
+        if context.focused_document_id.as_deref() != Some(document_id) {
+            return Err(NotifyError::NotOpen);
+        }
+        if selection.as_ref().is_some_and(|s| !s.is_valid()) {
+            return Err(NotifyError::InvalidSelection);
+        }
+        Ok(self.push_human(String::new(), context, selection.map(ChatSelection::capped)))
+    }
+
+    /// 人のメッセージを履歴に入れ、イベントの流れの接続に `chat.message` を送る。
+    fn push_human(
+        &self,
+        text: String,
+        context: ChatContext,
+        selection: Option<ChatSelection>,
+    ) -> ChatMessage {
         let sent_at = self.now();
         let mut state = self.lock();
         state.next_message += 1;
@@ -384,6 +483,7 @@ impl Chat {
             sent_at,
             open_documents: Some(context.open_documents),
             focused_document_id: context.focused_document_id,
+            selection,
             received_at: None,
         };
         state.next_event += 1;
@@ -410,7 +510,7 @@ impl Chat {
         if let Some(count) = changed {
             self.notify(ChatNotice::Connections(count));
         }
-        Ok(message)
+        message
     }
 
     /// ほかの領域のイベント（`comment.added` など。`docs/spec/chat.md` の「イベントの流れ」の種類の表）を出す。
@@ -449,6 +549,7 @@ impl Chat {
             sent_at,
             open_documents: None,
             focused_document_id: None,
+            selection: None,
             received_at: None,
         };
         state.push(Record {
@@ -914,8 +1015,125 @@ mod tests {
             json!({"kind": "agent", "name": "claude-code"})
         );
         assert!(value["openDocuments"].is_null());
+        assert!(value["selection"].is_null());
         assert!(value["receivedAt"].is_null());
         assert!(chat.lock().events.is_empty());
+    }
+
+    fn focused_on(document_id: &str) -> ChatContext {
+        ChatContext {
+            open_documents: Vec::new(),
+            focused_document_id: Some(document_id.to_owned()),
+        }
+    }
+
+    fn selection(start: (usize, usize), end: (usize, usize), text: &str) -> ChatSelection {
+        ChatSelection {
+            start_line: start.0,
+            start_column: start.1,
+            end_line: end.0,
+            end_column: end.1,
+            text: Some(text.to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn notify_human_sends_an_empty_text_with_the_selection_as_a_chat_message_event() {
+        let (chat, _) = chat();
+        let root = CancellationToken::new();
+        let mut subscription = chat.connect(None, &root).unwrap();
+        let chosen = selection((2, 1), (2, 4), "古い文");
+        let message = chat
+            .notify_human("doc-1", Some(chosen.clone()), focused_on("doc-1"))
+            .unwrap();
+        assert_eq!(message.text, "");
+        assert_eq!(message.author, Author::Human);
+        assert_eq!(message.focused_document_id.as_deref(), Some("doc-1"));
+        assert_eq!(message.selection, Some(chosen));
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            value["selection"],
+            json!({"startLine": 2, "startColumn": 1, "endLine": 2, "endColumn": 4, "text": "古い文"})
+        );
+        let event = subscription.next().await.unwrap();
+        let data: Value = serde_json::from_str(&event.data).unwrap();
+        assert_eq!(data["message"]["text"], "");
+        assert_eq!(data["message"]["selection"], value["selection"]);
+        // 受け取り（read_chat_messages）はほかの人のメッセージと同じ。
+        let read = chat.read(false).messages;
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].message_id, message.message_id);
+        assert_eq!(read[0].selection, message.selection);
+    }
+
+    #[test]
+    fn notify_human_without_a_selection_has_null_selection() {
+        let (chat, _) = chat();
+        let message = chat
+            .notify_human("doc-1", None, focused_on("doc-1"))
+            .unwrap();
+        assert_eq!(message.selection, None);
+        assert!(
+            serde_json::to_value(&message).unwrap()["selection"].is_null(),
+            "selection は null で出す"
+        );
+        // チャットの欄から送ったメッセージも null。
+        assert_eq!(send(&chat, "見て").selection, None);
+    }
+
+    #[test]
+    fn notify_human_drops_the_text_of_a_selection_over_ten_thousand_chars() {
+        let (chat, _) = chat();
+        let exact = selection((1, 1), (1, 10001), &"あ".repeat(10000));
+        let kept = chat
+            .notify_human("doc-1", Some(exact.clone()), focused_on("doc-1"))
+            .unwrap();
+        assert_eq!(kept.selection, Some(exact));
+        let over = selection((1, 1), (1, 10002), &"あ".repeat(10001));
+        let dropped = chat
+            .notify_human("doc-1", Some(over), focused_on("doc-1"))
+            .unwrap();
+        assert_eq!(
+            dropped.selection,
+            Some(ChatSelection {
+                start_line: 1,
+                start_column: 1,
+                end_line: 1,
+                end_column: 10002,
+                text: None,
+            })
+        );
+    }
+
+    #[test]
+    fn notify_human_rejects_a_closed_document_and_a_wrong_selection_without_history() {
+        let (chat, _) = chat();
+        assert_eq!(
+            chat.notify_human("doc-2", None, focused_on("doc-1")),
+            Err(NotifyError::NotOpen)
+        );
+        assert_eq!(
+            chat.notify_human("doc-1", None, ChatContext::default()),
+            Err(NotifyError::NotOpen)
+        );
+        for wrong in [
+            selection((2, 1), (2, 1), ""),
+            selection((3, 1), (2, 4), "x"),
+            selection((0, 1), (1, 2), "x"),
+            selection((1, 0), (1, 2), "x"),
+        ] {
+            assert_eq!(
+                chat.notify_human("doc-1", Some(wrong), focused_on("doc-1")),
+                Err(NotifyError::InvalidSelection)
+            );
+        }
+        assert!(chat.messages().is_empty());
+        assert!(chat.lock().events.is_empty());
+        assert_eq!(NotifyError::NotOpen.to_string(), "文書が開いていません。");
+        assert_eq!(
+            NotifyError::InvalidSelection.to_string(),
+            "選んでいる範囲の位置が正しくありません。"
+        );
     }
 
     #[test]

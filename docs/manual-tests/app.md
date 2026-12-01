@@ -707,7 +707,7 @@ cask の `binary` で `wedt` が PATH に入り、本物の `open` とアプリ�
 期待する結果
 - 手順 1: 最上位が「with-editor」「File」「Edit」「View」「Window」「Help」の順に出る。アプリのメニューに「About with-editor」「Settings…」「MCP Connection Info」「Services」「Hide with-editor」「Hide Others」「Show All」「Quit with-editor」が出る。Option を押している間は「Quit with-editor」の代わりに「Quit and Keep Windows」か「Quit and Close All Windows」が出る
 - 手順 2: 開始ウィンドウのボタンが「Open File」「Open Folder」「New」、接続情報の見出しが「Token」「Command to Register with Claude Code」「Event Stream (SSE)」、MCP サーバの状態が「Listening (127.0.0.1:{ポート})」、設定のウィンドウの欄が「Port」「Save」「Font」「Size」「Token」「Regenerate Token」で出る。ウィンドウの題名が「Settings」「MCP Connection Info」
-- 手順 3: 下端の欄の行と列が「Line 1, Column 1」、右の欄が「Agent Edits」「Comments」、「File」に「New」「Open…」「Open Folder…」「Open Recent」「Close Tab」「Close Window」「Save」「Save All」「Save As…」「Duplicate…」「Rename…」「Move To…」「Revert to Saved」「Reopen with Encoding」「Print…」、「Edit」に「Undo」「Redo」「Cut」「Copy」「Paste」「Select All」「Find」「Add Comment」「Agent Edits」が出る。「Window」の macOS の既定の項目（「Minimize」「Zoom」など）も英語で出る
+- 手順 3: 下端の欄の行と列が「Line 1, Column 1」、右の欄が「Agent Edits」「Comments」、「File」に「New」「Open…」「Open Folder…」「Open Recent」「Close Tab」「Close Window」「Save」「Save All」「Save As…」「Duplicate…」「Rename…」「Move To…」「Revert to Saved」「Reopen with Encoding」「Print…」、「Edit」に「Undo」「Redo」「Cut」「Copy」「Paste」「Select All」「Find」「Add Comment」「Notify Agents」「Agent Edits」が出る。「Window」の macOS の既定の項目（「Minimize」「Zoom」など）も英語で出る
 - 手順 4: 題名が「Do you want to save the changes made to the document “a.md”?」のシートが出て、ボタンが右から「Save」（既定）・「Cancel」、左端に「Don’t Save」で出る。キー（Return・Esc・Cmd+D）と並びは日本語のときと同じ
 - 手順 5: 保存のパネルのボタン（「Save」「Cancel」など）が英語で出る
 - 手順 6: 題名が「Are you sure you want to regenerate the token?」のシートが出て、ボタンが「Cancel」（既定）と「Regenerate」で出る

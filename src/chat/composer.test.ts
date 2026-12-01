@@ -56,6 +56,14 @@ describe("createComposer", () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalledWith("見て"));
   });
 
+  it("Cmd+Shift+Enter は送らず、メニューの「エージェントに知らせる」に任せる（CHAT-040）", () => {
+    const { field, write, key, send } = setup();
+    write("打ちかけ");
+    expect(key({ metaKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(field.value).toBe("打ちかけ");
+  });
+
   it("空白だけのときは送信を押せず、Enter・Cmd+Enter は改行も入れない", () => {
     const { button, write, key, send } = setup();
     expect(button.disabled).toBe(true);

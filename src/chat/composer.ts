@@ -2,6 +2,7 @@ import { errorMessage } from "../app/backend";
 import type { ChatMessage } from "./backend";
 import { canSend, counterText, countChars, MAX_TEXT_CHARS } from "./format";
 import { InputHistory } from "./input-history";
+import { isNotifyAgentKey } from "./notify";
 import { t } from "../i18n";
 
 /** 送る欄が空のときに出す文字。 */
@@ -131,6 +132,8 @@ export function createComposer({ send, saveDraft = () => {}, onSent }: ComposerO
     if (event.key !== "Enter") return;
     // IME の変換中の Enter は変換の確定にする（WebKit は確定の Enter を keyCode 229 で送る）。
     if (event.isComposing || event.keyCode === 229) return;
+    // Cmd+Shift+Enter はメニューの「エージェントに知らせる」に任せ、打ちかけの文字は送らない。
+    if (isNotifyAgentKey(event)) return;
     // Shift+Enter は改行。Ctrl・Option との組み合わせは欄の既定に任せる。
     if ((event.shiftKey && !event.metaKey) || event.ctrlKey || event.altKey) return;
     // Enter・Cmd+Enter は送る。押せない状態なら何もしない（改行も入れない）。

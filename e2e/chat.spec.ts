@@ -46,7 +46,16 @@ interface ChatMessage {
   sentAt: string;
   openDocuments: OpenDocument[] | null;
   focusedDocumentId: string | null;
+  selection: ChatSelection | null;
   receivedAt: string | null;
+}
+
+interface ChatSelection {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  text: string | null;
 }
 
 const MAX_HISTORY = 1000;
@@ -71,6 +80,8 @@ class FakeChat {
   private readonly pages: Page[] = [];
   /** 送る入口（chat_send）に届いた文。 */
   readonly sent: string[] = [];
+  /** 「エージェントに知らせる」の入口（chat_notify）に届いた文書と範囲。 */
+  readonly notified: { documentId: string; selection: ChatSelection | null }[] = [];
   /** 本体が受け取った時刻（人のメッセージの sentAt）。 */
   now = "2026-11-29T10:15:30+09:00";
   /** 人が送ったときの手がかり（開いている文書と、人が選んでいる文書）。 */
@@ -122,6 +133,7 @@ class FakeChat {
     const tabs = new FakeTabs(files);
     await tabs.attach(page, {
       chat_send: call("chat_send"),
+      chat_notify: call("chat_notify"),
       chat_messages: call("chat_messages"),
       chat_presence: call("chat_presence"),
       chat_panel_settings: call("chat_panel_settings"),
@@ -177,6 +189,7 @@ class FakeChat {
       sentAt,
       openDocuments: human ? [...this.open] : null,
       focusedDocumentId: human ? this.focused : null,
+      selection: null,
       receivedAt: null,
     };
   }
@@ -205,6 +218,19 @@ class FakeChat {
         if (n > 10000) return { error: `text は 10000 文字までにしてください（${n} 文字）。` };
         const message = this.push(this.make({ kind: "human" }, text, this.now));
         // 本体は、履歴に入ったことをすべてのウィンドウにも知らせる（送る入口の応答とは別に届く）。
+        setTimeout(() => void this.broadcast("chat-message-added", message), 0);
+        return { value: message };
+      }
+      case "chat_notify": {
+        const documentId = String(a.documentId);
+        const selection = (a.selection ?? null) as ChatSelection | null;
+        this.notified.push({ documentId, selection });
+        if (this.sendError !== null) return { error: this.sendError };
+        const message = this.push({
+          ...this.make({ kind: "human" }, "", this.now),
+          focusedDocumentId: documentId,
+          selection,
+        });
         setTimeout(() => void this.broadcast("chat-message-added", message), 0);
         return { value: message };
       }

@@ -4,6 +4,7 @@ import { AGENT_SESSION_ENDED, AGENT_SESSION_STARTED } from "../agent-edits/backe
 
 /** 本体のコマンドの名前（src-tauri/src/commands/chat.rs）。 */
 export const CHAT_SEND = "chat_send";
+export const CHAT_NOTIFY = "chat_notify";
 export const CHAT_MESSAGES = "chat_messages";
 export const CHAT_PRESENCE = "chat_presence";
 export const CHAT_PANEL_SETTINGS = "chat_panel_settings";
@@ -11,6 +12,8 @@ export const CHAT_SET_PANEL_SETTINGS = "chat_set_panel_settings";
 
 /** メニューの「チャット」で、本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
 export const MENU_CHAT = "menu-chat";
+/** メニューの「編集」の「エージェントに知らせる」で、本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
+export const MENU_NOTIFY_AGENT = "menu-notify-agent";
 
 /** 本体がすべてのウィンドウに送るイベント（src-tauri/src/commands/chat.rs）。 */
 export const CHAT_MESSAGE_ADDED = "chat-message-added";
@@ -27,6 +30,19 @@ export interface OpenDocument {
   path: string | null;
 }
 
+/**
+ * 本文なしのメッセージに付ける、送った時点にエディタで選んでいた範囲（本体の `ChatSelection`。docs/spec/chat.md の
+ * 「選んでいる範囲」）。行と列は 1 から、列は Unicode のコードポイントで数える。`end` は最後の文字の直後の位置。
+ */
+export interface ChatSelection {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  /** 範囲の文字そのまま。10000 文字を超えるときは null。 */
+  text: string | null;
+}
+
 /** チャットの 1 件のメッセージ（本体の `ChatMessage`。docs/spec/chat.md の「メッセージ」）。 */
 export interface ChatMessage {
   messageId: string;
@@ -37,6 +53,8 @@ export interface ChatMessage {
   /** 人のメッセージを送った時点で開いていた文書。エージェントのメッセージは null。 */
   openDocuments: OpenDocument[] | null;
   focusedDocumentId: string | null;
+  /** 本文なしのメッセージ（`text` が空）のときだけ、選んでいた範囲。ほかは null。 */
+  selection: ChatSelection | null;
   /** 受け取り済みになった時刻。まだなら・エージェントのメッセージは null。 */
   receivedAt: string | null;
 }
@@ -74,6 +92,11 @@ type Unlisten = () => void;
 export interface ChatBackend {
   /** `text` を送る。本体が履歴に入れたメッセージを返す。送れなければ本体の説明の文で失敗する。 */
   send(text: string): Promise<ChatMessage>;
+  /**
+   * 「エージェントに知らせる」: 文書 `documentId` と選んでいる範囲 `selection`（なければ null）を、本文なしの
+   * メッセージとして送る。本体が履歴に入れたメッセージを返す。受け付けられなければ本体の説明の文で失敗する。
+   */
+  notify(documentId: string, selection: ChatSelection | null): Promise<ChatMessage>;
   /** 本体の履歴（古い順）。 */
   messages(): Promise<ChatMessage[]>;
   presence(): Promise<ChatPresence>;
@@ -90,6 +113,7 @@ export interface ChatBackend {
 /** Tauri の IPC で本体とやりとりする。 */
 export const tauriChatBackend: ChatBackend = {
   send: (text) => invoke<ChatMessage>(CHAT_SEND, { text }),
+  notify: (documentId, selection) => invoke<ChatMessage>(CHAT_NOTIFY, { documentId, selection }),
   messages: () => invoke<ChatMessage[]>(CHAT_MESSAGES),
   presence: () => invoke<ChatPresence>(CHAT_PRESENCE),
   panelSettings: () => invoke<ChatPanelState>(CHAT_PANEL_SETTINGS),

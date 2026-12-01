@@ -1,4 +1,5 @@
 import { canSubmit, counterText, countChars, MAX_TEXT_CHARS } from "./format";
+import { isNotifyAgentKey } from "../chat/notify";
 
 let nextId = 1;
 /** 読み上げの説明（`aria-describedby`）でつなぐ要素の ID。 */
@@ -139,6 +140,8 @@ export function createCommentField({
       return;
     }
     if (event.key !== "Enter") return;
+    // Cmd+Shift+Enter はメニューの「エージェントに知らせる」に任せる（付けない・送らない）。
+    if (isNotifyAgentKey(event)) return;
     if (submitOn === "mod-enter") {
       if (!event.metaKey || event.ctrlKey || event.altKey) return;
     } else if (event.shiftKey || event.ctrlKey || event.altKey) {

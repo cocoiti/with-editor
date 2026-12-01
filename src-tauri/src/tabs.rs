@@ -298,6 +298,9 @@ pub fn update_menu<R: Runtime>(app: &AppHandle<R>, front: Option<&str>) {
     // 「チャット」は、前にあるウィンドウが文書のウィンドウ（タブが 0 個のフォルダのウィンドウを含む）のときだけ押せる
     // （docs/spec/chat.md の「出す・隠す」）。
     menu::set_chat_item_enabled(app, front.is_some());
+    // 「エージェントに知らせる」は、前にあるウィンドウが選んでいるタブのある文書のウィンドウのときだけ押せる
+    // （docs/spec/chat.md の「エージェントに知らせる」）。
+    menu::set_notify_agent_enabled(app, menu::notify_agent_enabled(front, empty));
 }
 
 /// ウィンドウ `label` の選んでいるタブの文書が名称未設定の文書か。

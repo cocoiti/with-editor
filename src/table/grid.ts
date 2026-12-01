@@ -28,6 +28,7 @@ import {
   type Table,
 } from "./table";
 import { t } from "../i18n";
+import { isNotifyAgentKey } from "../chat/notify";
 
 /** 表の大きさ（docs/spec/table.md の「表の表示」）。 */
 export const HEADER_HEIGHT = 24;
@@ -653,6 +654,8 @@ export function createTableView({
       else undo();
       return;
     }
+    // Cmd+Shift+Enter はメニューの「エージェントに知らせる」に任せる（編集中の値を確定しない）。
+    if (isNotifyAgentKey(event)) return;
     if (editing) {
       if (event.key === "Enter") {
         handled();

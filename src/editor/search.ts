@@ -30,6 +30,7 @@ import {
   runScopeHandlers,
 } from "@codemirror/view";
 import { t } from "../i18n";
+import { isNotifyAgentKey } from "../chat/notify";
 
 /**
  * CodeMirror の文言（`EditorState.phrases`）の日本語。検索・置換の欄の文言は docs/spec/editor.md の「検索」。
@@ -453,6 +454,8 @@ class FindPanel implements Panel {
     // IME で変換している間の Enter・Esc は変換の確定・取り消しにする。Safari（WKWebView）では変換を Enter で確定した
     // ときに key が "Enter"・keyCode が 229 の keydown が来るので、key ではなく keyCode で Enter を見る。
     if (composing(event)) return;
+    // Cmd+Shift+Enter はメニューの「エージェントに知らせる」に任せる（検索・置換しない）。
+    if (isNotifyAgentKey(event)) return;
     if (runScopeHandlers(this.view, event, "search-panel")) {
       event.preventDefault();
     } else if (event.keyCode === 13 && event.target === this.searchField) {
