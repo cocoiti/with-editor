@@ -36,7 +36,7 @@ CI（`.github/workflows/ci.yml`）のジョブ:
 | `linux-app` | `ubuntu-latest`（Docker） | `make check-linux`・`make e2e-app-linux` |
 | `launch` | `macos-15`（GUI のセッション） | `make check-launch`・`make e2e-app`・`make check-release-app` |
 
-どのジョブも GitHub がホストする runner で動かし、自前の runner には頼らない（APP-144）。リリースは `.github/workflows/release.yml`（タグの push、`macos-15`、手順は `docs/release.md`）。
+どのジョブも GitHub がホストする runner で動かし、自前の runner には頼らない（APP-144）。リリースは `.github/workflows/release.yml`（タグの push、`macos-15`、手順は `docs/release.md`）。リリースを出すときは、プロジェクトのスキル `.claude/skills/release`（rc と正式の版の流れ）に従う。
 
 受け入れテスト:
 
