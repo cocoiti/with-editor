@@ -25,6 +25,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 
 ### 対象 OS
 - 対象は macOS だけ。Windows は扱わない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
+- 動く macOS の最低の版は 11（Big Sur）。Apple シリコンの Mac が動く最初の版で、`src-tauri/tauri.conf.json` の `bundle.macOS.minimumSystemVersion`（`11.0`）に設定し、アプリの `Info.plist` の `LSMinimumSystemVersion` に入る。README（英語・日本語）とマニュアルの「入れ方」（英語・日本語）に同じ版を書く。実際に確かめたのは CI の `macos-15` と手元の macOS 26 で、それより古い版では確かめていない（仮定。Tauri 2 の既定は `10.13` だが Apple シリコン向けのビルドは 11 より古い版では動かないため 11.0 にする）
 - 開発用のビルド（下の「開発用のビルドのテストの口」）は、本物のアプリの流れを確かめる E2E のために Linux（WebKitGTK）でもビルドして起動できる。Linux 向けには配らない（配る物は下の「配る物」の macOS の DMG だけ）
 - Linux の開発用のビルドでは、macOS の部品に頼る機能（シート（NSAlert）・ファイルやフォルダを選ぶ画面・ファイルのブックマークでの追いかけ・システムの色・アクセシビリティの API での操作など）は、何もしないか Tauri の既定の動きになる。これらの機能の振る舞いはこの SPEC の macOS での振る舞いだけを定め、Linux では確かめない（仮定）。ウィンドウの中の画面・本体との IPC・MCP・文書の扱いは macOS と同じに動く
 - Linux の開発用のビルドの表示の言語（下の「表示の言語」）は、macOS の優先する言語の一覧の代わりに、ロケールの環境変数の `LANGUAGE`（`:` で区切った一覧）、続けて `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に値のあるものを並べた一覧で、同じ決め方で決める
@@ -604,3 +605,4 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-157**: リポジトリに `src-tauri/icons/icon.svg` があり、`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたファイルがすべて `src-tauri/icons/` にあり、各 PNG の幅と高さが名前のとおり（`32x32.png` は 32×32、`128x128.png` は 128×128、`128x128@2x.png` は 256×256）で、`icon.icns` に 16×16 と 512×512 の像が入っている
 - **APP-158**: APP-128 の DMG を開いたとき、その `with-editor.app` の `Contents/Resources/icon.icns` の中身がリポジトリの `src-tauri/icons/icon.icns` と同じで、`Info.plist` の `CFBundleIconFile` がそのファイル（`icon.icns` か拡張子を除いた `icon`）を指す
 - **APP-159**: DMG か Homebrew の cask で入れたアプリを、ライトとダークの外観のそれぞれで、Finder（アイコンの表示とリストの表示）・Dock・Cmd+Tab・「with-editor について」の枠で見たとき、白の角丸の正方形の地に、墨の色の「W」と紫の「E」の二文字のアイコンが出て、16px のリストの表示でも「WE」と読める（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-160**: `src-tauri/tauri.conf.json` の `bundle.macOS.minimumSystemVersion` があり、README.md・README.ja.md・`docs/manual/en/install.md`・`docs/manual/ja/install.md` のどれにも、その版の主の番号（`11.0` なら `macOS 11`）が書かれている

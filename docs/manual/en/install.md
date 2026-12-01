@@ -1,6 +1,6 @@
 # Install
 
-with-editor runs on Macs with Apple silicon (M1 or later). There is no version for Intel Macs.
+with-editor runs on Macs with Apple silicon (M1 or later) that run macOS 11 (Big Sur) or later. There is no version for Intel Macs. macOS 11 is the minimum version set in the app (`minimumSystemVersion`); we have tested on macOS 15 and 26.
 
 with-editor isn’t signed or notarized by Apple. As is, macOS (Gatekeeper) blocks the downloaded app when you open it. After installing, and before opening it for the first time, run the following in Terminal to remove the quarantine attribute (the mark macOS puts on downloaded files). Removing it lets the app open without Gatekeeper blocking it (the same for both ways of installing).
 

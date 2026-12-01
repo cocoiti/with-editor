@@ -641,3 +641,26 @@ fn app_144_reader_finds_self_hosted_runner() {
         ]
     );
 }
+
+#[test]
+fn app_160_minimum_macos_version_matches_readmes_and_manuals() -> anyhow::Result<()> {
+    let root = repo_root();
+    let config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("src-tauri/tauri.conf.json"))?)?;
+    let minimum = config["bundle"]["macOS"]["minimumSystemVersion"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("bundle.macOS.minimumSystemVersion がない"))?;
+    let major = minimum.split('.').next().unwrap_or_default();
+    assert!(!major.is_empty(), "最低の版が読めない: {minimum}");
+    let needle = format!("macOS {major}");
+    for file in [
+        "README.md",
+        "README.ja.md",
+        "docs/manual/en/install.md",
+        "docs/manual/ja/install.md",
+    ] {
+        let text = fs::read_to_string(root.join(file))?;
+        assert!(text.contains(&needle), "{file} に「{needle}」がない");
+    }
+    Ok(())
+}

@@ -16,7 +16,7 @@
 - 文書のウィンドウのチャットの欄でエージェントに頼み、コメントで範囲について相談できる
 - 開いている文書のファイルを Claude Code が裏で書き換えないようにする（[フック](docs/manual/ja/claude-code-hook.md)）
 
-保存できるのはあなただけです。エージェントは保存できず、未保存の変更があるかを知らされます。動くのは Apple シリコンの Mac（macOS のみ）です。
+保存できるのはあなただけです。エージェントは保存できず、未保存の変更があるかを知らされます。動くのは Apple シリコンの Mac（macOS のみ）の macOS 11（Big Sur）以降です。確かめたのは macOS 15 と 26 です。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/agent-edits-dark.png">
@@ -82,7 +82,7 @@ Streamable HTTP に対応したほかのクライアントも、同じ URL と `
 
 **macOS が「壊れている」「開けない」と言う。** `xattr -dr com.apple.quarantine /Applications/with-editor.app` を流してからもう一度開いてください。
 
-**Intel の Mac・Windows・Linux で動く？** 動きません。Apple シリコンの Mac だけです。
+**Intel の Mac・Windows・Linux で動く？** 動きません。macOS 11 以降の Apple シリコンの Mac だけです。
 
 **エージェントがつながらない（401・403・ポートのエラー）。** [トラブルの対処](docs/manual/ja/troubleshooting.md)を見てください。トークンを作り直したら登録し直しが要ります。
 
@@ -95,6 +95,10 @@ Streamable HTTP に対応したほかのクライアントも、同じ URL と `
 ## エージェント向け
 
 with-editor の MCP サーバを使う AI エージェントは、まず [docs/agents.ja.md](docs/agents.ja.md)（英語が正: [docs/agents.md](docs/agents.md)）を読んでください。要点: これらの文書は人間が開いていて、今も入力している最中かもしれません。1 つの MCP のセッションを使い回し、終わったら `DELETE /mcp` で終える。まず `list_documents` を呼ぶ。`read_document` で読み、編集のときはその `version` を `baseVersion` に渡す。`CONFLICT` なら読み直す。保存はできず、開いている文書のファイルを直接書き換えない。
+
+## フィードバック
+
+初めての版なので、粗いところがあるはずです。不具合や要望は [GitHub の Issues](https://github.com/cocoiti/with-editor/issues) へお寄せください。
 
 ## ライセンス
 

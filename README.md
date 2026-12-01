@@ -16,7 +16,7 @@ This README is written in English; [README.ja.md](README.ja.md) is its Japanese 
 - Talk to agents in a chat panel on the document window, and discuss ranges of text through comments
 - Keep Claude Code from overwriting the files of open documents behind your back ([hook](docs/manual/en/claude-code-hook.md))
 
-Only you can save. Agents can’t save; they are told whether a document has unsaved changes. The app runs on Macs with Apple silicon (macOS only).
+Only you can save. Agents can’t save; they are told whether a document has unsaved changes. The app runs on Macs with Apple silicon (macOS only), on macOS 11 (Big Sur) or later; we have tested it on macOS 15 and 26.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/agent-edits-dark.png">
@@ -82,7 +82,7 @@ Each agent name gets one fixed color (from a set of eight) for as long as the ap
 
 **macOS says the app is damaged or can’t be opened.** Run `xattr -dr com.apple.quarantine /Applications/with-editor.app` and open it again.
 
-**Does it run on Intel Macs, Windows, or Linux?** No. Apple silicon Macs only.
+**Does it run on Intel Macs, Windows, or Linux?** No. Apple silicon Macs running macOS 11 or later only.
 
 **The agent can’t connect (401, 403, or a port error).** See [Troubleshooting](docs/manual/en/troubleshooting.md). After regenerating the token you have to register again.
 
@@ -95,6 +95,10 @@ Each agent name gets one fixed color (from a set of eight) for as long as the ap
 ## For agents
 
 If you are an AI agent using the with-editor MCP server, read [docs/agents.md](docs/agents.md) first. In short: a human has these documents open and may be typing right now. Reuse one MCP session and end it with `DELETE /mcp`; start with `list_documents`; read with `read_document` and pass its `version` as `baseVersion` when you edit; on `CONFLICT`, read again. You can’t save, and don’t rewrite open documents’ files directly.
+
+## Feedback
+
+This is the first release, so rough edges are likely. Please report bugs and requests in [GitHub Issues](https://github.com/cocoiti/with-editor/issues).
 
 ## License
 

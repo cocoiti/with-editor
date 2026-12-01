@@ -234,8 +234,8 @@ def chat(app, path, raw):
         "insert_text",
         documentId=document["documentId"],
         baseVersion=document["version"],
-        after="| 3    | Review feedback        |",
-        text="\n| 4    | Public launch          |",
+        after="| 3    | Review feedback          |",
+        text="\n| 4    | Public launch            |",
     )
     agent.tool("post_chat_message", text="Done. I added a week 4 row (Public launch) to the schedule. I'll tighten the Risks section next.")
     app.wd.wait("return document.querySelector('.chat-history').innerText.includes('Done.')", "返事が出る")
@@ -254,7 +254,7 @@ def table(app, path, raw):
         baseVersion=table_data["version"],
         cells=[
             {"row": 4, "column": 3, "oldValue": "15", "value": "6"},
-            {"row": 4, "column": 4, "oldValue": "4.1", "value": "4.4"},
+            {"row": 4, "column": 6, "oldValue": "", "value": "Fix shipped"},
         ],
     )
     settle(2.5)

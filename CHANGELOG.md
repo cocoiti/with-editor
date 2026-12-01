@@ -1,67 +1,68 @@
 # Changelog
 
-このプロジェクトの利用者に関わる変更をここに書きます。
+Changes that matter to users of this project are listed here. The changelog is in English only.
 
-形は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に従います（0.x の間は、機能を足すたびに minor を上げます）。
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (while the version is 0.x, the minor version goes up with each new feature).
 
 ## [Unreleased]
 
 ### Added
 
-#### エディタ
+#### Editor
 
-- Markdown・テキストのファイルを開いて編集できる。Markdown のハイライト・行番号・行の折り返し・検索と置換（次／前を検索・選択部分を検索に使用・一致の数）・人間の取り消しがある
-- 拡張子に関係なくテキストのファイルを開ける。バイナリのファイルは開けないと知らせる
-- 開くときに文字コードを推測し、保存は開いたときの文字コードと改行コードのまま書く。文字コードを指定して開き直せる
-- 改行コードが混ざったファイルを帯で知らせる。下端の欄に行と列・改行コード・文字コードを出す
-- CSV・TSV のファイルを表のセルで表示・編集できる
-- Markdown の文書のプレビューを横（または切り替え）に出す。Mermaid のコードブロックを図に描き、リンクを開き、文書のフォルダの画像を出す。エディタとプレビューのスクロールが連動する
-- 1 つのウィンドウで複数のファイルをタブで開ける。フォルダを開き、サイドバーのファイルの一覧から開ける
-- 「プリント…」（Cmd+P）で印刷できる
-- フォントと文字の大きさの設定、Cmd++／Cmd+-／Cmd+0 での文字の拡大・縮小、行の折り返しの切り替えがある
-- 画面の色が macOS のアクセントカラー・強調表示色・外観（ライト／ダーク）に従う
-- 通知の一覧に通知が残る。帯と通知を VoiceOver が読み上げ、「視差効果を減らす」「コントラストを上げる」の設定に合わせる。F6 で欄を移れる
+- Open and edit Markdown and text files. Includes Markdown highlighting, line numbers, line wrapping, Find and Replace (find next/previous, use selection for find, match count), and the human's undo
+- Open any text file regardless of its extension. Binary files are refused with a notice
+- The encoding is guessed when a file is opened, and saving writes the file with the encoding and line endings it was opened with. You can reopen a file with a chosen encoding
+- A banner warns about files with mixed line endings. The bottom bar shows the line and column, line endings, and encoding
+- CSV and TSV files are shown and edited as table cells
+- Show a Markdown preview beside the editor (or switch to it). It draws Mermaid code blocks as diagrams, opens links, and shows images from the document’s folder. The editor and the preview scroll together
+- Open several files in tabs in one window. Open a folder and open files from the sidebar file list
+- Print with “Print…” (Cmd+P)
+- Settings for the font and text size, zooming text with Cmd++, Cmd+-, and Cmd+0, and a line wrapping toggle
+- The colors follow the macOS accent color, highlight color, and appearance (light or dark)
+- Notices are kept in a notice list. Banners and notices are read aloud by VoiceOver, and the app follows the “Reduce motion” and “Increase contrast” settings. F6 moves between areas
 
-#### ファイル
+#### Files
 
-- 「開く…」「新規作成」「フォルダを開く…」「最近使った項目を開く」がある。Finder の「このアプリケーションで開く」・ダブルクリック・Dock へのドロップ・`open -a`・ウィンドウへのドロップでも開ける。複数をまとめて開ける
-- 新規作成（Cmd+N）は名称未設定の文書をすぐ開き、最初の保存で場所と名前を決める
-- 保存は人間が保存したときだけ行う（自動保存はしない）。閉じる・終了のときに未保存の変更を確かめる。「すべて保存」「別名で保存…」「複製…」「名称変更…」「移動…」「最後に保存した版に戻す」がある
-- アプリの外での変更を取り込む。未保存の間の外部の変更は、自分の変更と重ならなければ取り込み、重なるときだけ帯で選ばせる。保存の前に上書きを確かめる
-- ファイルがなくなったら帯で通知、別の場所に保存できる。アプリの外で名前を変えた・移動したファイルを追いかける
-- 未保存の変更を控えに書き、正しく終わらなかったあとの起動で復元を尋ねる
-- 終了のときのウィンドウとタブを、macOS の設定に合わせて次の起動で開き直す
-- 開けない・保存できないことを、始めたウィンドウのシートで知らせる
+- “Open…”, “New”, “Open Folder…”, and “Open Recent” are available. Files also open from Finder’s “Open With”, by double-clicking, by dropping onto the Dock, with `open -a`, and by dropping onto a window. You can open several at once
+- New (Cmd+N) opens an untitled document right away, and the first save chooses the location and name
+- Files are saved only when the human saves (there is no autosave). Unsaved changes are checked for on close and quit. “Save All”, “Save As…”, “Duplicate…”, “Rename…”, “Move…”, and “Revert to Last Saved” are available
+- Changes made outside the app are picked up. While you have unsaved changes, an outside change is merged if it does not overlap yours, and a banner asks you to choose only when it does. Overwrites are checked before saving
+- When a file disappears, a banner tells you and you can save it elsewhere. The app follows files that were renamed or moved outside the app
+- Unsaved changes are kept in a backup, and the next launch after an unclean exit asks whether to restore them
+- The windows and tabs open at quit are reopened at the next launch, following the macOS setting
+- Failures to open or save are shown in a sheet on the window that started the action
 
-#### エージェント（MCP）
+#### Agents (MCP)
 
-- アプリに MCP サーバを内蔵し、`http://127.0.0.1:{ポート}/mcp`（Streamable HTTP）でトークンと Host・Origin の検査付きで待ち受ける。接続情報のウィンドウに、URL・トークン・Claude Code に登録するコマンドを出す
-- ポートの変更とトークンの作り直しができる（作り直す前に確かめる）
-- エージェントは開いている文書の一覧（人間が選んでいる文書を含む）・読み取り・目次を得て、テキストの置き換え・挿入・節の置き換えができる。文書はパスか、パスが変わっても変わらない文書の ID で指せる
-- 表の文書は、表として読み、セルの書き換えと行・列の挿入と削除ができる
-- 読み取りの結果に版を返し、エージェントが読んだあとに人間などが変えた範囲に重なる書き込みを断れる
-- エージェントには未保存かどうかを知らせる（エージェントは保存できない）
-- Claude Code の PreToolUse のフックで、開いている文書への `Edit`・`Write` などを止め、MCP のツールに誘導する
+- The app has a built-in MCP server listening at `http://127.0.0.1:{port}/mcp` (Streamable HTTP), with a token and Host and Origin checks. The connection info window shows the URL, the token, and the command to register it with Claude Code
+- You can change the port and regenerate the token (you are asked to confirm before regenerating)
+- Agents can list the open documents (including the one the human has selected), read them, get their outline, and replace text, insert text, and replace sections. A document can be addressed by its path or by a document ID that does not change when the path changes
+- Table documents are read as tables, and agents can rewrite cells and insert and delete rows and columns
+- Read results include a version, so a write that overlaps a range changed by the human or others after the agent read it can be rejected
+- Agents are told whether a document has unsaved changes (agents cannot save)
+- A Claude Code PreToolUse hook blocks `Edit`, `Write`, and similar tools on open documents and points agents to the MCP tools
 
-#### エージェントの編集
+#### Agent edits
 
-- 接続中のエージェントの一覧、エージェントのカーソルと編集の強調、エージェントの編集の一覧を出す
-- エージェントの編集を 1 件ずつ確認・取り消せる。キーボードでも操作でき、VoiceOver で読み上げる
-- 選んでいないタブの文書にエージェントの編集が入ったら、タブに印を出す
-- アプリの外での変更も「アプリの外」の編集として一覧に出し、取り消せる
+- Shows the list of connected agents, each agent’s cursor and edit highlights, and the list of agent edits
+- You can review or revert agent edits one at a time. They work from the keyboard and are read aloud by VoiceOver
+- A mark appears on a tab when an agent edits a document in a tab that is not selected
+- Changes made outside the app also appear in the list as “outside the app” edits, and can be reverted
 
-#### チャットとコメント
+#### Chat and comments
 
-- 文書のウィンドウの右端のチャットの欄（Ctrl+Cmd+I で出す・隠す）からエージェントにメッセージを送り、やり取りを見る。エージェントは MCP のツールか、イベントの流れ（`/events` の SSE）で受け取る
-- 本文の範囲にコメントのスレッドを付け、返信・解決できる。エージェントも MCP のツールとイベントの流れで読み書きする
+- Send messages to agents and see the conversation in the chat panel at the right edge of a document window (Ctrl+Cmd+I shows or hides it). Agents receive them through an MCP tool or the event stream (`/events` SSE)
+- Attach comment threads to ranges of text, reply to them, and resolve them. Agents read and write them through MCP tools and the event stream too
 
-#### アプリ
+#### App
 
-- 開始ウィンドウ・設定のウィンドウ・MCP の接続情報のウィンドウがある。標準のメニュー（with-editor について・サービス・隠す・ヘルプ）がある
-- アプリの ID を `local.with-editor.desktop` にした。前の版（`local.with-editor.app`）のデータのフォルダがあれば、初めての起動で写して引き継ぐ
-- Claude Code のフックのスクリプトをアプリに同梱した（`/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`）
-- MIT ライセンスで公開し、0.1 から自分以外の人にも Homebrew の tap と GitHub Releases で配る前提にした。署名・公証はしていないため、ダウンロードしたアプリは quarantine の属性を外してから開く
-- Apple シリコンの Mac 向けの DMG を GitHub Releases で配り、Homebrew の cask（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor`）でもインストールできるようにした。署名・公証をしていないので、初めて開く前に quarantine の属性を外す
-- ターミナルから `wedt [ファイル|フォルダ ...]` でファイル・フォルダを開けるコマンド `wedt` をアプリに同梱した。Homebrew の cask で入れると PATH に入る。DMG で入れたときはシンボリックリンクを作る（マニュアルの「インストール」）
+- There is a start window, a settings window, and an MCP connection info window. The standard menus (About with-editor, Services, Hide, Help) are available
+- The app ID is now `local.with-editor.desktop`. If the data folder of the previous version (`local.with-editor.app`) exists, it is copied over and carried forward on the first launch
+- The Claude Code hook script is bundled with the app (`/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`)
+- Released under the MIT license, and from 0.1 distributed to people other than the author through a Homebrew tap and GitHub Releases. The app is not signed or notarized, so remove the quarantine attribute from the downloaded app before opening it
+- A DMG for Apple silicon Macs is distributed on GitHub Releases, and the app can also be installed with a Homebrew cask (`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`, then `brew install --cask with-editor`). Because the app is not signed or notarized, remove the quarantine attribute before the first launch
+- The app bundles the `wedt` command, which opens files and folders from Terminal with `wedt [file|folder ...]`. A Homebrew cask install puts it on your PATH. For a DMG install, you create a symbolic link (see “Install” in the manual)
+- Requires macOS 11 (Big Sur) or later on a Mac with Apple silicon. Tested on macOS 15 and 26
 
 [Unreleased]: https://github.com/cocoiti/with-editor/commits/main

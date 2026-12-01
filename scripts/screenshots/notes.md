@@ -10,11 +10,11 @@ A short plan for the beta launch of the Orchard mobile app.
 
 ## Schedule
 
-| Week | Milestone              |
-| ---- | ---------------------- |
+| Week | Milestone                |
+| ---- | ------------------------ |
 | 1    | Invite the first testers |
-| 2    | Fix the top crashes    |
-| 3    | Review feedback        |
+| 2    | Fix the top crashes      |
+| 3    | Review feedback          |
 
 ## Risks
 
