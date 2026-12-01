@@ -479,7 +479,11 @@ async fn app_072_relaunch_restores_window_frame_tabs_and_documents_from_session_
     let home = Home::new()?;
     let a = home.write_doc("a.md", "エー\n")?;
     let b = home.write_doc("b.md", "ビー\n")?;
-    write_session(&home, (100.0, 80.0, 1000.0, 700.0), &[&a, &b], 1)?;
+    // 枠は画面の見える範囲に収まらないと 960×720 で中央に開く（APP-080）。SPEC の 1000×700 は例で、ホストの runner の
+    // macOS の画面（1024×768 ほど）には収まらない。session.json は起動の前に書くので画面の大きさを読めず、小さな画面にも
+    // 収まる 800×560 にする（Linux の仮想の画面は 1920×1080）。
+    const FRAME: (f64, f64, f64, f64) = (100.0, 80.0, 800.0, 560.0);
+    write_session(&home, FRAME, &[&a, &b], 1)?;
     assert_eq!(
         fs::metadata(home.session_file())?.permissions().mode() & 0o777,
         0o600
@@ -505,10 +509,16 @@ async fn app_072_relaunch_restores_window_frame_tabs_and_documents_from_session_
     )
     .await?;
     let (x, y, width, height) = wd.frame(&label).await?;
-    for (got, want) in [(x, 100.0), (y, 80.0), (width, 1000.0), (height, 700.0)] {
+    let (want_x, want_y, want_width, want_height) = FRAME;
+    for (got, want) in [
+        (x, want_x),
+        (y, want_y),
+        (width, want_width),
+        (height, want_height),
+    ] {
         assert!(
             (got - want).abs() <= 1.0,
-            "位置 (100, 80)・大きさ 1000×700: ({x}, {y}) {width}×{height}"
+            "位置 ({want_x}, {want_y})・大きさ {want_width}×{want_height}: ({x}, {y}) {width}×{height}"
         );
     }
     let handles = wd.handles().await?;
