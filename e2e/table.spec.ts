@@ -663,12 +663,21 @@ const P_TSV = readFileSync(new URL("./fixtures/p.tsv", import.meta.url), "utf8")
 const W_LONG = "とても長い日本語の商品の名前です";
 const wTsv = (a2: string) => `商品\t数\tメモ\n${a2}\t1\t\n`;
 
-/** 値をセルの文字（13px）で 1 行で描いた幅に左右の余白 16px を足して切り上げた幅（docs/spec/table.md の「列の幅」）。 */
+/**
+ * 値をセルの文字（13px）で 1 行で描いた幅に左右の余白 16px を足して切り上げた幅（docs/spec/table.md の「列の幅」）。
+ * canvas の測りは DOM の描画（lang による CJK の字体の選び方）とずれることがあるので、セルと同じ見た目の要素で測る。
+ */
 async function valueWidth(page: Page, value: string): Promise<number> {
   return page.evaluate((v) => {
-    const context = document.createElement("canvas").getContext("2d")!;
-    context.font = "13px -apple-system, BlinkMacSystemFont, sans-serif";
-    return Math.ceil(context.measureText(v).width + 16);
+    const probe = document.createElement("span");
+    probe.className = "table-cell";
+    probe.style.cssText =
+      "position:absolute;visibility:hidden;width:auto;padding:0;border:0;overflow:visible;text-overflow:clip";
+    probe.textContent = v;
+    (document.querySelector(".table-view") ?? document.body).append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return Math.ceil(width + 16);
   }, value);
 }
 
