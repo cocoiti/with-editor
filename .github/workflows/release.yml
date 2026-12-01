@@ -2,8 +2,9 @@ name: Release
 
 # アプリの配布（docs/spec/app.md の「配布」、手順は docs/release.md）。
 # タグ v* の push か、タグを指定した手での実行（workflow_dispatch）で、GitHub がホストする macOS（Apple シリコン）の
-# runner（macos-15）でアプリと DMG をビルドし、確かめてから GitHub Releases に上げる。正式の版のタグなら
-# Homebrew の tap の cask を更新する。理由は docs/adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md。
+# runner（macos-15）でアプリと DMG をビルドし、確かめてから GitHub Releases に上げる（試しのタグは公開のプレリリース）。
+# 続けて Homebrew の tap の cask を更新する（正式の版のタグは Casks/with-editor.rb、試しのタグは Casks/with-editor@rc.rb）。
+# 理由は docs/adr/2026-12-01-rc-tags-public-prerelease-with-rc-cask.md。
 on:
   push:
     tags: ["v*"]
@@ -94,7 +95,7 @@ jobs:
         # ウィンドウの一覧が取れない runner では、CI の launch のジョブと同じくウィンドウの確かめだけを飛ばして
         # ::warning:: を出し、プロセスの生死と MCP の応答で判定する（docs/adr/2026-11-30-launch-test-skips-window-check.md）。
         # このステップ自体は continue-on-error にしない（確かめていない物を配らない。
-        # docs/adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md）
+        # docs/adr/2026-12-01-rc-tags-public-prerelease-with-rc-cask.md）
         id: dist
         run: |
           dmg="target/release/bundle/dmg/with-editor_${{ steps.check.outputs.version }}_aarch64.dmg"
@@ -104,26 +105,27 @@ jobs:
           echo "sha256=$(cut -d ' ' -f 1 "$dmg.sha256")" >> "$GITHUB_OUTPUT"
 
       - name: GitHub Releases にリリースを作る
+        # 試しのタグも下書きにせず公開のプレリリースにする（with-editor@rc の cask が公開の URL から DMG を落とす）。
+        # プレリリースは GitHub の「Latest」にならない
         run: |
           set -- --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --verify-tag
-          if [ "${{ steps.check.outputs.draft }}" = true ]; then set -- "$@" --draft; fi
           if [ "${{ steps.check.outputs.prerelease }}" = true ]; then set -- "$@" --prerelease; fi
           gh release create "$TAG" "${{ steps.dist.outputs.dmg }}" "${{ steps.dist.outputs.dmg }}.sha256" "$@"
 
-      - name: cask を作る
-        if: steps.check.outputs.prerelease == 'false'
+      - name: cask を作る（正式の版のタグは with-editor、試しのタグは with-editor@rc）
         run: |
           cargo run -q -p with-editor-core --bin with-editor-release -- \
-            cask "${{ steps.check.outputs.version }}" "${{ steps.dist.outputs.sha256 }}" > "$RUNNER_TEMP/with-editor.rb"
+            cask "$TAG" "${{ steps.dist.outputs.sha256 }}" > "$RUNNER_TEMP/cask.rb"
 
-      - name: このリポジトリの cask（Casks/with-editor.rb）を main に push する
+      - name: このリポジトリの cask（Casks/with-editor.rb か Casks/with-editor@rc.rb）を main に push する
         # tap はこのリポジトリ自体（brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor）。
         # main の最新に cask を書いたコミットを作り、GITHUB_TOKEN（actions/checkout が残した資格情報。
         # permissions: contents: write）で push する。先に進んだ main とぶつかったら、取り込み直して 1 回だけやり直す。
-        # 失敗したら cask の中身をジョブの概要に出して失敗で終える（リリースはそのまま。手で直す手順は docs/release.md）
-        if: steps.check.outputs.prerelease == 'false'
+        # 失敗したら cask の中身をジョブの概要に出して失敗で終える（リリースはそのまま。手で直す手順は docs/release.md）。
+        # 正式の版と試しのタグで同じ手順を通り、書くファイル（CASK_PATH）と中身だけが違う。もう一方の cask は変えない
         env:
-          VERSION: ${{ steps.check.outputs.version }}
+          CASK_NAME: ${{ steps.check.outputs.cask_name }}
+          CASK_PATH: ${{ steps.check.outputs.cask_path }}
         run: |
           main="$RUNNER_TEMP/main"
           commit_cask() {
@@ -132,15 +134,15 @@ jobs:
             git fetch --no-tags --depth 1 origin main || return 1
             git worktree add --detach "$main" FETCH_HEAD || return 1
             mkdir -p "$main/Casks" || return 1
-            cp "$RUNNER_TEMP/with-editor.rb" "$main/Casks/with-editor.rb" || return 1
-            git -C "$main" add Casks/with-editor.rb || return 1
+            cp "$RUNNER_TEMP/cask.rb" "$main/$CASK_PATH" || return 1
+            git -C "$main" add "$CASK_PATH" || return 1
             if git -C "$main" diff --cached --quiet; then
-              echo "main の cask はすでに $VERSION になっている"
+              echo "main の $CASK_PATH はすでに $TAG の中身になっている"
               return 0
             fi
             git -C "$main" -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "chore: with-editor の cask を $VERSION にする" \
+              commit -m "chore: $CASK_NAME の cask を ${TAG#v} にする" \
               -m "$TAG のリリース（$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/${TAG}）の cask。" || return 1
             git -C "$main" push origin HEAD:refs/heads/main
           }
@@ -150,10 +152,10 @@ jobs:
           {
             echo "## cask を手で更新する"
             echo
-            echo "main への push に失敗したので、このリポジトリの Casks/with-editor.rb を次の中身にする（docs/release.md）。"
+            echo "main への push に失敗したので、このリポジトリの $CASK_PATH を次の中身にする（docs/release.md）。"
             echo
             echo '```ruby'
-            cat "$RUNNER_TEMP/with-editor.rb"
+            cat "$RUNNER_TEMP/cask.rb"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit 1

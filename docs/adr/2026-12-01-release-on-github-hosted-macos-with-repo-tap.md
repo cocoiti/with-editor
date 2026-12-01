@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-12-01-rc-tags-public-prerelease-with-rc-cask
 domain: app
 summary: リリースは GitHub がホストする macos-15 の runner でキャッシュを使わずに Tauri の CLI を直に使ってビルドし、タグと CHANGELOG の確かめと cask の中身はリポジトリの Rust のコマンド（with-editor-release）で作り、ディスクイメージの中のアプリを open -a で起動して確かめてから gh で GitHub Releases に上げる。tap は with-editor のリポジトリ自体にし、正式の版の cask（Casks/with-editor.rb）は GITHUB_TOKEN で main に直接コミットして push する
 related: [docs/spec/app.md, docs/release.md, .github/workflows/release.yml, crates/with-editor-core/src/release.rs, crates/with-editor-core/src/bin/with-editor-release.rs, scripts/release/check-dist.sh, src-tauri/tests/launch.rs, Makefile, docs/manual/ja/install.md, docs/manual/en/install.md]

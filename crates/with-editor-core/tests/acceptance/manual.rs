@@ -184,3 +184,27 @@ fn app_140_readmes_link_to_both_manuals_and_each_other_before_first_section() ->
     }
     Ok(())
 }
+
+#[test]
+fn app_162_install_pages_have_rc_cask_and_readmes_do_not() -> anyhow::Result<()> {
+    for lang in ["en", "ja"] {
+        let install = fs::read_to_string(manual_dir(lang).join("install.md"))?;
+        for command in [
+            "brew install --cask with-editor@rc",
+            "brew uninstall --cask with-editor@rc",
+        ] {
+            assert!(
+                install.contains(command),
+                "{lang}/install.md に {command} がない"
+            );
+        }
+    }
+    for readme in ["README.md", "README.ja.md"] {
+        let text = fs::read_to_string(repo_root().join(readme))?;
+        assert!(
+            !text.contains("with-editor@rc"),
+            "{readme} に with-editor@rc がある"
+        );
+    }
+    Ok(())
+}
