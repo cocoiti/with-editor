@@ -177,7 +177,7 @@ describe("createChatPanel", () => {
     expect(field.value).toBe("続き");
   });
 
-  it("送ったメッセージを 1 件だけ足し、受け取りの知らせで出し直す", async () => {
+  it("送ったメッセージを 1 件だけ足し、受け取りの通知で出し直す", async () => {
     const { panel, texts, emitReceived, state } = setup();
     panel.show();
     await panel.loaded;

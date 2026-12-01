@@ -855,7 +855,7 @@ export async function mountDocumentWindow(
     initial: restored?.chatPanel ?? chatDefault,
     setVisible: (element, width) => {
       layout.setChatPanel(element, width !== null);
-      // 知らせ（.toast）はエディタの側の右下に重ねる（docs/spec/app.md の「知らせ」）。
+      // 通知（.toast）はエディタの側の右下に重ねる（docs/spec/app.md の「通知」）。
       layout.element.style.setProperty("--chat-panel-width", `${width ?? 0}px`);
     },
     onChange: (state) => {

@@ -47,7 +47,7 @@ export interface ChatPanelOptions {
   initial: ChatPanelState;
   /**
    * 欄 `element` を、出す幅 `width`（px）で文書のウィンドウの枠に入れる。`width` が `null` なら外す。出している間に
-   * 出す幅が変わったときも呼ぶ（知らせをエディタの上に重ねるため）。
+   * 出す幅が変わったときも呼ぶ（通知をエディタの上に重ねるため）。
    */
   setVisible(element: HTMLElement, width: number | null): void;
   /** 欄を出した・隠した・幅を変え終えた（ドラッグを放した・←・→ を押した）ときに呼ばれる。 */
@@ -90,7 +90,7 @@ export interface ChatPanel {
 /**
  * 文書のウィンドウの右端のチャットの欄（docs/spec/chat.md の「チャットの欄」）。上端の見出しの行（`チャット` と隠す
  * ボタン）の下に、帯・履歴・送る欄を並べ、左端に幅を変える境目を置く。履歴と帯は、最初に出したときに本体から
- * 読み始め（知らせを受け取り始めてから読む）、そのあとは隠している間も知らせで出し直す。送る欄の打ちかけの文字は
+ * 読み始め（通知を受け取り始めてから読む）、そのあとは隠している間も通知で出し直す。送る欄の打ちかけの文字は
  * 欄が持ち、隠して出し直しても残す（ディスクにも本体にも書かない）。
  */
 export function createChatPanel({
@@ -173,7 +173,7 @@ export function createChatPanel({
     if (request === presenceRequest) banner.hidden = sessions + connections > 0;
   };
 
-  /** 本体の知らせを受け取り始めてから、履歴と接続の数を読む（読み始めてから届いた知らせを落とさない）。 */
+  /** 本体の通知を受け取り始めてから、履歴と接続の数を読む（読み始めてから届いた通知を落とさない）。 */
   let loading: Promise<void> | null = null;
   let resolveLoaded!: () => void;
   const loaded = new Promise<void>((resolve) => (resolveLoaded = resolve));

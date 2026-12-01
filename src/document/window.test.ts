@@ -2372,7 +2372,7 @@ describe("チャットの欄", () => {
     expect(win.chatPanel.element.parentElement).toBe(win.layout.element);
     expect(win.chatPanel.element.querySelector(".chat-panel-title")?.textContent).toBe("チャット");
     expect(document.activeElement).toBe(win.chatPanel.composer.field);
-    // 知らせはチャットの欄の左に出す。
+    // 通知はチャットの欄の左に出す。
     expect(win.layout.element.style.getPropertyValue("--chat-panel-width")).toBe("360px");
 
     menu.send(MENU_CHAT);
