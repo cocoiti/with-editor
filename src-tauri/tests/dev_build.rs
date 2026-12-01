@@ -166,10 +166,13 @@ async fn app_166_dev_build_register_command_uses_with_editor_dev_name() -> anyho
     wd.close().await
 }
 
-/// 最初のメニュー（アプリの名前のメニュー）の項目の題名。
+/// アプリのメニュー（アップルのメニューの次）の項目の題名。メニューバーの題名はバンドルの名前かプロセスの名前で
+/// （`cargo test` で組んだバンドルのないバイナリでは `with-editor`）、Tauri で付けた題名とは限らないので、位置で取る。
+const APP_MENU: &str = "@app";
+
 fn app_menu_titles(ax: &Ax, pid: u32) -> anyhow::Result<Vec<String>> {
     Ok(ax
-        .menu(pid, "with-editor Dev")?
+        .menu(pid, APP_MENU)?
         .iter()
         .filter_map(|item| item["title"].as_str().map(str::to_owned))
         .collect())
@@ -204,7 +207,7 @@ async fn app_167_dev_build_names_window_menu_and_about_panel_with_editor_dev_in_
             "「{want}」がない: {titles:?}"
         );
     }
-    ax.press_menu(app.pid(), "with-editor Dev", "with-editor Dev について")?;
+    ax.press_menu(app.pid(), APP_MENU, "with-editor Dev について")?;
     about_panel_names_app(&ax, &app).await?;
     wd.close().await
 }
@@ -240,7 +243,7 @@ async fn app_167_dev_build_names_menu_and_about_panel_with_editor_dev_in_english
             "「{want}」がない: {titles:?}"
         );
     }
-    ax.press_menu(app.pid(), "with-editor Dev", "About with-editor Dev")?;
+    ax.press_menu(app.pid(), APP_MENU, "About with-editor Dev")?;
     about_panel_names_app(&ax, &app).await?;
     wd.close().await
 }

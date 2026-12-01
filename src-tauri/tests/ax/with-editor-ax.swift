@@ -9,6 +9,8 @@
 //   trusted                          アクセシビリティの許可があるか（{"trusted": true|false}）
 //   activate <pid>                   アプリを前面に出す
 //   menu <pid> <メニュー>            メニューの項目の一覧（[{title, key, modifiers, enabled}]。区切りは title が ""）
+//                                    <メニュー> が @app なら、アップルのメニューの次のアプリのメニュー（メニューバーの題名は
+//                                    バンドルの名前かプロセスの名前で、Tauri のメニューの題名とは限らない）
 //   press-menu <pid> <メニュー> <項目>  メニューの項目を押す
 //   key <pid> <キー>                 キーを押す（例: cmd+s・cmd+shift+g・slash・return。アプリのプロセスに送る）
 //   key-global <pid> <キー>          キーを前面のアプリへシステム全体のイベントとして送る（別のプロセスが描く開く画面）
@@ -122,8 +124,14 @@ func menuItems(_ app: AXUIElement, _ menuTitle: String) throws -> [AXUIElement] 
     guard let bar = attribute(app, kAXMenuBarAttribute) else {
         throw Failure(description: "メニューバーが取れない")
     }
-    let barItem = children(bar as! AXUIElement).first { string($0, kAXTitleAttribute) == menuTitle }
-    guard let barItem else { throw Failure(description: "メニュー「\(menuTitle)」がない") }
+    let barItems = children(bar as! AXUIElement)
+    let barItem = menuTitle == "@app"
+        ? (barItems.count > 1 ? barItems[1] : nil)
+        : barItems.first { string($0, kAXTitleAttribute) == menuTitle }
+    guard let barItem else {
+        let titles = barItems.map { string($0, kAXTitleAttribute) ?? "" }
+        throw Failure(description: "メニュー「\(menuTitle)」がない（あるもの: \(titles)）")
+    }
     guard let menu = children(barItem).first(where: { role($0) == "AXMenu" }) else {
         throw Failure(description: "メニュー「\(menuTitle)」の中身が取れない")
     }
