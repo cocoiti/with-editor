@@ -1,7 +1,7 @@
 # アプリの起動・設定
 
 ## 概要
-with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・アプリのアイコン・版とタグ・リリース・Homebrew の cask・ターミナルから開くコマンド `wedt`・利用者向けのマニュアル）と、開発用のビルドだけが持つテストの口を扱う。
+with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・アプリのアイコン・版とタグ・リリース・Homebrew の cask・ターミナルから開くコマンド `wedt`・利用者向けのマニュアル）と、開発用のビルド（配るビルドとの分け方と、開発用のビルドだけが持つテストの口）を扱う。
 
 ファイルの開き方・保存は [files.md](files.md)、フォルダを開くこととフォルダのウィンドウのサイドバーは [folders.md](folders.md)、MCP の接続の規則（認証・Origin）とツールは [mcp.md](mcp.md) で扱う。
 
@@ -16,9 +16,11 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 | 接続情報 | MCP サーバの URL・トークン・Claude Code に登録するコマンドと、イベントの流れ（[chat.md](chat.md)）を受けるコマンド |
 | ウィンドウの記録 | 開いている文書のウィンドウ（フォルダのウィンドウを含む）とそのタブの並び・位置を書いた JSON（`session.json`）。アプリのデータのフォルダに置き、次の起動でウィンドウを開き直すのに使う（下の「ウィンドウの復元」）。文書の内容は持たない |
 | ウィンドウを残す設定 | macOS のシステム設定の「デスクトップと Dock」の「アプリケーションを終了するときにウィンドウを閉じる」。切ってあるとき（`NSUserDefaults` の `NSQuitAlwaysKeepsWindows` が `true`）は「残す」、入っているとき・値がないとき（macOS の既定）は「閉じる」 |
-| アプリのデータのフォルダ | アプリが自分のデータ（設定ファイル・ウィンドウの記録・最近使った項目の記録・未保存の変更の控え）を置くフォルダ。macOS では `~/Library/Application Support/local.with-editor.desktop/`（アプリの ID `local.with-editor.desktop` の名前のフォルダ）。前の版のアプリが使っていたフォルダ（以前のデータのフォルダ）からの引き継ぎは下の「アプリのデータのフォルダ」 |
+| アプリのデータのフォルダ | アプリが自分のデータ（設定ファイル・ウィンドウの記録・最近使った項目の記録・未保存の変更の控え）を置くフォルダ。macOS では `~/Library/Application Support/local.with-editor.desktop/`（アプリの ID `local.with-editor.desktop` の名前のフォルダ）。前の版のアプリが使っていたフォルダ（以前のデータのフォルダ）からの引き継ぎは下の「アプリのデータのフォルダ」。開発用のビルドは別のフォルダ `~/Library/Application Support/local.with-editor.desktop.dev/` を使う（下の「開発用のビルドと配るビルドの分け方」） |
 | 以前のデータのフォルダ | 前の版のアプリ（アプリの ID が `local.with-editor.app`）が使っていたアプリのデータのフォルダ。macOS では `~/Library/Application Support/local.with-editor.app/` |
 | 設定ファイル | アプリのデータのフォルダの `settings.json`。ポート・トークンと、エディタの文字の種類・大きさ・行の折り返しと、新しい文書のウィンドウのチャットの欄の出す・隠すと幅を持つ |
+| 配るビルド | リリースのビルド（`npx tauri build`。配る DMG の `with-editor.app` を含む）。この SPEC で振る舞いを定めるのは、ことわりがなければ配るビルド |
+| 開発用のビルド | デバッグのビルド（`make dev`・`npx tauri dev`・`make e2e-app`・`make e2e-app-linux`・`cargo build` などで作るもの。`webdriver` の feature の有無に依らない）。アプリの ID・アプリのデータのフォルダ・既定のポート・アプリの名前・Claude Code に登録する名前が配るビルドと違い、同じマシンで同時に動かしてもぶつからない（下の「開発用のビルドと配るビルドの分け方」） |
 | 最近使った項目の記録 | 最近使った項目（メニューの「最近使った項目を開く」の一覧）のパスを書いた JSON（`recent.json`）。アプリのデータのフォルダに置く。文書の内容は持たない（[files.md](files.md) の「最近使った項目」） |
 
 ## 振る舞い
@@ -26,7 +28,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 ### 対象 OS
 - 対象は macOS だけ。Windows は扱わない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）
 - 動く macOS の最低の版は 11（Big Sur）。Apple シリコンの Mac が動く最初の版で、`src-tauri/tauri.conf.json` の `bundle.macOS.minimumSystemVersion`（`11.0`）に設定し、アプリの `Info.plist` の `LSMinimumSystemVersion` に入る。README（英語・日本語）とマニュアルの「入れ方」（英語・日本語）に同じ版を書く。実際に確かめたのは CI の `macos-15` と手元の macOS 26 で、それより古い版では確かめていない（仮定。Tauri 2 の既定は `10.13` だが Apple シリコン向けのビルドは 11 より古い版では動かないため 11.0 にする）
-- 開発用のビルド（下の「開発用のビルドのテストの口」）は、本物のアプリの流れを確かめる E2E のために Linux（WebKitGTK）でもビルドして起動できる。Linux 向けには配らない（配る物は下の「配る物」の macOS の DMG だけ）
+- 開発用のビルド（下の「開発用のビルドと配るビルドの分け方」「開発用のビルドのテストの口」）は、本物のアプリの流れを確かめる E2E のために Linux（WebKitGTK）でもビルドして起動できる。Linux 向けには配らない（配る物は下の「配る物」の macOS の DMG だけ）
 - Linux の開発用のビルドでは、macOS の部品に頼る機能（シート（NSAlert）・ファイルやフォルダを選ぶ画面・ファイルのブックマークでの追いかけ・システムの色・アクセシビリティの API での操作など）は、何もしないか Tauri の既定の動きになる。これらの機能の振る舞いはこの SPEC の macOS での振る舞いだけを定め、Linux では確かめない（仮定）。ウィンドウの中の画面・本体との IPC・MCP・文書の扱いは macOS と同じに動く
 - Linux の開発用のビルドの表示の言語（下の「表示の言語」）は、macOS の優先する言語の一覧の代わりに、ロケールの環境変数の `LANGUAGE`（`:` で区切った一覧）、続けて `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に値のあるものを並べた一覧で、同じ決め方で決める
 
@@ -189,7 +191,7 @@ macOS の「ウィンドウを残す設定」（上の用語）に従い、終�
 ### ウィンドウ
 | ウィンドウ | 題名 | 大きさ（幅×高さ） | 出すもの | 数 |
 |---|---|---|---|---|
-| 開始ウィンドウ | `with-editor` | 640×520 | 接続情報と MCP サーバの状態。その下に「ファイルを開く」「フォルダを開く」「新規作成」のボタンをこの順で左から（[files.md](files.md)・[folders.md](folders.md)） | 1 つ |
+| 開始ウィンドウ | `with-editor`（開発用のビルドは `with-editor Dev`） | 640×520 | 接続情報と MCP サーバの状態。その下に「ファイルを開く」「フォルダを開く」「新規作成」のボタンをこの順で左から（[files.md](files.md)・[folders.md](folders.md)） | 1 つ |
 | 設定のウィンドウ | `設定` | 480×420 | ポートの入力欄、エディタの「フォント」のポップアップと「大きさ」の欄、今のトークンと「トークンを作り直す」（下の「設定のウィンドウ」） | 1 つだけ |
 | MCP の接続情報のウィンドウ | `MCP の接続情報` | 開始ウィンドウの接続情報と同じ部品が収まる大きさ | 接続情報と MCP サーバの状態だけ | 1 つだけ |
 | 文書のウィンドウ | 選んでいるタブのファイル名（名称未設定の文書は `名称未設定` などの名前。[files.md](files.md) の「新しく作る」） | 960×720。前に開いた文書のウィンドウ（フォルダのウィンドウを含む）から右下に少しずらして出す | タブの列と、選んでいるタブの文書の編集（下の「タブ」・[editor.md](editor.md)・[files.md](files.md)） | 文書のウィンドウがないときに文書を開いたら 1 つ（下の「タブ」の「開く先」） |
@@ -329,6 +331,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 
 ### メニュー
 - アプリのメニューの最上位は「with-editor」「ファイル」「編集」「表示」「ウィンドウ」「ヘルプ」の順に並べる
+- 開発用のビルドでは、この節のアプリの名前 `with-editor`（「with-editor」のメニューの項目の名前・「with-editor について」の枠のアプリの名前）をすべて `with-editor Dev` にする（「with-editor Dev について」「with-editor Dev を隠す」「with-editor Dev を終了」。英語の表示でも `with-editor Dev`。下の「開発用のビルドと配るビルドの分け方」）
 - 「with-editor」: 次の項目をこの順で置く（macOS の HIG のアプリのメニューの並び）
   - 「with-editor について」
   - 区切り
@@ -371,7 +374,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - 開始ウィンドウと、メニューの「MCP の接続情報」で開くウィンドウに、次を出す。それぞれにコピーのボタンを付ける
   - URL: `http://127.0.0.1:{ポート}/mcp`
   - トークン
-  - Claude Code に登録するコマンド: `claude mcp add --transport http with-editor http://127.0.0.1:{ポート}/mcp --header "Authorization: Bearer {トークン}"`
+  - Claude Code に登録するコマンド: `claude mcp add --transport http with-editor http://127.0.0.1:{ポート}/mcp --header "Authorization: Bearer {トークン}"`（開発用のビルドは登録する名前を `with-editor-dev` にした `claude mcp add --transport http with-editor-dev http://127.0.0.1:{ポート}/mcp --header "Authorization: Bearer {トークン}"`。配るビルドと両方を Claude Code に登録できるように）
   - イベントの流れ（[chat.md](chat.md)）を受けるコマンド: `curl -N -H "Authorization: Bearer {トークン}" http://127.0.0.1:{ポート}/events | grep --line-buffered "^data: "`（エージェントが 1 イベントを 1 行で受ける形。Claude Code の Monitor などで使う）
 - 4 つは `URL`・`トークン`・`Claude Code に登録するコマンド`・`イベントの流れ（SSE）` の見出しを付けた 4 行にする。値は省略せず（`…` で切らない）、人間が選んでコピーできる文字で出す。長いコマンドはウィンドウの幅で折り返す。それぞれの行の右に「コピー」のボタンを置く
 - 「コピー」を押すと、その行の値をそのままクリップボードに書く。書けたらボタンの文言を 2 秒だけ「コピーしました」にし、書けなかったら 2 秒だけ「コピーできません」にする。2 秒たったら「コピー」に戻す
@@ -384,7 +387,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - 起動のときに以前のデータのフォルダから引き継げなかったときは、状態とは別に「以前のデータを引き継げません: {理由}」を接続情報の下に出す（下の「アプリのデータのフォルダ」）。その起動の間は出したままにする
 
 ### 設定
-- ポートの既定値は `39217`（[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。設定のウィンドウで 1024〜65535 の整数に変えられ、変えたらすぐに新しいポートで待ち受け直す。範囲の外の値は保存しない
+- ポートの既定値は `39217`（[ADR](../adr/2026-11-28-mcp-builtin-streamable-http.md)）。開発用のビルドは `39218`（下の「開発用のビルドと配るビルドの分け方」）。設定のウィンドウで 1024〜65535 の整数に変えられ、変えたらすぐに新しいポートで待ち受け直す。範囲の外の値は保存しない
 - トークンは、初回の起動時に 32 バイトの乱数（OS の乱数）から作った 64 文字の小文字の 16 進数にし、設定ファイルに保存する。2 回目以降の起動では同じトークンを使う
 - 設定のウィンドウの「トークンを作り直す」で新しいトークンにできる。作り直すと、古いトークンでの接続は以後すべて拒否される（[mcp.md](mcp.md)）
 - ポートがほかのプログラムに使われていて待ち受けられないときも、アプリは起動し、文書の編集はできる。接続情報に、起動できない理由を出す
@@ -425,6 +428,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
   - 接続情報の下に「以前のデータを引き継げません: {理由}」を出し（上の「接続情報」）、理由を記録（標準エラー出力のログ）に残す。ダイアログは出さず、編集と保存はふだんどおりできる
   - 次の起動で、もう一度上の決め方から行う（写せるようになっていれば引き継ぐ）
 - WebView のデータ（`~/Library/WebKit/` の下）は引き継がない
+- 開発用のビルドのアプリのデータのフォルダ（`local.with-editor.desktop.dev`）には以前のデータのフォルダはない。開発用のビルドは、配るビルドのアプリのデータのフォルダ（`local.with-editor.desktop`）と以前のデータのフォルダ（`local.with-editor.app`）を読まず、写さず、書き換えない。開発用のビルドのアプリのデータのフォルダがないときは、初めての起動と同じに作る（下の「開発用のビルドと配るビルドの分け方」）
 
 #### 設定ファイル
 - 場所はアプリのデータのフォルダの `settings.json`（macOS では `~/Library/Application Support/local.with-editor.desktop/settings.json`）。フォルダがなければ作る。トークンも同じファイルに平文で置く（[ADR](../adr/2026-11-30-settings-file-in-app-data.md)）
@@ -453,13 +457,33 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）は呼ばれるたびに設定ファイルからトークンを読むので、設定ファイルに保存できたときは登録し直さずに新しいトークンで問い合わせる
 - 保存できなかったときも新しいトークンに差し替え、「設定を保存できません: {理由}」を出す
 
+### 開発用のビルドと配るビルドの分け方
+開発用のビルドは、配るビルドと同じマシンで同時に動かしても、アプリのデータのフォルダ（設定ファイルのトークン・ウィンドウの記録・最近使った項目の記録・未保存の変更の控え）とポートがぶつからないよう、次の値だけを配るビルドと変える。ほかの振る舞いは同じ。
+
+| 値 | 配るビルド | 開発用のビルド |
+|---|---|---|
+| アプリの ID | `local.with-editor.desktop` | `local.with-editor.desktop.dev` |
+| アプリのデータのフォルダ（macOS） | `~/Library/Application Support/local.with-editor.desktop/` | `~/Library/Application Support/local.with-editor.desktop.dev/` |
+| アプリのデータのフォルダ（Linux） | （配らない） | `~/.local/share/local.with-editor.desktop.dev/` |
+| 以前のデータのフォルダからの引き継ぎ | する（上の「アプリのデータのフォルダ」） | しない |
+| ポートの既定値 | `39217` | `39218` |
+| アプリの名前（メニュー・「について」の枠・開始ウィンドウの題名） | `with-editor` | `with-editor Dev` |
+| Claude Code に登録するコマンドの名前 | `with-editor` | `with-editor-dev` |
+
+- 開発用のビルドは、配るビルドのアプリのデータのフォルダ（`local.with-editor.desktop`）と以前のデータのフォルダ（`local.with-editor.app`）を読まず、写さず、書き換えず、作らない。開発用のビルドのアプリのデータのフォルダがないときは、初めての起動と同じに、既定のポート `39218` と新しいトークンで設定ファイルを作る（配るビルドのトークンとは別のトークンになる）
+- 配るビルドは、開発用のビルドのアプリのデータのフォルダ（`local.with-editor.desktop.dev`）を読まず、書き換えず、作らない。配るビルドのアプリの ID・アプリのデータのフォルダ・ポートの既定値・アプリの名前・Claude Code に登録するコマンドの名前は、上の表の配るビルドの値のまま（利用者の設定は変わらない）
+- 設定ファイルの `port` は、どちらのビルドも、ないとき・正しくないときに上の表のそのビルドの既定値にする（上の「設定ファイル」）。設定のウィンドウでポートを変えたときの決まりは同じ
+- 開発用のビルドで、Dock のアイコンの名前とメニューバーの太字のアプリの名前も `with-editor Dev` にする。Dock のアイコンは配るビルドと同じアイコンにする（DEV の帯は付けない。仮定）
+- 文書のウィンドウ・フォルダのウィンドウ・設定のウィンドウ・MCP の接続情報のウィンドウの題名は、開発用のビルドでも配るビルドと同じ（上の「ウィンドウ」）
+- フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）は、環境変数 `WITH_EDITOR_SETTINGS` がなければ配るビルドの設定ファイルを読み、開発用のビルドのアプリのデータのフォルダは読まない
+
 ### 開発用のビルドのテストの口
-アプリを外から操作して確かめる E2E のために、開発用のビルドだけが W3C WebDriver の口を持つ。配るビルドは持たない。
+アプリを外から操作して確かめる E2E のために、`webdriver` の feature を付けた開発用のビルドだけが W3C WebDriver の口を持つ。配るビルドは持たない。この節で「開発用のビルド」と書いたものは、ことわりがなければ `webdriver` の feature を付けたもの。
 
 | ビルド | 作り方 | WebDriver の口 |
 |---|---|---|
-| 開発用のビルド | `webdriver` の feature を付けたデバッグのビルド（`make dev`・`make e2e-app` が作る。`cargo build --features webdriver`・`npx tauri dev --features webdriver`） | 環境変数 `WITH_EDITOR_WEBDRIVER=1` を付けて起動したときだけあり |
-| feature を付けないデバッグのビルド | `cargo build`・`npx tauri dev` | なし |
+| 開発用のビルド（`webdriver` の feature あり） | `webdriver` の feature を付けたデバッグのビルド（`make dev`・`make e2e-app` が作る。`cargo build --features webdriver`・`npx tauri dev --features webdriver`） | 環境変数 `WITH_EDITOR_WEBDRIVER=1` を付けて起動したときだけあり |
+| 開発用のビルド（`webdriver` の feature なし） | `cargo build`・`npx tauri dev` | なし |
 | 配るビルド | `npx tauri build` などのリリースのビルド（配る DMG の `with-editor.app` を含む） | なし |
 
 - 開発用のビルドは、環境変数 `WITH_EDITOR_WEBDRIVER=1` を付けて起動したときだけ、起動している間 `127.0.0.1:4445` で WebDriver（W3C WebDriver の HTTP）を待ち受ける（`make e2e-app` のテストは付けて起動する。`make dev` は付けない。手で使うときは `WITH_EDITOR_WEBDRIVER=1 make dev`）。環境変数がない・`1` 以外のときは、feature を付けないデバッグのビルドと同じく WebDriver の口を持たない。口には認証も Host・Origin の検査もなく、開いている間は手元のブラウザの Web のページが DNS の rebinding で届きうるため、既定では開かない。`127.0.0.1` 以外のアドレス（`0.0.0.0`・マシンのほかのアドレス）では待ち受けない。MCP の待ち受け（上の「設定」のポート）とは別のポートで、MCP の認証・Origin の規則（[mcp.md](mcp.md)）はかからない
@@ -621,3 +645,10 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-161**: 3 か所の版が `0.1.0` のとき、タグ `v0.1.0-rc.2` と sha256 `{64 文字の 16 進数}` から作った試しの cask（`Casks/with-editor@rc.rb`）は `cask "with-editor@rc" do` で始まり、`version "0.1.0-rc.2"`・`sha256 "{その sha256}"`・URL `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_0.1.0_aarch64.dmg`・`app "with-editor.app"`・`depends_on arch: :arm64`・`depends_on macos: ">= :big_sur"`・`conflicts_with cask: "with-editor"` があり、`caveats` に `xattr -dr com.apple.quarantine /Applications/with-editor.app` がある
 - **APP-162**: `docs/manual/en/install.md` と `docs/manual/ja/install.md` のどちらにも `brew install --cask with-editor@rc` と `brew uninstall --cask with-editor@rc` があり、`README.md` と `README.ja.md` のどちらにも `with-editor@rc` がない
 - **APP-163**: 試しのタグのリリース（公開のプレリリース）のあと、`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`（tap 済みなら `brew update`）のあと `brew install --cask with-editor@rc` で入れ、quarantine の属性を外すと、`wedt --version` が `wedt {版}` を出し、`/Applications/with-editor.app` が開いて開始ウィンドウが出る。入れたまま `brew install --cask with-editor` を実行すると、`with-editor@rc` とぶつかることが出て断られる。`brew uninstall --cask with-editor@rc` のあと `brew install --cask with-editor` で正式の版が入る。GitHub の「Latest」のリリースは正式の版のまま（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-164**: 開発用のビルドを、空のフォルダを `HOME` にして（設定ファイルがない状態で）起動したとき、`$HOME/Library/Application Support/local.with-editor.desktop.dev/settings.json` が作られ、その `port` が `39218`、`token` が 64 文字の小文字の 16 進数になり、開始ウィンドウの URL が `http://127.0.0.1:39218/mcp` で出る。`$HOME/Library/Application Support/` の下に `local.with-editor.desktop` と `local.with-editor.app` のフォルダは作られない
+- **APP-165**: `$HOME/Library/Application Support/local.with-editor.desktop/` に `settings.json`（ポート `{P}`・トークン `{T}`）・`session.json`・`recent.json` があり、`local.with-editor.app/` に `settings.json` があって、`local.with-editor.desktop.dev/` がない状態で開発用のビルドを起動したとき、開始ウィンドウのトークンは `{T}` と違い、URL は `http://127.0.0.1:39218/mcp` で、`local.with-editor.desktop.dev/` に `session.json`・`recent.json` は写されていない。`local.with-editor.desktop/` と `local.with-editor.app/` の中のファイルの一覧・中身・更新日時は起動の前と同じ
+- **APP-166**: 開発用のビルドで、ポートが `{ポート}`・トークンが `{トークン}` のとき、開始ウィンドウと MCP の接続情報のウィンドウの `Claude Code に登録するコマンド` の値が `claude mcp add --transport http with-editor-dev http://127.0.0.1:{ポート}/mcp --header "Authorization: Bearer {トークン}"` になる。配るビルドでは APP-003 のとおり `with-editor` のまま
+- **APP-167**: 開発用のビルドを表示の言語が日本語で起動したとき、開始ウィンドウの題名が `with-editor Dev` になり、アプリのメニューの最初のメニューに「with-editor Dev について」「with-editor Dev を隠す」「with-editor Dev を終了」の項目がある。「with-editor Dev について」を選ぶと、アプリの名前が `with-editor Dev` の「このアプリについて」の枠が出る。英語で起動したときは「About with-editor Dev」「Hide with-editor Dev」「Quit with-editor Dev」になる
+- **APP-168**: 配るビルド（`npx tauri build` で作った `with-editor.app`）の `Info.plist` の `CFBundleIdentifier` が `local.with-editor.desktop`、`CFBundleName` が `with-editor` で、空のフォルダを `HOME` にして起動したとき、`$HOME/Library/Application Support/local.with-editor.desktop/settings.json` が作られてその `port` が `39217` になり、開始ウィンドウの題名が `with-editor`、URL が `http://127.0.0.1:39217/mcp`、`Claude Code に登録するコマンド` が `claude mcp add --transport http with-editor ` で始まる。`local.with-editor.desktop.dev` のフォルダは作られない
+- **APP-169**: 同じ `HOME`（どちらの設定ファイルもない状態）で配るビルドと開発用のビルドを同時に起動したとき、どちらのプロセスも動き続け、配るビルドは `39217`、開発用のビルドは `39218` で待ち受け、2 つのトークンは違う。それぞれのポートにそれぞれのトークンで MCP の `list_documents` が成功し、開発用のビルドのポートに配るビルドのトークンで送ると HTTP 401 になる（逆も同じ）。開発用のビルドで開いたファイルは配るビルドの `list_documents` に出ない
+- **APP-170**: `make dev` で開発用のビルドを起動したとき、Dock のアイコンにポインタを置いて出る名前と、メニューバーの太字のアプリの名前が `with-editor Dev` になる。同じマシンで配るビルドを起動すると、Dock に 2 つのアイコンが並び、名前で見分けられる（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
