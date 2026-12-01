@@ -1402,6 +1402,11 @@ html:has(#app[data-kind="document"]) body,
   -webkit-user-select: text;
 }
 
+/* 本文なしのメッセージ（「エージェントに知らせる」）は、本文の代わりの文を斜体で出す（docs/spec/chat.md の「履歴」）。 */
+.chat-text[data-notification="true"] {
+  font-style: italic;
+}
+
 .chat-receipt,
 .chat-context {
   margin-top: 2px;

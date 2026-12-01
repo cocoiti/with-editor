@@ -12,6 +12,8 @@ import {
 import type { AgentEdit } from "../agent-edits/store";
 import { type CommentsBackend, MENU_ADD_COMMENT, type ShowEditorMenu } from "../comments/backend";
 import { type CommentsUi, createCommentsUi } from "../comments/comments";
+import type { ChatSelection } from "../chat/backend";
+import { selectionOf } from "../chat/notify";
 import { connectEditMenu, connectFindMenu, type WindowListen } from "../editor/edit-menu";
 import { type EditorHandle, mountEditor } from "../editor/editor";
 import { DEFAULT_EDITOR_DISPLAY, type EditorDisplay, sameDisplay } from "../editor/display";
@@ -230,6 +232,11 @@ export interface DocumentTab {
   agentEditMenuState(): AgentEditMenuState;
   /** メニューの「エージェントの編集」の項目をエディタのカーソルに効かせる（押せないときは何もしない）。 */
   runAgentEdit(command: AgentEditCommand): void;
+  /**
+   * 「エージェントに知らせる」で送る、エディタで選んでいる範囲（docs/spec/chat.md の「選んでいる範囲」）。範囲を選んで
+   * いない・表で表示している・「プレビューだけ」のときは null。選択範囲もフォーカスも変えない。
+   */
+  notifySelection(): ChatSelection | null;
   /** F6 で移る「エディタ」の欄（表で表示しているなら表、「プレビューだけ」なら `null`。docs/spec/app.md の「欄を移る」）。 */
   readonly editorPane: HTMLElement | null;
   /** F6 で移る「プレビュー」の欄（プレビューを出していなければ `null`）。 */
@@ -814,6 +821,7 @@ export async function mountDocumentTab({
     canAddComment: () => commentsUi.canAdd(),
     agentEditMenuState: () => (editorShown() ? agentEditsUi.menuState() : NO_AGENT_EDIT_MENU),
     runAgentEdit,
+    notifySelection: () => (editorShown() ? selectionOf(editor.view.state) : null),
     get editorPane() {
       if (mode === "table" && tableView) return tableView.element;
       return previewHidesEditor() ? null : editor.view.dom;

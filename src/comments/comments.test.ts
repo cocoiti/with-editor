@@ -151,6 +151,14 @@ describe("コメントを付ける", () => {
     const { field, submitButton } = ui.panel.composer;
     const counter = side.querySelector<HTMLElement>(".comment-composer .comment-counter")!;
 
+    // Cmd+Shift+Enter はメニューの「エージェントに知らせる」に任せ、付けない。
+    type(field, "言い換えたい");
+    expect(key(field, { key: "Enter", metaKey: true, shiftKey: true }).defaultPrevented).toBe(
+      false,
+    );
+    await settle();
+    expect(fake.backend.add).not.toHaveBeenCalled();
+
     type(field, "  \n\t ");
     expect(submitButton!.disabled).toBe(true);
     key(field, { key: "Enter", metaKey: true });

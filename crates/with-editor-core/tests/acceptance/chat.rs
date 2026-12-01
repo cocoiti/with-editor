@@ -5,6 +5,10 @@
 //! - 「人が送る」: 画面から送る入口（IPC のコマンド `chat_send`。`src-tauri/src/commands/chat.rs`）がすることを
 //!   本体の関数で行う。最後に前面にあった文書のウィンドウの選んでいるタブ（`chat::focused_document`）と、開いている
 //!   文書（`ChatContext::capture`）を手がかりにして `Chat::send_human` を呼ぶ
+//! - 「エージェントに知らせる」（Cmd+Shift+Enter）: 画面が選んでいるタブの文書の ID とエディタで選んでいる範囲を作って
+//!   送る入口（IPC のコマンド `chat_notify`）がすることを本体の関数で行う。押した文書のウィンドウの選んでいるタブを
+//!   手がかりにして `Chat::notify_human` を呼ぶ。範囲の行と列（後ろ向きの選択を含む）を画面がエディタから作ることは
+//!   `src/chat/notify.test.ts` と `e2e/chat.spec.ts` で確かめる
 //! - 「開く」「タブを選ぶ」「タブを閉じる」: `tabs.rs` の受け入れテストと同じく `DocumentWindows`・`Tabs` で行う
 //! - 「差し替えた時計」: `ManualClock`。時刻と 15 秒・10 分は実時間を待たずに時計を進める
 //! - 「`/events` につなぐ」「`curl -N`」: 本体の HTTP に実際につなぐ `EventStream`
@@ -16,7 +20,10 @@ use std::{path::Path, sync::MutexGuard, time::Duration};
 
 use serde_json::{Value, json};
 use with_editor_core::{
-    chat::{Author, ChatContext, ChatMessage, ChatNotice, TextError, focused_document},
+    chat::{
+        Author, ChatContext, ChatMessage, ChatNotice, ChatSelection, NotifyError, TextError,
+        focused_document,
+    },
     clock::ManualClock,
     closing::Step,
     document::Registry,
@@ -97,6 +104,30 @@ impl App {
             focused_document(&self.tabs()),
         );
         server.mcp.chat().send_human(text, context)
+    }
+
+    /// 人が文書のウィンドウの選んでいるタブ `document` で「エージェントに知らせる」を押す（IPC のコマンド
+    /// `chat_notify` と同じ手順）。`selection` は画面がエディタで選んでいる範囲から作ったもの。
+    fn notify(
+        &self,
+        server: &TestServer,
+        document: &str,
+        selection: Option<ChatSelection>,
+    ) -> Result<ChatMessage, NotifyError> {
+        let context =
+            ChatContext::capture(&server.registry, &self.windows, Some(document.to_owned()));
+        server.mcp.chat().notify_human(document, selection, context)
+    }
+}
+
+/// 選んでいる範囲（画面が作るもの）。
+fn selection(start: (usize, usize), end: (usize, usize), text: Option<&str>) -> ChatSelection {
+    ChatSelection {
+        start_line: start.0,
+        start_column: start.1,
+        end_line: end.0,
+        end_column: end.1,
+        text: text.map(str::to_owned),
     }
 }
 
@@ -356,6 +387,7 @@ async fn chat_007_agent_reply_is_in_the_history_but_not_unreceived() -> anyhow::
             "sentAt": posted["sentAt"],
             "openDocuments": null,
             "focusedDocumentId": null,
+            "selection": null,
             "receivedAt": null,
         }])
     );
@@ -979,5 +1011,138 @@ async fn chat_029_history_over_a_thousand_drops_the_oldest() -> anyhow::Result<(
         .await
         .is_some()
     );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_038_notify_agent_sends_an_empty_text_with_the_document_and_selection()
+-> anyhow::Result<()> {
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    let mut app = App::new();
+    let a = server.write("a.md", "一\n古い文\n三\n")?;
+    let a_id = app.open(&server, &a)?;
+    let client = server.connect().await?;
+    let before = structured(&call(&client, "read_document", json!({"documentId": a_id})).await?);
+    let expected_selection =
+        json!({"startLine": 2, "startColumn": 1, "endLine": 2, "endColumn": 4, "text": "古い文"});
+
+    app.notify(
+        &server,
+        &a_id,
+        Some(selection((2, 1), (2, 4), Some("古い文"))),
+    )
+    .unwrap();
+
+    let read = read_chat(&client, json!({})).await?;
+    let messages = read["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    let message = &messages[0];
+    assert_eq!(message["text"], "");
+    assert_eq!(message["author"], json!({"kind": "human"}));
+    assert_eq!(message["focusedDocumentId"], json!(a_id));
+    let open = message["openDocuments"].as_array().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["documentId"], json!(a_id));
+    assert_eq!(open[0]["name"], "a.md");
+    assert_eq!(message["selection"], expected_selection);
+
+    // /events につないでいる間に同じ操作をすると、1 秒以内に chat.message の data: の行が届く。
+    let mut stream = open_events(&server, &[]).await?;
+    app.notify(
+        &server,
+        &a_id,
+        Some(selection((2, 1), (2, 4), Some("古い文"))),
+    )
+    .unwrap();
+    let lines = data_lines(&mut stream, WITHIN).await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let data: Value = serde_json::from_str(lines[0].strip_prefix("data: ").unwrap())?;
+    assert_eq!(data["type"], "chat.message");
+    assert_eq!(data["message"]["text"], "");
+    assert_eq!(data["message"]["focusedDocumentId"], json!(a_id));
+    assert_eq!(data["message"]["selection"], expected_selection);
+
+    // チャットの欄の送る欄から送ったメッセージの selection は null。
+    app.send(&server, "見て").unwrap();
+    let all = read_chat(&client, json!({"includeReceived": true})).await?;
+    let sent = all["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(sent["text"], "見て");
+    assert!(sent.get("selection").is_some_and(Value::is_null), "{sent}");
+
+    // 本文と版は変わらない。
+    let after = structured(&call(&client, "read_document", json!({"documentId": a_id})).await?);
+    assert_eq!(after["content"], before["content"]);
+    assert_eq!(after["version"], before["version"]);
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_039_backward_selection_cursor_only_and_over_ten_thousand_chars() -> anyhow::Result<()>
+{
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    let mut app = App::new();
+    let a = server.write("a.md", "一\n古い文\n三\n")?;
+    let a_id = app.open(&server, &a)?;
+    let client = server.connect().await?;
+
+    // 後ろ向きに選んだ範囲も、画面は前の端を start にして送る。
+    app.notify(
+        &server,
+        &a_id,
+        Some(selection((2, 1), (3, 2), Some("古い文\n三"))),
+    )
+    .unwrap();
+    // カーソルだけ。
+    app.notify(&server, &a_id, None).unwrap();
+    // 10001 文字の行を全部選んだ（画面が文字を付けて送っても、本体は 10000 文字を超える文字を null にする）。
+    let long = "あ".repeat(10001);
+    app.notify(
+        &server,
+        &a_id,
+        Some(selection((1, 1), (1, 10002), Some(&long))),
+    )
+    .unwrap();
+
+    let read = read_chat(&client, json!({})).await?;
+    let messages = read["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(
+        messages[0]["selection"],
+        json!({"startLine": 2, "startColumn": 1, "endLine": 3, "endColumn": 2, "text": "古い文\n三"})
+    );
+    assert_eq!(messages[1]["text"], "");
+    assert!(messages[1]["selection"].is_null(), "{}", messages[1]);
+    assert_eq!(
+        messages[2]["selection"],
+        json!({"startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 10002, "text": null})
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn chat_041_notify_error_is_not_put_in_the_history() -> anyhow::Result<()> {
+    let clock = ManualClock::at(START);
+    let server = TestServer::start_with_clock(&clock).await?;
+    let mut app = App::new();
+    let a = server.write("a.md", "一\n古い文\n三\n")?;
+    let a_id = app.open(&server, &a)?;
+    let client = server.connect().await?;
+
+    // 開いていない文書・正しくない範囲は、本体がエラーを返す（画面は「知らせられませんでした: {理由}」を出す）。
+    let not_open = app.notify(&server, "doc-999", None).unwrap_err();
+    assert_eq!(not_open, NotifyError::NotOpen);
+    assert_eq!(not_open.to_string(), "文書が開いていません。");
+    let wrong = app
+        .notify(&server, &a_id, Some(selection((3, 1), (2, 1), Some("x"))))
+        .unwrap_err();
+    assert_eq!(wrong, NotifyError::InvalidSelection);
+
+    let read = read_chat(&client, json!({"includeReceived": true})).await?;
+    assert_eq!(read["messages"], json!([]));
+    client.cancel().await?;
     server.stop().await
 }

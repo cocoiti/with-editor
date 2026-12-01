@@ -8,6 +8,7 @@ import {
   messageNumber,
   receiptText,
 } from "./format";
+import { isNotification, notifiedText } from "./notify";
 import { t } from "../i18n";
 
 /** 履歴の読み上げの名前。 */
@@ -154,7 +155,13 @@ function renderMessage(message: ChatMessage): HTMLElement {
 
   const text = document.createElement("div");
   text.className = "chat-text";
-  text.textContent = message.text;
+  if (isNotification(message)) {
+    // 本文なしのメッセージは、本文の代わりに `知らせました: {名前}（…行目を選択）` を斜体で出す。
+    text.dataset.notification = "true";
+    text.textContent = notifiedText(message);
+  } else {
+    text.textContent = message.text;
+  }
   node.append(header, text);
 
   if (message.author.kind === "human") {

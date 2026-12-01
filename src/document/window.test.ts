@@ -39,7 +39,8 @@ import { DROP_TARGET } from "../app/backend";
 import { MENU_PRINT } from "./print";
 import { NOTICE_FADE_MS } from "./toast";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
-import { MENU_CHAT } from "../chat/backend";
+import { MENU_CHAT, MENU_NOTIFY_AGENT } from "../chat/backend";
+import { NOTIFIED_MESSAGE, NOTIFY_NOTICE_MS } from "../chat/notify";
 import { fakeChatBackend } from "../chat/test-support";
 import {
   DOCUMENT_FLUSH,
@@ -2435,5 +2436,118 @@ describe("チャットの欄", () => {
     await select("doc-2");
     expect(win.chatPanel.open).toBe(true);
     expect(win.chatPanel.composer.field.value).toBe("打ちかけ");
+  });
+});
+
+describe("エージェントに知らせる", () => {
+  /** `古い文` を選ぶ（2 行目の 1〜3 文字目）。 */
+  const selectOld = (view: DocumentWindow["editor"]["view"]) => {
+    const from = view.state.doc.line(2).from;
+    view.dispatch({ selection: { anchor: from, head: from + 3 } });
+  };
+
+  it("欄を出しているときは、選んでいる文書と範囲を送って履歴の一番下に足し、フォーカス・選択・打ちかけは変えない（CHAT-040）", async () => {
+    const chat = fakeChatBackend();
+    const { win, menu, view } = await setup("一\n古い文\n三\n", undefined, chat);
+    chat.state.openDocuments = [{ documentId: "doc-1", name: "a.md", path: "/tmp/a.md" }];
+    menu.send(MENU_CHAT);
+    await win.chatPanel.loaded;
+    win.chatPanel.composer.field.value = "打ちかけ";
+    view.focus();
+    selectOld(view);
+
+    menu.send(MENU_NOTIFY_AGENT);
+    await flush();
+
+    expect(chat.state.notified).toEqual([
+      {
+        documentId: "doc-1",
+        selection: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 4, text: "古い文" },
+      },
+    ]);
+    expect(chat.state.sent).toEqual([]);
+    const last = win.chatPanel.history.log.lastElementChild as HTMLElement;
+    expect(last.querySelector(".chat-author")?.textContent).toBe("あなた");
+    expect(last.querySelector(".chat-text")?.textContent).toBe(
+      "知らせました: a.md（2 行目を選択）",
+    );
+    expect(last.querySelector(".chat-receipt")?.textContent).toBe("未受け取り");
+    expect(view.hasFocus).toBe(true);
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      "古い文",
+    );
+    expect(win.chatPanel.composer.field.value).toBe("打ちかけ");
+    expect(toast(win)?.hidden).toBe(true);
+  });
+
+  it("送る欄にフォーカスがあっても、打ちかけの文字は送らずにエディタの範囲を知らせる", async () => {
+    const chat = fakeChatBackend();
+    const { win, menu, view } = await setup("一\n古い文\n三\n", undefined, chat);
+    selectOld(view);
+    menu.send(MENU_CHAT);
+    win.chatPanel.composer.field.value = "打ちかけ";
+    expect(document.activeElement).toBe(win.chatPanel.composer.field);
+
+    menu.send(MENU_NOTIFY_AGENT);
+    await flush();
+
+    expect(chat.state.notified.map((n) => n.selection?.text)).toEqual(["古い文"]);
+    expect(chat.state.sent).toEqual([]);
+    expect(document.activeElement).toBe(win.chatPanel.composer.field);
+    expect(win.chatPanel.composer.field.value).toBe("打ちかけ");
+  });
+
+  it("欄を隠しているときは欄を出さずに通知 エージェントに知らせました を出し、出すと履歴にある（CHAT-040）", async () => {
+    const chat = fakeChatBackend();
+    const { win, menu, view, timers } = await setup("一\n古い文\n三\n", undefined, chat);
+    // カーソルだけなら範囲は null。
+    view.dispatch({ selection: { anchor: 1 } });
+
+    menu.send(MENU_NOTIFY_AGENT);
+    await flush();
+
+    expect(chat.state.notified).toEqual([{ documentId: "doc-1", selection: null }]);
+    expect(win.chatPanel.open).toBe(false);
+    expect(toast(win)?.hidden).toBe(false);
+    expect(toast(win)?.textContent).toBe(NOTIFIED_MESSAGE);
+    expect(NOTIFIED_MESSAGE).toBe("エージェントに知らせました");
+    expect(win.noticeLog.button.textContent).toBe("通知（1）");
+    await timers.advance(NOTIFY_NOTICE_MS);
+    await timers.advance(NOTICE_FADE_MS);
+    expect(toast(win)?.hidden).toBe(true);
+
+    menu.send(MENU_CHAT);
+    await win.chatPanel.loaded;
+    const last = win.chatPanel.history.log.lastElementChild as HTMLElement;
+    expect(last.querySelector(".chat-text")?.textContent).toMatch(/^知らせました: /);
+  });
+
+  it("本体がエラーを返すと 知らせられませんでした: {理由} を出し、履歴に足さない（CHAT-041）", async () => {
+    const chat = fakeChatBackend();
+    chat.state.failWith = "文書が開いていません。";
+    const { win, menu } = await setup("一\n古い文\n三\n", undefined, chat);
+    menu.send(MENU_CHAT);
+    await win.chatPanel.loaded;
+
+    menu.send(MENU_NOTIFY_AGENT);
+    await flush();
+
+    expect(toast(win)?.hidden).toBe(false);
+    expect(toast(win)?.textContent).toBe("知らせられませんでした: 文書が開いていません。");
+    expect(win.chatPanel.history.log.children).toHaveLength(0);
+    expect(win.chatPanel.composer.element.textContent).not.toContain("送れませんでした");
+  });
+
+  it("「プレビューだけ」のときは範囲を null にする", async () => {
+    const chat = fakeChatBackend();
+    const { menu, view } = await setup("一\n古い文\n三\n", undefined, chat);
+    selectOld(view);
+    menu.send(MENU_PREVIEW_ONLY);
+    await flush();
+
+    menu.send(MENU_NOTIFY_AGENT);
+    await flush();
+
+    expect(chat.state.notified).toEqual([{ documentId: "doc-1", selection: null }]);
   });
 });

@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime, State};
 use tokio::sync::broadcast::error::RecvError;
 use with_editor_core::{
-    chat::{ChatContext, ChatMessage, ChatNotice, focused_document},
+    chat::{ChatContext, ChatMessage, ChatNotice, ChatSelection, focused_document},
     document::Registry,
     server::McpServerController,
     settings::ChatPanelSettings,
@@ -71,6 +71,27 @@ pub fn chat_send(
         .mcp()
         .chat()
         .send_human(&text, context)
+        .map_err(|e| e.to_string())
+}
+
+/// 「エージェントに知らせる」（メニューの「編集」、Cmd+Shift+Enter。`docs/spec/chat.md` の「エージェントに知らせる」）。
+/// 押した文書のウィンドウの画面が、選んでいるタブの文書 `document_id` と、そのエディタで選んでいる範囲 `selection`
+/// （カーソルだけ・表で表示・「プレビューだけ」なら `null`）を押した時点の本文で作って送る。本文なしのメッセージとして
+/// 履歴に入れたメッセージを返す。文書が開いていない・範囲が正しくないときは履歴に入れず、説明の文を返す（画面は
+/// `知らせられませんでした: {理由}` の通知にする）。
+#[tauri::command]
+pub fn chat_notify(
+    controller: State<'_, McpServerController>,
+    registry: State<'_, Registry>,
+    windows: State<'_, DocumentWindows>,
+    document_id: String,
+    selection: Option<ChatSelection>,
+) -> Result<ChatMessage, String> {
+    let context = ChatContext::capture(&registry, &windows, Some(document_id.clone()));
+    controller
+        .mcp()
+        .chat()
+        .notify_human(&document_id, selection, context)
         .map_err(|e| e.to_string())
 }
 

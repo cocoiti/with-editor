@@ -35,6 +35,31 @@ describe("createHistoryView", () => {
     expect(view.log.getAttribute("aria-label")).toBe("チャットの履歴");
   });
 
+  it("本文なしのメッセージは本文の代わりに 知らせました: {名前}（…行目を選択） を斜体で出す（CHAT-040）", () => {
+    const { view, rows } = setup();
+    const a = openDocument("a.md");
+    view.add(
+      humanMessage("", {
+        messageId: "msg-1",
+        openDocuments: [a],
+        focusedDocumentId: a.documentId,
+        selection: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 4, text: "古い文" },
+      }),
+    );
+    expect(rows()[0]).toMatchObject({
+      author: "あなた",
+      text: "知らせました: a.md（2 行目を選択）",
+      receipt: "未受け取り",
+      context: "開いていた文書: a.md（選んでいた文書: a.md）",
+    });
+    const text = view.log.querySelector<HTMLElement>(".chat-text")!;
+    expect(text.dataset.notification).toBe("true");
+    view.add(humanMessage("見て", { messageId: "msg-2" }));
+    expect(view.log.querySelectorAll<HTMLElement>(".chat-text")[1].dataset.notification).toBe(
+      undefined,
+    );
+  });
+
   it("1 件もないときは案内を出し、足したら消す", () => {
     const { view, empty } = setup();
     expect(empty.hidden).toBe(false);

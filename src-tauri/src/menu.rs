@@ -35,6 +35,10 @@
 //! 「編集」の最後の「コメントを追加」は、前にある文書のウィンドウの選んでいるタブで文字を選んでいる（表で表示して
 //! いない）ときだけ押せる（`commands::comments::comment_target`）。エディタのコンテキストメニューの
 //! 「コメントを追加」（[`EDITOR_ADD_COMMENT`]）と同じく、前にある文書のウィンドウに [`MENU_ADD_COMMENT`] を送る。
+//! その次の「エージェントに知らせる」（[`notify_agent_item`]）は、前にある文書のウィンドウに [`MENU_NOTIFY_AGENT`] を
+//! 送り、画面が選んでいるタブの文書と選んでいる範囲を本体に送る（`commands::chat::chat_notify`。`docs/spec/chat.md` の
+//! 「エージェントに知らせる」）。前にあるウィンドウが選んでいるタブのある文書のウィンドウのときだけ押せる
+//! （[`set_notify_agent_enabled`]）。
 //! その後の区切りのあとのサブメニュー「エージェントの編集」の項目（[`agent_edit_items()`]）は、前にある文書のウィンドウに
 //! 項目ごとのイベントを送り、画面が選んでいるタブのエディタのカーソルに効かせる。押せるかは前にある文書のウィンドウが
 //! 知らせたもの（`commands::agent_edits::agent_edit_target`）に合わせる（[`set_agent_edit_items`]。
@@ -93,6 +97,7 @@ pub mod id {
     pub const AGENT_EDITS: &str = "agent-edits";
     pub const COMMENTS: &str = "comments";
     pub const ADD_COMMENT: &str = "add-comment";
+    pub const NOTIFY_AGENT: &str = "notify-agent";
     pub const VIEW_TABLE: &str = "view-table";
     pub const VIEW_TEXT: &str = "view-text";
     pub const PREVIEW_SPLIT: &str = "preview-split";
@@ -134,6 +139,10 @@ pub const MENU_COMMENTS: &str = "menu-comments";
 /// 前にある文書のウィンドウに送る、「コメントを追加」（「編集」とエディタのコンテキストメニュー）が選ばれたことの
 /// イベント（選んでいるタブの選んでいる範囲に、新しいスレッドの入力欄を出す）。
 pub const MENU_ADD_COMMENT: &str = "menu-add-comment";
+
+/// 前にある文書のウィンドウに送る、「エージェントに知らせる」が選ばれたことのイベント（選んでいるタブの文書と選んでいる
+/// 範囲を、本文なしのメッセージとして本体に送る）。
+pub const MENU_NOTIFY_AGENT: &str = "menu-notify-agent";
 
 /// 「編集」の「検索」のサブメニューの名前。
 pub fn find_menu_label() -> &'static str {
@@ -240,6 +249,24 @@ pub fn add_comment_label() -> &'static str {
     t("comments.add")
 }
 pub const ADD_COMMENT_ACCELERATOR: &str = "CmdOrCtrl+Shift+K";
+
+/// 「編集」の「コメントを追加」の次の「エージェントに知らせる」（名前, ID, ショートカット。docs/spec/chat.md の
+/// 「エージェントに知らせる」）。Cmd+Shift+Enter は、このアプリのほかの項目のショートカットとも、macOS の標準の
+/// ショートカット・CodeMirror の既定のキー（`Mod-Enter` は空の行を入れる。Shift 付きは割り当てがない）とも重ならない
+/// （`docs/adr/2026-12-01-notify-agent-cmd-shift-enter.md`）。
+pub fn notify_agent_item() -> (&'static str, &'static str, &'static str) {
+    (
+        t("menu.edit.notifyAgent"),
+        id::NOTIFY_AGENT,
+        "CmdOrCtrl+Shift+Enter",
+    )
+}
+
+/// 前にある文書のウィンドウ（`front`。なければ `None`）と、そのウィンドウがタブが 0 個のフォルダのウィンドウか
+/// （`empty`）での、「エージェントに知らせる」を押せるか。
+pub fn notify_agent_enabled(front: Option<&str>, empty: bool) -> bool {
+    front.is_some() && !empty
+}
 
 /// エディタのコンテキストメニュー（`commands::comments::editor_context_menu`）の「コメントを追加」の ID。
 pub const EDITOR_ADD_COMMENT: &str = "editor-context:add-comment";
@@ -829,6 +856,13 @@ fn edit_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
                 .enabled(false)
                 .build(app)?,
         )
+        .item(&{
+            let (text, item_id, accelerator) = notify_agent_item();
+            MenuItemBuilder::with_id(item_id, text)
+                .accelerator(accelerator)
+                .enabled(false)
+                .build(app)?
+        })
         .separator()
         .item(&agent_edit_menu(app)?)
         .build()
@@ -995,6 +1029,8 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         id::COMMENTS => send_to_front_document(app, MENU_COMMENTS),
         // エディタのコンテキストメニューは右クリックしたウィンドウ（前にある文書のウィンドウ）に出している。
         id::ADD_COMMENT | EDITOR_ADD_COMMENT => send_to_front_document(app, MENU_ADD_COMMENT),
+        // 画面が、フォーカスがどこにあっても選んでいるタブの文書と選んでいる範囲を送る（docs/spec/chat.md）。
+        id::NOTIFY_AGENT => send_to_front_document(app, MENU_NOTIFY_AGENT),
         id::RENAME => {
             if let (Some(document), Some(label)) = (front_document(app), front_document_label(app))
             {
@@ -1356,6 +1392,24 @@ pub fn set_add_comment_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
             && let Err(e) = item.set_enabled(enabled)
         {
             eprintln!("{} を切り替えられない: {e}", id::ADD_COMMENT);
+        }
+    }
+}
+
+/// 「編集」の「エージェントに知らせる」を押せるようにする・押せなくする。
+pub fn set_notify_agent_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if let Some(item) = submenu.get(id::NOTIFY_AGENT)
+            && let Some(item) = item.as_menuitem()
+            && let Err(e) = item.set_enabled(enabled)
+        {
+            eprintln!("{} を切り替えられない: {e}", id::NOTIFY_AGENT);
         }
     }
 }
@@ -1785,7 +1839,30 @@ mod tests {
     }
 
     #[test]
-    fn チャットの_ctrl_cmd_i_はほかの項目のショートカットと重ならない() {
+    fn コメントを追加の次はエージェントに知らせるで_cmd_shift_enter() {
+        let (text, item_id, accelerator) = notify_agent_item();
+        assert_eq!(
+            (text, accelerator),
+            ("エージェントに知らせる", "CmdOrCtrl+Shift+Enter")
+        );
+        assert_eq!(item_id, id::NOTIFY_AGENT);
+        assert_eq!(
+            MENU_NOTIFY_AGENT, "menu-notify-agent",
+            "画面はこのイベントで知らせる"
+        );
+    }
+
+    #[test]
+    fn エージェントに知らせるは選んでいるタブのある文書のウィンドウが前のときだけ押せる() {
+        // 開始ウィンドウ・設定のウィンドウなどが前（文書のウィンドウが前にない）。
+        assert!(!notify_agent_enabled(None, false));
+        // タブが 0 個のフォルダのウィンドウが前。
+        assert!(!notify_agent_enabled(Some("window-1"), true));
+        assert!(notify_agent_enabled(Some("window-1"), false));
+    }
+
+    /// `except` を除く、アプリのメニューの項目のショートカット。
+    fn accelerators_except(except: &str) -> Vec<&'static str> {
         let mut accelerators: Vec<&str> = Vec::new();
         accelerators.extend(APP_ITEMS.iter().filter_map(|i| i.label()?.1));
         accelerators.push(QUIT_ALTERNATE_ACCELERATOR);
@@ -1803,7 +1880,31 @@ mod tests {
         accelerators.extend(zoom_items().iter().map(|i| i.2));
         accelerators.push(line_wrapping_item().2);
         accelerators.extend(tab_items().iter().map(|i| i.2));
+        accelerators.push(chat_item().2);
+        accelerators.push(notify_agent_item().2);
+        let index = accelerators
+            .iter()
+            .position(|a| *a == except)
+            .expect("除く項目のショートカットがある");
+        accelerators.remove(index);
+        accelerators
+    }
+
+    #[test]
+    fn チャットの_ctrl_cmd_i_はほかの項目のショートカットと重ならない() {
+        let accelerators = accelerators_except(chat_item().2);
         assert!(!accelerators.contains(&chat_item().2), "{accelerators:?}");
+    }
+
+    #[test]
+    fn エージェントに知らせるの_cmd_shift_enter_はほかの項目のショートカットと重ならない() {
+        let accelerators = accelerators_except(notify_agent_item().2);
+        assert!(
+            !accelerators.contains(&notify_agent_item().2),
+            "{accelerators:?}"
+        );
+        // Cmd+Enter・Cmd+Option+Enter（「確認済みにする」）とも別のキー。
+        assert!(accelerators.contains(&"CmdOrCtrl+Alt+Enter"));
     }
 
     #[test]
@@ -1904,6 +2005,7 @@ mod tests {
             id::AGENT_EDITS,
             id::COMMENTS,
             id::ADD_COMMENT,
+            id::NOTIFY_AGENT,
             EDITOR_ADD_COMMENT,
             id::VIEW_TABLE,
             id::VIEW_TEXT,

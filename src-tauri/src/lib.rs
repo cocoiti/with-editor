@@ -121,6 +121,7 @@ pub fn run() {
             commands::preview::preview_open_link,
             commands::table::table_context_menu,
             commands::chat::chat_send,
+            commands::chat::chat_notify,
             commands::chat::chat_messages,
             commands::chat::chat_connections,
             commands::chat::chat_presence,

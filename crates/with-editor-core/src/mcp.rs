@@ -916,7 +916,7 @@ fn chat_text_arg(args: &JsonObject) -> Result<&str, ToolError> {
 /// `read_chat_messages` の説明。`port` は待ち受けているポート。
 pub fn read_chat_messages_description(port: u16) -> String {
     format!(
-        "人がアプリのチャットから送った、まだ受け取っていないメッセージを古い順に返し（各メッセージには送ったときに開いていた文書の一覧 openDocuments と人が選んでいた文書の ID focusedDocumentId が付く。includeReceived が true なら受け取り済みのものとエージェントの返事を含む最新の 100 件）、返したものは受け取り済みになります。同じものは http://127.0.0.1:{port}/events の SSE（同じトークンの Authorization: Bearer）でも届きます。"
+        "人がアプリのチャットから送った、まだ受け取っていないメッセージを古い順に返し（各メッセージには送ったときに開いていた文書の一覧 openDocuments と人が選んでいた文書の ID focusedDocumentId が付き、text が空のメッセージは「エージェントに知らせる」で送られたもので、その文書で選んでいた範囲 selection が付く。includeReceived が true なら受け取り済みのものとエージェントの返事を含む最新の 100 件）、返したものは受け取り済みになります。同じものは http://127.0.0.1:{port}/events の SSE（同じトークンの Authorization: Bearer）でも届きます。"
     )
 }
 
@@ -1890,6 +1890,8 @@ mod tests {
                 .unwrap()
                 .contains("http://127.0.0.1:39217/events")
         );
+        // chat.md: 本文なしのメッセージの selection を説明に書く。
+        assert!(chat.description.as_deref().unwrap().contains("selection"));
         for tool in &tools {
             assert!(tool.description.as_ref().is_some_and(|d| !d.is_empty()));
             assert!(
@@ -2034,6 +2036,24 @@ mod tests {
         assert_eq!(
             open_keys,
             ["documentId", "kind", "lineCount", "name", "path", "unsaved"]
+        );
+        // chat.md: 本文なしのメッセージの selection は {startLine, startColumn, endLine, endColumn, text}。
+        let mut selection_keys: Vec<&str> = chat_defs["ChatSelection"]["properties"]
+            .as_object()
+            .expect("ChatSelection の properties")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        selection_keys.sort_unstable();
+        assert_eq!(
+            selection_keys,
+            ["endColumn", "endLine", "startColumn", "startLine", "text"]
+        );
+        assert!(
+            chat_defs["ChatMessage"]["properties"]
+                .as_object()
+                .expect("ChatMessage の properties")
+                .contains_key("selection")
         );
         let read_schema = serde_json::Value::Object(read.output_schema.as_deref().unwrap().clone());
         assert_eq!(read_schema["properties"]["unsaved"]["type"], "boolean");

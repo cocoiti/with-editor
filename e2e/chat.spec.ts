@@ -6,6 +6,12 @@ import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
 // 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
 test.beforeEach(() => resetAgentColors());
 
+// 模した本体が応答のあとに投げる送り（chat-message-added）を、テストの終わりにすべて待つ（ページを閉じる前に届け切る）。
+const fakeChats: FakeChat[] = [];
+test.afterEach(async () => {
+  await Promise.all(fakeChats.splice(0).map((chat) => chat.settle()));
+});
+
 // チャットの欄（docs/spec/chat.md の「チャットの欄」）の画面の受け入れテスト。
 // 画面を Vite で起動し（入口は本番と同じ `/`、文書のウィンドウのラベル `window-1`。タブは e2e/support/fake-tabs.ts で
 // 模す）、本体（チャットの履歴・送信・接続の数・欄の設定）は Node の側の FakeChat で模す。FakeChat は SPEC の振る舞いを
@@ -46,7 +52,16 @@ interface ChatMessage {
   sentAt: string;
   openDocuments: OpenDocument[] | null;
   focusedDocumentId: string | null;
+  selection: ChatSelection | null;
   receivedAt: string | null;
+}
+
+interface ChatSelection {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  text: string | null;
 }
 
 const MAX_HISTORY = 1000;
@@ -69,8 +84,12 @@ class FakeChat {
   private history: ChatMessage[] = [];
   private nextId = 1;
   private readonly pages: Page[] = [];
+  /** 応答のあとに送る途中のイベント。 */
+  private readonly pending = new Set<Promise<void>>();
   /** 送る入口（chat_send）に届いた文。 */
   readonly sent: string[] = [];
+  /** 「エージェントに知らせる」の入口（chat_notify）に届いた文書と範囲。 */
+  readonly notified: { documentId: string; selection: ChatSelection | null }[] = [];
   /** 本体が受け取った時刻（人のメッセージの sentAt）。 */
   now = "2026-11-29T10:15:30+09:00";
   /** 人が送ったときの手がかり（開いている文書と、人が選んでいる文書）。 */
@@ -122,6 +141,7 @@ class FakeChat {
     const tabs = new FakeTabs(files);
     await tabs.attach(page, {
       chat_send: call("chat_send"),
+      chat_notify: call("chat_notify"),
       chat_messages: call("chat_messages"),
       chat_presence: call("chat_presence"),
       chat_panel_settings: call("chat_panel_settings"),
@@ -177,6 +197,7 @@ class FakeChat {
       sentAt,
       openDocuments: human ? [...this.open] : null,
       focusedDocumentId: human ? this.focused : null,
+      selection: null,
       receivedAt: null,
     };
   }
@@ -186,6 +207,23 @@ class FakeChat {
     this.history.push(message);
     while (this.history.length > MAX_HISTORY) this.history.shift();
     return message;
+  }
+
+  constructor() {
+    fakeChats.push(this);
+  }
+
+  /** 応答のあとに送る途中のイベントがすべて届くのを待つ。 */
+  async settle(): Promise<void> {
+    while (this.pending.size > 0) await Promise.all([...this.pending]);
+  }
+
+  /** 本体は、送る入口の応答とは別にイベントを届ける。応答を返したあとに送り、settle で待てるように控える。 */
+  private broadcastAfterReply(event: string, payload: unknown): void {
+    const sending = new Promise<void>((resolve) => setTimeout(resolve, 0))
+      .then(() => this.broadcast(event, payload))
+      .finally(() => this.pending.delete(sending));
+    this.pending.add(sending);
   }
 
   private async broadcast(event: string, payload: unknown): Promise<void> {
@@ -205,7 +243,20 @@ class FakeChat {
         if (n > 10000) return { error: `text は 10000 文字までにしてください（${n} 文字）。` };
         const message = this.push(this.make({ kind: "human" }, text, this.now));
         // 本体は、履歴に入ったことをすべてのウィンドウにも知らせる（送る入口の応答とは別に届く）。
-        setTimeout(() => void this.broadcast("chat-message-added", message), 0);
+        this.broadcastAfterReply("chat-message-added", message);
+        return { value: message };
+      }
+      case "chat_notify": {
+        const documentId = String(a.documentId);
+        const selection = (a.selection ?? null) as ChatSelection | null;
+        this.notified.push({ documentId, selection });
+        if (this.sendError !== null) return { error: this.sendError };
+        const message = this.push({
+          ...this.make({ kind: "human" }, "", this.now),
+          focusedDocumentId: documentId,
+          selection,
+        });
+        this.broadcastAfterReply("chat-message-added", message);
         return { value: message };
       }
       case "chat_messages":
@@ -813,4 +864,117 @@ test("APP-148: 右の欄とチャットの欄を出したウィンドウで、�
   await expect(side).toBeFocused();
   await page.keyboard.press("Shift+F6");
   await expect.poll(editorFocused).toBe(true);
+});
+
+// ---- 「エージェントに知らせる」（CHAT-039〜CHAT-041。Cmd+Shift+Enter はネイティブのメニューの項目なので、本体が前にある
+// 文書のウィンドウに送る `menu-notify-agent` で模す）----
+
+const NOTE = "一\n古い文\n三\n";
+
+/** エディタで 2 行目の `古い文` を前向きに選ぶ。 */
+async function selectFurui(page: Page): Promise<void> {
+  await expect(editor(page)).toContainText("古い文");
+  await editor(page).click();
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowRight");
+}
+
+/** 履歴の一番下が、人の 知らせました: a.md（2 行目を選択）・未受け取り のメッセージ（下の手がかりの行は付いてよい）。 */
+async function expectNotifiedLast(page: Page): Promise<void> {
+  await expect(log(page)).toHaveText(
+    /あなた[\s\S]*知らせました: a\.md（2 行目を選択）[\s\S]*未受け取り(?:(?!あなた|claude)[\s\S])*$/,
+  );
+}
+
+const domSelection = (page: Page) => page.evaluate(() => window.getSelection()?.toString() ?? "");
+
+test("CHAT-040: 欄を出して打ちかけを入れ、古い文を選んで知らせると、履歴の一番下に あなた・知らせました・未受け取り が出て、フォーカス・選択・打ちかけは変わらない", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await input(page).fill("打ちかけ");
+  await selectFurui(page);
+  await expect.poll(() => domSelection(page)).toBe("古い文");
+
+  await emitEvent(page, "menu-notify-agent", null);
+
+  await expectNotifiedLast(page);
+  expect(chat.notified.map((n) => n.selection)).toEqual([
+    { startLine: 2, startColumn: 1, endLine: 2, endColumn: 4, text: "古い文" },
+  ]);
+  await expect
+    .poll(() => editor(page).evaluate((el) => el.contains(document.activeElement)))
+    .toBe(true);
+  expect(await domSelection(page)).toBe("古い文");
+  await expect(input(page)).toHaveValue("打ちかけ");
+});
+
+test("CHAT-039: 後ろ向きの選択は前の端を start にし、カーソルだけなら selection は null", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await expect(editor(page)).toContainText("古い文");
+  await editor(page).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("End");
+  for (let i = 0; i < 5; i++) await page.keyboard.press("Shift+ArrowLeft");
+  await expect.poll(() => domSelection(page)).toBe("古い文\n三");
+
+  await emitEvent(page, "menu-notify-agent", null);
+  await expect.poll(() => chat.notified.length).toBe(1);
+  expect(chat.notified[0].selection).toEqual({
+    startLine: 2,
+    startColumn: 1,
+    endLine: 3,
+    endColumn: 2,
+    text: "古い文\n三",
+  });
+
+  await page.keyboard.press("ArrowRight");
+  await emitEvent(page, "menu-notify-agent", null);
+  await expect.poll(() => chat.notified.length).toBe(2);
+  expect(chat.notified[1].selection).toBeNull();
+});
+
+test("CHAT-040: 欄を隠しているときは欄を出さず通知 エージェントに知らせました を出し、あとで欄を出すと履歴の一番下にある", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await emitEvent(page, "menu-chat", null);
+  await expect(panel(page)).toHaveCount(0);
+  await selectFurui(page);
+
+  await emitEvent(page, "menu-notify-agent", null);
+
+  await expect(page.getByText("エージェントに知らせました", { exact: true })).toBeVisible();
+  await expect(panel(page)).toHaveCount(0);
+  await emitEvent(page, "menu-chat", null);
+  await expectNotifiedLast(page);
+});
+
+test("CHAT-041: 本体がエラーを返すと 知らせられませんでした: {理由} が出て、履歴に足されない", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  chat.sendError = "文書が開いていません。";
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await selectFurui(page);
+
+  await emitEvent(page, "menu-notify-agent", null);
+
+  await expect(
+    page.getByText("知らせられませんでした: 文書が開いていません。", { exact: true }),
+  ).toBeVisible();
+  await expect(log(page).getByText(/知らせました/)).toHaveCount(0);
+  expect(chat.messages().filter((m) => m.author.kind === "human")).toEqual([]);
 });
