@@ -1,4 +1,4 @@
-//! 受け入れテスト: `docs/spec/app.md` の「配布」（配る物・版とタグ・Homebrew の cask）。コマンド `wedt` の
+//! 受け入れテスト: `docs/spec/app.md` の「配布」（配る物・アプリのアイコン・版とタグ・Homebrew の cask）。コマンド `wedt` の
 //! 振る舞い（APP-149〜APP-153）は `wedt.rs`。
 //!
 //! 読み替え:
@@ -8,7 +8,9 @@
 //!   `$GITHUB_OUTPUT` に出す `prerelease=`・`draft=` の値で確かめる（ワークフローはその値で `gh release create` の
 //!   `--draft`・`--prerelease` を決める）
 //! - 「cask を作る」は `with-editor-release cask` のコマンドの標準出力に読み替える
-//! - DMG（APP-128・APP-154）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
+//! - アイコンのファイル（APP-157）は、PNG の IHDR（幅と高さ）と icns の各像の種類（4 文字の型）を読んで確かめる
+//!   （画像の読み手を依存に足さない）。icns の 16×16 は `is32`・`icp4`・`ic04`、512×512 は `ic09`・`ic14`（256 の 2 倍）の型
+//! - DMG（APP-128・APP-154・APP-158）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
 //!   パスを渡したときだけ確かめる（CI の Linux ではビルドしない。`make check-dist` とリリースのワークフローが渡す）。
 //!   「開いたとき」は `hdiutil attach` で読み取りだけでつなぐことに読み替える
 //! - ワークフローの runner（APP-144）は、`.github/workflows/` の YAML の `jobs:` の下のジョブ（2 字下げのキー）と、
@@ -373,6 +375,174 @@ fn app_154_dmg_app_bundles_wedt_executable() -> anyhow::Result<()> {
         assert_eq!(mode & 0o111, 0o111, "{}: {mode:o}", wedt.display());
     }
     assert_eq!(fs::read(&wedt)?, fs::read(&source)?);
+    Ok(())
+}
+
+/// PNG の幅と高さ（IHDR）。PNG でなければ `None`。
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if !bytes.starts_with(SIGNATURE) || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+    Some((width, height))
+}
+
+/// icns の各像の型（4 文字）と中身。形が壊れていればエラー。
+fn icns_entries(bytes: &[u8]) -> anyhow::Result<Vec<(String, &[u8])>> {
+    anyhow::ensure!(bytes.starts_with(b"icns"), "icns の見出しがない");
+    let mut entries = Vec::new();
+    let mut at = 8;
+    while at < bytes.len() {
+        let header = bytes
+            .get(at..at + 8)
+            .ok_or_else(|| anyhow::anyhow!("{at} の像の見出しが切れている"))?;
+        let kind = String::from_utf8_lossy(&header[..4]).into_owned();
+        let len = u32::from_be_bytes(header[4..8].try_into()?) as usize;
+        anyhow::ensure!(len >= 8, "{kind} の長さ {len} が短い");
+        let body = bytes
+            .get(at + 8..at + len)
+            .ok_or_else(|| anyhow::anyhow!("{kind} の中身が切れている"))?;
+        entries.push((kind, body));
+        at += len;
+    }
+    Ok(entries)
+}
+
+/// ファイルの名前（`32x32.png`・`128x128@2x.png`）が表す幅と高さ。
+fn size_from_name(name: &str) -> Option<(u32, u32)> {
+    let stem = name.strip_suffix(".png")?;
+    let (stem, scale) = match stem.strip_suffix("@2x") {
+        Some(stem) => (stem, 2),
+        None => (stem, 1),
+    };
+    let (width, height) = stem.split_once('x')?;
+    Some((
+        width.parse::<u32>().ok()? * scale,
+        height.parse::<u32>().ok()? * scale,
+    ))
+}
+
+#[test]
+fn app_157_icon_source_and_bundle_icons_have_named_sizes() -> anyhow::Result<()> {
+    let src_tauri = repo_root().join("src-tauri");
+    assert!(
+        src_tauri.join("icons/icon.svg").is_file(),
+        "src-tauri/icons/icon.svg がない"
+    );
+    let config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(src_tauri.join("tauri.conf.json"))?)?;
+    let icons: Vec<&str> = config["bundle"]["icon"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("bundle.icon がない: {}", config["bundle"]))?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    for name in ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns"] {
+        assert!(
+            icons.contains(&format!("icons/{name}").as_str()),
+            "bundle.icon に icons/{name} がない: {icons:?}"
+        );
+    }
+
+    for icon in &icons {
+        assert!(
+            icon.starts_with("icons/") && !icon[6..].contains('/'),
+            "{icon} が src-tauri/icons/ の直下でない"
+        );
+        let path = src_tauri.join(icon);
+        let bytes = fs::read(&path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        let name = &icon[6..];
+        if name.ends_with(".png") {
+            let expected = size_from_name(name)
+                .ok_or_else(|| anyhow::anyhow!("{name} の名前から大きさが読めない"))?;
+            assert_eq!(png_size(&bytes), Some(expected), "{name} の幅と高さ");
+        } else if name.ends_with(".icns") {
+            let kinds: Vec<String> = icns_entries(&bytes)?
+                .into_iter()
+                .map(|(kind, _)| kind)
+                .collect();
+            assert!(
+                kinds
+                    .iter()
+                    .any(|k| matches!(k.as_str(), "is32" | "icp4" | "ic04")),
+                "{name} に 16×16 の像がない: {kinds:?}"
+            );
+            assert!(
+                kinds.iter().any(|k| matches!(k.as_str(), "ic09" | "ic14")),
+                "{name} に 512×512 の像がない: {kinds:?}"
+            );
+        }
+    }
+
+    // 512×512 の像が PNG で入っているときは、その幅と高さも確かめる。
+    let icns = fs::read(src_tauri.join("icons/icon.icns"))?;
+    for (kind, body) in icns_entries(&icns)? {
+        if matches!(kind.as_str(), "ic09" | "ic14")
+            && let Some(size) = png_size(body)
+        {
+            assert_eq!(size, (512, 512), "icon.icns の {kind}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn app_157_readers_reject_wrong_sizes_and_broken_icns() {
+    // 読み手が素通りしないこと（上のテストの確かめが効いている）
+    assert_eq!(size_from_name("128x128@2x.png"), Some((256, 256)));
+    assert_eq!(size_from_name("32x32.png"), Some((32, 32)));
+    assert_eq!(size_from_name("icon.png"), None);
+
+    let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    png.extend_from_slice(&16u32.to_be_bytes());
+    png.extend_from_slice(&32u32.to_be_bytes());
+    assert_eq!(png_size(&png), Some((16, 32)));
+    assert_eq!(png_size(b"GIF89a"), None);
+
+    let mut icns = b"icns\x00\x00\x00\x18".to_vec();
+    icns.extend_from_slice(b"is32\x00\x00\x00\x0aab");
+    icns.extend_from_slice(b"ic09\x00\x00\x00\x08");
+    let entries = icns_entries(&icns).expect("icns");
+    assert_eq!(
+        entries
+            .iter()
+            .map(|(kind, body)| (kind.as_str(), body.len()))
+            .collect::<Vec<_>>(),
+        vec![("is32", 2), ("ic09", 0)]
+    );
+    assert!(icns_entries(b"icns\x00\x00\x00\x10is32\x00\x00\x00\x20").is_err());
+    assert!(icns_entries(b"PNG").is_err());
+}
+
+#[test]
+fn app_158_dmg_app_icon_is_repo_icns() -> anyhow::Result<()> {
+    // ビルドした DMG を確かめる（`WITH_EDITOR_DMG` を渡したときだけ。APP-128 と同じ）。
+    let Some(dmg) = std::env::var_os("WITH_EDITOR_DMG").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let mounted = MountedDmg::attach(Path::new(&dmg))?;
+    let app = mounted.mount.path().join("with-editor.app");
+    assert_eq!(
+        fs::read(app.join("Contents/Resources/icon.icns"))?,
+        fs::read(repo_root().join("src-tauri/icons/icon.icns"))?,
+        "Contents/Resources/icon.icns がリポジトリの src-tauri/icons/icon.icns と違う"
+    );
+    let icon_file = Command::new("plutil")
+        .args(["-extract", "CFBundleIconFile", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()?;
+    assert!(
+        icon_file.status.success(),
+        "{}",
+        String::from_utf8_lossy(&icon_file.stderr)
+    );
+    let icon_file = String::from_utf8(icon_file.stdout)?;
+    assert!(
+        matches!(icon_file.trim(), "icon.icns" | "icon"),
+        "CFBundleIconFile が icon.icns を指さない: {icon_file}"
+    );
     Ok(())
 }
 

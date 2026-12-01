@@ -45,7 +45,7 @@ runner でウィンドウの一覧が取れない（`CGWindowListCopyWindowInfo`
    ```
 
 5. ワークフロー（Actions の「Release」）が流れる。タグの確かめ → ビルド → DMG の確かめ（APP-128・
-   APP-154・MCP-096・APP-127）→ GitHub Releases の公開のリリース（`with-editor_{版}_aarch64.dmg` と `.sha256`）→ cask の更新の順
+   APP-154・APP-158・MCP-096・APP-127）→ GitHub Releases の公開のリリース（`with-editor_{版}_aarch64.dmg` と `.sha256`）→ cask の更新の順
 6. cask を確かめる。ワークフローが main に「chore: with-editor の cask を {版} にする」のコミットを push する
    （`GITHUB_TOKEN`。先に進んだ main とぶつかったら取り込み直して 1 回だけやり直す）。push できなかったときはステップが
    失敗し、ジョブの概要（Summary）に cask の中身が出るので、下の「cask を手で更新する」で更新する
