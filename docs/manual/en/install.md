@@ -14,9 +14,12 @@ If you use [Homebrew](https://brew.sh/), this is the easiest way.
 
 ```sh
 brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
+brew trust --cask cocoiti/with-editor/with-editor
 brew install --cask with-editor
 xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```
+
+Before Homebrew loads a cask from a tap that isn’t its own, recent versions check that you trust the tap; without `brew trust`, `brew install` stops with `Refusing to load cask ... from untrusted tap`. The line above trusts only this one cask. To trust every cask in the tap, run `brew trust cocoiti/with-editor` instead. If your Homebrew has no `brew trust` command (an older version), skip that line. We checked this with Homebrew 7.0.18.
 
 When the install finishes, the step to remove the quarantine attribute also appears in the `brew` output. To update to a new version, run `brew upgrade --cask with-editor`, and then run the `xattr` line again.
 
@@ -28,6 +31,7 @@ Release candidates (tags such as `v0.1.0-rc.1`) are published as pre-releases an
 
 ```sh
 brew uninstall --cask with-editor   # only if the stable version is installed
+brew trust --cask cocoiti/with-editor/with-editor@rc   # skip if you ran `brew trust cocoiti/with-editor`
 brew install --cask with-editor@rc
 xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```

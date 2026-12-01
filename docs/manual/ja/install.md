@@ -16,9 +16,12 @@ xattr -dr com.apple.quarantine /Applications/with-editor.app
 
 ```sh
 brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
+brew trust --cask cocoiti/with-editor/with-editor
 brew install --cask with-editor
 xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```
+
+新しい Homebrew は、Homebrew 自身のものではない tap の cask を読み込む前に、その tap を信頼しているかを確かめます。`brew trust` を実行しないと、`brew install` が `Refusing to load cask ... from untrusted tap` で止まります。上の行は、この cask だけを信頼します。tap の cask をすべて信頼するときは、代わりに `brew trust cocoiti/with-editor` を実行します。古い Homebrew で `brew trust` コマンドがないときは、その行は飛ばしてかまいません。確かめた Homebrew は 7.0.18 です。
 
 インストールが終わると、quarantine を外す手順が `brew` の出力にも出ます。新しい版にするときは `brew upgrade --cask with-editor` を実行し、もう一度 `xattr` の行を実行してください。
 
@@ -30,6 +33,7 @@ cask で入れると、ターミナルから開くコマンド `wedt`（[はじ�
 
 ```sh
 brew uninstall --cask with-editor   # 正式の版を入れているときだけ
+brew trust --cask cocoiti/with-editor/with-editor@rc   # `brew trust cocoiti/with-editor` を実行済みなら不要
 brew install --cask with-editor@rc
 xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```

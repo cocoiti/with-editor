@@ -27,11 +27,12 @@ Only you can save. Agents can’t save; they are told whether a document has uns
 
 ```sh
 brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
+brew trust --cask cocoiti/with-editor/with-editor
 brew install --cask with-editor
 xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```
 
-with-editor isn’t signed or notarized by Apple, so macOS blocks the downloaded app until you remove the quarantine attribute with the `xattr` line above. You can also install from a DMG on the [releases page](https://github.com/cocoiti/with-editor/releases). Details, updating, and uninstalling are in [Install](docs/manual/en/install.md). The cask also puts the `wedt` command on your PATH, so `wedt a.md` or `wedt .` opens a file or folder from Terminal.
+Recent Homebrew refuses to load a cask from a tap it doesn’t trust, so `brew trust` comes first (skip that line if your Homebrew has no `brew trust`). with-editor isn’t signed or notarized by Apple, so macOS blocks the downloaded app until you remove the quarantine attribute with the `xattr` line above. You can also install from a DMG on the [releases page](https://github.com/cocoiti/with-editor/releases). Details, updating, and uninstalling are in [Install](docs/manual/en/install.md). The cask also puts the `wedt` command on your PATH, so `wedt a.md` or `wedt .` opens a file or folder from Terminal.
 
 ## First steps
 

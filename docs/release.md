@@ -77,6 +77,7 @@ gh workflow run release.yml -f tag=v0.1.0-rc.2
 ```sh
 brew update
 brew uninstall --cask with-editor   # 正式の版を入れているときだけ
+brew trust --cask cocoiti/with-editor/with-editor@rc   # tap を信頼していないとき（新しい Homebrew）
 brew install --cask with-editor@rc
 ```
 
@@ -114,9 +115,11 @@ cask が main に入ったあとに、利用者と同じ経路で確かめる。
 
 ```sh
 brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
+brew trust --cask cocoiti/with-editor/with-editor   # 新しい Homebrew は、信頼していない tap の cask を読み込まない
 brew audit --cask --strict cocoiti/with-editor/with-editor
 brew install --cask with-editor
 # 試しの cask
+brew trust --cask cocoiti/with-editor/with-editor@rc
 brew audit --cask --strict cocoiti/with-editor/with-editor@rc
 ```
 
@@ -147,7 +150,7 @@ cask "with-editor" do
   ]
 
   caveats <<~EOS
-    with-editor は Apple の署名・公証をしていません。初めて開く前に、quarantine の属性を外してください:
+    with-editor is not signed or notarized by Apple. Before you open it for the first time, remove the quarantine attribute:
       xattr -dr com.apple.quarantine /Applications/with-editor.app
   EOS
 end

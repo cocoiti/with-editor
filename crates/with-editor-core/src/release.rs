@@ -432,7 +432,7 @@ pub fn cask(tag: &str, sha256: &str) -> Result<(CaskKind, String), CaskError> {
   ]
 
   caveats <<~EOS
-    with-editor は Apple の署名・公証をしていません。初めて開く前に、quarantine の属性を外してください:
+    with-editor is not signed or notarized by Apple. Before you open it for the first time, remove the quarantine attribute:
       xattr -dr com.apple.quarantine /Applications/with-editor.app
   EOS
 end
