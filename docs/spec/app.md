@@ -31,7 +31,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - Linux の開発用のビルドの表示の言語（下の「表示の言語」）は、macOS の優先する言語の一覧の代わりに、ロケールの環境変数の `LANGUAGE`（`:` で区切った一覧）、続けて `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に値のあるものを並べた一覧で、同じ決め方で決める
 
 ### 配布
-アプリは GitHub Releases の版ごとのリリースと、Homebrew の cask `with-editor` で配る。tap は with-editor のリポジトリ自体（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`）で、cask はリポジトリの `Casks/with-editor.rb` に置く（別の tap のリポジトリは作らない）。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。
+アプリは GitHub Releases の版ごとのリリースと、Homebrew の cask `with-editor` で配る。試しのタグ（下の「版とタグ」）のリリースは、別の cask `with-editor@rc` で試せる。tap は with-editor のリポジトリ自体（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`）で、cask はリポジトリの `Casks/with-editor.rb` と `Casks/with-editor@rc.rb` に置く（別の tap のリポジトリは作らない）。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。
 
 #### 配る物
 - 版ごとに、Apple シリコン（arm64）向けの DMG `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
@@ -59,18 +59,28 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - 手で始めるときは、ワークフローをタグを指定して実行する（`workflow_dispatch`）。動きはそのタグを push したときと同じ
 - リリースのワークフローも CI のワークフローも、GitHub がホストする runner（CI の Linux のジョブは `ubuntu-latest`、macOS のジョブとリリースは `macos-15`）だけで動き、自前（self-hosted）の runner には頼らない。リポジトリを見た人が同じ runner で CI の結果を確かめられる
 - 終わり方:
-  - 成功（正式の版のタグ）: 公開のリリースができ、DMG とその sha256 が付く。続けて cask の更新（下の「Homebrew の cask」）に進む
-  - 成功（試しのタグ）: 下書き（draft）のプレリリースができ、DMG とその sha256 が付く。cask は更新しない
+  - 成功（正式の版のタグ）: 公開のリリース（プレリリースでない）ができ、DMG とその sha256 が付く。続けて正式の版の cask `Casks/with-editor.rb` の更新（下の「Homebrew の cask」）に進む。試しの cask `Casks/with-editor@rc.rb` は変えない
+  - 成功（試しのタグ）: 公開のプレリリース（下書き（draft）ではない。公開の URL から DMG を落とせる）ができ、DMG とその sha256 が付く。続けて試しの cask `Casks/with-editor@rc.rb` の更新に進む。正式の版の cask `Casks/with-editor.rb` は変えない。GitHub の「Latest」のリリースは正式の版のままで、利用者の既定の入れ方（`brew install --cask with-editor`）で入る版も変わらない
   - 失敗（タグの確かめ・ビルド・起動の確かめのどれか）: リリースは作らず、DMG も上げない。cask も更新しない
   - 同じタグのリリースがすでにあるときは、上書きせずに失敗で終える
-- リリースを上げたあとに cask の更新が失敗したときは、リリースはそのまま残し、cask は前の版のまま。手で更新する手順は [docs/release.md](../release.md)
+- リリースを上げたあとに cask の更新が失敗したときは、リリースはそのまま残し、そのタグで更新するはずだった cask は前の版のまま（もう一方の cask も変わらない）。手で更新する手順は [docs/release.md](../release.md)
 
 #### Homebrew の cask
-- リポジトリの `Casks/with-editor.rb` に、版・DMG の sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
-- `binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` を書き、cask で入れるとコマンド `wedt`（下の「コマンド（wedt）」）が Homebrew の `bin`（`brew --prefix` の `bin`。PATH に入っている）に置かれる。`brew uninstall --cask with-editor` で消える
+cask は 2 つある。Homebrew の慣習（`{名前}@{識別}` の別の cask）に合わせ、試しのタグのリリースは正式の版の cask とは別の cask にする。
+
+| cask | ファイル | 更新するリリース | 入れ方 |
+|---|---|---|---|
+| `with-editor` | `Casks/with-editor.rb` | 正式の版のタグ `v{版}` | `brew install --cask with-editor` |
+| `with-editor@rc` | `Casks/with-editor@rc.rb` | 試しのタグ `v{版}-{識別子}` | `brew install --cask with-editor@rc` |
+
+- 正式の版の cask `Casks/with-editor.rb` には、版（`version "{版}"`）・DMG の sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64`・`depends_on macos: ">= :big_sur"` を書く
+- 試しの cask `Casks/with-editor@rc.rb` は、名前を `with-editor@rc` にし、版にタグの `v` の後ろ全体（`version "{版}-{識別子}"`。例 `0.1.0-rc.2`）を書く。DMG の名前はアプリの版 `{版}` で決まるため、ダウンロードの URL は `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_{版}_aarch64.dmg`（`{版}` は書き入れた値。例 `with-editor_0.1.0_aarch64.dmg`）にする。そのほか（`app`・`depends_on`・下の `binary`・`caveats`・`zap`）は正式の版の cask と同じ
+- どちらの cask も同じアプリ（`with-editor.app`）と同じコマンド（`wedt`）を入れるので、互いを `conflicts_with cask:` に書く（`with-editor` に `conflicts_with cask: "with-editor@rc"`、`with-editor@rc` に `conflicts_with cask: "with-editor"`）。片方を入れたまま、もう一方を入れようとすると Homebrew が断る
+- `binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` を書き、cask で入れるとコマンド `wedt`（下の「コマンド（wedt）」）が Homebrew の `bin`（`brew --prefix` の `bin`。PATH に入っている）に置かれる。`brew uninstall --cask with-editor`（試しの cask は `brew uninstall --cask with-editor@rc`）で消える
 - `caveats` に、署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
-- 正式の版のリリースのあと、ワークフローは main の最新に新しい版と sha256 の cask を書いたコミットを作り、ワークフローの token（`GITHUB_TOKEN`）で main に直接 push する（PR にしない）。push が先に進んだ main とぶつかったら、main を取り込み直して 1 回だけやり直す。main の cask がすでに同じ中身なら何もしない。やり直しても push できなかったときは、作った cask の中身をワークフローの結果（ジョブの概要）に出して失敗で終え、手で更新する
-- 利用者は `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor` で入れる
+- リリースのあと、ワークフローは main の最新に、そのタグで更新する cask（上の表。正式の版のタグなら `Casks/with-editor.rb`、試しのタグなら `Casks/with-editor@rc.rb`）だけを新しい版と sha256 で書いたコミットを作り、ワークフローの token（`GITHUB_TOKEN`）で main に直接 push する（PR にしない）。もう一方の cask のファイルは変えない。push が先に進んだ main とぶつかったら、main を取り込み直して 1 回だけやり直す。main の cask がすでに同じ中身なら何もしない。やり直しても push できなかったときは、作った cask の中身をワークフローの結果（ジョブの概要）に出して失敗で終え、手で更新する。正式の版と試しのタグで手順は同じで、違うのは cask のファイルと中身だけ
+- 正式の版を出しても試しの cask は変わらない（次の試しのタグまで、最後の試しのタグの版を指す）
+- 利用者は `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor` で入れる。試しのタグの版を試すときは、`brew install --cask with-editor@rc` で入れる（正式の版を入れていれば先に `brew uninstall --cask with-editor` で外す）。正式の版に戻すときは `brew uninstall --cask with-editor@rc` のあと `brew install --cask with-editor` で入れる
 
 #### コマンド（wedt）
 ターミナルから `wedt [ファイル|フォルダ ...]` でファイル・フォルダを開ける（VS Code の `code` と同じ使い方）。`with-editor` の名前のコマンドは作らない。
@@ -93,6 +103,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 利用者向けの使い方は、リポジトリの `docs/manual/` に英語（`docs/manual/en/`）を正、日本語（`docs/manual/ja/`）を翻訳としたマニュアルとして置く。リポジトリの `README.md`（英語が正）と `README.ja.md`（翻訳）も同じ形にする。SPEC・ADR・開発の仕方（`docs/development.md`）は訳さない（日本語だけ）。
 
 - 日本語と英語のマニュアルは同じページの構成にする。どちらのフォルダにも同じ名前のページ（`README.md` と、はじめに・入れ方・MCP の接続・チャットとイベントの流れ・Claude Code のフック・設定とデータ・トラブルの対処の各ページ）を置き、各ページは同じ節の並びで同じ手順を書く。目次（各フォルダの `README.md`）は同じページを同じ順に並べ、もう一方の言語のマニュアルへのリンクを持つ。日本語の各ページは、先頭（見出しの次）に翻訳であることと、元の英語の同じ名前のページへのリンクを書く
+- 試しのタグの版の試し方（`brew install --cask with-editor@rc` と、正式の版に戻すときの `brew uninstall --cask with-editor@rc` と `brew install --cask with-editor`）は、両方の言語のマニュアルの「インストール」に短く書く。リポジトリの `README.md`・`README.ja.md` の入れ方は正式の版の cask だけを書く
 - コマンド `wedt`（上の「コマンド（wedt）」）は、両方の言語のマニュアルの「インストール」に PATH への入れ方（cask で入ること、DMG で入れたときの `ln -s` の手順）を、「はじめに」に使い方（`wedt [ファイル|フォルダ ...]`、引数なしで起動だけ、`--help`・`--version`）を書く
 - リポジトリの `README.md` と `README.ja.md` の先頭（最初の節の見出しより前）から、英語（English）と日本語の両方のマニュアルの目次と、もう一方の言語の README を指す。利用者向けでない開発の手順は `docs/development.md` に置き、README からリンクする
 - MCP のサーバを使う AI エージェント向けのまとめは `docs/agents.md`（英語が正）と `docs/agents.ja.md`（翻訳。先頭に翻訳であることと、互いへのリンク）に置く。ツール名と引数は [mcp.md](mcp.md)・[chat.md](chat.md)・[table.md](table.md)・[comments.md](comments.md)・[agent-edits.md](agent-edits.md) と合わせる。`README.md` と `README.ja.md` は、先頭（最初の節の見出しより前）とエージェント向けの節からそこへリンクする
@@ -574,10 +585,10 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-126**: アプリのデータのフォルダがなく、以前のデータのフォルダにトークン `T` の `settings.json` があり、アプリのデータのフォルダの親のフォルダに書き込めない状態で起動したとき、アプリは起動して接続情報のトークンが `T` で出て、接続情報の下に「以前のデータを引き継げません: {理由}」が出る。アプリのデータのフォルダと一時のフォルダは残らず、以前のデータのフォルダの `settings.json` は起動の前と同じ。この状態で「トークンを作り直す」で作り直すと、以前のデータのフォルダの `settings.json` のトークンが新しいトークンになる。親のフォルダに書き込めるようにして起動し直すと、アプリのデータのフォルダに引き継がれ（APP-123 と同じ）、「以前のデータを引き継げません」は出ない
 - **APP-127**: ファイルを渡さずに起動したとき、開始ウィンドウが出て、起動してから 10 秒たってもアプリのプロセスは終わらず、開始ウィンドウが出たままで、MCP の `list_documents` が成功する。既存の Markdown のファイルを渡して起動したときも、そのファイルの文書のウィンドウが出て、10 秒たってもプロセスは終わらず、そのウィンドウが出たままで、`list_documents` の一覧にそのファイルが出る
 - **APP-128**: 3 か所の版が `{版}`（例: `0.1.0`）のとき、`npx tauri build --bundles app,dmg` で作った DMG（`with-editor_{版}_aarch64.dmg`。例: `with-editor_0.1.0_aarch64.dmg`）を開いたとき、中に `with-editor.app` と `/Applications` を指す `Applications` の別名があり、その `with-editor.app` の `Info.plist` の `CFBundleShortVersionString` が `{版}` で、`Contents/Resources/scripts/claude-code/pre-tool-use.sh` の中身がリポジトリの `scripts/claude-code/pre-tool-use.sh` と同じになる
-- **APP-129**: 3 か所の版が `0.1.0` で、`CHANGELOG.md` に `## [Unreleased]`・`## [0.1.0] - 2026-12-01`・`## [0.0.9] - 2026-11-01` の節と末尾のリンクの定義があるとき、タグ `v0.1.0` のリリースの確かめは成功し、リリースの本文は `## [0.1.0]` の節の中身（`## [0.0.9]` の見出しの前まで。前後の空行を除く）と同じになり、正式の版（下書きでもプレリリースでもない）として扱われる。同じ状態でタグ `v0.1.0-rc.1` のときも成功し、本文は同じ `## [0.1.0]` の節の中身で、下書きのプレリリースとして扱われる
-- **APP-130**: 3 か所の版が `0.1.0` で、`CHANGELOG.md` に `## [0.1.0]` の節がなく `## [Unreleased]` の節に中身があるとき、タグ `v0.1.0-rc.1` のリリースの確かめは成功し、本文は `## [Unreleased]` の節の中身になり、下書きのプレリリースとして扱われる。同じ状態でタグ `v0.1.0` のときは失敗し、`CHANGELOG.md` に `0.1.0` の節がないことが出る
+- **APP-129**: 3 か所の版が `0.1.0` で、`CHANGELOG.md` に `## [Unreleased]`・`## [0.1.0] - 2026-12-01`・`## [0.0.9] - 2026-11-01` の節と末尾のリンクの定義があるとき、タグ `v0.1.0` のリリースの確かめは成功し、リリースの本文は `## [0.1.0]` の節の中身（`## [0.0.9]` の見出しの前まで。前後の空行を除く）と同じになり、正式の版（下書きでもプレリリースでもない）として扱われ、更新する cask は `Casks/with-editor.rb` になる。同じ状態でタグ `v0.1.0-rc.1` のときも成功し、本文は同じ `## [0.1.0]` の節の中身で、下書きではない公開のプレリリースとして扱われ、更新する cask は `Casks/with-editor@rc.rb` になる
+- **APP-130**: 3 か所の版が `0.1.0` で、`CHANGELOG.md` に `## [0.1.0]` の節がなく `## [Unreleased]` の節に中身があるとき、タグ `v0.1.0-rc.1` のリリースの確かめは成功し、本文は `## [Unreleased]` の節の中身になり、下書きではない公開のプレリリースとして扱われ、更新する cask は `Casks/with-editor@rc.rb` になる。同じ状態でタグ `v0.1.0` のときは失敗し、`CHANGELOG.md` に `0.1.0` の節がないことが出る
 - **APP-131**: 3 か所の版が `0.1.0` のとき、タグ `v0.2.0`・`v0.1`・`release-0.1.0` のリリースの確かめはどれも失敗し、`v0.2.0` では版が合わないこと（タグの版 `0.2.0` とアプリの版 `0.1.0`）が、`v0.1`・`release-0.1.0` ではタグの形が違うことが出る。`src-tauri/tauri.conf.json` の版だけが `0.1.1` のとき、タグ `v0.1.0` の確かめは失敗し、版がそろっていないことと `src-tauri/tauri.conf.json` が出る
-- **APP-132**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）に、`version "0.1.0"`・`sha256 "{その sha256}"`・URL `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`・`app "with-editor.app"`・`depends_on arch: :arm64` があり、`caveats` に `xattr -dr com.apple.quarantine /Applications/with-editor.app` がある
+- **APP-132**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）に、`version "0.1.0"`・`sha256 "{その sha256}"`・URL `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`・`app "with-editor.app"`・`depends_on arch: :arm64`・`depends_on macos: ">= :big_sur"`・`conflicts_with cask: "with-editor@rc"` があり、`caveats` に `xattr -dr com.apple.quarantine /Applications/with-editor.app` がある
 - **APP-133**: Homebrew の cask でアプリを入れ、cask の `caveats` の手順で quarantine の属性を外してから `/Applications/with-editor.app` を開いたとき、Gatekeeper に止められずに開始ウィンドウが出て、接続情報が出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-134**: 優先する言語の一覧が次のとき、選ぶ言語はそれぞれ次になる: `ja-JP` → 日本語、`ja` → 日本語、`en-US` → 英語、`fr-FR`・`ja-JP` → 日本語、`zh-Hans-CN`・`en-GB`・`ja-JP` → 英語、`fr-FR` → 英語、空の一覧 → 英語
 - **APP-135**: 英語の表と日本語の表が同じキーの集まりを持ち、どちらの表にも値が空のキーがない
@@ -600,9 +611,12 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-152**: APP-149 と同じ状態で `wedt a.md missing.md` を実行したとき（`missing.md` はない）、`open` は呼ばれず、標準エラーに `wedt: missing.md: No such file or directory` が出て、終了コードが 1 になり、`missing.md` は作られない
 - **APP-153**: APP-149 と同じ状態（`Info.plist` の `CFBundleShortVersionString` が `{版}`）で、`wedt --help`・`wedt -h` は標準出力に `Usage: wedt [file|folder ...]` で始まる使い方を出して終了コード 0、`wedt --version`・`wedt -v` は標準出力に `wedt {版}` を出して終了コード 0、`wedt --wait a.md` は標準エラーに `wedt: unknown option: --wait` を出して終了コード 2 で終え、どれも `open` は呼ばれない。`-x.md` というファイルがあるときに `wedt -- -x.md` を実行すると、`open` が引数 `-a {T}/with-editor.app {W}/-x.md` で呼ばれる
 - **APP-154**: APP-128 の DMG を開いたとき、その `with-editor.app` に `Contents/Resources/bin/wedt` があり、所有者・グループ・その他のどれにも実行の権限が付いていて、中身がリポジトリの `scripts/cli/wedt` と同じになる
-- **APP-155**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）に、`binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` がある
+- **APP-155**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）と、タグ `v0.1.0-rc.2` と同じ sha256 から作った試しの cask（`Casks/with-editor@rc.rb`）の両方に、`binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` がある
 - **APP-156**: Homebrew の cask でアプリを入れて quarantine の属性を外したあと、新しいターミナルで `command -v wedt` が Homebrew の `bin` の `wedt` を指し、アプリが動いていて文書のウィンドウがあるときに、ある Markdown のファイルのあるフォルダで `wedt a.md` を実行すると、最後に前面にあった文書のウィンドウに `a.md` のタブができて選ばれ、`wedt .` を実行するとそのフォルダの新しいフォルダのウィンドウが開く。`brew uninstall --cask with-editor` のあとは `command -v wedt` が何も出さない（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-157**: リポジトリに `src-tauri/icons/icon.svg` があり、`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたファイルがすべて `src-tauri/icons/` にあり、各 PNG の幅と高さが名前のとおり（`32x32.png` は 32×32、`128x128.png` は 128×128、`128x128@2x.png` は 256×256）で、`icon.icns` に 16×16 と 512×512 の像が入っている
 - **APP-158**: APP-128 の DMG を開いたとき、その `with-editor.app` の `Contents/Resources/icon.icns` の中身がリポジトリの `src-tauri/icons/icon.icns` と同じで、`Info.plist` の `CFBundleIconFile` がそのファイル（`icon.icns` か拡張子を除いた `icon`）を指す
 - **APP-159**: DMG か Homebrew の cask で入れたアプリを、ライトとダークの外観のそれぞれで、Finder（アイコンの表示とリストの表示）・Dock・Cmd+Tab・「with-editor について」の枠で見たとき、白の角丸の正方形の地に、墨の色の「W」と紫の「E」の二文字のアイコンが出て、16px のリストの表示でも「WE」と読める（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-160**: `src-tauri/tauri.conf.json` の `bundle.macOS.minimumSystemVersion` があり、README.md・README.ja.md・`docs/manual/en/install.md`・`docs/manual/ja/install.md` のどれにも、その版の主の番号（`11.0` なら `macOS 11`）が書かれている
+- **APP-161**: 3 か所の版が `0.1.0` のとき、タグ `v0.1.0-rc.2` と sha256 `{64 文字の 16 進数}` から作った試しの cask（`Casks/with-editor@rc.rb`）は `cask "with-editor@rc" do` で始まり、`version "0.1.0-rc.2"`・`sha256 "{その sha256}"`・URL `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_0.1.0_aarch64.dmg`・`app "with-editor.app"`・`depends_on arch: :arm64`・`depends_on macos: ">= :big_sur"`・`conflicts_with cask: "with-editor"` があり、`caveats` に `xattr -dr com.apple.quarantine /Applications/with-editor.app` がある
+- **APP-162**: `docs/manual/en/install.md` と `docs/manual/ja/install.md` のどちらにも `brew install --cask with-editor@rc` と `brew uninstall --cask with-editor@rc` があり、`README.md` と `README.ja.md` のどちらにも `with-editor@rc` がない
+- **APP-163**: 試しのタグのリリース（公開のプレリリース）のあと、`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`（tap 済みなら `brew update`）のあと `brew install --cask with-editor@rc` で入れ、quarantine の属性を外すと、`wedt --version` が `wedt {版}` を出し、`/Applications/with-editor.app` が開いて開始ウィンドウが出る。入れたまま `brew install --cask with-editor` を実行すると、`with-editor@rc` とぶつかることが出て断られる。`brew uninstall --cask with-editor@rc` のあと `brew install --cask with-editor` で正式の版が入る。GitHub の「Latest」のリリースは正式の版のまま（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
