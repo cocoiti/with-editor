@@ -83,7 +83,7 @@ export interface TableViewOptions {
   };
   /**
    * 文字列をセルの文字（{@link CELL_FONT}）で 1 行で描いたときの幅（px）。列の幅を中身に合わせるときに使う。
-   * 省略したら canvas で測る。
+   * 省略したら、セルと同じ文字の見えない要素を置いて DOM で測る（測れなければ canvas）。
    */
   measureText?(text: string): number;
 }
@@ -155,6 +155,34 @@ function canvasMeasurer(): (text: string) => number {
 }
 
 /**
+ * セルと同じ文字の見えない要素を置き、DOM の描画で文字の幅を測る。canvas の measureText は、DOM の描画
+ * （`lang` による CJK の字体の選び方など）とずれて値が … で切れることがあるので、セルと同じ道で測る（#173）。
+ * 文書に置けない・測れない環境（レイアウトのない単体テスト）では canvas で測る。
+ */
+function domMeasurer(): (text: string) => number {
+  const fallback = canvasMeasurer();
+  let probe: HTMLSpanElement | null = null;
+  return (text) => {
+    if (!text) return 0;
+    const body = typeof document === "undefined" ? null : document.body;
+    if (!body) return fallback(text);
+    if (!probe) {
+      probe = document.createElement("span");
+      probe.setAttribute("aria-hidden", "true");
+      probe.style.cssText =
+        "position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;" +
+        "padding:0;border:0;margin:0;width:auto;letter-spacing:normal;";
+      probe.style.font = CELL_FONT;
+    }
+    probe.textContent = text;
+    body.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width > 0 ? width : fallback(text);
+  };
+}
+
+/**
  * 列 `column` の値の幅（docs/spec/table.md の「列の幅」）のうち最も大きいもの。`rows` 行の中に空でない値が
  * なければ `null`。
  */
@@ -209,7 +237,7 @@ export function createTableView({
   onSelectedChange,
   showContextMenu,
   agentEdits,
-  measureText = canvasMeasurer(),
+  measureText = domMeasurer(),
 }: TableViewOptions): TableView {
   let delimiter = initialDelimiter;
   let table = parseTable(ytext.toString(), delimiter);
