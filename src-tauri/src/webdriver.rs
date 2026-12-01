@@ -24,6 +24,11 @@ pub const ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST),
 /// `1` のときだけ WebDriver の口を開く環境変数。
 pub const ENABLE_ENV: &str = "WITH_EDITOR_WEBDRIVER";
 
+/// テストのときだけ、Cmd+O の開く画面（NSOpenPanel）の最初のフォルダを決める環境変数。[`ENABLE_ENV`] が `1` の
+/// ときだけ読む。開く画面の「フォルダへ移動」の欄にパスを打つ経路は macOS 15 のホストの runner で確定が効かないため、
+/// E2E は最初のフォルダの一覧から選ぶ（`docs/adr/2026-12-01-test-open-panel-directory-env.md`）。
+pub const OPEN_PANEL_DIR_ENV: &str = "WITH_EDITOR_TEST_OPEN_PANEL_DIR";
+
 /// 環境変数 [`ENABLE_ENV`] の値 `value` が口を開く指示か（`1` だけ）。
 fn requested(value: Option<&str>) -> bool {
     value == Some("1")
@@ -42,6 +47,23 @@ pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             builder
         }
     }
+}
+
+/// テストが決めた開く画面の最初のフォルダ（[`ENABLE_ENV`] が `1` で [`OPEN_PANEL_DIR_ENV`] が空でないとき）。
+pub fn open_panel_directory() -> Option<std::path::PathBuf> {
+    open_panel_directory_from(
+        std::env::var(ENABLE_ENV).ok().as_deref(),
+        std::env::var_os(OPEN_PANEL_DIR_ENV),
+    )
+}
+
+fn open_panel_directory_from(
+    enable: Option<&str>,
+    directory: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    directory
+        .filter(|directory| requested(enable) && !directory.is_empty())
+        .map(std::path::PathBuf::from)
 }
 
 /// `address` で待ち受けられるか（いったん待ち受けて、すぐに閉じる）。
@@ -66,6 +88,22 @@ mod tests {
         assert!(!requested(Some("")));
         assert!(!requested(Some("0")));
         assert!(!requested(Some("true")));
+    }
+
+    #[test]
+    fn open_panel_directory_only_with_webdriver_env() {
+        let dir = || Some(std::ffi::OsString::from("/tmp/docs"));
+        assert_eq!(
+            open_panel_directory_from(Some("1"), dir()),
+            Some(std::path::PathBuf::from("/tmp/docs"))
+        );
+        assert_eq!(open_panel_directory_from(None, dir()), None);
+        assert_eq!(open_panel_directory_from(Some("0"), dir()), None);
+        assert_eq!(open_panel_directory_from(Some("1"), None), None);
+        assert_eq!(
+            open_panel_directory_from(Some("1"), Some(std::ffi::OsString::new())),
+            None
+        );
     }
 
     #[test]

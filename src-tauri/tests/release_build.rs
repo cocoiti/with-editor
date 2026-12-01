@@ -24,10 +24,13 @@ use std::{
 use support::{App, Home, Launch, WEBDRIVER_PORT, accepts, eventually, listening};
 
 /// `tauri-plugin-webdriver` が実行ファイルに入っていれば残る文字列（クレートの名前・待ち受けの文言）。
-const WEBDRIVER_MARKERS: [&str; 3] = [
+/// テストのときだけ開く画面の最初のフォルダを決める環境変数の名前（`src-tauri/src/webdriver.rs`）も、開発用のビルドに
+/// だけ入る。
+const WEBDRIVER_MARKERS: [&str; 4] = [
     "tauri_plugin_webdriver",
     "tauri-plugin-webdriver",
     "WebDriver server listening",
+    "WITH_EDITOR_TEST_OPEN_PANEL_DIR",
 ];
 
 fn release_app() -> PathBuf {

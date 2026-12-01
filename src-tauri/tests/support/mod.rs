@@ -52,6 +52,9 @@ pub const IDENTIFIER: &str = "local.with-editor.desktop";
 pub const WEBDRIVER_PORT: u16 = 4445;
 /// `1` のときだけ開発用のビルドが WebDriver の口を開く環境変数（`src-tauri/src/webdriver.rs`）。
 pub const WEBDRIVER_ENV: &str = "WITH_EDITOR_WEBDRIVER";
+/// 開発用のビルドの開く画面（Cmd+O）の最初のフォルダを決める環境変数（`src-tauri/src/webdriver.rs`）。テストは
+/// [`Home::docs`] にする。
+pub const OPEN_PANEL_DIR_ENV: &str = "WITH_EDITOR_TEST_OPEN_PANEL_DIR";
 /// アプリが起動してウィンドウを出し、WebDriver の口が応えるまで待つ長さ。
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -179,6 +182,7 @@ impl App {
         } else {
             command.env(WEBDRIVER_ENV, "1");
         }
+        command.env(OPEN_PANEL_DIR_ENV, home.docs()?);
         if let Some(open) = launch.open {
             command.env("WITH_EDITOR_OPEN", open);
         }

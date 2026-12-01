@@ -37,7 +37,15 @@ use crate::{
 /// 操作を始めたウィンドウ `origin`（「開く…」を選んだときに前にあったウィンドウ・開始ウィンドウ）のシートで知らせる。
 pub fn open_file<R: Runtime>(app: &AppHandle<R>, origin: Option<String>) {
     let handle = app.clone();
-    app.dialog().file().pick_files(move |chosen| {
+    #[allow(unused_mut)]
+    let mut dialog = app.dialog().file();
+    // 開発用のビルドの E2E だけが、最初のフォルダを環境変数で決める（配るビルドには入らない。
+    // docs/adr/2026-12-01-test-open-panel-directory-env.md）。
+    #[cfg(all(feature = "webdriver", debug_assertions))]
+    if let Some(directory) = crate::webdriver::open_panel_directory() {
+        dialog = dialog.set_directory(directory);
+    }
+    dialog.pick_files(move |chosen| {
         let paths: Vec<PathBuf> = chosen
             .unwrap_or_default()
             .into_iter()

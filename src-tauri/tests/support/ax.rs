@@ -142,86 +142,40 @@ impl Ax {
         self.run_pid("close-window", pid, &[]).map(drop)
     }
 
-    /// 開く画面（NSOpenPanel）で `path` のファイルを選んで開く: 「フォルダへ移動」（Cmd+Shift+G）の欄にパスを入れて
-    /// 確定し、開く画面が閉じるまで待つ。確定で開く画面ごと閉じることも、ファイルを選んだだけで開く画面が
-    /// 残ることもあるので、決まった長さは待たず、開く画面が残っている間は「開く」を押し直す（押せないうちは
-    /// 「フォルダへ移動」の欄が閉じる途中か、「開く」がまだ押せない。閉じる途中の画面に押しても害はない）。
-    ///
-    /// 落ちたときは、入れた欄と開く画面の部品の木をエラーに足す（ホストの runner の macOS でしか出ない違いを CI の
-    /// ログで見るため）。
+    /// Cmd+O などで出た開く画面で `path` を開く。開く画面の最初のフォルダは、テストの補助が環境変数
+    /// （`OPEN_PANEL_DIR_ENV`）で [`super::Home::docs`] にしている。そこにある `path` の行を一覧から選び、「開く」を押す。
+    /// 「フォルダへ移動」の欄にパスを打つ経路は、macOS 15 のホストの runner で欄の確定が効かず開く画面が閉じないため
+    /// 使わない（`docs/adr/2026-12-01-test-open-panel-directory-env.md`）。各段は条件で待つ。
     pub async fn open_in_panel(&self, pid: u32, path: &Path) -> anyhow::Result<()> {
-        let path = path.to_string_lossy();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| anyhow::anyhow!("ファイルの名前がない: {}", path.display()))?;
         self.wait_dialog(pid).await?;
-        // 「フォルダへ移動」の欄を開く。開く画面の中身は別のプロセスが描くことがあり（macOS 15 のホストの runner）、
-        // アプリのプロセスに送ったキーが届かない。また開く画面が出た直後はキーを受けないことがある。そこで送り方
-        // （アプリのプロセス・システム全体）と開き方（Cmd+Shift+G・"/"）を順に試し、欄が出るのを条件で待つ。
-        const ATTEMPTS: [(&str, &str); 4] = [
-            ("key", "cmd+shift+g"),
-            ("key-global", "cmd+shift+g"),
-            ("key", "slash"),
-            ("key-global", "slash"),
-        ];
-        let deadline = std::time::Instant::now() + WAIT;
-        let mut attempts = ATTEMPTS.iter().cycle();
-        let field = loop {
-            let (send, key) = attempts.next().expect("cycle");
-            self.activate(pid)?;
-            self.run_pid(send, pid, &[key])?;
-            match eventually(
-                "「フォルダへ移動」の欄に入れられない",
-                Duration::from_secs(1),
-                || async {
-                    // 値を AX で入れただけでは欄の持ち主が変更を知らず、確定が効かないことがある。最後の 1 文字は
-                    // 実際のキー入力で打つ（「フォルダへ移動」の欄が入力を受けて確定できる状態になる）。
-                    let mut chars = path.chars();
-                    let last = chars.next_back().map(String::from).unwrap_or_default();
-                    let head = chars.as_str();
-                    let field = self.run_pid("set-field", pid, &[head])?;
-                    self.run_pid("type-text", pid, &[&last])?;
-                    Ok(Some(field))
-                },
-            )
-            .await
-            {
-                Ok(field) => break field,
-                Err(e) if std::time::Instant::now() >= deadline => {
-                    return Err(self.with_tree(pid, e.context(format!("{WAIT:?} のあいだ試した"))));
-                }
-                Err(_) => {}
-            }
-        };
-        // 欄の確定と「開く」は、キー（Return）ではなく AX の操作で行う（キーは開く画面に届かないことがあり、
-        // 届いたかも分からない。届かないまま送り直すと、開いたあとの文書に改行が入る）。
-        // 欄がまだあれば確定し（AXConfirm、効かなければシートのボタン）、欄が消えて開く画面が残っていれば「開く」を
-        // 押す。押せなかったら次の回にもう一度確かめる。
-        let confirmed = std::cell::RefCell::new(Vec::new());
+        // 一覧は開く画面が出たあとに読み込まれるので、行が出て選べるまで待つ。
+        let selected = eventually(
+            &format!("開く画面の一覧で {name} を選べない"),
+            WAIT,
+            || async { self.run_pid("select-file", pid, &[&name]).map(Some) },
+        )
+        .await
+        .map_err(|e| self.with_tree(pid, e))?;
+        // 「開く」の名前は macOS の言語で変わる（英語は Open）ので識別子で押す。選んだことが開く画面に届く前は
+        // 「開く」が押せないことがあるので、閉じるまで選び直して押す。
         eventually(
-            &format!("開く画面で {path} を開けない（開く画面が閉じない）"),
+            &format!("開く画面で {name} を開けない（開く画面が閉じない）"),
             WAIT,
             || async {
                 if self.dialog(pid)?.is_none() {
                     return Ok(Some(()));
                 }
-                if self.run_pid("field", pid, &[])?.is_null() {
-                    // 「開く」の名前は macOS の言語で変わる（英語は Open）ので識別子で押す。
-                    let _ = self.run_pid("press-button", pid, &["OKButton"]);
-                } else if let Ok(how) = self.run_pid("confirm-field", pid, &[]) {
-                    confirmed.borrow_mut().push(how.to_string());
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                let _ = self.run_pid("select-file", pid, &[&name]);
+                let _ = self.run_pid("press-button", pid, &["OKButton"]);
                 Ok(None)
             },
         )
         .await
-        .map_err(|e| {
-            self.with_tree(
-                pid,
-                e.context(format!(
-                    "パスを入れた欄: {field}。確定: {:?}",
-                    confirmed.borrow()
-                )),
-            )
-        })
+        .map_err(|e| self.with_tree(pid, e.context(format!("選んだ行: {selected}"))))
     }
 
     /// 診断: `error` に、シート・ダイアログ（なければ前面のウィンドウ）の部品の木を足す。

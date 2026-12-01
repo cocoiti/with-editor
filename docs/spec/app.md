@@ -450,6 +450,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 
 - 開発用のビルドは、環境変数 `WITH_EDITOR_WEBDRIVER=1` を付けて起動したときだけ、起動している間 `127.0.0.1:4445` で WebDriver（W3C WebDriver の HTTP）を待ち受ける（`make e2e-app` のテストは付けて起動する。`make dev` は付けない。手で使うときは `WITH_EDITOR_WEBDRIVER=1 make dev`）。環境変数がない・`1` 以外のときは、feature を付けないデバッグのビルドと同じく WebDriver の口を持たない。口には認証も Host・Origin の検査もなく、開いている間は手元のブラウザの Web のページが DNS の rebinding で届きうるため、既定では開かない。`127.0.0.1` 以外のアドレス（`0.0.0.0`・マシンのほかのアドレス）では待ち受けない。MCP の待ち受け（上の「設定」のポート）とは別のポートで、MCP の認証・Origin の規則（[mcp.md](mcp.md)）はかからない
 - WebDriver の口で操作できるのは、アプリのウィンドウの中の画面（WebView の要素の検索・クリック・キーの入力・スクリプトの実行）とウィンドウの位置と大きさ。アプリのメニュー・シート（NSAlert）・ファイルやフォルダを選ぶ画面（NSOpenPanel・NSSavePanel）は WebDriver の口では操作できず、macOS のアクセシビリティの API で操作する
+- 開発用のビルドは、`WITH_EDITOR_WEBDRIVER=1` を付けて起動し、環境変数 `WITH_EDITOR_TEST_OPEN_PANEL_DIR` が空でないとき、Cmd+O の開く画面の最初のフォルダをその値にする（E2E が一覧から開くファイルを選ぶため。`docs/adr/2026-12-01-test-open-panel-directory-env.md`）。付けないときと、feature を付けないデバッグのビルド・配るビルドでは、開く画面の最初のフォルダは OS が決める
 - `4445` をほかのプログラムが使っているときも、開発用のビルドは起動し、WebDriver の口を持たないほかは同じに動く（MCP の待ち受け・ウィンドウ・文書の扱いは変わらない）
 - 配るビルドは WebDriver の口を持たず、そのための処理もアプリに入っていない。配るビルドのアプリのプロセスが TCP で待ち受けるのは MCP のポートだけ
 - WebDriver の口のほかの振る舞い（ウィンドウ・メニュー・文書の扱い・MCP）は、開発用のビルドと配るビルドで同じ
