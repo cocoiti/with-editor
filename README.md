@@ -1,106 +1,106 @@
 # with-editor
 
-MCP サーバと人間が同時編集できるエディタ。人間がデスクトップアプリ（macOS）で開いている Markdown／テキスト／CSV・TSV のファイルを、AI エージェント（Claude Code など）が MCP のツールで同時に読み書きできる。エージェントの編集は誰が書いたか分かる形で現れ、1 件ずつ取り消せる。
+English | [日本語](README.ja.md)
 
-**使う人はマニュアル（[日本語: `docs/manual/ja/`](docs/manual/ja/README.md)・[English: `docs/manual/en/`](docs/manual/en/README.md)）を読む**（はじめに・インストール・MCP の接続・チャット・Claude Code のフック・設定とデータ・トラブルの対処）。変更の履歴は [`CHANGELOG.md`](CHANGELOG.md)。この README は開発する人向け。
+An editor where you and an AI agent edit the same document at the same time. You open Markdown, text, and CSV/TSV files in the macOS desktop app, and agents such as Claude Code read and write them through MCP tools. Agent edits show who wrote them, and you can revert them one at a time.
 
-- 構成: Tauri。画面は TypeScript（CodeMirror 6・Yjs）、本体は Rust（yrs・rmcp）
-- 企画: `docs/design/concept.md`
-- 仕様: `docs/spec/`（領域ごとの今の仕様）。設計判断の記録: `docs/adr/`
+Manual: [English](docs/manual/en/README.md) | [日本語](docs/manual/ja/README.md). Change history: [CHANGELOG](CHANGELOG.md). Developing the app: [docs/development.md](docs/development.md) (in Japanese).
 
-## 構成
+This README is written in English; [README.ja.md](README.ja.md) is its Japanese translation and follows this one.
 
-| パス | 中身 |
-|---|---|
-| `src/` | 画面（素の TypeScript。枠組みは使わない）。Vite でビルドする |
-| `src-tauri/` | デスクトップアプリ（Tauri 2）。ウィンドウ・IPC など Tauri に依存する部分だけ |
-| `crates/with-editor-core/` | 本体のうち Tauri に依存しない部分（文書の操作・MCP サーバ）。Tauri なしでビルドとテストができる |
-| `locales/` | 人に見せる文言の表（`ja.json`・`en.json`。同じキーを持つ）。画面（`src/i18n.ts`）と本体（`with_editor_core::i18n`）が同じキーで引く |
-| `e2e/` | 画面の受け入れテスト（Playwright） |
-| `docs/manual-tests/` | 自動化できない受け入れ条件を手で確かめる手順 |
+## What you can do
 
-人に見せる文言（メニュー・ダイアログ・帯・通知・画面の欄とボタン）はコードに直接書かず、`locales/` の表にキーを足して引く（`docs/spec/app.md` の「表示の言語」）。MCP がエージェントに返す文・ツールの説明・フックの応答とログは表に入れず、日本語のまま書く。
+- Edit Markdown and text files with tabs, Find and Replace, Print, Markdown preview (including Mermaid diagrams), and a folder sidebar. Edit CSV and TSV files as table cells
+- Let agents read your open documents and edit them through MCP tools, even while you are typing. Their edits merge with yours without conflicts
+- See each agent’s edits highlighted in its own color, and mark them as reviewed or revert them one at a time
+- Talk to agents in a chat panel on the document window, and discuss ranges of text through comments
+- Keep Claude Code from overwriting the files of open documents behind your back ([hook](docs/manual/en/claude-code-hook.md))
 
-画面の枠組みは使わない（素の TypeScript）。画面はエディタ（CodeMirror 6）と小さな一覧だけなので、枠組みが要るほどの状態の管理がない（`docs/design/concept.md` の 7 章）。
+Only you can save. Agents can’t save; they are told whether a document has unsaved changes. The app runs on Macs with Apple silicon (macOS only).
 
-## 開発
-
-必要なもの: Node.js 22 以上、Rust（stable。`rust-toolchain.toml` が rustfmt と clippy を入れる）。
+## Install
 
 ```sh
-npm ci              # 依存をインストールする（make install でも同じ）
-npm run tauri dev   # アプリを起動する（画面の開発サーバーは 1420 番）
-make dev            # 開発用のビルド（WebDriver の口を持つ）で起動する
-npm run tauri build # アプリ（配るビルド）をビルドする
+brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
+brew install --cask with-editor
+xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```
 
-開発用のビルド（`webdriver` の feature を付けたデバッグのビルド。`make dev`・`make e2e-app`）は、環境変数 `WITH_EDITOR_WEBDRIVER=1` を付けて起動したときだけ、起動している間 `127.0.0.1:4445` で W3C WebDriver の口を持つ（`make e2e-app` のテストは付けて起動する。`make dev` では開かないので、手で使うときは `WITH_EDITOR_WEBDRIVER=1 make dev`。口には認証も Host・Origin の検査もなく、ブラウザの Web のページから DNS の rebinding で届きうるので、使い終わったら止める。`docs/spec/app.md` の「開発用のビルドのテストの口」）。feature を付けないデバッグのビルドと、配るビルド（`npx tauri build`）は持たない。リリースのビルドに feature を付けると `compile_error!` で止まる。
+with-editor isn’t signed or notarized by Apple, so macOS blocks the downloaded app until you remove the quarantine attribute with the `xattr` line above. You can also install from a DMG on the [releases page](https://github.com/cocoiti/with-editor/releases). Details, updating, and uninstalling are in [Install](docs/manual/en/install.md). The cask also puts the `wedt` command on your PATH, so `wedt a.md` or `wedt .` opens a file or folder from Terminal.
 
-アプリのアイコンの元は `src-tauri/icons/icon.svg`。直したら `npx tauri icon src-tauri/icons/icon.svg` で各サイズの PNG と `icon.icns` を作り直し、`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたものと `icon.png` をコミットする（macOS で使わない Windows・Android・iOS 向けのものは `src-tauri/icons/.gitignore` で外す。`docs/spec/app.md` の「アプリのアイコン」）。
+## First steps
 
-ファイルはメニューの「ファイル」の「開く…」（Cmd+O）・「新規作成」（Cmd+N）か開始ウィンドウのボタンで開く。手の確かめでは、デバッグのビルドで `WITH_EDITOR_OPEN=<絶対パス> npm run tauri dev` とすると、起動のときにそのファイルの文書のウィンドウを開く。
+1. Open `with-editor.app`. The start window shows the MCP connection info
+2. Choose Open File, Open Folder, or New (an Untitled document), or run `wedt file.md`
+3. Type. Everything you write is a normal edit; saving works as in any Mac editor (Cmd+S)
+4. To bring in an agent, continue with the next section
 
-Yjs と yrs の更新の互換のテストのデータ（`crates/with-editor-core/tests/fixtures/yjs-compat/`）は、`WITH_EDITOR_UPDATE_FIXTURES=1` を付けて `cargo test -p with-editor-core compat` と `npx vitest run src/document/compat.test.ts` を流すと書き直す。
+## Use it with an agent
 
-## Claude Code のフック
+### Connect with MCP
 
-PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.sh`。アプリのバンドルの `Contents/Resources/scripts/claude-code/pre-tool-use.sh` に同じものを同梱する（`src-tauri/tauri.conf.json` の `bundle.resources`）。利用者向けの設定の手順は マニュアルの [「Claude Code のフック」（`docs/manual/ja/claude-code-hook.md`）](docs/manual/ja/claude-code-hook.md)、振る舞いは `docs/spec/mcp.md` の「Claude Code のフック」。
+The app has a built-in MCP server (Streamable HTTP, `http://127.0.0.1:39217/mcp` by default, same Mac only, token required). The start window and with-editor > MCP Connection Info show the URL and token, each with a Copy button. For Claude Code, copy Command to Register with Claude Code and run it in Terminal:
 
-- ソースから動かすとき（`npm run tauri dev`）は、設定例の `command` をこのリポジトリの `scripts/claude-code/pre-tool-use.sh` の絶対パスに読み替える
-- ビルドしたバンドルに同梱できているかは、`npx tauri build --debug --bundles app` のあとに `WITH_EDITOR_APP_BUNDLE="$PWD/target/debug/bundle/macos/with-editor.app" cargo test -p with-editor-core --test acceptance mcp_096` で確かめる（MCP-096。環境変数がなければバンドルの確かめは飛ばし、設定とマニュアルのフックのページだけを確かめる）
+```sh
+claude mcp add --transport http with-editor http://127.0.0.1:{port}/mcp --header "Authorization: Bearer {token}"
+```
 
-ターミナルから開くコマンド `wedt` は `scripts/cli/wedt`（POSIX sh）。アプリのバンドルの `Contents/Resources/bin/wedt` に同じものを同梱し（`bundle.resources`）、Homebrew の cask の `binary` で PATH に入れる。振る舞いは `docs/spec/app.md` の「コマンド（wedt）」、受け入れテストは `crates/with-editor-core/tests/acceptance/wedt.rs`（`open` を差し替えて引数を確かめる）。
+Other clients that support Streamable HTTP use the same URL and an `Authorization: Bearer {token}` header. More in [Connecting with MCP](docs/manual/en/mcp.md).
 
-## 版と CHANGELOG
+### Talk without saving
 
-- 版は [SemVer](https://semver.org/lang/ja/)。次の場所をそろえる（今は `0.1.0`）
-  - `package.json` の `version`（`npm install --package-lock-only` で `package-lock.json` も合わせる）
-  - `Cargo.toml` の `[workspace.package]` の `version`（`src-tauri/` と `crates/with-editor-core/` は `version.workspace = true` で引き継ぐ。`Cargo.lock` も合わせて更新する）
-  - `src-tauri/tauri.conf.json` の `version`（アプリのバンドルの版。「with-editor について」に出る）
-- 上げ方: 0.x の間は、機能を足すたびに minor を上げる（`0.1.0` → `0.2.0`）。直しだけなら patch（`0.1.1`）
-- リリースは、`CHANGELOG.md` の `[Unreleased]` を `[0.1.0] - YYYY-MM-DD` の節にし、上の場所の版をそろえてコミットしてから、タグ `v0.1.0` を付ける。タグを push するとリリースのワークフロー（`.github/workflows/release.yml`）が GitHub Releases に上げ、Homebrew の cask を更新する。手順は [docs/release.md](docs/release.md)
-- `CHANGELOG.md` は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) の形。利用者の言葉で書き、PR の番号は書かない。利用者に関わる変更の PR では `[Unreleased]` に行を足す
+Choose File > New (Cmd+N) to open an Untitled document. Agents can read and edit it like any other open document (`list_documents` shows it with the name `名称未設定`, and the file isn’t created until you save), so you can brainstorm or draft with an agent and decide later whether to keep it.
 
-## テスト
+### Ask in chat
 
-| コマンド | 中身 |
-|---|---|
-| `make check` | 下の全部（画面 → 本体 → 起動）。手元（macOS）で PR の前に流す |
-| `make check-ci` | `make check` から Tauri のクレートを除いたもの。CI（Linux）の `check` のジョブが流す |
-| `make check-linux` | Tauri のクレートを含めた Linux のビルド・lint・単体テスト（`cargo clippy --workspace --all-targets -- -D warnings`、`webdriver` の feature を付けた clippy、`cargo test -p with-editor --features webdriver`）を、リポジトリの `Dockerfile` のイメージの中で流す（`scripts/e2e-linux/run.sh check`）。macOS の部品を使うコードを `#[cfg(target_os = "macos")]` で分けたことを確かめる。Docker が要る（初回はイメージとビルドに時間がかかる）。ビルドの置き場は `target/linux-e2e/`（`WITH_EDITOR_LINUX_CACHE` で変えられる） |
-| `npm run check` | 画面: Prettier（`format:check`）・型チェック（`tsc --noEmit`）・単体テスト（Vitest）・ビルド |
-| `cargo fmt --all --check` | 本体: フォーマット |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 本体: lint |
-| `cargo test --workspace` | 本体: 単体テストと MCP の受け入れテスト。SPEC の受け入れ条件の ID が領域の中で重ならず、テスト・手順・ADR が SPEC にある ID だけを指すことも確かめる（`crates/with-editor-core/tests/spec_ids.rs`） |
-| `make check-launch` | 起動のテスト（APP-127、`src-tauri/tests/launch.rs`）。画面のビルド（`dist/`）を埋め込んだアプリを一時の `HOME` で 2 回起動し（ファイルなしと、`WITH_EDITOR_OPEN` で Markdown を開くとき）、10 秒たってもプロセスが動いていること・ウィンドウが出ていること・MCP の `list_documents` が成功することを確かめる（`cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --nocapture`）。ウィンドウの一覧が取れない環境（`CGWindowListCopyWindowInfo` が null）と `WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1` のときは、ウィンドウの確かめだけを飛ばして `::warning::` を出し、プロセスと MCP の応答で判定する。ウィンドウが前に出てキーを取るので `#[ignore]` にし、手元では `make check` の最後の段で流す。CI では GitHub がホストする macOS の runner（`macos-15`）の `launch` のジョブで流す（下の「CI」。`docs/adr/2026-11-30-file-drop-replace-webview-methods.md`） |
-| `make dist` / `make check-dist` | 配る物: `make dist` はアプリのバンドルと DMG（`target/release/bundle/dmg/with-editor_{版}_aarch64.dmg`）をビルドする（`npx tauri build --bundles app,dmg`）。`make check-dist` はその DMG の中身（APP-128・APP-154・アイコンの APP-158）・同梱したフックのスクリプト（MCP-096）・DMG の中のアプリの起動（APP-127。`WITH_EDITOR_LAUNCH_APP` で `open -a` から起動し、ファイルは `open` の引数で渡す）を確かめる（`scripts/release/check-dist.sh`）。リリースのワークフローも同じものを流す（[docs/release.md](docs/release.md)） |
-| `make proptest` | 同期の乱数のテスト（SYNC-016、`crates/with-editor-core/tests/acceptance/sync_property.rs`）を 5000 回ずつ回す（`PROPTEST_CASES=5000 cargo test -p with-editor-core --test acceptance sync_016`）。`cargo test` では各 64 回。回数は `PROPTEST_CASES` で変えられる。失敗の出力に出る種で `PROPTEST_RNG_SEED={種} PROPTEST_CASES={回数} cargo test -p with-editor-core --test acceptance sync_016` と流すと同じ場合を再現できる。失敗した入力は `tests/acceptance/proptest-regressions/sync_property.txt` に書かれ、次から先に流れる（コミットする） |
-| `make e2e`（`npm run test:e2e`） | 画面の受け入れテスト（Playwright・Chromium）。ポートは `E2E_PORT`（既定 3100） |
-| `make e2e-app` | 開発用のビルドの E2E（`src-tauri/tests/webdriver.rs`・`src-tauri/tests/native_ui.rs`）。画面のビルド（`dist/`）を埋め込んだ開発用のビルドを一時の `HOME` で起動し、WebDriver の口（`127.0.0.1:4445`）で画面を、MCP のクライアントでエージェントを、アクセシビリティの API の小さなツール（`src-tauri/tests/ax/with-editor-ax.swift`。初回に `swiftc` でビルドする）でメニュー・シート・開く画面・キーを操作する。`4445` を使い、ウィンドウを前に出すので 1 つずつ流す。先に `npm run build` を流しておく。`4445` を開発用のビルドのアプリが使っていると失敗する |
-| `make e2e-app-linux` | Linux の開発用のビルドの E2E（`src-tauri/tests/webdriver.rs`。APP-143 と、FILE-001・FILE-061・AGENT-001・CHAT-018・APP-038・APP-142）。`Dockerfile` のイメージの中で画面と開発用のビルドを作り、xvfb の仮想の画面（ウィンドウマネージャは openbox）の中で一時の `HOME` で起動して、`make e2e-app` と同じ WebDriver の口（コンテナの中の `127.0.0.1:4445`）と MCP のクライアントで操作する。メニューのショートカット（Ctrl+S など）は `xdotool` で送る。メニュー・シート・開く画面を使う `native_ui.rs` は流さない。コンテナの中なので手元の `4445` とはぶつからない。`scripts/e2e-linux/run.sh shell` でビルドしたあとのコンテナに入れる |
-| `make check-release-app` | 配るビルドに WebDriver の口がないこと（APP-141、`src-tauri/tests/release_build.rs`）。`npx tauri build --bundles app` で作った `with-editor.app` の依存（`cargo tree`）と実行ファイルに `tauri-plugin-webdriver` がなく、起動すると `4445` への接続が拒まれ、待ち受けが MCP のポートだけであることを確かめる。ほかの `.app` は `WITH_EDITOR_RELEASE_APP` で渡せる |
-| `make fmt` | フォーマットを直す（Prettier と `cargo fmt`） |
+Choose View > Chat (Ctrl+Cmd+I) to show the chat panel at the right edge of the window and type a request. Agents read it through `read_chat_messages` or the event stream, and reply with `post_chat_message`. To point an agent at what you are looking at without typing, select text and choose Edit > Notify Agents (Cmd+Shift+Enter). See [Chat and the event stream](docs/manual/en/chat.md).
 
-Playwright のブラウザは初回に `npx playwright install chromium` でインストールする。
+### Discuss in comments
 
-### 受け入れテスト
+Select text and choose Add Comment (Cmd+Shift+K) to start a thread on that range. Agents see open threads, can reply, and can resolve them. The Comments panel is in the right sidebar.
 
-SPEC の受け入れ条件（`docs/spec/`）だけを根拠に書き、テストの名前に条件の ID を付ける。macOS では tauri-driver（WebDriver）が使えないので、本物のアプリを操作する E2E は、開発用のビルドに入れた WebDriver の口（`tauri-plugin-webdriver`）とアクセシビリティの API の組み合わせで書く（`docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md`）。Linux（Docker のイメージの中）でも同じ WebDriver の口と同じテストを流し、tauri-driver は使わない（`docs/adr/2026-11-30-linux-e2e-docker-embedded-webdriver.md`）。
+### Agent colors and revert
 
-1. **本体を MCP のクライアントから操作する**（中心）: `crates/with-editor-core/tests/acceptance/`。本体を 127.0.0.1 の空いているポートで起動し、rmcp のクライアントをエージェントの代わりにしてツールを呼び、結果を確かめる。領域ごとに 1 モジュールにし、関数の名前は ID で始める（例 `mcp_045_...`）。`cargo test` で流れる
-2. **画面を Vite で起動し、IPC を模して確かめる**: `e2e/`。本体との IPC は `e2e/support/mock-ipc.ts` で模す。エディタだけを確かめるときは、IPC を使わない入口 `/e2e/fixtures/editor.html?name=a.md&content=...` を開く（`window.__editor` で文書の内容を読める。本番のビルドには入らない）。テストの名前は ID で始める（例 `APP-003: ...`）。`make e2e` で流れる
-3. **アプリを起動して、落ちないことだけを確かめる**: `src-tauri/tests/launch.rs`（APP-127）。操作はせず、プロセスが動き続けることとウィンドウ・MCP の応答を見る。`make check-launch`（`make check` の段と、CI の `launch` のジョブ）で流れる
-4. **本物のアプリを開発用のビルドで操作する**: `src-tauri/tests/webdriver.rs`（WebDriver の口だけで確かめられるもの）と `src-tauri/tests/native_ui.rs`（メニュー・メニューのショートカット・シート・開く画面・閉じるボタンを、アクセシビリティの API のツールで操作するもの）。補助は `src-tauri/tests/support/`。1 と 2 で確かめた条件のうち、本物のウィンドウ・WKWebView・ネイティブの部品を通して確かめたいものを選んで書く。アクセシビリティの許可（システム設定の「プライバシーとセキュリティ」の「アクセシビリティ」で、テストを流すターミナル・runner に与える）がないときは、`native_ui.rs` の各テストが理由と `::warning::` を出して飛ばす（`WITH_EDITOR_REQUIRE_AX=1` なら失敗）。`make e2e-app` で流れる。`webdriver.rs` は Linux でも `make e2e-app-linux` で流れる（メニューのショートカットは `xdotool`。`tests/support/xdo.rs`）。配るビルドに WebDriver の口がないことは `src-tauri/tests/release_build.rs`（`make check-release-app`）
-5. **手で確かめる**: 日本語の IME・WKWebView に固有の表示など自動化できないものは `docs/manual-tests/` に手順を書く（書き方は `docs/manual-tests/README.md`）
+Each agent name gets one fixed color (from a set of eight) for as long as the app runs, so you can tell agents apart; reconnecting keeps the color. Agent edits are highlighted in that color and listed in the right sidebar, where you can mark them as reviewed or Revert them one at a time (Edit > Revert Agent Edit).
 
-## CI
+## FAQ
 
-`.github/workflows/ci.yml`。PR と main への push で流れる。どのジョブも GitHub がホストする runner（Linux は `ubuntu-latest`、macOS は `macos-15`）で動き、自前の runner には頼らない（APP-144、`docs/adr/2026-12-01-ci-on-github-hosted-runners.md`）。リポジトリを見た人が同じ runner で結果を確かめられる。
+**macOS says the app is damaged or can’t be opened.** Run `xattr -dr com.apple.quarantine /Applications/with-editor.app` and open it again.
 
-`check` のジョブ（`ubuntu-latest`）は `make check-ci` と `make e2e` を流す。runner には Tauri の開発用のライブラリを入れないので、このジョブでは Tauri のクレート（`src-tauri/`）をビルドしない。Playwright のブラウザは `--with-deps` で依存ライブラリと一緒に入れる。
+**Does it run on Intel Macs, Windows, or Linux?** No. Apple silicon Macs only.
 
-別のジョブ（`linux-app`、`ubuntu-latest`）が、リポジトリの `Dockerfile` のイメージの中で Tauri のクレートを含めた Linux のビルド・lint・単体テスト（`make check-linux`）と、開発用のビルドの E2E（`make e2e-app-linux`）を流す。ビルドの置き場は `target/linux-e2e/` のままで、そのうち Cargo と npm の取り置きだけを Actions のキャッシュに置く。このジョブが落ちたら CI 全体を失敗にする。
+**The agent can’t connect (401, 403, or a port error).** See [Troubleshooting](docs/manual/en/troubleshooting.md). After regenerating the token you have to register again.
 
-もう 1 つのジョブ（`launch`）は、GitHub がホストする macOS（Apple シリコン）の runner（`macos-15`。GUI のセッションで動く）で、画面をビルドしてから起動のテスト（`make check-launch`、APP-127）を流す。アプリのウィンドウを出すので GUI のセッションが要る。アクセシビリティ・画面収録の許可は使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の持ち主と層・MCP の応答だけを見る）。ウィンドウの一覧が取れない（`CGWindowListCopyWindowInfo` が null）ときは、ウィンドウの確かめだけを飛ばして `::warning::` を出し、プロセスの生死と MCP の応答で判定する（`docs/adr/2026-11-30-launch-test-skips-window-check.md`）。同じジョブで、開発用のビルドの E2E（`make e2e-app` から開く画面を使う APP-037・APP-072 を外した `make e2e-app-required`）と、配るビルドに WebDriver の口がないこと（`make check-release-app`）も流す。`native_ui.rs` のテストはアクセシビリティの許可を使うので、許可がないうちは `::warning::` を出して飛ばす。runner で許可が使えると確かめたら、リポジトリの変数（Actions の Variables）`WITH_EDITOR_REQUIRE_AX` を `1` にして必須にする。このジョブが落ちたら CI 全体を失敗にする。ただし開く画面を使う 2 件（`make e2e-app-open-panel`）は、`macos-15` で「フォルダへ移動」のシートが閉じず揺れるので、別の段で流して失敗を許す（`continue-on-error`）。Issue #172 で安定させ、3 回続けて通ったら必須に戻す。テストが落ちたときは、プロセスが動いているか・CGWindowList の数・セッションのロック・MCP の応答を出すので、アプリのせいか環境のせいかを見分けられる。
+**Can the agent save my files?** No. Only you can save.
 
-リリースは `.github/workflows/release.yml`（タグ `v*` の push か、タグを指定した手での実行）。`macos-15` の runner でアプリと DMG をビルドし、`make check-dist`（APP-128・APP-154・APP-158・MCP-096・APP-127）を通してから GitHub Releases に上げる。手順は [docs/release.md](docs/release.md)。
+**Why are tool results in Japanese?** MCP tool descriptions, results, and error messages are in Japanese regardless of the app’s language.
+
+**Where are my settings and data?** `~/Library/Application Support/local.with-editor.desktop/` ([Settings and data](docs/manual/en/settings-and-data.md)).
+
+## For agents
+
+You are an AI agent using the with-editor MCP server. A human has these documents open and may be typing in them right now.
+
+- Reuse one MCP session. Call `initialize` once and keep the `Mcp-Session-Id`; don’t initialize on every call. The app shows connected agents, their cursors, and their colors per session. A session ends after 10 minutes without requests
+- When you are done, end the session with an HTTP `DELETE /mcp` carrying your `Mcp-Session-Id`
+- Pick a `clientInfo.name` that tells your role apart, such as `claude-code` or `reviewer`. It is the name shown on your edits and chat messages and it decides your color. Sessions with the same name share one color and are told apart as `name #2`, `name #3`
+- Only documents open in the app can be touched. Start with `list_documents`, and address documents by `documentId`
+- Read with `read_document` (or `get_outline`, `read_table`); each result has a `version`. Edit with `replace_text`, `insert_text`, `replace_section`, or the table tools, passing `baseVersion` set to the version you read. If the result is `CONFLICT`, someone changed that range after you read it, so read again and redo the edit. Nothing was written
+- Your edits go straight into the document and appear on the human’s screen, highlighted in your color and revertable one by one. Don’t rewrite the file of an open document with `Edit` or `Write`; the hook refuses it
+- To wait for the human’s new messages, keep `GET /events` (SSE) open: `curl -N -H "Authorization: Bearer {token}" http://127.0.0.1:{port}/events | grep --line-buffered "^data: "`. In Claude Code, run this with Monitor. Each `data:` line is JSON; `type` is `chat.message` or a comment event. A `chat.message` with empty `message.text` means “look at `message.focusedDocumentId` and `message.selection`”
+- Reply with `post_chat_message`. `read_chat_messages` returns messages you haven’t received yet
+- You can’t save; `unsaved` in `list_documents` and `read_document` tells you whether the human has unsaved changes
+
+### A minimal flow in Claude Code
+
+1. Register once: `claude mcp add --transport http with-editor ...` (see above)
+2. Start Monitor with the `curl -N ... /events` command, and wait for a `chat.message`
+3. Call `list_documents`, then `read_document` with the `documentId` from the message (`message.focusedDocumentId`) and note its `version`
+4. Call `insert_text` with that `documentId`, `at: "end"`, your `text`, and `baseVersion` set to the version. On `CONFLICT`, go back to step 3
+5. Call `post_chat_message` with a short note saying what you changed
+
+Exact behavior is in [`docs/spec/mcp.md`](docs/spec/mcp.md) and [`docs/spec/chat.md`](docs/spec/chat.md) (Japanese).
+
+## License
+
+[MIT](LICENSE)

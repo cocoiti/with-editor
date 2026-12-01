@@ -1,5 +1,7 @@
 # 設定とデータ
 
+> これは英語の版 [settings-and-data.md](../en/settings-and-data.md) の翻訳です。英語の版が正で、食い違うときは英語の版に合わせます。
+
 ## データのフォルダ
 
 アプリのデータは `~/Library/Application Support/local.with-editor.desktop/` にあります。

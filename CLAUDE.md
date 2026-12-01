@@ -1,6 +1,6 @@
 # with-editor
 
-人間がデスクトップアプリで編集している Markdown／テキストの文書を、AI エージェントが MCP のツール経由で同時に読み書きできるエディタ。アプリは Tauri で、画面は TypeScript（CodeMirror 6・Yjs）、本体は Rust（yrs・rmcp）。企画と方式の比較は `docs/design/concept.md`、開発の入口は `README.md`。
+人間がデスクトップアプリで編集している Markdown／テキストの文書を、AI エージェントが MCP のツール経由で同時に読み書きできるエディタ。アプリは Tauri で、画面は TypeScript（CodeMirror 6・Yjs）、本体は Rust（yrs・rmcp）。企画と方式の比較は `docs/design/concept.md`、使い方の入口は `README.md`（英語が正、日本語は `README.ja.md`）、開発の入口は `docs/development.md`。
 
 ## 仕様と設計判断
 
@@ -19,7 +19,7 @@
 
 ## テスト
 
-コマンドの一覧と受け入れテストの層の詳細は `README.md` の「テスト」と「CI」。
+コマンドの一覧と受け入れテストの層の詳細は `docs/development.md` の「テスト」と「CI」。
 
 - 入口: `make check`（手元の macOS で全部。最後の段で起動のテスト `make check-launch` がウィンドウを出す）
 - Rust（本体）: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`

@@ -121,6 +121,20 @@ fn app_139_ja_and_en_manuals_have_same_pages_toc_cross_links_and_no_broken_links
         );
     }
 
+    for name in &ja_names {
+        let page = ja.join(name);
+        let en_page = en.join(name);
+        assert!(
+            links(&fs::read_to_string(&page)?)
+                .iter()
+                .filter(|target| is_local(target))
+                .any(|target| same_file(&resolve(&page, target), &en_page)),
+            "{} に {} へのリンクがない",
+            page.display(),
+            en_page.display()
+        );
+    }
+
     for dir in [&ja, &en] {
         for name in markdown_names(dir)? {
             let page = dir.join(&name);
@@ -139,26 +153,34 @@ fn app_139_ja_and_en_manuals_have_same_pages_toc_cross_links_and_no_broken_links
 }
 
 #[test]
-fn app_140_readme_links_to_both_manuals_before_first_section() -> anyhow::Result<()> {
-    let readme = repo_root().join("README.md");
-    let text = fs::read_to_string(&readme)?;
-    let head: String = text
-        .lines()
-        .take_while(|line| !line.starts_with("## "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let targets: Vec<PathBuf> = links(&head)
-        .iter()
-        .filter(|target| is_local(target))
-        .map(|target| resolve(&readme, target))
-        .collect();
-    for lang in ["en", "ja"] {
-        let manual = manual_dir(lang).join("README.md");
-        assert!(
-            targets.iter().any(|target| same_file(target, &manual)),
-            "README.md の最初の節より前に {} へのリンクがない",
-            manual.display()
-        );
+fn app_140_readmes_link_to_both_manuals_and_each_other_before_first_section() -> anyhow::Result<()>
+{
+    let root = repo_root();
+    for (name, other) in [("README.md", "README.ja.md"), ("README.ja.md", "README.md")] {
+        let readme = root.join(name);
+        let text = fs::read_to_string(&readme)?;
+        let head: String = text
+            .lines()
+            .take_while(|line| !line.starts_with("## "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let targets: Vec<PathBuf> = links(&head)
+            .iter()
+            .filter(|target| is_local(target))
+            .map(|target| resolve(&readme, target))
+            .collect();
+        let expected = [
+            manual_dir("en").join("README.md"),
+            manual_dir("ja").join("README.md"),
+            root.join(other),
+        ];
+        for file in expected {
+            assert!(
+                targets.iter().any(|target| same_file(target, &file)),
+                "{name} の最初の節より前に {} へのリンクがない",
+                file.display()
+            );
+        }
     }
     Ok(())
 }
