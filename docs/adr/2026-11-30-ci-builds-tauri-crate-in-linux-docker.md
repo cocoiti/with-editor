@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-12-01-ci-on-github-hosted-runners
 domain: cross
 summary: Tauri に依存しないロジックを with-editor-core に分けることと、Linux の CI の check のジョブ（make check-ci）で Tauri のクレートを除くことは引き継ぎ、別のジョブ（linux-app）で Docker のイメージの中に Tauri のクレートを含めた lint・単体テストと本物のアプリの E2E を流し、落ちたら CI 全体を失敗にする
 related: [Cargo.toml, crates/with-editor-core, src-tauri, Dockerfile, scripts/e2e-linux, Makefile, .github/workflows/ci.yml, README.md]

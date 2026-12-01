@@ -3,7 +3,7 @@
 //! - `with-editor-release check <タグ> [--root <リポジトリのルート>] [--notes <本文を書くファイル>]`:
 //!   タグを確かめる。通ったら本文を `--notes` のファイル（ないときは標準エラー）に書き、`$GITHUB_OUTPUT` に足す
 //!   `tag=`・`version=`・`prerelease=`・`draft=` の行を標準出力に出す。通らなければ理由を標準エラーに出して 1 で終わる
-//! - `with-editor-release cask <版> <sha256>`: tap の `Casks/with-editor.rb` の中身を標準出力に出す
+//! - `with-editor-release cask <版> <sha256>`: tap（このリポジトリ）の `Casks/with-editor.rb` の中身を標準出力に出す
 
 use std::{
     path::{Path, PathBuf},

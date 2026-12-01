@@ -10,11 +10,16 @@
 //   activate <pid>                   アプリを前面に出す
 //   menu <pid> <メニュー>            メニューの項目の一覧（[{title, key, modifiers, enabled}]。区切りは title が ""）
 //   press-menu <pid> <メニュー> <項目>  メニューの項目を押す
-//   key <pid> <キー>                 キーを押す（例: cmd+s・cmd+shift+g・return。前面のアプリに送る）
+//   key <pid> <キー>                 キーを押す（例: cmd+s・cmd+shift+g・slash・return。アプリのプロセスに送る）
+//   key-global <pid> <キー>          キーを前面のアプリへシステム全体のイベントとして送る（別のプロセスが描く開く画面）
 //   windows <pid>                    ウィンドウの一覧（[{title, x, y, width, height}]）
 //   dialog <pid>                     シート・ダイアログの文と押せるボタン（{texts, buttons}。なければ null）
-//   press-button <pid> <名前>        シート・ダイアログ（なければ前面のウィンドウ）の名前のボタンを押す
-//   set-field <pid> <値>             シート・ダイアログの中の最初の文字の欄に値を入れる
+//   press-button <pid> <名前>        シート・ダイアログ（なければ前面のウィンドウ）の名前か識別子のボタンを押す
+//   set-field <pid> <値>             シート・ダイアログの文字の欄（検索の欄を除き、重なったシートの欄が先）に値を入れ、
+//                                    入れた欄を出す（{role, subrole, title, value, identifier, focused}）
+//   field <pid>                      set-field が入れる欄（なければ null）
+//   confirm-field <pid>              その欄を AXConfirm で確定する（効かなければシートの確定のボタンを押す）
+//   tree <pid>                       診断: シート・ダイアログ（なければ前面のウィンドウ）の部品の木（行の配列）
 //   close-window <pid>               前面のウィンドウの閉じるボタンを押す
 
 import AppKit
@@ -141,10 +146,12 @@ let keyCodes: [String: CGKeyCode] = [
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
     "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
     "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40,
-    "n": 45, "m": 46, "return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53,
+    "n": 45, "m": 46, "slash": 44, "return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53,
 ]
 
-func postKey(_ pid: pid_t, _ spec: String) throws {
+/// キーを送る。`global` なら前面のアプリへ（システム全体のイベントとして）送る。開く画面の中身は別のプロセスが
+/// 描くことがあり（macOS 15）、アプリのプロセスに送ったキーが届かないため。
+func postKey(_ pid: pid_t, _ spec: String, global: Bool = false) throws {
     var parts = spec.lowercased().split(separator: "+").map(String.init)
     guard let keyName = parts.popLast(), let code = keyCodes[keyName] else {
         throw Failure(description: "キーが分からない: \(spec)")
@@ -165,7 +172,7 @@ func postKey(_ pid: pid_t, _ spec: String) throws {
             throw Failure(description: "キーの出来事を作れない")
         }
         event.flags = flags
-        event.postToPid(pid)
+        if global { event.post(tap: .cghidEventTap) } else { event.postToPid(pid) }
         usleep(20_000)
     }
 }
@@ -183,6 +190,42 @@ func describeDialog(_ dialog: AXUIElement) -> [String: Any] {
         }
     }
     return ["texts": texts, "buttons": buttons]
+}
+
+/// 部品の役割・サブロール・名前・値・識別子・フォーカス（診断と `set-field` の結果に出す）。空のものは出さない。
+func describeElement(_ element: AXUIElement) -> [String: Any] {
+    var d: [String: Any] = ["role": role(element)]
+    for (key, name) in [
+        ("subrole", kAXSubroleAttribute), ("title", kAXTitleAttribute),
+        ("identifier", kAXIdentifierAttribute),
+    ] {
+        if let value = string(element, name), !value.isEmpty { d[key] = value }
+    }
+    if let value = attribute(element, kAXValueAttribute) {
+        let text = (value as? String) ?? "\(value)"
+        if !text.isEmpty { d["value"] = String(text.prefix(120)) }
+    }
+    if (attribute(element, kAXFocusedAttribute) as? Bool) == true { d["focused"] = true }
+    return d
+}
+
+/// 開く画面の「フォルダへ移動」の欄の候補。開く画面には検索の欄（AXSearchField）もあり、木の順では「フォルダへ
+/// 移動」の欄より先に来ることがある（macOS 15）。検索の欄は除き、ダイアログの中に重なったシートの欄を先にする。
+func pathFields(_ application: AXUIElement) -> [AXUIElement] {
+    func isTextField(_ element: AXUIElement) -> Bool {
+        ["AXTextField", "AXComboBox"].contains(role(element))
+            && string(element, kAXSubroleAttribute) != "AXSearchField"
+    }
+    var candidates: [AXUIElement] = []
+    for scope in dialogs(application) {
+        for sheet in descendants(scope).dropFirst() where role(sheet) == "AXSheet" {
+            candidates += descendants(sheet).filter(isTextField)
+        }
+    }
+    for scope in dialogs(application) {
+        candidates += descendants(scope).filter(isTextField)
+    }
+    return candidates
 }
 
 func run(_ arguments: [String]) throws {
@@ -220,9 +263,9 @@ func run(_ arguments: [String]) throws {
         }) else { throw Failure(description: "項目「\(title)」がない") }
         try press(item)
         output(true)
-    case "key":
+    case "key", "key-global":
         guard let pid = pid_t(argument(0)) else { fail("pid が数でない") }
-        try postKey(pid, argument(1))
+        try postKey(pid, argument(1), global: command == "key-global")
         output(true)
     case "windows":
         let list = windows(app(argument(0))).map { window -> [String: Any] in
@@ -252,7 +295,8 @@ func run(_ arguments: [String]) throws {
         let scopes = dialogs(application) + [frontWindow(application)].compactMap { $0 }
         for scope in scopes {
             if let button = descendants(scope).first(where: {
-                role($0) == "AXButton" && string($0, kAXTitleAttribute) == title
+                role($0) == "AXButton"
+                    && (string($0, kAXTitleAttribute) == title || string($0, kAXIdentifierAttribute) == title)
             }) {
                 try press(button)
                 output(true)
@@ -261,20 +305,63 @@ func run(_ arguments: [String]) throws {
         }
         throw Failure(description: "ボタン「\(title)」がない")
     case "set-field":
-        let application = app(argument(0))
-        for scope in dialogs(application) {
-            if let field = descendants(scope).first(where: {
-                ["AXTextField", "AXComboBox"].contains(role($0))
-            }) {
-                AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                let error = AXUIElementSetAttributeValue(
-                    field, kAXValueAttribute as CFString, argument(1) as CFString)
-                if error != .success { throw Failure(description: "欄に入れられない（AXError \(error.rawValue)）") }
-                output(true)
-                return
-            }
+        guard let field = pathFields(app(argument(0))).first else {
+            throw Failure(description: "シート・ダイアログに文字の欄がない")
         }
-        throw Failure(description: "シート・ダイアログに文字の欄がない")
+        AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        let error = AXUIElementSetAttributeValue(
+            field, kAXValueAttribute as CFString, argument(1) as CFString)
+        if error != .success { throw Failure(description: "欄に入れられない（AXError \(error.rawValue)）") }
+        output(describeElement(field))
+    case "field":
+        if let field = pathFields(app(argument(0))).first {
+            output(describeElement(field))
+        } else {
+            output(NSNull())
+        }
+    case "confirm-field":
+        // 欄を AX の確定（AXConfirm）で確定する。効かなければ、欄のあるシートの確定のボタン（既定のボタン、
+        // なければ Cancel 以外のボタン）を押す。キーの送りに頼らない（開く画面は別のプロセスが描くことがある）。
+        let application = app(argument(0))
+        guard let field = pathFields(application).first else {
+            throw Failure(description: "確定する欄がない")
+        }
+        if AXUIElementPerformAction(field, kAXConfirmAction as CFString) == .success {
+            output("AXConfirm")
+            return
+        }
+        var sheet: AXUIElement? = field
+        while let current = sheet, role(current) != "AXSheet" {
+            sheet = attribute(current, kAXParentAttribute).map { $0 as! AXUIElement }
+        }
+        guard let sheet else { throw Failure(description: "欄のあるシートがない") }
+        let button =
+            attribute(sheet, kAXDefaultButtonAttribute).map { $0 as! AXUIElement }
+            ?? descendants(sheet).first(where: {
+                role($0) == "AXButton" && string($0, kAXIdentifierAttribute) != "CancelButton"
+                    && !(string($0, kAXTitleAttribute) ?? "").isEmpty
+            })
+        guard let button else { throw Failure(description: "シートに確定のボタンがない") }
+        try press(button)
+        output("button:" + (string(button, kAXTitleAttribute) ?? ""))
+    case "tree":
+        // 診断: シート・ダイアログ（なければ前面のウィンドウ）の木を、深さと役割・名前・値で出す。
+        let application = app(argument(0))
+        var scopes = dialogs(application)
+        if scopes.isEmpty, let front = frontWindow(application) { scopes = [front] }
+        var lines: [String] = []
+        func walk(_ element: AXUIElement, _ depth: Int) {
+            if depth > 14 { return }
+            let d = describeElement(element)
+            let text = ["role", "subrole", "title", "value", "identifier", "focused"].compactMap { key in
+                d[key].map { "\(key)=\($0)" }
+            }.joined(separator: " ")
+            lines.append(String(repeating: "  ", count: depth) + text)
+            if role(element) == "AXWebArea" { return }
+            for child in children(element) { walk(child, depth + 1) }
+        }
+        for scope in scopes { walk(scope, 0) }
+        output(lines)
     case "close-window":
         guard let window = frontWindow(app(argument(0))),
             let button = attribute(window, kAXCloseButtonAttribute)

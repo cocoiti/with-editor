@@ -143,20 +143,49 @@ impl Ax {
     }
 
     /// 開く画面（NSOpenPanel）で `path` のファイルを選んで開く: 「フォルダへ移動」（Cmd+Shift+G）の欄にパスを入れて
-    /// Return で選び、開く画面が閉じるまで待つ。Return で開く画面ごと閉じることも、ファイルを選んだだけで開く画面が
+    /// 確定し、開く画面が閉じるまで待つ。確定で開く画面ごと閉じることも、ファイルを選んだだけで開く画面が
     /// 残ることもあるので、決まった長さは待たず、開く画面が残っている間は「開く」を押し直す（押せないうちは
     /// 「フォルダへ移動」の欄が閉じる途中か、「開く」がまだ押せない。閉じる途中の画面に押しても害はない）。
+    ///
+    /// 落ちたときは、入れた欄と開く画面の部品の木をエラーに足す（ホストの runner の macOS でしか出ない違いを CI の
+    /// ログで見るため）。
     pub async fn open_in_panel(&self, pid: u32, path: &Path) -> anyhow::Result<()> {
         let path = path.to_string_lossy();
         self.wait_dialog(pid).await?;
-        self.key(pid, "cmd+shift+g")?;
-        eventually(
-            "「フォルダへ移動」の欄に入れられない",
-            WAIT,
-            || async { self.run_pid("set-field", pid, &[&path]).map(|_| Some(())) },
-        )
-        .await?;
-        self.key(pid, "return")?;
+        // 「フォルダへ移動」の欄を開く。開く画面の中身は別のプロセスが描くことがあり（macOS 15 のホストの runner）、
+        // アプリのプロセスに送ったキーが届かない。また開く画面が出た直後はキーを受けないことがある。そこで送り方
+        // （アプリのプロセス・システム全体）と開き方（Cmd+Shift+G・"/"）を順に試し、欄が出るのを条件で待つ。
+        const ATTEMPTS: [(&str, &str); 4] = [
+            ("key", "cmd+shift+g"),
+            ("key-global", "cmd+shift+g"),
+            ("key", "slash"),
+            ("key-global", "slash"),
+        ];
+        let deadline = std::time::Instant::now() + WAIT;
+        let mut attempts = ATTEMPTS.iter().cycle();
+        let field = loop {
+            let (send, key) = attempts.next().expect("cycle");
+            self.activate(pid)?;
+            self.run_pid(send, pid, &[key])?;
+            match eventually(
+                "「フォルダへ移動」の欄に入れられない",
+                Duration::from_secs(1),
+                || async { self.run_pid("set-field", pid, &[&path]).map(Some) },
+            )
+            .await
+            {
+                Ok(field) => break field,
+                Err(e) if std::time::Instant::now() >= deadline => {
+                    return Err(self.with_tree(pid, e.context(format!("{WAIT:?} のあいだ試した"))));
+                }
+                Err(_) => {}
+            }
+        };
+        // 欄の確定と「開く」は、キー（Return）ではなく AX の操作で行う（キーは開く画面に届かないことがあり、
+        // 届いたかも分からない。届かないまま送り直すと、開いたあとの文書に改行が入る）。
+        // 欄がまだあれば確定し（AXConfirm、効かなければシートのボタン）、欄が消えて開く画面が残っていれば「開く」を
+        // 押す。押せなかったら次の回にもう一度確かめる。
+        let confirmed = std::cell::RefCell::new(Vec::new());
         eventually(
             &format!("開く画面で {path} を開けない（開く画面が閉じない）"),
             WAIT,
@@ -164,13 +193,40 @@ impl Ax {
                 if self.dialog(pid)?.is_none() {
                     return Ok(Some(()));
                 }
-                // 押せなかったら次の回にもう一度確かめる。
-                let _ = self.run_pid("press-button", pid, &["開く"]);
+                if self.run_pid("field", pid, &[])?.is_null() {
+                    // 「開く」の名前は macOS の言語で変わる（英語は Open）ので識別子で押す。
+                    let _ = self.run_pid("press-button", pid, &["OKButton"]);
+                } else if let Ok(how) = self.run_pid("confirm-field", pid, &[]) {
+                    confirmed.borrow_mut().push(how.to_string());
+                }
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 Ok(None)
             },
         )
         .await
+        .map_err(|e| {
+            self.with_tree(
+                pid,
+                e.context(format!(
+                    "パスを入れた欄: {field}。確定: {:?}",
+                    confirmed.borrow()
+                )),
+            )
+        })
+    }
+
+    /// 診断: `error` に、シート・ダイアログ（なければ前面のウィンドウ）の部品の木を足す。
+    fn with_tree(&self, pid: u32, error: anyhow::Error) -> anyhow::Error {
+        let tree = match self.run_pid("tree", pid, &[]) {
+            Ok(Value::Array(lines)) => lines
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Ok(other) => other.to_string(),
+            Err(e) => format!("（木を取れない: {e}）"),
+        };
+        error.context(format!("開く画面の部品の木:\n{tree}"))
     }
 }
 

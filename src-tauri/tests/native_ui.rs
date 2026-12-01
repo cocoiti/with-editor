@@ -259,6 +259,32 @@ async fn app_037_cmd_o_opens_b_md_as_tab_in_same_window() -> anyhow::Result<()> 
     wd.close().await
 }
 
+/// 位置 `(x, y)`（ポイント。主の画面の左上から）に置いたウィンドウの中身が、画面の見える範囲（メニューバーと Dock を
+/// 除く）に収まる大きさ。`want` が収まればそのまま返す。題名の帯と余白の分（`CHROME`）を残す。
+async fn fitting_size(
+    wd: &WebDriver,
+    (x, y): (f64, f64),
+    (width, height): (f64, f64),
+) -> anyhow::Result<(f64, f64)> {
+    const CHROME: f64 = 60.0;
+    let screen = wd
+        .execute(
+            "return [screen.availLeft || 0, screen.availTop || 0, screen.availWidth, screen.availHeight];",
+            Value::Array(vec![]),
+        )
+        .await?;
+    let n = |i: usize| screen[i].as_f64().unwrap_or(f64::NAN);
+    let (left, top, avail_w, avail_h) = (n(0), n(1), n(2), n(3));
+    anyhow::ensure!(
+        avail_w.is_finite() && avail_h.is_finite(),
+        "画面の大きさを読めない: {screen}"
+    );
+    Ok((
+        width.min((left + avail_w - x - CHROME).floor()),
+        height.min((top + avail_h - y - CHROME).floor()),
+    ))
+}
+
 /// Cmd+O の開く画面で `path` を開く。
 async fn open_with_cmd_o(ax: &Ax, app: &App, path: &Path) -> anyhow::Result<()> {
     ax.key(app.pid(), "cmd+o")?;
@@ -288,16 +314,19 @@ async fn app_072_cmd_q_with_keep_windows_writes_session_json_and_relaunch_restor
         Ok((wd.tab_names().await?.1.as_deref() == Some("b.md")).then_some(()))
     })
     .await?;
-    wd.set_frame(&label, (100.0, 80.0, 1000.0, 700.0)).await?;
+    // 大きさ 1000×700 は SPEC の例。画面がそれより小さいと（ホストの runner の macOS など）AppKit がウィンドウを
+    // 見える範囲に収めて値が変わるので、画面の見える範囲に収まる大きさにする（広い画面では 1000×700）。
+    let (width, height) = fitting_size(&wd, (100.0, 80.0), (1000.0, 700.0)).await?;
+    wd.set_frame(&label, (100.0, 80.0, width, height)).await?;
     eventually(
-        "ウィンドウが位置 (100, 80)・大きさ 1000×700 にならない",
+        &format!("ウィンドウが位置 (100, 80)・大きさ {width}×{height} にならない"),
         WAIT,
         || async {
             let (x, y, w, h) = wd.frame(&label).await?;
             Ok(((x - 100.0).abs() <= 1.0
                 && (y - 80.0).abs() <= 1.0
-                && (w - 1000.0).abs() <= 1.0
-                && (h - 700.0).abs() <= 1.0)
+                && (w - width).abs() <= 1.0
+                && (h - height).abs() <= 1.0)
                 .then_some(()))
         },
     )
@@ -337,9 +366,9 @@ async fn app_072_cmd_q_with_keep_windows_writes_session_json_and_relaunch_restor
     assert!(
         (x - 100.0).abs() <= 1.0
             && (y - 80.0).abs() <= 1.0
-            && (w - 1000.0).abs() <= 1.0
-            && (h - 700.0).abs() <= 1.0,
-        "位置 (100, 80)・大きさ 1000×700: ({x}, {y}) {w}×{h}"
+            && (w - width).abs() <= 1.0
+            && (h - height).abs() <= 1.0,
+        "位置 (100, 80)・大きさ {width}×{height}: ({x}, {y}) {w}×{h}"
     );
     assert!(
         !wd.handles().await?.contains(&"main".to_owned()),

@@ -1,9 +1,9 @@
 name: Release
 
 # アプリの配布（docs/spec/app.md の「配布」、手順は docs/release.md）。
-# タグ v* の push か、タグを指定した手での実行（workflow_dispatch）で、Mac mini の macOS 本体の self-hosted runner で
-# アプリとディスクイメージをビルドし、確かめてから GitHub Releases に上げる。正式の版のタグなら Homebrew の tap の
-# cask を更新する。理由は docs/adr/2026-11-30-release-workflow-self-hosted-macos.md。
+# タグ v* の push か、タグを指定した手での実行（workflow_dispatch）で、GitHub がホストする macOS（Apple シリコン）の
+# runner（macos-15）でアプリとディスクイメージをビルドし、確かめてから GitHub Releases に上げる。正式の版のタグなら
+# Homebrew の tap の cask を更新する。理由は docs/adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md。
 on:
   push:
     tags: ["v*"]
@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: [self-hosted, with-editor-macos]
+    runs-on: macos-15
     timeout-minutes: 90
     env:
       CI: "true"
@@ -36,9 +36,12 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      # 配る物は Actions のキャッシュ（ほかのジョブが書いた target・node_modules の取り置き）を使わずにビルドする
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: タグを確かめる（形・3 か所の版・CHANGELOG.md）
         id: check
@@ -91,7 +94,7 @@ jobs:
         # ウィンドウの一覧が取れない runner では、CI の launch のジョブと同じくウィンドウの確かめだけを飛ばして
         # ::warning:: を出し、プロセスの生死と MCP の応答で判定する（docs/adr/2026-11-30-launch-test-skips-window-check.md）。
         # このステップ自体は continue-on-error にしない（確かめていない物を配らない。
-        # docs/adr/2026-11-30-release-workflow-self-hosted-macos.md）
+        # docs/adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md）
         id: dist
         run: |
           dmg="target/release/bundle/dmg/with-editor_${{ steps.check.outputs.version }}_aarch64.dmg"
@@ -113,37 +116,44 @@ jobs:
           cargo run -q -p with-editor-core --bin with-editor-release -- \
             cask "${{ steps.check.outputs.version }}" "${{ steps.dist.outputs.sha256 }}" > "$RUNNER_TEMP/with-editor.rb"
 
-      - name: tap のリポジトリに cask の PR を出す（資格情報があるときだけ。ないときはジョブの概要に出す）
+      - name: このリポジトリの cask（Casks/with-editor.rb）を main に push する
+        # tap はこのリポジトリ自体（brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor）。
+        # main の最新に cask を書いたコミットを作り、GITHUB_TOKEN（actions/checkout が残した資格情報。
+        # permissions: contents: write）で push する。先に進んだ main とぶつかったら、取り込み直して 1 回だけやり直す。
+        # 失敗したら cask の中身をジョブの概要に出して失敗で終える（リリースはそのまま。手で直す手順は docs/release.md）
         if: steps.check.outputs.prerelease == 'false'
         env:
-          # cocoiti/homebrew-tap の Contents と Pull requests に書き込める fine-grained の token
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ steps.check.outputs.version }}
         run: |
-          if [ -z "$TAP_TOKEN" ]; then
-            {
-              echo "## cask を手で更新する"
-              echo
-              echo "HOMEBREW_TAP_TOKEN がないので、cocoiti/homebrew-tap の Casks/with-editor.rb を次の中身にする（docs/release.md）。"
-              echo
-              echo '```ruby'
-              cat "$RUNNER_TEMP/with-editor.rb"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+          main="$RUNNER_TEMP/main"
+          commit_cask() {
+            rm -rf "$main"
+            git worktree prune
+            git fetch --no-tags --depth 1 origin main || return 1
+            git worktree add --detach "$main" FETCH_HEAD || return 1
+            mkdir -p "$main/Casks" || return 1
+            cp "$RUNNER_TEMP/with-editor.rb" "$main/Casks/with-editor.rb" || return 1
+            git -C "$main" add Casks/with-editor.rb || return 1
+            if git -C "$main" diff --cached --quiet; then
+              echo "main の cask はすでに $VERSION になっている"
+              return 0
+            fi
+            git -C "$main" -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore: with-editor の cask を $VERSION にする" \
+              -m "$TAG のリリース（$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/${TAG}）の cask。" || return 1
+            git -C "$main" push origin HEAD:refs/heads/main
+          }
+          if commit_cask || commit_cask; then
             exit 0
           fi
-          tap="$RUNNER_TEMP/homebrew-tap"
-          rm -rf "$tap"
-          git clone --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/cocoiti/homebrew-tap.git" "$tap"
-          branch="with-editor-$VERSION"
-          mkdir -p "$tap/Casks"
-          cp "$RUNNER_TEMP/with-editor.rb" "$tap/Casks/with-editor.rb"
-          cd "$tap"
-          git checkout -b "$branch"
-          git add Casks/with-editor.rb
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "with-editor $VERSION"
-          git push origin "$branch"
-          GH_TOKEN="$TAP_TOKEN" gh pr create --repo cocoiti/homebrew-tap --head "$branch" \
-            --title "with-editor $VERSION" \
-            --body "cocoiti/with-editor の $TAG のリリース（$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/${TAG}）の cask。"
+          {
+            echo "## cask を手で更新する"
+            echo
+            echo "main への push に失敗したので、このリポジトリの Casks/with-editor.rb を次の中身にする（docs/release.md）。"
+            echo
+            echo '```ruby'
+            cat "$RUNNER_TEMP/with-editor.rb"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1

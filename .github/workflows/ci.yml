@@ -12,13 +12,15 @@ concurrency:
 permissions:
   contents: read
 
+# どのジョブも GitHub がホストする runner（Linux は ubuntu-latest、macOS は macos-15）で動かし、自前の runner には
+# 頼らない（docs/spec/app.md の「リリース」、APP-144。docs/adr/2026-12-01-ci-on-github-hosted-runners.md）。
 jobs:
   check:
-    # private リポジトリなので Mac mini の上の Lima の VM（Ubuntu・arm64）の self-hosted runner で動かす。
-    # Linux の VM には Tauri の開発用のライブラリを入れないので Tauri のクレートは除く（Tauri のクレートは下の linux-app の
-    # ジョブが Docker のイメージの中でビルドする。docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md）。
-    runs-on: [self-hosted, mac-mini]
-    timeout-minutes: 30
+    # 画面と本体（Tauri のクレートを除く）のテスト・lint・フォーマットと、画面の受け入れテスト。runner に Tauri の
+    # 開発用のライブラリを入れないので Tauri のクレートは除く（Tauri のクレートは下の linux-app のジョブが Docker の
+    # イメージの中でビルドする。docs/adr/2026-12-01-ci-on-github-hosted-runners.md）。
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       CI: "true"
       CARGO_TERM_COLOR: always
@@ -43,8 +45,8 @@ jobs:
         run: make check-ci
 
       - name: Playwright のブラウザを入れる
-        # ブラウザの依存ライブラリは runner の VM に入っている（--with-deps は使わない）
-        run: npx playwright install chromium
+        # ホストの runner にはブラウザの依存ライブラリがないので、--with-deps で一緒に入れる
+        run: npx playwright install --with-deps chromium
 
       - name: 画面の受け入れテスト
         run: make e2e
@@ -52,21 +54,28 @@ jobs:
   linux-app:
     # Tauri のクレート（src-tauri）を含めた Linux のビルド・lint・単体テスト（make check-linux）と、開発用のビルドの
     # 本物のアプリの E2E（make e2e-app-linux。src-tauri/tests/webdriver.rs、APP-143 ほか）を、リポジトリの Dockerfile の
-    # イメージの中で流す。check のジョブと同じ Lima の VM（Ubuntu・arm64。rootless の Docker がある）の runner で動かし、
-    # VM には Tauri の開発用のライブラリを入れない。落ちたら CI 全体を失敗にする
-    # （docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md、docs/adr/2026-11-30-linux-e2e-docker-embedded-webdriver.md）。
-    # ビルドの置き場（コンテナの中に写したソース・target・node_modules・取り置き）は、チェックアウトで消えない runner の
-    # ホームの下に置く（2 回目から速い）。
-    runs-on: [self-hosted, mac-mini]
-    timeout-minutes: 60
+    # イメージの中で流す（ubuntu-latest の Docker）。落ちたら CI 全体を失敗にする
+    # （docs/adr/2026-12-01-ci-on-github-hosted-runners.md、docs/adr/2026-11-30-linux-e2e-docker-embedded-webdriver.md）。
+    # ビルドの置き場（target/linux-e2e/）のうち、Cargo と npm の取り置き（ダウンロードしたもの）だけを Actions のキャッシュに
+    # 置く。target は大きく（Tauri のデバッグのビルドが 2 通り）、リポジトリのキャッシュの上限を押し出すので置かない。
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       CI: "true"
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
 
-      - name: ビルドの置き場を決める
-        run: echo "WITH_EDITOR_LINUX_CACHE=$HOME/.cache/with-editor-linux-e2e" >> "$GITHUB_ENV"
+      - name: Cargo と npm の取り置きを戻す
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/linux-e2e/cargo-home/registry
+            target/linux-e2e/cargo-home/git
+            target/linux-e2e/npm
+          key: linux-app-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'package-lock.json') }}
+          restore-keys: |
+            linux-app-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Tauri のクレートを含めた Linux のビルド・lint・単体テスト
         run: make check-linux
@@ -75,28 +84,32 @@ jobs:
         run: make e2e-app-linux
 
   launch:
-    # 起動して落ちないこと（APP-127、src-tauri/tests/launch.rs）。ウィンドウを出すので、Mac mini の macOS 本体の
-    # self-hosted runner（ログインしたユーザーの GUI のセッションで動く。Xcode・Node・rustup・gh が入っている）で流す。
+    # 起動して落ちないこと（APP-127、src-tauri/tests/launch.rs）。ウィンドウを出すので、GUI のセッションで動く
+    # GitHub がホストする macOS（Apple シリコン）の runner（macos-15）で流す。
     # 起動のテストはアクセシビリティ・画面収録の許可を使わない（プロセスが動いているか・CoreGraphics のウィンドウの一覧の
-    # 持ち主と層・MCP の応答だけを見る）。runner ではウィンドウの一覧が取れない（CGWindowListCopyWindowInfo が
-    # null）ので、テストはウィンドウの確かめだけを飛ばして ::warning:: を出し、プロセスの生死と MCP の応答で判定する
+    # 持ち主と層・MCP の応答だけを見る）。ウィンドウの一覧が取れない（CGWindowListCopyWindowInfo が null）ときは、
+    # ウィンドウの確かめだけを飛ばして ::warning:: を出し、プロセスの生死と MCP の応答で判定する
     # （docs/adr/2026-11-30-launch-test-skips-window-check.md）。落ちたら CI 全体を失敗にする（起動のクラッシュを
-    # 捕まえる）。Linux の check のジョブは Tauri のクレートを除いたまま（Tauri のクレートの Linux のビルドは linux-app の
-    # ジョブ。docs/adr/2026-11-30-ci-builds-tauri-crate-in-linux-docker.md、docs/adr/2026-11-30-file-drop-replace-webview-methods.md）。
+    # 捕まえる）。
     #
-    # 同じジョブで、開発用のビルドの E2E（make e2e-app。src-tauri/tests/webdriver.rs・native_ui.rs）と、配るビルドに
+    # 同じジョブで、開発用のビルドの E2E（make e2e-app-required・make e2e-app-open-panel。src-tauri/tests/webdriver.rs・native_ui.rs）と、配るビルドに
     # WebDriver の口がないこと（make check-release-app、APP-141）も流す
     # （docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md）。native_ui.rs はアクセシビリティの許可を使う。
-    # 許可がないうちは各テストが理由を ::warning:: で出して飛ばす。人間が runner に許可を与えたら、リポジトリの変数
+    # 許可がないうちは各テストが理由を ::warning:: で出して飛ばす。runner で許可が使えると確かめたら、リポジトリの変数
     # WITH_EDITOR_REQUIRE_AX を 1 にして必須にする（許可がなければ失敗）。
-    runs-on: [self-hosted, with-editor-macos]
-    timeout-minutes: 45
+    runs-on: macos-15
+    timeout-minutes: 75
     env:
       CI: "true"
       CARGO_TERM_COLOR: always
       WITH_EDITOR_REQUIRE_AX: ${{ vars.WITH_EDITOR_REQUIRE_AX }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -112,7 +125,14 @@ jobs:
         run: make check-launch
 
       - name: 開発用のビルドの E2E（WebDriver の口とアクセシビリティの API）
-        run: make e2e-app
+        run: make e2e-app-required
+
+      # 開く画面（NSOpenPanel）を使う native_ui.rs の 2 件（APP-037・APP-072）は、macOS 15 のホストの runner で
+      # 「フォルダへ移動」のシートが閉じず揺れるので、安定させるまで任意（失敗しても CI を失敗にしない。人間の了承 2026-12-01）。
+      # 外す条件: Issue #172 で安定させ、この段が 3 回続けて通ったら continue-on-error を外して必須の段に戻す。
+      - name: 開く画面を使う native_ui（安定させるまで任意。Issue #172）
+        continue-on-error: true
+        run: make e2e-app-open-panel
 
       - name: 配るビルドに WebDriver の口がないこと
         run: make check-release-app

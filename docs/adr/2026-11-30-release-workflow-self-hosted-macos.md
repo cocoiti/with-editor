@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-12-01-release-on-github-hosted-macos-with-repo-tap
 domain: app
 summary: リリースは macOS 本体の self-hosted runner で Tauri の CLI を直に使ってビルドし、タグと CHANGELOG の確かめと cask の中身はリポジトリの Rust のコマンド（with-editor-release）で作り、ディスクイメージの中のアプリを open -a で起動して確かめてから gh で GitHub Releases に上げ、cask は tap のリポジトリへの PR で更新する
 related: [docs/spec/app.md, docs/release.md, .github/workflows/release.yml, crates/with-editor-core/src/release.rs, crates/with-editor-core/src/bin/with-editor-release.rs, scripts/release/check-dist.sh, src-tauri/tests/launch.rs, Makefile]

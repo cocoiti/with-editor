@@ -30,7 +30,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - Linux の開発用のビルドの表示の言語（下の「表示の言語」）は、macOS の優先する言語の一覧の代わりに、ロケールの環境変数の `LANGUAGE`（`:` で区切った一覧）、続けて `LC_ALL`・`LC_MESSAGES`・`LANG` のうち最初に値のあるものを並べた一覧で、同じ決め方で決める
 
 ### 配布
-アプリは GitHub Releases の版ごとのリリースと、Homebrew の自前の tap（`cocoiti/homebrew-tap`）の cask `with-editor` で配る。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。
+アプリは GitHub Releases の版ごとのリリースと、Homebrew の cask `with-editor` で配る。tap は with-editor のリポジトリ自体（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`）で、cask はリポジトリの `Casks/with-editor.rb` に置く（別の tap のリポジトリは作らない）。署名・公証はしない（[ADR](../adr/2026-11-30-distribute-to-others-unsigned.md)）。リリースの手順は [docs/release.md](../release.md)、利用者の入れ方はマニュアルの「入れ方」（[日本語](../manual/ja/install.md)・[English](../manual/en/install.md)）。
 
 #### 配る物
 - 版ごとに、Apple シリコン（arm64）向けのディスクイメージ `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
@@ -47,8 +47,9 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - リリースの本文は `CHANGELOG.md` の該当の版の節の中身（見出しの行の次から、次の `## [` の見出しか末尾のリンクの定義の前まで。前後の空行は除く）。試しのタグで `## [{版}]` の節がないときは `## [Unreleased]` の節の中身を使う
 
 #### リリース
-- タグ `v*` を GitHub に push すると、macOS の runner でアプリとディスクイメージをビルドし、ビルドしたアプリで起動して落ちないこと（APP-127）を確かめてから、GitHub Releases にリリースを作ってディスクイメージを上げる。リリースの名前はタグと同じ
+- タグ `v*` を GitHub に push すると、GitHub がホストする macOS（Apple シリコン）の runner（`macos-15`）でアプリとディスクイメージをビルドし、ビルドしたアプリで起動して落ちないこと（APP-127）を確かめてから、GitHub Releases にリリースを作ってディスクイメージを上げる。リリースの名前はタグと同じ
 - 手で始めるときは、ワークフローをタグを指定して実行する（`workflow_dispatch`）。動きはそのタグを push したときと同じ
+- リリースのワークフローも CI のワークフローも、GitHub がホストする runner（CI の Linux のジョブは `ubuntu-latest`、macOS のジョブとリリースは `macos-15`）だけで動き、自前（self-hosted）の runner には頼らない。リポジトリを見た人が同じ runner で CI の結果を確かめられる
 - 終わり方:
   - 成功（正式の版のタグ）: 公開のリリースができ、ディスクイメージとその sha256 が付く。続けて cask の更新（下の「Homebrew の cask」）に進む
   - 成功（試しのタグ）: 下書き（draft）のプレリリースができ、ディスクイメージとその sha256 が付く。cask は更新しない
@@ -57,9 +58,10 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - リリースを上げたあとに cask の更新が失敗したときは、リリースはそのまま残し、cask は前の版のまま。手で更新する手順は [docs/release.md](../release.md)
 
 #### Homebrew の cask
-- tap の `Casks/with-editor.rb` に、版・ディスクイメージの sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
+- リポジトリの `Casks/with-editor.rb` に、版・ディスクイメージの sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
 - `caveats` に、署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
-- 正式の版のリリースのあと、ワークフローは tap のリポジトリへの書き込みの資格情報（環境変数）があるときだけ、新しい版と sha256 の cask で tap のリポジトリに PR を出す。ないときは、作った cask の中身をワークフローの結果（ジョブの概要）に出し、手で更新する
+- 正式の版のリリースのあと、ワークフローは main の最新に新しい版と sha256 の cask を書いたコミットを作り、ワークフローの token（`GITHUB_TOKEN`）で main に直接 push する（PR にしない）。push が先に進んだ main とぶつかったら、main を取り込み直して 1 回だけやり直す。main の cask がすでに同じ中身なら何もしない。やり直しても push できなかったときは、作った cask の中身をワークフローの結果（ジョブの概要）に出して失敗で終え、手で更新する
+- 利用者は `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor` で入れる
 
 #### マニュアル
 利用者向けの使い方は、リポジトリの `docs/manual/` に日本語（`docs/manual/ja/`）と英語（`docs/manual/en/`）のマニュアルとして置く。SPEC と ADR は訳さない（日本語だけ）。
@@ -556,3 +558,4 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-141**: 配るビルド（`npx tauri build` で作った `with-editor.app`）を起動して開始ウィンドウが出たとき、`127.0.0.1:4445` への TCP の接続は拒まれ、アプリのプロセスが TCP で待ち受けているのは MCP のポート（既定 `39217`）だけになる。アプリの実行ファイルには WebDriver の口の処理が入っていない
 - **APP-142**: 開発用のビルドを `WITH_EDITOR_WEBDRIVER=1` を付けて起動して開始ウィンドウが出たとき、`127.0.0.1:4445` に WebDriver のセッションを作れ、そのセッションで開始ウィンドウの要素（「ファイルを開く」のボタン）を見つけられる。待ち受けているアドレスは `127.0.0.1` だけで、マシンの `127.0.0.1` 以外のアドレスの `4445` への接続は拒まれる。`4445` をほかのプログラムが使っている状態で起動したときも開始ウィンドウが出て、MCP の `list_documents` が成功する。`WITH_EDITOR_WEBDRIVER` を付けずに開発用のビルドを起動したときは、開始ウィンドウが出て MCP の `list_documents` が成功し、`127.0.0.1:4445` への接続は拒まれる
 - **APP-143**: Linux の Docker のイメージ（xvfb の仮想の画面の中）で開発用のビルドを `WITH_EDITOR_WEBDRIVER=1` を付けて起動したとき、プロセスは落ちずに動き続け、`127.0.0.1:4445` に WebDriver のセッションを作れ、そのセッションで開始ウィンドウの要素（「ファイルを開く」のボタン）を見つけられ、MCP の `list_documents` が成功して 0 件を返す
+- **APP-144**: リポジトリの `.github/workflows/` のワークフロー（`ci.yml`・`release.yml`）の各ジョブの `runs-on` が `ubuntu-latest` か `macos-15` で、`self-hosted` のラベル（と `mac-mini`・`with-editor-macos` のラベル）を指定したジョブがない。`release.yml` のビルドとリリースのジョブの `runs-on` は `macos-15`

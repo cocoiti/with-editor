@@ -10,6 +10,8 @@
 //! - ディスクイメージ（APP-128）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
 //!   パスを渡したときだけ確かめる（CI の Linux ではビルドしない。`make check-dist` とリリースのワークフローが渡す）。
 //!   「開いたとき」は `hdiutil attach` で読み取りだけでつなぐことに読み替える
+//! - ワークフローの runner（APP-144）は、`.github/workflows/` の YAML の `jobs:` の下のジョブ（2 字下げのキー）と、
+//!   その `runs-on:`（4 字下げ）の行を読んで確かめる（YAML の読み手を依存に足さない。ワークフローはこの形で書く）
 
 use std::{
     fs,
@@ -316,4 +318,100 @@ fn app_128_dmg_has_app_and_applications_alias_with_version_and_hook() -> anyhow:
         fs::read(repo_root().join("scripts/claude-code/pre-tool-use.sh"))?
     );
     Ok(())
+}
+
+/// ワークフローのファイル `text` の、ジョブの名前とその `runs-on` の値（ないときは `None`）。
+fn jobs_and_runners(text: &str) -> Vec<(String, Option<String>)> {
+    let mut jobs: Vec<(String, Option<String>)> = Vec::new();
+    let mut in_jobs = false;
+    for line in text.lines() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            in_jobs = line.trim_end() == "jobs:";
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix("  ")
+            .filter(|rest| !rest.starts_with(' '))
+            .and_then(|rest| rest.trim_end().strip_suffix(':'))
+        {
+            jobs.push((name.to_string(), None));
+        } else if let Some(value) = line.strip_prefix("    runs-on:")
+            && let Some(job) = jobs.last_mut()
+        {
+            job.1 = Some(value.trim().to_string());
+        }
+    }
+    jobs
+}
+
+#[test]
+fn app_144_workflows_run_only_on_github_hosted_runners() -> anyhow::Result<()> {
+    let workflows = repo_root().join(".github/workflows");
+    let mut files: Vec<PathBuf> = fs::read_dir(&workflows)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|ext| ext == "yml" || ext == "yaml")
+    });
+    files.sort();
+    let names: Vec<_> = files
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str())
+        .collect();
+    assert!(
+        names.contains(&"ci.yml") && names.contains(&"release.yml"),
+        "{names:?}"
+    );
+
+    for path in &files {
+        let text = fs::read_to_string(path)?;
+        let jobs = jobs_and_runners(&text);
+        assert!(!jobs.is_empty(), "{}: ジョブがない", path.display());
+        for (job, runner) in &jobs {
+            let runner = runner.as_deref();
+            assert!(
+                matches!(runner, Some("ubuntu-latest" | "macos-15")),
+                "{} の {job} の runs-on が ubuntu-latest か macos-15 でない: {runner:?}",
+                path.display()
+            );
+        }
+        for label in ["self-hosted", "mac-mini", "with-editor-macos"] {
+            assert!(
+                !text.contains(label),
+                "{} に {label} のラベルがある",
+                path.display()
+            );
+        }
+    }
+
+    let release = fs::read_to_string(workflows.join("release.yml"))?;
+    assert_eq!(
+        jobs_and_runners(&release),
+        vec![("release".to_string(), Some("macos-15".to_string()))],
+        "release.yml のビルドとリリースのジョブは macos-15"
+    );
+    Ok(())
+}
+
+#[test]
+fn app_144_reader_finds_self_hosted_runner() {
+    // 読み手が self-hosted の指定を取りこぼさないこと（上のテストが素通りしない）
+    let text = "name: CI\njobs:\n  check:\n    # 説明\n    runs-on: [self-hosted, mac-mini]\n    steps:\n      - run: x\n  launch:\n    runs-on: macos-15\n";
+    assert_eq!(
+        jobs_and_runners(text),
+        vec![
+            (
+                "check".to_string(),
+                Some("[self-hosted, mac-mini]".to_string())
+            ),
+            ("launch".to_string(), Some("macos-15".to_string())),
+        ]
+    );
 }

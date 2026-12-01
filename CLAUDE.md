@@ -24,7 +24,7 @@
 - 入口: `make check`（手元の macOS で全部。最後の段で起動のテスト `make check-launch` がウィンドウを出す）
 - Rust（本体）: `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`
 - TypeScript（画面）: `npm run check`（Prettier・`tsc --noEmit`・Vitest・ビルド）。単体テストは `src/**/*.test.ts` に、対象のファイルの隣に置く
-- 画面の受け入れテスト: `make e2e`（Playwright。ポートは `E2E_PORT`、既定 3100）。CI の `check` のジョブは流さないので、画面に触れる PR は手元で流して結果を PR に書く
+- 画面の受け入れテスト: `make e2e`（Playwright。ポートは `E2E_PORT`、既定 3100）。CI の `check` のジョブでも流れる
 - 本物のアプリの E2E: `make e2e-app`（macOS）・`make e2e-app-linux`（Docker）。配るビルドに開発用の口がないことは `make check-release-app`
 - Tauri に依存しない判断のロジック（開き直す計画・起動の順・言語の選び方など）は `crates/with-editor-core/` に置き、受け入れテストは本番と同じ関数を呼ぶ。`src-tauri/` には Tauri に依存する部分だけを置き、macOS の部品を使うコードは `#[cfg(target_os = "macos")]` で分ける（Linux の CI でもビルドする）
 
@@ -32,11 +32,11 @@ CI（`.github/workflows/ci.yml`）のジョブ:
 
 | ジョブ | runner | 流すもの |
 |--------|--------|----------|
-| `check` | Mac mini の Linux の VM | `make check-ci`（Tauri のクレートを除く） |
-| `linux-app` | 同じ Linux の VM（Docker） | `make check-linux`・`make e2e-app-linux` |
-| `launch` | Mac mini の macOS 本体（`[self-hosted, with-editor-macos]`、GUI のセッション） | `make check-launch`・`make e2e-app`・`make check-release-app` |
+| `check` | `ubuntu-latest` | `make check-ci`（Tauri のクレートを除く）・`make e2e` |
+| `linux-app` | `ubuntu-latest`（Docker） | `make check-linux`・`make e2e-app-linux` |
+| `launch` | `macos-15`（GUI のセッション） | `make check-launch`・`make e2e-app`・`make check-release-app` |
 
-リリースは `.github/workflows/release.yml`（タグの push、手順は `docs/release.md`）。
+どのジョブも GitHub がホストする runner で動かし、自前の runner には頼らない（APP-144）。リリースは `.github/workflows/release.yml`（タグの push、`macos-15`、手順は `docs/release.md`）。
 
 受け入れテスト:
 

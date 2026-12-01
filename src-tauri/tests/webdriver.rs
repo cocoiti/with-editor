@@ -3,8 +3,8 @@
 //!
 //! `webdriver` の feature を付けたデバッグのビルドでだけビルドする。ウィンドウを出し、`127.0.0.1:4445` を使うので、
 //! `make e2e-app`（macOS）と `make e2e-app-linux`（Linux の Docker のイメージの xvfb の中）から 1 つずつ流す
-//! （`#[ignore]`、`--test-threads=1`）。CI では Mac mini の macOS 本体の runner の `launch` のジョブと、Linux の VM の
-//! `e2e-app-linux` のジョブ（`.github/workflows/ci.yml`）。同じテストを両方で流し、OS で分けるのは、メニューの
+//! （`#[ignore]`、`--test-threads=1`）。CI では macOS の runner（`macos-15`）の `launch` のジョブと、Linux の runner
+//! （`ubuntu-latest`）の `linux-app` のジョブ（`.github/workflows/ci.yml`）。同じテストを両方で流し、OS で分けるのは、メニューの
 //! ショートカットを送る道具（macOS はアクセシビリティの API のツール `tests/support/ax.rs`、Linux は `xdotool`
 //! の `tests/support/xdo.rs`）と、macOS の部品に頼る条件（APP-072 のウィンドウを残す設定）・Linux だけの条件
 //! （APP-143）だけ。メニュー・シート・NSOpenPanel を使う条件は `tests/native_ui.rs`（macOS だけ）。
@@ -479,7 +479,11 @@ async fn app_072_relaunch_restores_window_frame_tabs_and_documents_from_session_
     let home = Home::new()?;
     let a = home.write_doc("a.md", "エー\n")?;
     let b = home.write_doc("b.md", "ビー\n")?;
-    write_session(&home, (100.0, 80.0, 1000.0, 700.0), &[&a, &b], 1)?;
+    // 枠は画面の見える範囲に収まらないと 960×720 で中央に開く（APP-080）。SPEC の 1000×700 は例で、ホストの runner の
+    // macOS の画面（1024×768 ほど）には収まらない。session.json は起動の前に書くので画面の大きさを読めず、小さな画面にも
+    // 収まる 800×560 にする（Linux の仮想の画面は 1920×1080）。
+    const FRAME: (f64, f64, f64, f64) = (100.0, 80.0, 800.0, 560.0);
+    write_session(&home, FRAME, &[&a, &b], 1)?;
     assert_eq!(
         fs::metadata(home.session_file())?.permissions().mode() & 0o777,
         0o600
@@ -505,10 +509,16 @@ async fn app_072_relaunch_restores_window_frame_tabs_and_documents_from_session_
     )
     .await?;
     let (x, y, width, height) = wd.frame(&label).await?;
-    for (got, want) in [(x, 100.0), (y, 80.0), (width, 1000.0), (height, 700.0)] {
+    let (want_x, want_y, want_width, want_height) = FRAME;
+    for (got, want) in [
+        (x, want_x),
+        (y, want_y),
+        (width, want_width),
+        (height, want_height),
+    ] {
         assert!(
             (got - want).abs() <= 1.0,
-            "位置 (100, 80)・大きさ 1000×700: ({x}, {y}) {width}×{height}"
+            "位置 ({want_x}, {want_y})・大きさ {want_width}×{want_height}: ({x}, {y}) {width}×{height}"
         );
     }
     let handles = wd.handles().await?;
@@ -648,15 +658,20 @@ async fn chat_018_enter_sends_message_and_read_chat_messages_marks_it_received()
             value: field.value,\
             focused: document.activeElement === field,\
         };";
-    let state = eventually("履歴の一番下に 直して が出ない", WAIT, || async {
-        let state = wd.execute(last, json!([])).await?;
-        Ok(state["last"]
-            .as_str()
-            .is_some_and(|t| t.contains("直して"))
-            .then_some(state))
-    })
+    // 履歴に出るのと欄が空になるのは同じ時機とは限らないので、両方がそろうのを待つ。
+    let state = eventually(
+        "履歴の一番下に 直して が出て、欄が空になる、がそろわない",
+        WAIT,
+        || async {
+            let state = wd.execute(last, json!([])).await?;
+            Ok(
+                (state["last"].as_str().is_some_and(|t| t.contains("直して"))
+                    && state["value"] == "")
+                    .then_some(state),
+            )
+        },
+    )
     .await?;
-    assert_eq!(state["value"], "", "欄が空になる");
     assert_eq!(state["focused"], true, "フォーカスが欄に残る");
     let text = state["last"].as_str().unwrap_or_default();
     assert!(text.contains("あなた"), "{text}");

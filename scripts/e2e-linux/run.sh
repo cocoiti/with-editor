@@ -7,10 +7,9 @@
 #   scripts/e2e-linux/run.sh shell   画面をビルドしたあとのコンテナで bash を開く（手で確かめる）
 #
 # リポジトリは読み取りだけでコンテナに渡し、ビルドの置き場（コンテナの中に写したソース・target・node_modules・
-# Cargo と npm の取り置き）は target/linux-e2e/ に置く（2 回目から速い。消せば最初から作る）。CI のようにチェックアウトの
-# たびに target/ が消えるところでは、WITH_EDITOR_LINUX_CACHE で別の置き場を渡す。
-# DOCKER_HOST がなく docker に繋がらないときは、rootless の Docker のソケット（/run/user/<uid>/docker.sock）を使う
-# （CI の Lima の VM の runner は systemd のサービスで動き、ログインのときの環境変数を持たない）。
+# Cargo と npm の取り置き）は target/linux-e2e/ に置く（2 回目から速い。消せば最初から作る）。別の置き場を使うときは
+# WITH_EDITOR_LINUX_CACHE で渡す。CI（.github/workflows/ci.yml の linux-app）は、このうち Cargo と npm の取り置きだけを
+# Actions のキャッシュに置く。
 set -eu
 
 mode=${1:-}
@@ -26,23 +25,28 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 image=${WITH_EDITOR_LINUX_IMAGE:-with-editor-linux-e2e}
 cache=${WITH_EDITOR_LINUX_CACHE:-$root/target/linux-e2e}
 
-if [ -z "${DOCKER_HOST:-}" ] && ! docker info >/dev/null 2>&1; then
-  rootless="/run/user/$(id -u)/docker.sock"
-  if [ -S "$rootless" ]; then
-    export DOCKER_HOST="unix://$rootless"
-  fi
-fi
 docker info >/dev/null
 
 # イメージはソースを入れないので、Dockerfile だけを渡して作る（中身が変わらなければ取り置きを使う）。
 docker build --quiet --tag "$image" - <"$root/Dockerfile" >/dev/null
 
-mkdir -p "$cache"
+# 写したソースの置き場（/cache/src）もホストで先に作る。Dockerfile の WORKDIR が /cache/src なので、ないまま起動すると
+# Docker が root の持ち物として作り、--user で動くコンテナの中から書けなくなる（新しい runner の最初の回）。
+mkdir -p "$cache/src"
 # Linux の rootful の Docker では、コンテナの中をホストのユーザーで動かす（target/linux-e2e/ を root のものにしない）。
-# rootless の Docker（CI の VM）と Docker Desktop（macOS）は、コンテナの root がホストのユーザーに当たるので付けない。
+# rootless の Docker と Docker Desktop（macOS）は、コンテナの root がホストのユーザーに当たるので付けない。
+# そのユーザーはイメージの /etc/passwd にないので、イメージのものに足した写しを渡す（dbus-run-session などは
+# 自分のユーザーを引けないと起動しない）。
 user=
 if [ "$(uname -s)" = Linux ] && ! docker info --format '{{.SecurityOptions}}' | grep -q rootless; then
-  user="--user $(id -u):$(id -g)"
+  uid=$(id -u)
+  gid=$(id -g)
+  docker run --rm "$image" cat /etc/passwd >"$cache/passwd"
+  docker run --rm "$image" cat /etc/group >"$cache/group"
+  grep -q "^[^:]*:[^:]*:$uid:" "$cache/passwd" ||
+    echo "with-editor:x:$uid:$gid::/cache/home:/bin/sh" >>"$cache/passwd"
+  grep -q "^[^:]*:[^:]*:$gid:" "$cache/group" || echo "with-editor:x:$gid:" >>"$cache/group"
+  user="--user $uid:$gid --volume $cache/passwd:/etc/passwd:ro --volume $cache/group:/etc/group:ro"
 fi
 
 tty=
