@@ -1,8 +1,9 @@
 ---
-status: accepted
+status: superseded
 domain: cross
 summary: 1 つの文書のウィンドウが複数の文書（タブ）につながるよう、画面と本体のやりとり（IPC のコマンド・Channel・イベント）は文書の ID で文書を指し、タブの並びは本体が持ち、エージェントの色・送り切り・未保存の印は文書ごとに扱う
 related: [docs/spec/app.md, docs/spec/files.md, docs/spec/sync.md, docs/spec/agent-edits.md, docs/spec/editor.md, crates/with-editor-core/src/tabs.rs, crates/with-editor-core/src/sync.rs, src-tauri/src/tabs.rs, src-tauri/src/closing.rs, src-tauri/src/commands/document.rs, src-tauri/src/commands/agent_edits.rs, src/document/window.ts, src/document/tab.ts, src/document/backend.ts]
+superseded_by: 2026-12-01-agent-color-by-name
 ---
 
 # 画面と本体は文書の ID で文書を指し、1 つのウィンドウが複数の文書のタブにつながる

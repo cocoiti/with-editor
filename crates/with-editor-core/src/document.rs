@@ -1169,6 +1169,7 @@ mod tests {
         Editor {
             session_id: Some("s".into()),
             name: "claude-code".into(),
+            color: "#2563eb",
         }
     }
 

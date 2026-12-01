@@ -4,6 +4,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { editColor } from "./fake-agent-colors";
 import { type IpcHandlers, mockIpc } from "./mock-ipc";
 
 /** 本体が画面に送るエージェントの編集の記録（docs/adr/2026-11-28-agent-edit-events-to-window.md）。 */
@@ -11,6 +12,8 @@ export interface AgentEditRecord {
   editId: string;
   sessionId: string | null;
   agentName: string;
+  /** 本体が付けたエージェントの色（e2e/support/fake-agent-colors.ts）。 */
+  color: string;
   /** 編集を入れた時刻（RFC 3339、UTC）。 */
   at: string;
   tool: string;
@@ -118,7 +121,7 @@ export class FakeCanonical {
       );
     const start = encode(index, 0);
     const end = insert === "" ? start : encode(index + insert.length, -1);
-    return { ...record, deletedText, insertedText: insert, start, end };
+    return { ...record, color: editColor(record), deletedText, insertedText: insert, start, end };
   }
 
   /**
@@ -159,7 +162,7 @@ export class FakeCanonical {
       );
     const start = encode(first, 0);
     const end = insertedText === "" ? start : encode(first + insertedText.length, -1);
-    return { ...record, deletedText, insertedText, start, end };
+    return { ...record, color: editColor(record), deletedText, insertedText, start, end };
   }
 
   /**

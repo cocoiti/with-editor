@@ -23,7 +23,11 @@ use yrs::{
     updates::{decoder::Decode, encoder::Encode},
 };
 
-use crate::support::{Closer, FakeWindow, TestServer, call, path_str, structured};
+use std::time::Duration;
+
+use crate::support::{
+    Client, Closer, FakeWindow, TOKEN, TestServer, call, eventually, path_str, structured,
+};
 
 /// 標準の base64 を戻す。
 fn unbase64(text: &str) -> Vec<u8> {
@@ -725,4 +729,259 @@ async fn agent_039_041_edits_by_a_then_b_on_a_reach_a_in_order_with_their_names(
     first.cancel().await?;
     second.cancel().await?;
     server.stop().await
+}
+
+// エージェントの色（docs/spec/agent-edits.md の「エージェントの色」）。色は本体が名前のもとごとに割り当て、
+// 接続中のセッション（AgentSessionPayload）と記録（AgentEditPayload）に載せて画面に送る。画面がその色で
+// 下端の印・強調・カーソル・タブの丸を出すことは e2e/agent-edits.spec.ts・e2e/tabs.spec.ts で確かめる。
+
+const BLUE: &str = "#2563eb";
+const RED: &str = "#dc2626";
+const GREEN: &str = "#16a34a";
+
+/// 文書のウィンドウがつないだときに受け取る、接続中のセッション（始まった順）。
+fn session_payloads(server: &TestServer) -> Vec<AgentSessionPayload> {
+    server
+        .mcp
+        .sessions()
+        .list()
+        .iter()
+        .map(AgentSessionPayload::from)
+        .collect()
+}
+
+/// 接続中のセッションのうち、名前が `name` のものの色。
+fn session_color(server: &TestServer, name: &str) -> Option<&'static str> {
+    session_payloads(server)
+        .into_iter()
+        .find(|s| s.name == name)
+        .map(|s| s.color)
+}
+
+/// `client` で `path` の終わりに `text` を入れる。
+async fn insert_at_end(client: &Client, path: &std::path::Path, text: &str) -> anyhow::Result<()> {
+    structured(
+        &call(
+            client,
+            "insert_text",
+            json!({"path": path_str(path), "at": "end", "text": text}),
+        )
+        .await?,
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_003_two_agents_with_different_names_edit_in_different_colors() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await?;
+    let a = server.write("a.md", "エー\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &a)?;
+    let (_, mut events) = windows
+        .document(&window.label)
+        .expect("文書")
+        .agent_edits_and_subscribe();
+    let claude = server.connect_as("claude-code").await?;
+    let codex = server.connect_as("codex").await?;
+
+    insert_at_end(&claude, &a, "一つ目").await?;
+    insert_at_end(&codex, &a, "二つ目").await?;
+
+    let sent = drain(&mut events);
+    let colors: Vec<_> = sent
+        .iter()
+        .map(|p| (p.agent_name.as_str(), p.color))
+        .collect();
+    assert_eq!(colors, [("claude-code", BLUE), ("codex", RED)]);
+    claude.cancel().await?;
+    codex.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_055_nine_name_bases_get_the_colors_in_order_and_the_ninth_wraps_to_the_first()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    for i in 1..=9 {
+        server.start_session(&format!("agent-{i}")).await?;
+    }
+
+    let colors: Vec<_> = session_payloads(&server).iter().map(|s| s.color).collect();
+    assert_eq!(colors.len(), 9);
+    assert_eq!(colors[0], BLUE);
+    assert_eq!(colors[1], RED);
+    assert_eq!(colors[2], GREEN);
+    assert_eq!(colors[8], BLUE);
+    server.stop().await
+}
+
+/// セッション A の終わらせ方（AGENT-056）。
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    Delete,
+    IdleTimeout,
+    TokenRegenerated,
+}
+
+/// AGENT-056: `claude-code` の A が編集して終わった後に `codex`、` claude-code ` の B の順に始めると、B は A と同じ色。
+async fn agent_056_with(ending: Ending) -> anyhow::Result<()> {
+    // 時間切れは、SPEC の「10 分」を短いリクエストのない時間に読み替える（MCP-029 と同じ）。
+    let server = match ending {
+        Ending::IdleTimeout => {
+            TestServer::start_with_idle_timeout(Duration::from_millis(300)).await?
+        }
+        _ => TestServer::start().await?,
+    };
+    let path = server.write("a.md", "エー\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &path)?;
+    let (_, mut events) = windows
+        .document(&window.label)
+        .expect("文書")
+        .agent_edits_and_subscribe();
+
+    let a = server.connect_as("claude-code").await?;
+    let a_id = server.mcp.sessions().list()[0].id.clone();
+    insert_at_end(&a, &path, "A の文").await?;
+    match ending {
+        Ending::Delete => {
+            let ended = server.end_session(&a_id).await?;
+            assert!(ended.status < 300, "{ended:?}");
+        }
+        Ending::IdleTimeout => {}
+        Ending::TokenRegenerated => server.mcp.replace_token(TOKEN).await,
+    }
+    assert!(
+        eventually(Duration::from_secs(10), || server
+            .mcp
+            .sessions()
+            .get(&a_id)
+            .is_none())
+        .await,
+        "{ending:?} で A が終わる"
+    );
+    drop(a);
+
+    server.start_session("codex").await?;
+    let b = server.connect_as(" claude-code ").await?;
+    insert_at_end(&b, &path, "B の文").await?;
+
+    let sent = drain(&mut events);
+    let colors: Vec<_> = sent
+        .iter()
+        .map(|p| (p.agent_name.as_str(), p.color))
+        .collect();
+    assert_eq!(
+        colors,
+        [("claude-code", BLUE), ("claude-code", BLUE)],
+        "{ending:?}"
+    );
+    assert_eq!(
+        session_color(&server, "claude-code"),
+        Some(BLUE),
+        "{ending:?}"
+    );
+    assert_eq!(session_color(&server, "codex"), Some(RED), "{ending:?}");
+    b.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_056_reconnecting_name_base_keeps_its_color_after_delete() -> anyhow::Result<()> {
+    agent_056_with(Ending::Delete).await
+}
+
+#[tokio::test]
+async fn agent_056_reconnecting_name_base_keeps_its_color_after_idle_timeout() -> anyhow::Result<()>
+{
+    agent_056_with(Ending::IdleTimeout).await
+}
+
+#[tokio::test]
+async fn agent_056_reconnecting_name_base_keeps_its_color_after_token_regeneration()
+-> anyhow::Result<()> {
+    agent_056_with(Ending::TokenRegenerated).await
+}
+
+#[tokio::test]
+async fn agent_057_two_claude_code_sessions_share_one_color_and_codex_gets_the_next()
+-> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let path = server.write("a.md", "エー\n")?;
+    let windows = DocumentWindows::new();
+    let window = FakeWindow::open(&windows, &server, &path)?;
+    let (_, mut events) = windows
+        .document(&window.label)
+        .expect("文書")
+        .agent_edits_and_subscribe();
+    let first = server.connect_as("claude-code").await?;
+    let second = server.connect_as("claude-code").await?;
+
+    insert_at_end(&first, &path, "一つ目").await?;
+    insert_at_end(&second, &path, "二つ目").await?;
+
+    let sent = drain(&mut events);
+    let colors: Vec<_> = sent
+        .iter()
+        .map(|p| (p.agent_name.as_str(), p.color))
+        .collect();
+    assert_eq!(colors, [("claude-code", BLUE), ("claude-code #2", BLUE)]);
+    assert_eq!(session_color(&server, "claude-code"), Some(BLUE));
+    assert_eq!(session_color(&server, "claude-code #2"), Some(BLUE));
+
+    server.start_session("codex").await?;
+    assert_eq!(session_color(&server, "codex"), Some(RED));
+    first.cancel().await?;
+    second.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_058_one_name_base_has_the_same_color_in_every_document() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    // 文書を開く前に始まったセッション。
+    let client = server.connect_as("claude-code").await?;
+    let a = server.write("a.md", "エー\n")?;
+    let b = server.write("b.md", "ビー\n")?;
+    let windows = DocumentWindows::new();
+    let window_a = FakeWindow::open(&windows, &server, &a)?;
+    let window_b = FakeWindow::open(&windows, &server, &b)?;
+    let (_, mut events_a) = windows
+        .document(&window_a.label)
+        .expect("a.md")
+        .agent_edits_and_subscribe();
+    let (_, mut events_b) = windows
+        .document(&window_b.label)
+        .expect("b.md")
+        .agent_edits_and_subscribe();
+
+    insert_at_end(&client, &a, "エーの文").await?;
+    insert_at_end(&client, &b, "ビーの文").await?;
+
+    let sent_a = drain(&mut events_a);
+    let sent_b = drain(&mut events_b);
+    assert_eq!(sent_a.len(), 1);
+    assert_eq!(sent_b.len(), 1);
+    assert_eq!(sent_a[0].color, BLUE);
+    assert_eq!(sent_b[0].color, BLUE);
+    // どのタブの文書がつないでも、接続中のセッションは同じ色で届く。
+    assert_eq!(session_color(&server, "claude-code"), Some(BLUE));
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn agent_059_relaunching_the_app_starts_the_assignment_over() -> anyhow::Result<()> {
+    let before = TestServer::start().await?;
+    before.start_session("codex").await?;
+    before.start_session("claude-code").await?;
+    assert_eq!(session_color(&before, "claude-code"), Some(RED));
+    before.stop().await?;
+
+    // 起動し直したアプリ（新しい本体）。
+    let after = TestServer::start().await?;
+    after.start_session("claude-code").await?;
+    assert_eq!(session_color(&after, "claude-code"), Some(BLUE));
+    after.stop().await
 }

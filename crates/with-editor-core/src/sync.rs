@@ -2,7 +2,7 @@
 //!
 //! 画面とのやりとりは、登録簿が開いた文書に振る ID（`doc-{連番}`。MCP の `documentId` と同じ値）で指す。1 つの文書のウィンドウは
 //! 複数の文書（タブ）につながる。どの文書がどのウィンドウのタブかは [`crate::tabs`] が持つ
-//! （`docs/adr/2026-11-29-tabs-address-documents-by-id.md`）。以下で「ウィンドウ」「ラベル」と書くのは、
+//! （`docs/adr/2026-12-01-agent-color-by-name.md`）。以下で「ウィンドウ」「ラベル」と書くのは、
 //! その文書のタブの文書と、文書の ID のこと。
 //!
 //! やりとりは y-sync（y-protocols の sync）のメッセージ（SyncStep1・SyncStep2・Update）を 1 つずつ送る
@@ -1037,6 +1037,7 @@ mod tests {
             Editor {
                 session_id: None,
                 name: "agent".into(),
+                color: "#2563eb",
             },
             EditTool::InsertText,
             &edit,

@@ -4,6 +4,10 @@ import { FakeComments, type ThreadView } from "./support/fake-comments";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { visibleLines, waitForEditorSettled } from "./support/editor-scroll";
 import { emitEvent } from "./support/mock-ipc";
+import { resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // コメントの画面（docs/spec/comments.md の「画面」）と、右の欄の切り替え・メニューの「表示」の「コメント」
 // （docs/spec/app.md の「ウィンドウ」、docs/spec/agent-edits.md の AGENT-038）の、文書のウィンドウの側の受け入れテスト。

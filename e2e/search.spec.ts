@@ -1,6 +1,10 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
+import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // 検索と置換（docs/spec/editor.md の「検索」）の、文書のウィンドウの側の受け入れテスト。
 // 画面を Vite で起動し、入口は e2e/fixtures/document-window.html（ラベル window-1）。本体（タブの並び・文書ごとの
@@ -350,6 +354,7 @@ test("EDIT-030: ?/3 が出ている間にエージェントが insert_text で �
   await emitEvent(page, "agent-session-started", {
     sessionId: "s1",
     name: "claude-code",
+    color: agentColor("claude-code"),
     startedAt: "2026-11-28T00:01:00.000Z",
   });
   const index = APPLES.length - 1;
@@ -400,6 +405,7 @@ test("EDIT-031: エージェントが insert_text で入れた りんご を「�
   await emitEvent(page, "agent-session-started", {
     sessionId: "s1",
     name: "claude-code",
+    color: agentColor("claude-code"),
     startedAt: "2026-11-28T00:01:00.000Z",
   });
   const index = "りんご a りんご b".length;

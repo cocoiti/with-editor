@@ -342,6 +342,7 @@ mod tests {
         Editor {
             session_id: Some(session.into()),
             name: format!("{session}-agent"),
+            color: "#2563eb",
         }
     }
 

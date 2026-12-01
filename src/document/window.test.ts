@@ -891,11 +891,11 @@ describe("タブ", () => {
     expect(win.layout.statusBar.firstElementChild).toBe(tab("doc-2").parts.statusBar);
   });
 
-  it("セッションの変化はすべてのタブの文書に届く（AGENT-029）", async () => {
+  it("セッションの変化は、本体が付けた色のまま、すべてのタブの文書に届く（AGENT-029・AGENT-058）", async () => {
     const { menu, tab } = await setupTabs();
 
-    menu.send(AGENT_SESSION_STARTED, session("s1", "A"));
-    menu.send(AGENT_SESSION_STARTED, session("s2", "B"));
+    menu.send(AGENT_SESSION_STARTED, session("s1", "A", undefined, "#2563eb"));
+    menu.send(AGENT_SESSION_STARTED, session("s2", "B", undefined, "#dc2626"));
 
     for (const id of ["doc-1", "doc-2"]) {
       expect(
@@ -957,11 +957,17 @@ describe("タブ", () => {
 
     it("同じ文書に続けて編集が入ったら、最後に編集したエージェントの色にする（AGENT-041）", async () => {
       const { root, menu, backends } = await setupTabs();
-      menu.send(AGENT_SESSION_STARTED, session("a", "A"));
-      menu.send(AGENT_SESSION_STARTED, session("b", "B"));
+      menu.send(AGENT_SESSION_STARTED, session("a", "A", undefined, "#2563eb"));
+      menu.send(AGENT_SESSION_STARTED, session("b", "B", undefined, "#dc2626"));
 
-      menu.send(AGENT_EDIT_ADDED, edit(backends, "doc-2", { sessionId: "a", agentName: "A" }));
-      menu.send(AGENT_EDIT_ADDED, edit(backends, "doc-2", { sessionId: "b", agentName: "B" }));
+      menu.send(
+        AGENT_EDIT_ADDED,
+        edit(backends, "doc-2", { sessionId: "a", agentName: "A", color: "#2563eb" }),
+      );
+      menu.send(
+        AGENT_EDIT_ADDED,
+        edit(backends, "doc-2", { sessionId: "b", agentName: "B", color: "#dc2626" }),
+      );
       await flush();
 
       expect(mark(root, "b.md")).toEqual({

@@ -1,6 +1,6 @@
 import { fromBase64 } from "lib0/buffer";
 import * as Y from "yjs";
-import { type ColorAssigner, createColorAssigner, EXTERNAL_COLOR } from "./colors";
+import { EXTERNAL_COLOR } from "./colors";
 import { t } from "../i18n";
 
 /** 本体が送る、エージェントの編集の記録（`with_editor_core::agent_edits::AgentEditPayload`）。 */
@@ -9,6 +9,8 @@ export interface AgentEditPayload {
   /** 編集したセッション。セッションの外からの呼び出しなら `null`。 */
   sessionId: string | null;
   agentName: string;
+  /** エージェントの色（`#rrggbb`）。本体が名前のもとごとに割り当てたもの。 */
+  color: string;
   /** 編集を入れた時刻（RFC 3339）。 */
   at: string;
   tool: string;
@@ -25,6 +27,8 @@ export interface AgentEditPayload {
 export interface AgentSessionPayload {
   sessionId: string;
   name: string;
+  /** エージェントの色（`#rrggbb`）。本体が名前のもとごとに割り当てたもの。 */
+  color: string;
   /** 始まった時刻（RFC 3339）。 */
   startedAt: string;
 }
@@ -98,7 +102,7 @@ export interface EditRange {
 /**
  * 1 つの文書のウィンドウの、接続中のエージェント・エージェントの編集・カーソル（docs/spec/agent-edits.md）。
  * 本体につないだときの {@link AgentEditsStore.load} より前に届いたイベントは、load のあとに順に入れる
- * （開く前に始まっていたセッションに先に色を割り当てるため）。
+ * （開く前に始まっていたセッションを先に並べるため）。色は本体が付けて送ったものを使う。
  */
 export interface AgentEditsStore {
   /** 本体につないだときの今の状態を入れる。2 回目からは（つなぎ直し）、まだ知らないものだけを足す。 */
@@ -141,9 +145,6 @@ type Pending =
 
 const decodePosition = (encoded: string) => Y.decodeRelativePosition(fromBase64(encoded));
 
-/** 色の割り当ての鍵。セッションの外からの編集は名前ごとにまとめる。 */
-const colorKey = (sessionId: string | null, name: string) => sessionId ?? `name:${name}`;
-
 /**
  * 編集の今の状態（docs/spec/agent-edits.md の「状態」）。`text` は範囲のある `Y.Text` の今の内容。
  * 取り消した編集は比べない。消しただけの編集（範囲が 1 点）は `変更済み` にしない。
@@ -159,10 +160,7 @@ function statusOf(edit: AgentEdit, range: EditRange | null, text: string | null)
   return edit.confirmed ? "確認済み" : "未確認";
 }
 
-export function createAgentEditsStore(
-  doc: Y.Doc,
-  colors: ColorAssigner = createColorAssigner(),
-): AgentEditsStore {
+export function createAgentEditsStore(doc: Y.Doc): AgentEditsStore {
   let loaded = false;
   const pending: Pending[] = [];
   const sessions = new Map<string, ConnectedAgent>();
@@ -185,7 +183,7 @@ export function createAgentEditsStore(
     sessions.set(session.sessionId, {
       sessionId: session.sessionId,
       name: session.name,
-      color: colors.colorFor(session.sessionId),
+      color: session.color,
     });
     return true;
   };
@@ -208,10 +206,7 @@ export function createAgentEditsStore(
       external,
       deletedText: payload.deletedText,
       insertedText: payload.insertedText,
-      // アプリの外の編集は色の並びの割り当てに数えない。
-      color: external
-        ? EXTERNAL_COLOR
-        : colors.colorFor(colorKey(payload.sessionId, payload.agentName)),
+      color: external ? EXTERNAL_COLOR : payload.color,
       order: edits.length,
       start: decodePosition(payload.start),
       end: decodePosition(payload.end),

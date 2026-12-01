@@ -1130,10 +1130,14 @@ describe("エージェントの編集の見え方（表）", () => {
 
   it("複数の編集がかかるセルは新しい編集の色を上に重ね、複数のカーソルは後で動いたものを上にする", () => {
     const { view, ytext, store, cell } = setup();
-    store.sessionStarted(session("s1", "a"));
-    store.sessionStarted(session("s2", "b"));
-    store.editAdded(agentEdit(ytext, 5, 3, "みかん", { sessionId: "s1", agentName: "a" }));
-    store.editAdded(agentEdit(ytext, 5, 1, "ぽ", { sessionId: "s2", agentName: "b" }));
+    store.sessionStarted(session("s1", "a", undefined, "#2563eb"));
+    store.sessionStarted(session("s2", "b", undefined, "#dc2626"));
+    store.editAdded(
+      agentEdit(ytext, 5, 3, "みかん", { sessionId: "s1", agentName: "a", color: "#2563eb" }),
+    );
+    store.editAdded(
+      agentEdit(ytext, 5, 1, "ぽ", { sessionId: "s2", agentName: "b", color: "#dc2626" }),
+    );
     const a2 = cell("A2")!;
     expect(a2.style.backgroundColor).toBe("rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))");
     expect(a2.style.backgroundImage).toContain(

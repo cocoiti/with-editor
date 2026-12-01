@@ -1,6 +1,10 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
+import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // 文書のウィンドウの下端の欄（docs/spec/app.md の「ウィンドウ」）の、行と列・改行コードの要素の受け入れテスト
 // （APP-089〜APP-095）。文字コードの要素（APP-070）は e2e/files.spec.ts で確かめる。
@@ -195,6 +199,7 @@ test.describe("幅 600px のウィンドウ", () => {
     const sessions = Array.from({ length: 10 }, (_, i) => ({
       sessionId: `s${i + 1}`,
       name: `agent-name-${i + 1}`,
+      color: agentColor(`agent-name-${i + 1}`),
       startedAt: `2026-11-28T00:${String(i + 1).padStart(2, "0")}:00.000Z`,
     }));
     await openTabs(page, [{ name: "a.md", content: "abc\n" }], 0, (fake) => {

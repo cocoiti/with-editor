@@ -4,13 +4,17 @@ import type { AgentEditPayload, AgentSessionPayload } from "./store";
 
 let nextEdit = 1;
 
-/** 単体テスト用のセッション。 */
+/** 単体テストの既定の色（並びの 1 色目）。 */
+export const BLUE = "#2563eb";
+
+/** 単体テスト用のセッション。色は本体が付けたことにする。 */
 export function session(
   sessionId: string,
   name = sessionId,
   startedAt = "2026-11-28T00:00:00.000Z",
+  color = BLUE,
 ): AgentSessionPayload {
-  return { sessionId, name, startedAt };
+  return { sessionId, name, color, startedAt };
 }
 
 const encode = (text: Y.Text, index: number, assoc: number) =>
@@ -29,10 +33,11 @@ export function agentEdit(
   {
     sessionId = "s1",
     agentName = "claude-code",
+    color,
     tool = "insert_text",
     at = "2026-11-28T00:05:00.000Z",
     external,
-  }: Partial<Pick<AgentEditPayload, "agentName" | "tool" | "at" | "external">> & {
+  }: Partial<Pick<AgentEditPayload, "agentName" | "color" | "tool" | "at" | "external">> & {
     sessionId?: string | null;
   } = {},
 ): AgentEditPayload {
@@ -47,6 +52,8 @@ export function agentEdit(
     editId: external ? `ext-${nextEdit++}` : `edit-${nextEdit++}`,
     sessionId,
     agentName,
+    // 本体はアプリの外の編集に灰色を付ける。
+    color: color ?? (external ? "#4b5563" : BLUE),
     at,
     tool,
     ...(external === undefined ? {} : { external }),
