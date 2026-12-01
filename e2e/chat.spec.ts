@@ -6,6 +6,12 @@ import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
 // 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
 test.beforeEach(() => resetAgentColors());
 
+// 模した本体が応答のあとに投げる送り（chat-message-added）を、テストの終わりにすべて待つ（ページを閉じる前に届け切る）。
+const fakeChats: FakeChat[] = [];
+test.afterEach(async () => {
+  await Promise.all(fakeChats.splice(0).map((chat) => chat.settle()));
+});
+
 // チャットの欄（docs/spec/chat.md の「チャットの欄」）の画面の受け入れテスト。
 // 画面を Vite で起動し（入口は本番と同じ `/`、文書のウィンドウのラベル `window-1`。タブは e2e/support/fake-tabs.ts で
 // 模す）、本体（チャットの履歴・送信・接続の数・欄の設定）は Node の側の FakeChat で模す。FakeChat は SPEC の振る舞いを
@@ -78,6 +84,8 @@ class FakeChat {
   private history: ChatMessage[] = [];
   private nextId = 1;
   private readonly pages: Page[] = [];
+  /** 応答のあとに送る途中のイベント。 */
+  private readonly pending = new Set<Promise<void>>();
   /** 送る入口（chat_send）に届いた文。 */
   readonly sent: string[] = [];
   /** 「エージェントに知らせる」の入口（chat_notify）に届いた文書と範囲。 */
@@ -201,6 +209,23 @@ class FakeChat {
     return message;
   }
 
+  constructor() {
+    fakeChats.push(this);
+  }
+
+  /** 応答のあとに送る途中のイベントがすべて届くのを待つ。 */
+  async settle(): Promise<void> {
+    while (this.pending.size > 0) await Promise.all([...this.pending]);
+  }
+
+  /** 本体は、送る入口の応答とは別にイベントを届ける。応答を返したあとに送り、settle で待てるように控える。 */
+  private broadcastAfterReply(event: string, payload: unknown): void {
+    const sending = new Promise<void>((resolve) => setTimeout(resolve, 0))
+      .then(() => this.broadcast(event, payload))
+      .finally(() => this.pending.delete(sending));
+    this.pending.add(sending);
+  }
+
   private async broadcast(event: string, payload: unknown): Promise<void> {
     await Promise.all(this.pages.map((page) => emitEvent(page, event, payload)));
   }
@@ -218,7 +243,7 @@ class FakeChat {
         if (n > 10000) return { error: `text は 10000 文字までにしてください（${n} 文字）。` };
         const message = this.push(this.make({ kind: "human" }, text, this.now));
         // 本体は、履歴に入ったことをすべてのウィンドウにも知らせる（送る入口の応答とは別に届く）。
-        setTimeout(() => void this.broadcast("chat-message-added", message), 0);
+        this.broadcastAfterReply("chat-message-added", message);
         return { value: message };
       }
       case "chat_notify": {
@@ -231,7 +256,7 @@ class FakeChat {
           focusedDocumentId: documentId,
           selection,
         });
-        setTimeout(() => void this.broadcast("chat-message-added", message), 0);
+        this.broadcastAfterReply("chat-message-added", message);
         return { value: message };
       }
       case "chat_messages":
