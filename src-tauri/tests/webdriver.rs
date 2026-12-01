@@ -648,15 +648,20 @@ async fn chat_018_enter_sends_message_and_read_chat_messages_marks_it_received()
             value: field.value,\
             focused: document.activeElement === field,\
         };";
-    let state = eventually("履歴の一番下に 直して が出ない", WAIT, || async {
-        let state = wd.execute(last, json!([])).await?;
-        Ok(state["last"]
-            .as_str()
-            .is_some_and(|t| t.contains("直して"))
-            .then_some(state))
-    })
+    // 履歴に出るのと欄が空になるのは同じ時機とは限らないので、両方がそろうのを待つ。
+    let state = eventually(
+        "履歴の一番下に 直して が出て、欄が空になる、がそろわない",
+        WAIT,
+        || async {
+            let state = wd.execute(last, json!([])).await?;
+            Ok(
+                (state["last"].as_str().is_some_and(|t| t.contains("直して"))
+                    && state["value"] == "")
+                    .then_some(state),
+            )
+        },
+    )
     .await?;
-    assert_eq!(state["value"], "", "欄が空になる");
     assert_eq!(state["focused"], true, "フォーカスが欄に残る");
     let text = state["last"].as_str().unwrap_or_default();
     assert!(text.contains("あなた"), "{text}");
