@@ -9,7 +9,7 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 // を、開いているチャットのウィンドウ（ページ）に送る。
 //
 // 次のように読み替える。
-// - 「エージェントが read_chat_messages を呼ぶ」「post_chat_message で書く」: 本体がそのときに画面に送る知らせ
+// - 「エージェントが read_chat_messages を呼ぶ」「post_chat_message で書く」: 本体がそのときに画面に送る通知
 //   （受け取り済み・メッセージが入った）を FakeChat から送る。本体がそれを知らせることは
 //   crates/with-editor-core/tests/acceptance/chat.rs で確かめる
 // - 「ローカルの時刻」: ブラウザの時間帯を Asia/Tokyo にし、本体の時刻（sentAt・receivedAt）を +09:00 で渡す
@@ -289,13 +289,13 @@ test("CHAT-018: 直して を Enter で送ると欄が空になりフォーカ�
   await expect(input(page)).toBeFocused();
   expect(chat.sent).toEqual(["直して"]);
   await expectLast(page, ["あなた", "10:15", "直して", "未受け取り", "開いていた文書: なし"]);
-  // 送る入口の応答と、本体からの知らせの両方が届いても 1 件だけ。
+  // 送る入口の応答と、本体からの通知の両方が届いても 1 件だけ。
   await page.clock.runFor(500);
   await expect(log(page).getByText("直して", { exact: true })).toHaveCount(1);
 
   const [mine] = chat.messages().filter((m) => m.text === "直して");
   await chat.receive(mine.messageId, "2026-11-29T10:16:00+09:00");
-  // 受け取りの表示はタイマーを使わず、知らせを受けたその場で書き換わる（0.5 秒以内は作りで成り立つ）。
+  // 受け取りの表示はタイマーを使わず、通知を受けたその場で書き換わる（0.5 秒以内は作りで成り立つ）。
   // 待ちは IPC の往復の分だけ実時間でかかるので、既定のタイムアウトで条件を待つ。
   await page.clock.runFor(500);
   await expect(log(page).getByText("受け取り済み 10:16", { exact: true })).toBeVisible();
@@ -451,7 +451,7 @@ test("CHAT-024: セッションも接続もないと帯が出て、/events に�
     "エージェントが接続していません。送ったメッセージは、エージェントが読みに来るまで「未受け取り」のまま残ります。",
   );
 
-  // 帯の出し入れはタイマーを使わず、知らせを受けたその場で変わる（0.5 秒以内は作りで成り立つ）。
+  // 帯の出し入れはタイマーを使わず、通知を受けたその場で変わる（0.5 秒以内は作りで成り立つ）。
   // 待ちは IPC の往復の分だけ実時間でかかるので、既定のタイムアウトで条件を待つ。
   await chat.setConnections(1);
   await page.clock.runFor(500);

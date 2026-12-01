@@ -49,10 +49,10 @@ CI（`.github/workflows/ci.yml`）のジョブ:
 
 時間・監視・非同期に頼るテスト:
 
-- 実時間の sleep・固定の timeout・本物の監視に頼らない。Rust は時計（`clock.rs` の `ManualClock`）と監視の知らせを差し替え、テストから順番を決める。e2e は `page.clock` か、画面が終えた条件（`expect.poll`・印）を待つ。模した本体（`e2e/support/`）の送りはすべて await する。CodeMirror は `forceParsing` や測り直しの完了を待ってから確かめる
+- 実時間の sleep・固定の timeout・本物の監視に頼らない。Rust は時計（`clock.rs` の `ManualClock`）と監視の通知を差し替え、テストから順番を決める。e2e は `page.clock` か、画面が終えた条件（`expect.poll`・印）を待つ。模した本体（`e2e/support/`）の送りはすべて await する。CodeMirror は `forceParsing` や測り直しの完了を待ってから確かめる
 - macOS 専用のショートカットは `Meta+` で押す（`ControlOrMeta` は Linux の CI で Ctrl になる）
 - 時機で落ちるテストの再現は、CI の再実行か `~/dotfiles/scripts/with-test-lock.sh 2 --` を付けた少ない回数で行い、手元で負荷をかけない。直しの完了条件は「CI が 3 回続けて通る」
-- 共通の時間（知らせの表示時間など）を変えるときは、e2e 全体をその値で grep して決め打ちを直す
+- 共通の時間（通知の表示時間など）を変えるときは、e2e 全体をその値で grep して決め打ちを直す
 - 日付・時刻を決め打ちしない（今日から計算するか、時計を固定する）。SPEC の受け入れ条件の具体値（版 `0.1.0` など）は例なので、処理とテストはタグ・設定から読む（#155）
 - 仮想画面・テストで立ち上げたウィンドウはキーにならず、`requestAnimationFrame` も動かないことがある。カーソルやスクロールは DOM を直に動かさず、キー操作で動かして確かめる。Linux の Xvfb は `-noreset` を付ける（付けないとキー配置の変更が戻る。#156・#157）
 

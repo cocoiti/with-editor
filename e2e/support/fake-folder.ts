@@ -25,7 +25,7 @@ export const folder = (name: string): FolderEntry => ({ name, kind: "folder" });
  * - 見えている開いたフォルダ（`folder_watch` で画面から届いたもの）
  * - サイドバーでファイルを開く（`folder_open_file`）: すでにタブで開いているパスならそのタブを選び、なければ
  *   新しいタブにする（docs/spec/folders.md の「開く先」）
- * - 監視の知らせ（イベント `folder-changed`、変わったフォルダの `paths`）・メニューの「サイドバーを隠す」
+ * - 監視の通知（イベント `folder-changed`、変わったフォルダの `paths`）・メニューの「サイドバーを隠す」
  *   （イベント `folder-sidebar` の `visible`）
  */
 export class FakeFolder {
@@ -53,7 +53,7 @@ export class FakeFolder {
     return relative === "" ? this.root : `${this.root}/${relative}`;
   }
 
-  /** フォルダ `path` の中身を変える（`null` ならフォルダがなくなる）。知らせは {@link changed} で送る。 */
+  /** フォルダ `path` の中身を変える（`null` ならフォルダがなくなる）。通知は {@link changed} で送る。 */
   set(path: string, entries: FolderEntry[] | FolderListError | null): void {
     if (entries === null) this.dirs.delete(path);
     else this.dirs.set(path, entries);

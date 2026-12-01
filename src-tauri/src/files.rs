@@ -1,5 +1,5 @@
 //! ファイルを開く・新しく作る・別名で保存する・複製する・移動する（`docs/spec/files.md` の「開く」「新しく作る」
-//! 「知らせのダイアログ」「別名で保存と複製」「名称変更と移動」）の OS の画面。
+//! 「警告のダイアログ」「別名で保存と複製」「名称変更と移動」）の OS の画面。
 //!
 //! メニューの「開く…」「新規作成」「別名で保存…」「複製…」と、開始ウィンドウのボタン（`commands::files`）、帯の
 //! 「別の場所に保存」（`commands::document`）から呼ぶ。OS のファイルを選ぶ画面・
@@ -340,7 +340,7 @@ fn local_path(chosen: FilePath) -> Option<PathBuf> {
 
 /// 開けない・作れない・保存できないことを OS の警告のダイアログで知らせる。ボタンは「OK」の 1 つ。操作を始めたウィンドウ
 /// `parent`（文書のウィンドウ・開始ウィンドウ）があればそのシートで、なければアプリのダイアログで出す
-/// （`docs/spec/files.md` の「知らせのダイアログ」の「出す先」）。どのスレッドから呼んでもよい（main thread で出す）。
+/// （`docs/spec/files.md` の「警告のダイアログ」の「出す先」）。どのスレッドから呼んでもよい（main thread で出す）。
 pub fn show_notice<R: Runtime>(app: &AppHandle<R>, parent: Option<&str>, notice: &Notice) {
     show_notice_then(app, parent, notice, |_| {});
 }

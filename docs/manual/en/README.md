@@ -9,7 +9,7 @@ This manual is for people who use the app. Development steps are in the [README]
 ## Contents
 
 1. [Introduction](introduction.md)
-2. [Installation](install.md)
+2. [Install](install.md)
 3. [Connecting with MCP](mcp.md)
 4. [Chat and the event stream](chat.md)
 5. [Claude Code hook](claude-code-hook.md)

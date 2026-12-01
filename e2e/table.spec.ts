@@ -12,7 +12,7 @@ import { emitEvent } from "./support/mock-ipc";
 // 知らせる `document_view_mode` で確かめ、OS のメニューそのものは docs/manual-tests/table.md で確かめる。
 // 「別の場所に保存」で拡張子が変わったことは、本体がタブの名前とパスを変えて `document-tabs` を送ることに読み替える。
 // 題名・list_documents の kind・ファイルへの書き込みは crates/with-editor-core/tests/acceptance/table.rs で確かめる。
-// 待ちは要素の状態で待ち、実時間では待たない（知らせが消える 3 秒は止めた時計を進める）。
+// 待ちは要素の状態で待ち、実時間では待たない（通知が消える 3 秒は止めた時計を進める）。
 
 test.use({ viewport: { width: 1000, height: 700 } });
 
@@ -469,7 +469,7 @@ test("TABLE-018: B2 に 7 と打っている間にエージェントが 3 を 9 
   expect(fake.content(id)).toBe("名前,数\nりんご,9\n");
 });
 
-test("TABLE-019: A2 を編集している間にエージェントがその行を消すと、入力欄が閉じて知らせが出て 3 秒で消える", async ({
+test("TABLE-019: A2 を編集している間にエージェントがその行を消すと、入力欄が閉じて通知が出て 3 秒で消える", async ({
   page,
 }) => {
   await page.clock.install();

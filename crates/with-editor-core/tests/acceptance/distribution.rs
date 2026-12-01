@@ -7,7 +7,7 @@
 //!   `$GITHUB_OUTPUT` に出す `prerelease=`・`draft=` の値で確かめる（ワークフローはその値で `gh release create` の
 //!   `--draft`・`--prerelease` を決める）
 //! - 「cask を作る」は `with-editor-release cask` のコマンドの標準出力に読み替える
-//! - ディスクイメージ（APP-128）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
+//! - DMG（APP-128）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
 //!   パスを渡したときだけ確かめる（CI の Linux ではビルドしない。`make check-dist` とリリースのワークフローが渡す）。
 //!   「開いたとき」は `hdiutil attach` で読み取りだけでつなぐことに読み替える
 //! - ワークフローの runner（APP-144）は、`.github/workflows/` の YAML の `jobs:` の下のジョブ（2 字下げのキー）と、
@@ -228,7 +228,7 @@ fn app_132_cask_has_version_sha256_url_app_arch_and_quarantine_caveat() -> anyho
     Ok(())
 }
 
-/// 読み取りだけでつないだディスクイメージ。落としたら外す。
+/// 読み取りだけでつないだ DMG。落としたら外す。
 struct MountedDmg {
     mount: tempfile::TempDir,
 }

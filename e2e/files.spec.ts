@@ -173,7 +173,7 @@ test("FILE-064: 送信が失敗してまだ正本に届いていない変更も�
 // 帯の「元の場所に保存」「別の場所に保存」「ディスクの内容にする」「自分の内容を残す」は、本体のコマンド
 // `document_save_in_place`・`document_save_as`・`document_use_disk`・`document_keep_mine` を呼ぶことに読み替える
 // （OS の保存先の画面・ダイアログ・ファイルの読み書きは本体の側 crates/with-editor-core/tests/acceptance/external.rs と
-// docs/manual-tests/files.md で確かめる）。知らせが消える 3 秒は実時間で待たず、止めた時計を進める。
+// docs/manual-tests/files.md で確かめる）。通知が消える 3 秒は実時間で待たず、止めた時計を進める。
 
 const IMPORTED = "アプリの外での変更を取り込みました";
 const MISSING = "ファイルが見つかりません";
@@ -240,7 +240,7 @@ async function importLine2(
   await emitEvent(page, "document-imported", null);
 }
 
-test("FILE-007: 別のプログラムが 2 行目を `変更済み` に書き換えて本体が取り込むと、ウィンドウの 2 行目が `変更済み` になり、知らせが出る", async ({
+test("FILE-007: 別のプログラムが 2 行目を `変更済み` に書き換えて本体が取り込むと、ウィンドウの 2 行目が `変更済み` になり、通知が出る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -252,7 +252,7 @@ test("FILE-007: 別のプログラムが 2 行目を `変更済み` に書き換
   await expect(page.getByText(IMPORTED, { exact: true })).toBeVisible();
 });
 
-test("FILE-042: 外部の変更を取り込んだとき、右下に知らせが出て 3 秒で消え、帯の欄には何も出ない", async ({
+test("FILE-042: 外部の変更を取り込んだとき、右下に通知が出て 3 秒で消え、帯の欄には何も出ない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -265,7 +265,7 @@ test("FILE-042: 外部の変更を取り込んだとき、右下に知らせが�
   await expect(toast).toBeVisible();
   const viewport = page.viewportSize()!;
   const box = (await toast.boundingBox())!;
-  // 右下: 知らせはウィンドウの右半分・下半分にある。
+  // 右下: 通知はウィンドウの右半分・下半分にある。
   expect(box.x).toBeGreaterThan(viewport.width / 2);
   expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
   expect(box.y).toBeGreaterThan(viewport.height / 2);
@@ -277,13 +277,13 @@ test("FILE-042: 外部の変更を取り込んだとき、右下に知らせが�
 
   await page.clock.runFor(2_900);
   await expect(toast).toBeVisible();
-  // 3 秒たつと消える。消えるときのフェード（200 ms。docs/spec/app.md の「知らせ」）を終えるまで進める。
+  // 3 秒たつと消える。消えるときのフェード（200 ms。docs/spec/app.md の「通知」）を終えるまで進める。
   await page.clock.runFor(300);
   // 消える（画面に見えなくなる）。
   await expect(toast).toBeHidden();
 });
 
-test("FILE-247: 知らせの上にポインタを置いたまま 5 秒たっても消えず、離してから 2.9 秒では出ていて、3 秒たつと消える", async ({
+test("FILE-247: 通知の上にポインタを置いたまま 5 秒たっても消えず、離してから 2.9 秒では出ていて、3 秒たつと消える", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -311,7 +311,7 @@ test("FILE-247: 知らせの上にポインタを置いたまま 5 秒たって�
   await expect(toast).toBeHidden();
 });
 
-test("FILE-043: 本体が UTF-8 として正しくない内容に変わったと知らせると、帯が出て、文書は変わらず、取り込みの知らせは出ない", async ({
+test("FILE-043: 本体が UTF-8 として正しくない内容に変わったと知らせると、帯が出て、文書は変わらず、取り込みの通知は出ない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -355,7 +355,7 @@ const NOT_SHIFT_JIS =
 const NOT_TEXT = "アプリの外でテキストでない内容に変わったため、取り込みませんでした";
 const UNREPRESENTABLE = "保存できません: Shift_JIS で表せない文字があります（1 行 4 列の「😀」）";
 
-test("FILE-139: Shift_JIS の文書で本体が Shift_JIS として正しくない内容に変わったと知らせると、その名前の帯が出て、文書は変わらず、取り込みの知らせは出ない", async ({
+test("FILE-139: Shift_JIS の文書で本体が Shift_JIS として正しくない内容に変わったと知らせると、その名前の帯が出て、文書は変わらず、取り込みの通知は出ない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -466,7 +466,7 @@ test("FILE-072: 「別の場所に保存」を押すと本体に頼み、別の�
   await expect(page.getByText(MISSING, { exact: true })).toHaveCount(0);
 });
 
-test("FILE-049: 「別の場所に保存」の画面を取り消した（本体から何も知らせが来ない）とき、`ファイルが見つかりません` の帯が残る", async ({
+test("FILE-049: 「別の場所に保存」の画面を取り消した（本体から何も通知が来ない）とき、`ファイルが見つかりません` の帯が残る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -562,7 +562,7 @@ async function showExternalChange(page: Page, canonical: FakeCanonical): Promise
 
 const externalBanner = (page: Page) => page.locator('[data-banner="external-change"]');
 
-test("FILE-093: 未保存の間に重ならない外部の変更を本体が取り込むと、人間の変更と両方が残り、知らせが出て、帯は出ない", async ({
+test("FILE-093: 未保存の間に重ならない外部の変更を本体が取り込むと、人間の変更と両方が残り、通知が出て、帯は出ない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -584,7 +584,7 @@ test("FILE-093: 未保存の間に重ならない外部の変更を本体が取�
   await expect(page.getByText(EXTERNAL_CHANGE, { exact: true })).toHaveCount(0);
 });
 
-test("FILE-095: 未保存の変更と重なる外部の変更があったと知らせると、帯とボタン「ディスクの内容にする」「自分の内容を残す」が出て、文書は変わらず、取り込みの知らせは出ない", async ({
+test("FILE-095: 未保存の変更と重なる外部の変更があったと知らせると、帯とボタン「ディスクの内容にする」「自分の内容を残す」が出て、文書は変わらず、取り込みの通知は出ない", async ({
   page,
 }) => {
   const canonical = new FakeCanonical(THREE_LINES);
@@ -766,7 +766,7 @@ test("APP-070: 推測で windows-1250 になった文書では、下端の欄に
   }
 });
 
-test("FILE-143: 下端の欄で Shift_JIS を選ぶと本体に開き直しを頼み、本体が読み直すと本文が日本語になり、下端の欄が Shift_JIS になり、知らせ「Shift_JIS で開き直しました」が出る", async ({
+test("FILE-143: 下端の欄で Shift_JIS を選ぶと本体に開き直しを頼み、本体が読み直すと本文が日本語になり、下端の欄が Shift_JIS になり、通知「Shift_JIS で開き直しました」が出る", async ({
   page,
 }) => {
   const garbled = "“ú–{Œê\n";
@@ -787,7 +787,7 @@ test("FILE-143: 下端の欄で Shift_JIS を選ぶと本体に開き直しを�
   await expect(encodingButton(page, "Shift_JIS")).toHaveText("Shift_JIS");
   const toast = page.getByText("Shift_JIS で開き直しました", { exact: true });
   await expect(toast).toBeVisible();
-  // 3 秒と、消えるフェード（200 ms。docs/spec/app.md の「知らせ」）を進める。
+  // 3 秒と、消えるフェード（200 ms。docs/spec/app.md の「通知」）を進める。
   await page.clock.runFor(3_300);
   await expect(toast).toBeHidden();
   // 開き直したあとの一覧では Shift_JIS に ✓。
@@ -929,7 +929,7 @@ test("FILE-149: 文字コードとして正しくない内容の帯が出てい�
   await expect(encodingButton(page, "UTF-8")).toHaveText("UTF-8");
 });
 
-test("FILE-152: BOM 付きの UTF-8 の文書では下端の欄が UTF-8（BOM 付き）になり、一覧では UTF-8 に ✓ が付き、開き直すと知らせ「UTF-8（BOM 付き） で開き直しました」が出る", async ({
+test("FILE-152: BOM 付きの UTF-8 の文書では下端の欄が UTF-8（BOM 付き）になり、一覧では UTF-8 に ✓ が付き、開き直すと通知「UTF-8（BOM 付き） で開き直しました」が出る", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("a\n");
@@ -1090,7 +1090,7 @@ test("FILE-171: a.md で「名称変更…」を選ぶと題名 名称変更 の
   expect(fake.tabs.doc(fake.tabs.selected()!).name).toBe("a.md");
 });
 
-test("FILE-170: a.md に 追記 と打って保存していない状態で b.md に名称変更すると、タブが b.md の未保存になり、本文はそのまま、帯も取り込みの知らせも出ない", async ({
+test("FILE-170: a.md に 追記 と打って保存していない状態で b.md に名称変更すると、タブが b.md の未保存になり、本文はそのまま、帯も取り込みの通知も出ない", async ({
   page,
 }) => {
   const fake = await openRenameWindow(page, [{ name: "a.md", content: "一\n" }]);

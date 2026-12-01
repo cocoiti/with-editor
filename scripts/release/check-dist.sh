@@ -1,30 +1,30 @@
 #!/bin/sh
-# 配る物（ディスクイメージ）を確かめる（docs/spec/app.md の「配る物」「リリース」）。
+# 配る物（DMG）を確かめる（docs/spec/app.md の「配る物」「リリース」）。
 #
-#   scripts/release/check-dist.sh <ディスクイメージ>
+#   scripts/release/check-dist.sh <DMG>
 #
-# 1. APP-128: ディスクイメージの中身（with-editor.app・Applications の別名・版・フックのスクリプト）
-# 2. MCP-096: ディスクイメージの中のアプリに同梱したフックのスクリプト（権限・中身・動くこと）
-# 3. APP-127: ディスクイメージの中のアプリを起動して落ちないこと（ウィンドウを出す。GUI のセッションが要る）
+# 1. APP-128: DMG の中身（with-editor.app・Applications の別名・版・フックのスクリプト）
+# 2. MCP-096: DMG の中のアプリに同梱したフックのスクリプト（権限・中身・動くこと）
+# 3. APP-127: DMG の中のアプリを起動して落ちないこと（ウィンドウを出す。GUI のセッションが要る）
 #
 # `npx tauri build --bundles app,dmg` のあとに、リポジトリのルートで流す（`make check-dist`、
 # リリースのワークフロー `.github/workflows/release.yml`）。macOS だけ。
 set -eu
 
 if [ $# -ne 1 ]; then
-  echo "使い方: $0 <ディスクイメージ>" >&2
+  echo "使い方: $0 <DMG>" >&2
   exit 2
 fi
 dmg=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 if [ ! -f "$dmg" ]; then
-  echo "ディスクイメージがない: $dmg" >&2
+  echo "DMG がない: $dmg" >&2
   exit 1
 fi
 
-echo "== APP-128: ディスクイメージの中身"
+echo "== APP-128: DMG の中身"
 WITH_EDITOR_DMG="$dmg" cargo test -p with-editor-core --test acceptance distribution::app_128
 
-# 2 と 3 は、ディスクイメージを読み取りだけでつないで、その中のアプリで確かめる。
+# 2 と 3 は、DMG を読み取りだけでつないで、その中のアプリで確かめる。
 mount=$(mktemp -d)
 cleanup() {
   hdiutil detach -force "$mount" >/dev/null 2>&1 || true

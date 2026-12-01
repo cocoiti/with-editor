@@ -74,7 +74,7 @@ export interface DocumentLayout {
    */
   showEmpty(): void;
   /**
-   * 下端の欄に知らせの一覧のボタン（docs/spec/app.md の「知らせ」の「知らせの一覧」。ウィンドウのもの）を置く。
+   * 下端の欄に通知の一覧のボタン（docs/spec/app.md の「通知」の「通知の一覧」。ウィンドウのもの）を置く。
    * タブの部品を入れているときは接続中のエージェントと行と列の要素の間に、タブが 0 個のときは下端の欄の右端に置く。
    */
   setNoticeButton(element: HTMLElement): void;
@@ -136,7 +136,7 @@ export function createTabParts(): TabParts {
         banner = document.createElement("div");
         banner.className = "banner";
         banner.dataset.banner = id;
-        // 帯は消えずに残る知らせなので、出たとき・文が変わったときに読み上げさせる（docs/spec/app.md の「ウィンドウ」）。
+        // 帯は消えずに残る通知なので、出たとき・文が変わったときに読み上げさせる（docs/spec/app.md の「ウィンドウ」）。
         banner.setAttribute("role", "alert");
         banners.append(banner);
       }
@@ -178,7 +178,7 @@ export function createDocumentLayout(): DocumentLayout {
   let current: TabParts | null = null;
   let mode: SideMode = "agent-edits";
   let noticeButton: HTMLElement | null = null;
-  /** 知らせの一覧のボタンを、今の下端の欄の中身に合わせて置き直す。 */
+  /** 通知の一覧のボタンを、今の下端の欄の中身に合わせて置き直す。 */
   const placeNoticeButton = () => {
     if (!noticeButton) return;
     if (current) {

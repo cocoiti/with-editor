@@ -1,5 +1,5 @@
 /**
- * 知らせ（docs/spec/files.md の用語、出し方は docs/spec/app.md の「ウィンドウ」の「知らせ」）。ウィンドウの右下に数秒だけ
+ * 通知（docs/spec/files.md の用語、出し方は docs/spec/app.md の「ウィンドウ」の「通知」）。ウィンドウの右下に数秒だけ
  * 出て、自分で消える短い文。帯の欄とは別に、エディタの上に重ねて出すので、エディタの広さは変えない。
  *
  * - 出るときは不透明度を 0 から 1 に、消えるときは 1 から 0 に {@link NOTICE_FADE_MS} かけて変える（出るほうは style.css の
@@ -13,7 +13,7 @@ export interface Toast {
   show(message: string, ms: number): void;
 }
 
-/** 知らせが出る・消えるときのフェードの長さ（ms）。 */
+/** 通知が出る・消えるときのフェードの長さ（ms）。 */
 export const NOTICE_FADE_MS = 200;
 
 /** 視差効果を減らす設定（`prefers-reduced-motion: reduce`）か。 */

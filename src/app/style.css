@@ -697,7 +697,7 @@ html:has(#app[data-kind="document"]) body,
   margin-left: 8px;
 }
 
-/* 知らせ: エディタの上に重ねて右下（下端の欄の上）に出す。エディタの広さは変えない。 */
+/* 通知: エディタの上に重ねて右下（下端の欄の上）に出す。エディタの広さは変えない。 */
 .toast {
   position: absolute;
   right: 16px;
@@ -713,7 +713,7 @@ html:has(#app[data-kind="document"]) body,
   transition: opacity 200ms ease;
 }
 
-/* 出るときは不透明度 0 から 200ms かけて 1 に、消えるとき（data-leaving）は 0 にする（docs/spec/app.md の「知らせ」）。 */
+/* 出るときは不透明度 0 から 200ms かけて 1 に、消えるとき（data-leaving）は 0 にする（docs/spec/app.md の「通知」）。 */
 @starting-style {
   .toast {
     opacity: 0;
@@ -729,7 +729,7 @@ html:has(#app[data-kind="document"]) body,
 }
 
 /*
- * 下端の欄の知らせの一覧のボタン（docs/spec/app.md の「知らせ」の「知らせの一覧」）。接続中のエージェントと行と列の要素の
+ * 下端の欄の通知の一覧のボタン（docs/spec/app.md の「通知」の「通知の一覧」）。接続中のエージェントと行と列の要素の
  * 間に置き、右側の要素の文字の間は 16px（欄の間隔 12px に内側の余白 4px を足す）。
  */
 .notice-log-button {
@@ -2012,7 +2012,7 @@ html:has(#app[data-kind="chat"]) body,
  * 上げる」をメディアクエリで見分けるので、設定を変えるとウィンドウを開き直さずに切り替わる。色の値はここでは変えない。
  */
 @media (prefers-reduced-motion: reduce) {
-  /* アプリの中のスクロールは設定によらずなめらかにしないので、ここで変えるのは知らせのフェードだけ。 */
+  /* アプリの中のスクロールは設定によらずなめらかにしないので、ここで変えるのは通知のフェードだけ。 */
   .toast {
     transition: none;
   }

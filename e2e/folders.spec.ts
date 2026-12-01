@@ -11,7 +11,7 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 
 // フォルダとサイドバー（docs/spec/folders.md）の画面の側の受け入れテスト。
 // 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `window-1`）、本体は e2e/support/fake-tabs.ts（タブ）と
-// e2e/support/fake-folder.ts（フォルダの中身・サイドバーから開く・監視の知らせ）で模す。
+// e2e/support/fake-folder.ts（フォルダの中身・サイドバーから開く・監視の通知）で模す。
 // フォルダの中身の並べ方・隠すもの・シンボリックリンク・監視の 2 秒・題名・`list_documents`・開く先の規則は本体が
 // 決めるので crates/with-editor-core/tests/acceptance/folders.rs で、OS のフォルダを選ぶ画面・ダイアログ・
 // ネイティブのメニュー（Ctrl+Cmd+S・Cmd+W・Cmd+S）・ウィンドウの大きさは docs/manual-tests/folders.md で確かめる。

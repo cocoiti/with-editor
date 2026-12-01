@@ -406,7 +406,7 @@ describe("mountDocumentWindow", () => {
     expect(banner(win, INVALID_ENCODING_BANNER_ID)).not.toBeNull();
   });
 
-  it("外部の変更を取り込んだら、帯の欄の外に知らせを 3 秒出す", async () => {
+  it("外部の変更を取り込んだら、帯の欄の外に通知を 3 秒出す", async () => {
     const { menu, timers, win } = await setup("本文\n");
 
     menu.send(DOCUMENT_IMPORTED);
@@ -446,7 +446,7 @@ describe("mountDocumentWindow", () => {
     expect(element?.textContent).toBe("Shift_JIS");
   });
 
-  it("下端の欄に左から接続中のエージェント・知らせの一覧のボタン・行と列・改行コード・文字コードを出し、カーソルが動いたら出し直す（APP-089・APP-101）", async () => {
+  it("下端の欄に左から接続中のエージェント・通知の一覧のボタン・行と列・改行コード・文字コードを出し、カーソルが動いたら出し直す（APP-089・APP-101）", async () => {
     const { win, view } = await setup("一\n二三\n");
     const bar = win.layout.statusBar.firstElementChild!;
     expect([...bar.children].map((c) => c.className)).toEqual([
@@ -542,7 +542,7 @@ describe("mountDocumentWindow", () => {
     expect(view.state.facet(language)).toBeNull();
   });
 
-  it("本体が開き直したと知らせたら、表示の名前の知らせを 3 秒出す", async () => {
+  it("本体が開き直したと知らせたら、表示の名前の通知を 3 秒出す", async () => {
     const { menu, timers, win } = await setup("本文\n");
 
     menu.send(DOCUMENT_REOPENED, { documentId: "doc-1", displayName: "Shift_JIS" });
@@ -554,7 +554,7 @@ describe("mountDocumentWindow", () => {
     expect(toast(win)?.hidden).toBe(true);
   });
 
-  it("控えから復元した文書を初めてつないだら、知らせを 3 秒出す", async () => {
+  it("控えから復元した文書を初めてつないだら、通知を 3 秒出す", async () => {
     const { timers, win } = await setup("一\n二\n三", {
       name: "a.md",
       path: "/tmp/a.md",
@@ -568,7 +568,7 @@ describe("mountDocumentWindow", () => {
     expect(toast(win)?.hidden).toBe(true);
   });
 
-  it("復元した文書でなければ、つないだときに知らせを出さない", async () => {
+  it("復元した文書でなければ、つないだときに通知を出さない", async () => {
     const { win } = await setup("本文\n");
 
     expect(toast(win)?.hidden).toBe(true);
@@ -854,7 +854,7 @@ describe("タブ", () => {
     expect(tab("doc-2").parts.banners.childElementCount).toBe(0);
   });
 
-  it("名前・場所の変更を追いかけたら、新しいファイル名の知らせを 3 秒出し、選んでいないタブでは出さない", async () => {
+  it("名前・場所の変更を追いかけたら、新しいファイル名の通知を 3 秒出し、選んでいないタブでは出さない", async () => {
     const { menu, timers, win } = await setupTabs();
 
     menu.send(DOCUMENT_FOLLOWED, { documentId: "doc-2", name: "c.md" });
@@ -869,7 +869,7 @@ describe("タブ", () => {
     expect(toast(win)?.hidden).toBe(true);
   });
 
-  it("選んでいないタブの文書に外部の変更を取り込んでも知らせは出さない", async () => {
+  it("選んでいないタブの文書に外部の変更を取り込んでも通知は出さない", async () => {
     const { menu, win } = await setupTabs();
 
     menu.send(DOCUMENT_IMPORTED, { documentId: "doc-2" });
@@ -1024,7 +1024,7 @@ describe("タブ", () => {
     expect(root.querySelector(".cm-content")!.textContent).toBe("二");
   });
 
-  it("新しく増えたタブの文書を作って選ぶ。古い知らせは捨てる", async () => {
+  it("新しく増えたタブの文書を作って選ぶ。古い通知は捨てる", async () => {
     const { tabs, win } = await setupTabs({ "doc-1": "一\n", "doc-2": "二\n", "doc-3": "三\n" });
     const state = tabs.state();
     tabs.change({ tabs: state.tabs.slice(0, 2), selected: "doc-1" });
@@ -1839,7 +1839,7 @@ describe("フォルダのウィンドウ", () => {
     return { menu, tabs, root, win, folders, viewMenu, previewMenu, commentTarget };
   }
 
-  it("タブが 0 個なら左端にサイドバーを置き、エディタの場所に案内を出して下端の欄には知らせの一覧のボタンだけを出す（FOLDER-001・FOLDER-014・APP-102）", async () => {
+  it("タブが 0 個なら左端にサイドバーを置き、エディタの場所に案内を出して下端の欄には通知の一覧のボタンだけを出す（FOLDER-001・FOLDER-014・APP-102）", async () => {
     const { root, win, viewMenu, previewMenu } = await setupFolder();
 
     expect(win.sidebar).not.toBeNull();
@@ -1851,7 +1851,7 @@ describe("フォルダのウィンドウ", () => {
     );
     expect(root.querySelector(".cm-content")).toBeNull();
     expect([...win.layout.statusBar.children]).toEqual([win.noticeLog.button]);
-    expect(win.layout.statusBar.textContent).toBe("知らせ");
+    expect(win.layout.statusBar.textContent).toBe("通知");
     expect(root.querySelectorAll('.document-tab-bar [role="tab"]')).toHaveLength(0);
     expect(
       [...root.querySelectorAll('[role="treeitem"] .folder-row-name')].map((el) => el.textContent),
@@ -1860,15 +1860,15 @@ describe("フォルダのウィンドウ", () => {
     expect(previewMenu).toHaveBeenLastCalledWith(null);
   });
 
-  it("タブが 0 個でも知らせの一覧のボタンを置き、押すと空の一覧の枠を出す（APP-102）", async () => {
+  it("タブが 0 個でも通知の一覧のボタンを置き、押すと空の一覧の枠を出す（APP-102）", async () => {
     const { win } = await setupFolder();
     const button = win.noticeLog.button;
     expect(win.layout.statusBar.contains(button)).toBe(true);
-    expect(button.textContent).toBe("知らせ");
+    expect(button.textContent).toBe("通知");
 
     button.click();
-    const panel = document.querySelector<HTMLElement>('[role="dialog"][aria-label="知らせの一覧"]');
-    expect(panel?.textContent).toBe("知らせはありません");
+    const panel = document.querySelector<HTMLElement>('[role="dialog"][aria-label="通知の一覧"]');
+    expect(panel?.textContent).toBe("通知はありません");
     expect(document.activeElement).toBe(panel);
     panel!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(win.noticeLog.panel).toBeNull();
@@ -1907,7 +1907,7 @@ describe("フォルダのウィンドウ", () => {
     ).toBe(false);
   });
 
-  it("本体の知らせでサイドバーを隠す・出し、変わったフォルダを読み直す（FOLDER-007・FOLDER-004）", async () => {
+  it("本体の通知でサイドバーを隠す・出し、変わったフォルダを読み直す（FOLDER-007・FOLDER-004）", async () => {
     const { menu, win, folders } = await setupFolder();
 
     menu.send("folder-sidebar", { visible: false });
@@ -2188,7 +2188,7 @@ describe("エージェントの編集のキーボードと読み上げ", () => {
   });
 });
 
-describe("知らせの一覧", () => {
+describe("通知の一覧", () => {
   const clock = () => () => new Date(2026, 10, 30, 9, 5);
   const rows = (win: DocumentWindow) =>
     [...(win.noticeLog.panel?.querySelectorAll('[role="listitem"]') ?? [])].map(
@@ -2199,7 +2199,7 @@ describe("知らせの一覧", () => {
       new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
     );
 
-  it("出した知らせの数をボタンに出し、押すと新しい順の一覧を出す（APP-101）", async () => {
+  it("出した通知の数をボタンに出し、押すと新しい順の一覧を出す（APP-101）", async () => {
     const { menu, timers, win } = await setupTabs({ "doc-1": "一\n" }, ["a.md"], undefined, {
       now: clock(),
       reducedMotion: () => true,
@@ -2211,24 +2211,24 @@ describe("知らせの一覧", () => {
     menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
     await timers.advance(IMPORTED_NOTICE_MS);
     menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
-    expect(button.textContent).toBe("知らせ（2）");
+    expect(button.textContent).toBe("通知（2）");
 
     button.click();
     expect(rows(win)).toEqual([`09:05 ${IMPORTED_MESSAGE}`, `09:05 ${IMPORTED_MESSAGE}`]);
-    expect(button.textContent).toBe("知らせ");
+    expect(button.textContent).toBe("通知");
     expect(button.getAttribute("aria-expanded")).toBe("true");
 
     menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
     expect(rows(win)).toHaveLength(3);
-    expect(button.textContent).toBe("知らせ");
+    expect(button.textContent).toBe("通知");
   });
 
-  it("タブが 2 つ以上なら行の頭にファイル名を書き、出さなかった知らせは入れない（APP-103）", async () => {
+  it("タブが 2 つ以上なら行の頭にファイル名を書き、出さなかった通知は入れない（APP-103）", async () => {
     const { menu, win } = await setupTabs(undefined, undefined, undefined, { now: clock() });
 
     menu.send(DOCUMENT_IMPORTED, { documentId: "doc-1" });
     menu.send(DOCUMENT_IMPORTED, { documentId: "doc-2" });
-    expect(win.noticeLog.button.textContent).toBe("知らせ（1）");
+    expect(win.noticeLog.button.textContent).toBe("通知（1）");
 
     win.noticeLog.button.click();
     expect(rows(win)).toEqual([`09:05 a.md: ${IMPORTED_MESSAGE}`]);
@@ -2254,9 +2254,9 @@ describe("知らせの一覧", () => {
     windows.splice(windows.indexOf(first.win), 1);
 
     const { win } = await setupTabs({ "doc-1": "一\n" }, ["a.md"]);
-    expect(win.noticeLog.button.textContent).toBe("知らせ");
+    expect(win.noticeLog.button.textContent).toBe("通知");
     win.noticeLog.button.click();
-    expect(win.noticeLog.panel?.textContent).toBe("知らせはありません");
+    expect(win.noticeLog.panel?.textContent).toBe("通知はありません");
   });
 
   it("枠を出しているときの F6 は、枠を閉じてから下端の欄の次の欄に移る", async () => {

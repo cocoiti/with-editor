@@ -508,7 +508,7 @@ test("PREVIEW-013: 見出し100 を上端にした「プレビューだけ」の
   expect(Math.abs(await headingOffset(page, "h2", "見出し100"))).toBeLessThan(10);
 });
 
-test("PREVIEW-015: 1,000,001 文字の a.md では描かずに知らせを出し、エディタで 2 文字を消して 999,999 文字にすると 0.5 秒以内に描く @heavy", async ({
+test("PREVIEW-015: 1,000,001 文字の a.md では描かずに通知を出し、エディタで 2 文字を消して 999,999 文字にすると 0.5 秒以内に描く @heavy", async ({
   page,
 }) => {
   // 模した本体から画面へ中身を運ぶ時間（Node とページの間の受け渡し）は本体の側の時間なので、上限を決めずに
@@ -893,7 +893,7 @@ function toast(page: Page, text: string): Locator {
   return page.getByText(text, { exact: true });
 }
 
-/** 知らせ `locator` がウィンドウの右下（右半分・下半分）にあることを確かめる。 */
+/** 通知 `locator` がウィンドウの右下（右半分・下半分）にあることを確かめる。 */
 async function expectBottomRight(page: Page, locator: Locator): Promise<void> {
   const viewport = page.viewportSize()!;
   const box = (await locator.boundingBox())!;
@@ -1130,7 +1130,7 @@ test("PREVIEW-030: b.md#目的 のリンクを押すと同じウィンドウに 
   expect(page.url()).toBe(url);
 });
 
-test("PREVIEW-031: ないファイルのリンクは右下に見つかりませんの知らせが出て 3 秒で消える。バイナリのファイルのリンクは開けない種類の知らせだけでタブも既定のアプリも開かない", async ({
+test("PREVIEW-031: ないファイルのリンクは右下に見つかりませんの通知が出て 3 秒で消える。バイナリのファイルのリンクは開けない種類の通知だけでタブも既定のアプリも開かない", async ({
   page,
 }) => {
   await page.clock.install();

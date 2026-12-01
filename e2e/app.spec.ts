@@ -12,7 +12,7 @@ import { emitEvent, mockIpc } from "./support/mock-ipc";
 // APP-004・APP-006・APP-007 の本体の側）は docs/manual-tests/app.md で手で確かめる。
 
 const INITIAL_TOKEN = "0123456789abcdef".repeat(4);
-const PORT_ERROR = "1024〜65535 の整数を入れてください";
+const PORT_ERROR = "1024〜65535 の整数を入力してください";
 const CONNECTION_INFO_CHANGED = "connection-info-changed";
 
 interface ConnectionInfo {

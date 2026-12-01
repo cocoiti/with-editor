@@ -19,7 +19,7 @@ const WIDTH = 960;
 const HEIGHT = 640;
 test.use({ viewport: { width: WIDTH, height: HEIGHT } });
 
-const SIZE_ERROR = "9〜36 の整数を入れてください";
+const SIZE_ERROR = "9〜36 の整数を入力してください";
 const TOKEN = "0123456789abcdef".repeat(4);
 const FAMILIES = [
   "ui-monospace",

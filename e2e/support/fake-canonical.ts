@@ -30,7 +30,7 @@ const FROM_WINDOW = "fake-canonical:window";
  * 本体の正本と同期の窓口を Node の側で模したもの（docs/spec/sync.md・docs/adr/2026-11-28-window-sync-over-ipc.md）。
  * 正本は Yjs の `Doc`（共有の文字列の名前は `content`）。文書のウィンドウ（ページ）とは y-sync のメッセージを
  * 1 つずつやりとりする。画面→本体はコマンド `document_sync`（本文にバイト列）、本体→画面は
- * `document_sync_connect` で受け取った Channel に送る。画面が送り切ったことの知らせ（`document_flushed`）は、
+ * `document_sync_connect` で受け取った Channel に送る。画面が送り切ったことの通知（`document_flushed`）は、
  * その時点の正本の内容を {@link flushed} に残す。
  *
  * - SyncStep1 には SyncStep2 と正本の SyncStep1 を返す。SyncStep2・Update は正本に入れる

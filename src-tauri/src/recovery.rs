@@ -48,7 +48,7 @@ pub fn offer<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce(&AppHandle<R>) + 
 
 /// 控え `found`（新しい順）を 1 つずつ開いてタブに置き、いちばん新しい控えの文書のタブを選ぶ。開けない控えは
 /// 開けないときのダイアログ（題名 `書類“{ファイル名}”を開けませんでした。`）で知らせて残す。起動の途中なので、シートで
-/// なくアプリのダイアログで出す（`docs/spec/files.md` の「知らせのダイアログ」の「出す先」）。
+/// なくアプリのダイアログで出す（`docs/spec/files.md` の「警告のダイアログ」の「出す先」）。
 fn restore_all<R: Runtime>(app: &AppHandle<R>, found: &[Backup]) {
     restore_rest(app, found, &HashMap::new());
 }

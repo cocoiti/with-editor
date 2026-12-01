@@ -2,12 +2,12 @@ import { formatTime } from "../agent-edits/format";
 import { t } from "../i18n";
 
 /**
- * 知らせの一覧（docs/spec/app.md の「ウィンドウ」の「知らせ」の「知らせの一覧」）。文書のウィンドウごとに、そのウィンドウで
- * 出した知らせを新しい方から {@link NOTICE_LOG_LIMIT} 件まで覚え、下端の欄のボタンで浮かぶ枠に出す。一覧はアプリのメモリ
+ * 通知の一覧（docs/spec/app.md の「ウィンドウ」の「通知」の「通知の一覧」）。文書のウィンドウごとに、そのウィンドウで
+ * 出した通知を新しい方から {@link NOTICE_LOG_LIMIT} 件まで覚え、下端の欄のボタンで浮かぶ枠に出す。一覧はアプリのメモリ
  * だけに持ち、ウィンドウを閉じたら捨てる。
  */
 
-/** 覚える知らせの数。 */
+/** 覚える通知の数。 */
 export const NOTICE_LOG_LIMIT = 20;
 
 /** ボタンの文字。 */
@@ -26,13 +26,13 @@ export const NOTICE_LOG_EMPTY = t("document.noticeLog.empty");
 const PANEL_WIDTH = 320;
 const PANEL_MARGIN = 8;
 
-/** まだ見ていない知らせが `unseen` 件のときのボタンの文字。 */
+/** まだ見ていない通知が `unseen` 件のときのボタンの文字。 */
 export function noticeLogLabel(unseen: number): string {
   if (unseen <= 0) return NOTICE_LOG_LABEL;
   return t("document.noticeLog.labelCount", { count: unseen >= 100 ? "99+" : unseen });
 }
 
-/** 一覧の行の文。`fileName` はタブが 2 つ以上あったときの、その知らせの文書のタブの名前。 */
+/** 一覧の行の文。`fileName` はタブが 2 つ以上あったときの、その通知の文書のタブの名前。 */
 export function noticeLogRow(at: Date, message: string, fileName: string | null): string {
   return fileName === null
     ? `${formatTime(at)} ${message}`
@@ -44,7 +44,7 @@ export interface NoticeLog {
   readonly button: HTMLButtonElement;
   /** 出している枠。出していなければ `null`。 */
   readonly panel: HTMLElement | null;
-  /** 出した知らせを覚える。`fileName` は {@link noticeLogRow} と同じ。 */
+  /** 出した通知を覚える。`fileName` は {@link noticeLogRow} と同じ。 */
   add(message: string, fileName: string | null): void;
   /** 枠を出していれば閉じる（フォーカスは動かさない）。 */
   close(): void;
@@ -61,7 +61,7 @@ export interface NoticeLogOptions {
   now?: () => Date;
 }
 
-/** 文書のウィンドウの知らせの一覧を作る。 */
+/** 文書のウィンドウの通知の一覧を作る。 */
 export function createNoticeLog({ now = () => new Date() }: NoticeLogOptions = {}): NoticeLog {
   const button = document.createElement("button");
   button.type = "button";
@@ -175,7 +175,7 @@ export function createNoticeLog({ now = () => new Date() }: NoticeLogOptions = {
       rows.unshift(text);
       if (rows.length > NOTICE_LOG_LIMIT) rows.length = NOTICE_LOG_LIMIT;
       if (panel) {
-        // 枠を開いている間に出た知らせは数えず、いちばん上に行を足す。
+        // 枠を開いている間に出た通知は数えず、いちばん上に行を足す。
         if (list) {
           list.prepend(rowElement(text));
           while (list.children.length > NOTICE_LOG_LIMIT) list.lastElementChild?.remove();
