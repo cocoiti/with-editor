@@ -12,6 +12,8 @@
 //   press-menu <pid> <メニュー> <項目>  メニューの項目を押す
 //   key <pid> <キー>                 キーを押す（例: cmd+s・cmd+shift+g・slash・return。アプリのプロセスに送る）
 //   key-global <pid> <キー>          キーを前面のアプリへシステム全体のイベントとして送る（別のプロセスが描く開く画面）
+//   type-text <pid> <文字>           文字を実際のキー入力として前面のアプリへ送る（AX で値を入れただけでは、欄の持ち主が
+//                                    変更を知らず、確定のボタンが押せないままのことがあるため）
 //   windows <pid>                    ウィンドウの一覧（[{title, x, y, width, height}]）
 //   dialog <pid>                     シート・ダイアログの文と押せるボタン（{texts, buttons}。なければ null）
 //   press-button <pid> <名前>        シート・ダイアログ（なければ前面のウィンドウ）の名前か識別子のボタンを押す
@@ -177,6 +179,20 @@ func postKey(_ pid: pid_t, _ spec: String, global: Bool = false) throws {
     }
 }
 
+/// 文字をキー入力として前面のアプリへ（システム全体のイベントとして）送る。
+func postText(_ text: String) throws {
+    let source = CGEventSource(stateID: .hidSystemState)
+    let units = Array(text.utf16)
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else {
+            throw Failure(description: "キーの出来事を作れない")
+        }
+        event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        event.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+}
+
 func describeDialog(_ dialog: AXUIElement) -> [String: Any] {
     var texts: [String] = []
     var buttons: [String] = []
@@ -266,6 +282,9 @@ func run(_ arguments: [String]) throws {
     case "key", "key-global":
         guard let pid = pid_t(argument(0)) else { fail("pid が数でない") }
         try postKey(pid, argument(1), global: command == "key-global")
+        output(true)
+    case "type-text":
+        try postText(argument(1))
         output(true)
     case "windows":
         let list = windows(app(argument(0))).map { window -> [String: Any] in

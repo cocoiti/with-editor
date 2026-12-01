@@ -170,7 +170,16 @@ impl Ax {
             match eventually(
                 "「フォルダへ移動」の欄に入れられない",
                 Duration::from_secs(1),
-                || async { self.run_pid("set-field", pid, &[&path]).map(Some) },
+                || async {
+                    // 値を AX で入れただけでは欄の持ち主が変更を知らず、確定が効かないことがある。最後の 1 文字は
+                    // 実際のキー入力で打つ（「フォルダへ移動」の欄が入力を受けて確定できる状態になる）。
+                    let mut chars = path.chars();
+                    let last = chars.next_back().map(String::from).unwrap_or_default();
+                    let head = chars.as_str();
+                    let field = self.run_pid("set-field", pid, &[head])?;
+                    self.run_pid("type-text", pid, &[&last])?;
+                    Ok(Some(field))
+                },
             )
             .await
             {
