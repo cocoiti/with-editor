@@ -1,8 +1,8 @@
 # リリースの手順
 
-アプリの配り方は [SPEC の「配布」](spec/app.md)（APP-128〜APP-133）、なぜこの形にしたかは
+アプリの配り方は [SPEC の「配布」](spec/app.md)（APP-128〜APP-133・APP-161〜APP-163）、なぜこの形にしたかは
 [ADR（署名なしで配る）](adr/2026-11-30-distribute-to-others-unsigned.md) と
-[ADR（リリースのワークフロー）](adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md)。利用者向けのインストールの手順は
+[ADR（リリースのワークフローと 2 つの cask）](adr/2026-12-01-rc-tags-public-prerelease-with-rc-cask.md)。利用者向けのインストールの手順は
 [マニュアルの「インストール」](manual/ja/install.md)。
 
 リリースのワークフローは [`.github/workflows/release.yml`](../.github/workflows/release.yml)。GitHub がホストする
@@ -21,7 +21,8 @@ runner でウィンドウの一覧が取れない（`CGWindowListCopyWindowInfo`
 - `cocoiti/with-editor` のリポジトリを、ダウンロードできる人に見えるようにしておく（GitHub Releases の
   DMG の URL を cask が読む。private のリポジトリのリリースは、権限のない人はダウンロードできない）
 - Homebrew の tap はこのリポジトリ自体（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`）。cask は
-  `Casks/with-editor.rb` で、正式の版のリリースのたびにワークフローが main に push する（最初の正式の版のリリースまではない）。
+  2 つで、正式の版のタグのリリースのたびにワークフローが `Casks/with-editor.rb` を、試しのタグのリリースのたびに
+  `Casks/with-editor@rc.rb` を main に push する（どちらも最初のそのタグのリリースまではない）。もう一方の cask は変えない。
   別の tap のリポジトリと token は使わない
 
 ## 正式の版を出す
@@ -45,29 +46,55 @@ runner でウィンドウの一覧が取れない（`CGWindowListCopyWindowInfo`
    ```
 
 5. ワークフロー（Actions の「Release」）が流れる。タグの確かめ → ビルド → DMG の確かめ（APP-128・
-   APP-154・APP-158・MCP-096・APP-127）→ GitHub Releases の公開のリリース（`with-editor_{版}_aarch64.dmg` と `.sha256`）→ cask の更新の順
+   APP-154・APP-158・MCP-096・APP-127）→ GitHub Releases の公開のリリース（`with-editor_{版}_aarch64.dmg` と `.sha256`）→
+   cask（`Casks/with-editor.rb`）の更新の順
 6. cask を確かめる。ワークフローが main に「chore: with-editor の cask を {版} にする」のコミットを push する
    （`GITHUB_TOKEN`。先に進んだ main とぶつかったら取り込み直して 1 回だけやり直す）。push できなかったときはステップが
    失敗し、ジョブの概要（Summary）に cask の中身が出るので、下の「cask を手で更新する」で更新する
 7. インストールして確かめる（[docs/manual-tests/app.md](manual-tests/app.md) の APP-133）
 
-どこかで失敗したら、リリースは作られない（cask の更新だけが失敗したときは、リリースは残り cask は前の版のまま）。
+どこかで失敗したら、リリースは作られない（cask の更新だけが失敗したときは、リリースは残り cask は前の版のまま。
+もう一方の cask も変わらない）。
 直したら、同じタグのリリースがないことを確かめてワークフローを手で流し直す（Actions の「Release」の「Run workflow」で
 タグを入れる）。タグそのものを直すときは `git push --delete origin v{版}` で消してから付け直す。
 
 ## 試しのリリース
 
-`v{版}-{識別子}`（例 `v0.1.0-rc.1`）のタグは、同じ手順で、下書き（draft）のプレリリースを作る。cask は更新しない。
-`CHANGELOG.md` に `## [{版}]` の節がなければ `## [Unreleased]` の中身を本文にする。
+`v{版}-{識別子}`（例 `v0.1.0-rc.2`）のタグは、同じ手順で、公開のプレリリース（下書き（draft）ではない）を作り、
+試しの cask `Casks/with-editor@rc.rb` を更新する（ワークフローが main に「chore: with-editor@rc の cask を {版}-{識別子} にする」の
+コミットを push する。正式の版の cask `Casks/with-editor.rb` は変えない）。プレリリースは GitHub の「Latest」にならず、
+`brew install --cask with-editor` で入る版も変わらない。`CHANGELOG.md` に `## [{版}]` の節がなければ `## [Unreleased]` の中身を本文にする。
 
 ```sh
-git tag -a v0.1.0-rc.1 -m "v0.1.0-rc.1"
-git push origin v0.1.0-rc.1
+git tag -a v0.1.0-rc.2 -m "v0.1.0-rc.2"
+git push origin v0.1.0-rc.2
 # すでに push したタグで流し直すとき
-gh workflow run release.yml -f tag=v0.1.0-rc.1
+gh workflow run release.yml -f tag=v0.1.0-rc.2
 ```
 
-確かめ終わった下書きは `gh release delete v0.1.0-rc.1 --cleanup-tag` で消す。
+試しの cask で入れて確かめる（[docs/manual-tests/app.md](manual-tests/app.md) の APP-163）。
+
+```sh
+brew update
+brew uninstall --cask with-editor   # 正式の版を入れているときだけ
+brew install --cask with-editor@rc
+```
+
+試しのプレリリースは、正式の版を出したあとも消さなくてよい（`with-editor@rc` が次の試しのタグまで指している。消すと
+`brew install --cask with-editor@rc` が DMG を落とせなくなる）。消すときは `gh release delete v{版}-{識別子} --cleanup-tag`。
+
+### 前のワークフローが作った下書きを消す
+
+#197 より前のワークフローは、試しのタグを下書きのプレリリースにした（例 `v0.1.0-rc.1`）。下書きの DMG は公開の URL から
+落とせず、`with-editor@rc` からは使えない。同じタグで流し直すと「同じタグのリリースがすでにある」で失敗するので、
+下書きを消してから次の識別子（`v0.1.0-rc.2` など）のタグで出し直す。
+
+```sh
+# 下書きのリリースの一覧
+gh release list --repo cocoiti/with-editor --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName'
+# 下書きを消す（タグも消すときは --cleanup-tag を付ける）
+gh release delete v0.1.0-rc.1 --repo cocoiti/with-editor --yes
+```
 
 ## 署名と公証
 
@@ -89,11 +116,13 @@ cask が main に入ったあとに、利用者と同じ経路で確かめる。
 brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
 brew audit --cask --strict cocoiti/with-editor/with-editor
 brew install --cask with-editor
+# 試しの cask
+brew audit --cask --strict cocoiti/with-editor/with-editor@rc
 ```
 
 ## cask の雛形
 
-ワークフローが作る中身と同じ（`with-editor-release cask {版} {sha256}` で作れる。APP-132・APP-155）。
+ワークフローが作る中身と同じ（`with-editor-release cask v{版} {sha256}` で作れる。APP-132・APP-155）。
 
 ```ruby
 cask "with-editor" do
@@ -105,7 +134,9 @@ cask "with-editor" do
   desc "Markdown and text editor that AI agents can edit at the same time over MCP"
   homepage "https://github.com/cocoiti/with-editor"
 
+  conflicts_with cask: "with-editor@rc"
   depends_on arch: :arm64
+  depends_on macos: ">= :big_sur"
 
   app "with-editor.app"
   binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"
@@ -122,20 +153,35 @@ cask "with-editor" do
 end
 ```
 
+試しの cask `Casks/with-editor@rc.rb`（`with-editor-release cask v{版}-{識別子} {sha256}` で作れる。APP-161）は、上と次の
+4 行だけが違う。DMG の名前はアプリの版で決まるので、URL のファイル名は `#{version}` ではなくアプリの版を書き入れる。
+
+```ruby
+cask "with-editor@rc" do
+  version "0.1.0-rc.2"
+  url "https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_0.1.0_aarch64.dmg"
+  conflicts_with cask: "with-editor"
+```
+
 ## cask を手で更新する
 
 ワークフローの cask の更新（main への push）が失敗したときに行う。
 
 ```sh
-version=0.1.0
+tag=v0.1.0   # 試しのタグなら v0.1.0-rc.2
+# 正式の版のタグは with-editor（Casks/with-editor.rb）、試しのタグは with-editor@rc（Casks/with-editor@rc.rb）
+case "$tag" in
+  *-*) name=with-editor@rc ;;
+  *) name=with-editor ;;
+esac
 # リリースに付けた sha256 を使う（ジョブの概要にも cask の中身が出る）
-sha256=$(gh release download "v$version" --repo cocoiti/with-editor --pattern "*.sha256" --output - | cut -d ' ' -f 1)
+sha256=$(gh release download "$tag" --repo cocoiti/with-editor --pattern "*.sha256" --output - | cut -d ' ' -f 1)
 git switch main && git pull
 mkdir -p Casks
-cargo run -q -p with-editor-core --bin with-editor-release -- cask "$version" "$sha256" > Casks/with-editor.rb
-git add Casks/with-editor.rb
-git commit -m "chore: with-editor の cask を $version にする"
+cargo run -q -p with-editor-core --bin with-editor-release -- cask "$tag" "$sha256" > "Casks/$name.rb"
+git add "Casks/$name.rb"
+git commit -m "chore: $name の cask を ${tag#v} にする"
 git push origin main
 ```
 
-push したら `brew update && brew upgrade --cask with-editor` で新しい版になることを確かめる。
+push したら `brew update && brew upgrade --cask "$name"` で新しい版になることを確かめる。もう一方の cask のファイルは変えない。

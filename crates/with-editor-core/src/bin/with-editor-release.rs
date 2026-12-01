@@ -2,8 +2,10 @@
 //!
 //! - `with-editor-release check <タグ> [--root <リポジトリのルート>] [--notes <本文を書くファイル>]`:
 //!   タグを確かめる。通ったら本文を `--notes` のファイル（ないときは標準エラー）に書き、`$GITHUB_OUTPUT` に足す
-//!   `tag=`・`version=`・`prerelease=`・`draft=` の行を標準出力に出す。通らなければ理由を標準エラーに出して 1 で終わる
-//! - `with-editor-release cask <版> <sha256>`: tap（このリポジトリ）の `Casks/with-editor.rb` の中身を標準出力に出す
+//!   `tag=`・`version=`・`prerelease=`・`cask_name=`・`cask_path=` の行を標準出力に出す。通らなければ理由を標準エラーに
+//!   出して 1 で終わる
+//! - `with-editor-release cask <タグ> <sha256>`: tap（このリポジトリ）の、そのタグで更新する cask（正式の版のタグなら
+//!   `Casks/with-editor.rb`、試しのタグなら `Casks/with-editor@rc.rb`）の中身を標準出力に出す
 
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +14,7 @@ use std::{
 
 use with_editor_core::release::{cask, check_release, read_versions};
 
-const USAGE: &str = "使い方:\n  with-editor-release check <タグ> [--root <リポジトリのルート>] [--notes <ファイル>]\n  with-editor-release cask <版> <sha256>";
+const USAGE: &str = "使い方:\n  with-editor-release check <タグ> [--root <リポジトリのルート>] [--notes <ファイル>]\n  with-editor-release cask <タグ> <sha256>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,8 +31,9 @@ fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
         Some("cask") => match &args[1..] {
-            [version, sha256] => {
-                print!("{}", cask(version, sha256).map_err(|e| e.to_string())?);
+            [tag, sha256] => {
+                let (_, text) = cask(tag, sha256).map_err(|e| e.to_string())?;
+                print!("{text}");
                 Ok(())
             }
             _ => Err(USAGE.to_owned()),

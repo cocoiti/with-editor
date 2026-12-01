@@ -24,6 +24,24 @@ xattr -dr com.apple.quarantine /Applications/with-editor.app
 
 cask で入れると、ターミナルから開くコマンド `wedt`（[はじめに](introduction.md)）も PATH（Homebrew の `bin`）に入ります。新しいターミナルで `wedt --version` を実行して確かめられます。
 
+### リリース候補を試す
+
+リリース候補（`v0.1.0-rc.1` などのタグ）はプレリリースとして公開し、別の cask `with-editor@rc` で入れます。既定の cask `with-editor` は最新の正式の版のままです。どちらの cask も同じアプリと `wedt` を入れるので、同時には 1 つだけ入れられます。
+
+```sh
+brew uninstall --cask with-editor   # 正式の版を入れているときだけ
+brew install --cask with-editor@rc
+xattr -dr com.apple.quarantine /Applications/with-editor.app
+```
+
+正式の版に戻すとき:
+
+```sh
+brew uninstall --cask with-editor@rc
+brew install --cask with-editor
+xattr -dr com.apple.quarantine /Applications/with-editor.app
+```
+
 ## GitHub Releases
 
 1. [リリースのページ](https://github.com/cocoiti/with-editor/releases) で使う版を開き、`with-editor_{版}_aarch64.dmg` をダウンロードする
@@ -53,7 +71,7 @@ ln -s /Applications/with-editor.app/Contents/Resources/bin/wedt <PATH の中の�
 1. アプリを終了する
 2. `/Applications/with-editor.app` をゴミ箱に移動する
 3. 設定とデータも消すときは、`~/Library/Application Support/local.with-editor.desktop/`（前の版を使っていたときは `~/Library/Application Support/local.with-editor.app/` も）を消す
-4. DMG で入れて `wedt` のシンボリックリンクを作ったときは、そのリンクを消す（Homebrew の cask で入れたときは `brew uninstall --cask with-editor` で消える）
+4. DMG で入れて `wedt` のシンボリックリンクを作ったときは、そのリンクを消す（Homebrew の cask で入れたときは `brew uninstall --cask with-editor`、リリース候補は `brew uninstall --cask with-editor@rc` で消える）
 5. Claude Code の登録とフックを外す: `claude mcp remove with-editor` を流し、`.claude/settings.json` に書いたフックの設定を消す
 
 ---

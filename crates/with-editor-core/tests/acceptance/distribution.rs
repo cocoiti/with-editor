@@ -4,10 +4,12 @@
 //! 読み替え:
 //! - 「リリースの確かめ」は、リリースのワークフロー（`.github/workflows/release.yml`）が呼ぶ
 //!   `with-editor-release check` のコマンドを、一時のフォルダに置いた 3 か所の版のファイルと `CHANGELOG.md` で
-//!   起動することに読み替える。「正式の版として扱う」「下書きのプレリリースとして扱う」は、コマンドが
-//!   `$GITHUB_OUTPUT` に出す `prerelease=`・`draft=` の値で確かめる（ワークフローはその値で `gh release create` の
-//!   `--draft`・`--prerelease` を決める）
-//! - 「cask を作る」は `with-editor-release cask` のコマンドの標準出力に読み替える
+//!   起動することに読み替える。「正式の版として扱う」「公開のプレリリースとして扱う」は、コマンドが
+//!   `$GITHUB_OUTPUT` に出す `prerelease=` の値と、`draft=` を出さないこと・リリースのワークフローの
+//!   `gh release create` に `--draft` がないことで確かめる（ワークフローは `prerelease=` の値で `--prerelease` を決める）。
+//!   「更新する cask」は `$GITHUB_OUTPUT` に出す `cask_path=` の値（ワークフローはそのファイルだけを main に書く）
+//! - 「版 `{版}` と sha256 から作った cask」「タグ `{タグ}` と sha256 から作った試しの cask」は、
+//!   `with-editor-release cask <タグ> <sha256>` のコマンドの標準出力に読み替える（版 `0.1.0` は正式の版のタグ `v0.1.0`）
 //! - アイコンのファイル（APP-157）は、PNG の IHDR（幅と高さ）と icns の各像の種類（4 文字の型）を読んで確かめる
 //!   （画像の読み手を依存に足さない）。icns の 16×16 は `is32`・`icp4`・`ic04`、512×512 は `ic09`・`ic14`（256 の 2 倍）の型
 //! - DMG（APP-128・APP-154・APP-158）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
@@ -107,6 +109,22 @@ fn changelog_without_0_1_0() -> String {
     )
 }
 
+/// リリースのワークフローの `gh release create` の行に `--draft` がなく、`--prerelease` は確かめの `prerelease` の値で付ける。
+fn assert_release_is_never_draft() -> anyhow::Result<()> {
+    let workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))?;
+    assert!(
+        !workflow.contains("--draft"),
+        "release.yml に --draft がある"
+    );
+    assert!(
+        workflow.contains(
+            "steps.check.outputs.prerelease }}\" = true ]; then set -- \"$@\" --prerelease"
+        ),
+        "release.yml が prerelease の値で --prerelease を付けていない"
+    );
+    Ok(())
+}
+
 #[test]
 fn app_129_formal_and_trial_tags_use_the_version_section() -> anyhow::Result<()> {
     let repo = fake_repo(["0.1.0"; 3], &changelog_with_0_1_0())?;
@@ -119,7 +137,8 @@ fn app_129_formal_and_trial_tags_use_the_version_section() -> anyhow::Result<()>
     );
     assert_eq!(output(&formal, "version"), Some("0.1.0"));
     assert_eq!(output(&formal, "prerelease"), Some("false"));
-    assert_eq!(output(&formal, "draft"), Some("false"));
+    assert_eq!(output(&formal, "draft"), None);
+    assert_eq!(output(&formal, "cask_path"), Some("Casks/with-editor.rb"));
 
     let trial = check(&repo, "v0.1.0-rc.1")?;
     assert!(trial.success, "{}", trial.stderr);
@@ -127,7 +146,9 @@ fn app_129_formal_and_trial_tags_use_the_version_section() -> anyhow::Result<()>
     assert_eq!(output(&trial, "tag"), Some("v0.1.0-rc.1"));
     assert_eq!(output(&trial, "version"), Some("0.1.0"));
     assert_eq!(output(&trial, "prerelease"), Some("true"));
-    assert_eq!(output(&trial, "draft"), Some("true"));
+    assert_eq!(output(&trial, "draft"), None);
+    assert_eq!(output(&trial, "cask_path"), Some("Casks/with-editor@rc.rb"));
+    assert_release_is_never_draft()?;
     Ok(())
 }
 
@@ -142,7 +163,9 @@ fn app_130_without_version_section_only_trial_tag_succeeds() -> anyhow::Result<(
         Some(format!("{SECTION_UNRELEASED}\n").as_str())
     );
     assert_eq!(output(&trial, "prerelease"), Some("true"));
-    assert_eq!(output(&trial, "draft"), Some("true"));
+    assert_eq!(output(&trial, "draft"), None);
+    assert_eq!(output(&trial, "cask_path"), Some("Casks/with-editor@rc.rb"));
+    assert_release_is_never_draft()?;
 
     let formal = check(&repo, "v0.1.0")?;
     assert!(!formal.success);
@@ -197,27 +220,27 @@ fn app_131_wrong_tags_and_uneven_versions_fail_with_reasons() -> anyhow::Result<
     Ok(())
 }
 
-#[test]
-fn app_132_cask_has_version_sha256_url_app_arch_and_quarantine_caveat() -> anyhow::Result<()> {
-    let sha256 = "0123456789abcdef".repeat(4);
-    let output = release_command(&["cask", "0.1.0", &sha256])?;
+const SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// `with-editor-release cask <tag> <sha256>` の標準出力。
+fn make_cask(tag: &str) -> anyhow::Result<String> {
+    let output = release_command(&["cask", tag, SHA256])?;
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let cask = String::from_utf8(output.stdout)?;
+    Ok(String::from_utf8(output.stdout)?)
+}
 
+/// cask に `expected` の行（前後の空白を除いて同じ）がすべてあり、`caveats` に xattr の手順があることを確かめる。
+fn assert_cask_lines(cask: &str, expected: &[String]) {
     let lines: Vec<&str> = cask.lines().map(str::trim).collect();
-    for expected in [
-        "cask \"with-editor\" do".to_owned(),
-        "version \"0.1.0\"".to_owned(),
-        format!("sha256 \"{sha256}\""),
-        "url \"https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg\"".to_owned(),
-        "app \"with-editor.app\"".to_owned(),
-        "depends_on arch: :arm64".to_owned(),
-    ] {
-        assert!(lines.contains(&expected.as_str()), "{expected} がない:\n{cask}");
+    for expected in expected {
+        assert!(
+            lines.contains(&expected.as_str()),
+            "{expected} がない:\n{cask}"
+        );
     }
     let caveats = cask
         .split("caveats <<~EOS")
@@ -228,23 +251,64 @@ fn app_132_cask_has_version_sha256_url_app_arch_and_quarantine_caveat() -> anyho
         caveats.contains("xattr -dr com.apple.quarantine /Applications/with-editor.app"),
         "caveats に xattr の手順がない:\n{cask}"
     );
+}
+
+#[test]
+fn app_132_cask_has_version_sha256_url_app_arch_and_quarantine_caveat() -> anyhow::Result<()> {
+    let cask = make_cask("v0.1.0")?;
+    assert!(cask.starts_with("cask \"with-editor\" do\n"), "{cask}");
+    assert_cask_lines(
+        &cask,
+        &[
+            "version \"0.1.0\"".to_owned(),
+            format!("sha256 \"{SHA256}\""),
+            "url \"https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg\"".to_owned(),
+            "app \"with-editor.app\"".to_owned(),
+            "depends_on arch: :arm64".to_owned(),
+            "depends_on macos: \">= :big_sur\"".to_owned(),
+            "conflicts_with cask: \"with-editor@rc\"".to_owned(),
+        ],
+    );
     Ok(())
 }
 
 #[test]
 fn app_155_cask_puts_wedt_on_path_with_binary() -> anyhow::Result<()> {
-    let sha256 = "0123456789abcdef".repeat(4);
-    let output = release_command(&["cask", "0.1.0", &sha256])?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let cask = String::from_utf8(output.stdout)?;
     let expected = "binary \"#{appdir}/with-editor.app/Contents/Resources/bin/wedt\"";
-    assert!(
-        cask.lines().map(str::trim).any(|line| line == expected),
-        "{expected} がない:\n{cask}"
+    for tag in ["v0.1.0", "v0.1.0-rc.2"] {
+        let cask = make_cask(tag)?;
+        assert!(
+            cask.lines().map(str::trim).any(|line| line == expected),
+            "{tag}: {expected} がない:\n{cask}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn app_161_rc_cask_has_tag_version_app_version_dmg_and_conflicts() -> anyhow::Result<()> {
+    // 3 か所の版が 0.1.0 のときの試しのタグ（確かめが通ることを先に見る）
+    let repo = fake_repo(["0.1.0"; 3], &changelog_with_0_1_0())?;
+    let checked = check(&repo, "v0.1.0-rc.2")?;
+    assert!(checked.success, "{}", checked.stderr);
+    assert_eq!(
+        output(&checked, "cask_path"),
+        Some("Casks/with-editor@rc.rb")
+    );
+
+    let cask = make_cask("v0.1.0-rc.2")?;
+    assert!(cask.starts_with("cask \"with-editor@rc\" do\n"), "{cask}");
+    assert_cask_lines(
+        &cask,
+        &[
+            "version \"0.1.0-rc.2\"".to_owned(),
+            format!("sha256 \"{SHA256}\""),
+            "url \"https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_0.1.0_aarch64.dmg\"".to_owned(),
+            "app \"with-editor.app\"".to_owned(),
+            "depends_on arch: :arm64".to_owned(),
+            "depends_on macos: \">= :big_sur\"".to_owned(),
+            "conflicts_with cask: \"with-editor\"".to_owned(),
+        ],
     );
     Ok(())
 }

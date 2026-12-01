@@ -3,16 +3,53 @@
 //! リリースのワークフロー（`.github/workflows/release.yml`）が `with-editor-release` のコマンド
 //! （`src/bin/with-editor-release.rs`）から呼ぶ。ファイルを読むのは [`read_versions`] だけで、確かめと cask を作るのは
 //! 渡された文字列だけで決める（テストで版・`CHANGELOG.md` の中身を差し替える）。
-//! 理由は `docs/adr/2026-12-01-release-on-github-hosted-macos-with-repo-tap.md`。
+//! 理由は `docs/adr/2026-12-01-rc-tags-public-prerelease-with-rc-cask.md`。
 
 use std::{fmt, fs, io, path::Path};
 
 /// 版をそろえるファイル（リポジトリのルートからのパス）。この順に確かめ、理由にもこの順で出す。
 pub const VERSION_FILES: [&str; 3] = ["package.json", "Cargo.toml", "src-tauri/tauri.conf.json"];
 
-/// tap の cask の名前と、置き場所（tap であるこのリポジトリのルートからのパス）。
-pub const CASK_NAME: &str = "with-editor";
-pub const CASK_PATH: &str = "Casks/with-editor.rb";
+/// tap（このリポジトリ）の Homebrew の cask。正式の版のタグと試しのタグで別の cask を更新する
+/// （`docs/spec/app.md` の「Homebrew の cask」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaskKind {
+    /// 正式の版のタグ `v{版}` で更新する `with-editor`。
+    Stable,
+    /// 試しのタグ `v{版}-{識別子}` で更新する `with-editor@rc`。
+    Rc,
+}
+
+impl CaskKind {
+    /// 試しのタグか（`prerelease`）から、更新する cask を決める。
+    pub fn for_prerelease(prerelease: bool) -> Self {
+        if prerelease { Self::Rc } else { Self::Stable }
+    }
+
+    /// cask の名前（`brew install --cask {名前}`）。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stable => "with-editor",
+            Self::Rc => "with-editor@rc",
+        }
+    }
+
+    /// cask の置き場所（tap であるこのリポジトリのルートからのパス）。
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Stable => "Casks/with-editor.rb",
+            Self::Rc => "Casks/with-editor@rc.rb",
+        }
+    }
+
+    /// もう一方の cask。同じアプリとコマンドを入れるので、互いを `conflicts_with` に書く。
+    pub fn other(self) -> Self {
+        match self {
+            Self::Stable => Self::Rc,
+            Self::Rc => Self::Stable,
+        }
+    }
+}
 
 /// 1 つのファイルに書いた版。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,26 +74,30 @@ pub struct Release {
     pub tag: String,
     /// タグの `{版}` の部分（`-{識別子}` を除いたもの）。
     pub version: String,
-    /// 試しのタグ（`v{版}-{識別子}`）か。試しのタグは下書きのプレリリースにし、cask を更新しない。
+    /// 試しのタグ（`v{版}-{識別子}`）か。試しのタグは公開のプレリリース（下書きにしない）にし、
+    /// 試しの cask（[`CaskKind::Rc`]）を更新する。
     pub prerelease: bool,
     /// リリースの本文（`CHANGELOG.md` の節の中身）。
     pub notes: String,
 }
 
 impl Release {
-    /// 下書き（draft）にするか。試しのタグだけ。
-    pub fn draft(&self) -> bool {
-        self.prerelease
+    /// このタグのリリースのあとに更新する cask。もう一方の cask は変えない。
+    pub fn cask(&self) -> CaskKind {
+        CaskKind::for_prerelease(self.prerelease)
     }
 
-    /// GitHub Actions の `$GITHUB_OUTPUT` に書く `名前=値` の行。
+    /// GitHub Actions の `$GITHUB_OUTPUT` に書く `名前=値` の行。どちらのタグも下書き（draft）にはしないので、
+    /// draft の値は出さない。
     pub fn github_outputs(&self) -> String {
+        let cask = self.cask();
         format!(
-            "tag={}\nversion={}\nprerelease={}\ndraft={}\n",
+            "tag={}\nversion={}\nprerelease={}\ncask_name={}\ncask_path={}\n",
             self.tag,
             self.version,
             self.prerelease,
-            self.draft()
+            cask.name(),
+            cask.path()
         )
     }
 }
@@ -321,36 +362,66 @@ fn cargo_workspace_version(text: &str) -> Option<String> {
     None
 }
 
-/// cask に渡した sha256 が 64 文字の 16 進数でない。
+/// cask を作れない理由。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidSha256(pub String);
+pub enum CaskError {
+    /// タグが `v{版}` か `v{版}-{識別子}` の形でない。
+    TagFormat(String),
+    /// sha256 が 64 文字の 16 進数でない。
+    InvalidSha256(String),
+}
 
-impl fmt::Display for InvalidSha256 {
+impl fmt::Display for CaskError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "sha256 が 64 文字の 16 進数ではありません: {}", self.0)
+        match self {
+            Self::TagFormat(tag) => write!(
+                f,
+                "タグの形が違います: {tag}（v{{数}}.{{数}}.{{数}} か v{{数}}.{{数}}.{{数}}-{{識別子}} の形にしてください）"
+            ),
+            Self::InvalidSha256(sha256) => {
+                write!(f, "sha256 が 64 文字の 16 進数ではありません: {sha256}")
+            }
+        }
     }
 }
 
-impl std::error::Error for InvalidSha256 {}
+impl std::error::Error for CaskError {}
 
-/// 版 `version` の DMG の sha256 `sha256` の cask（tap の [`CASK_PATH`]）の中身
+/// タグ `tag` のリリースの DMG の sha256 `sha256` から作った cask（[`CaskKind`]。正式の版のタグなら
+/// `Casks/with-editor.rb`、試しのタグなら `Casks/with-editor@rc.rb`）の種類と中身
 /// （`docs/spec/app.md` の「Homebrew の cask」）。
-pub fn cask(version: &str, sha256: &str) -> Result<String, InvalidSha256> {
+///
+/// 試しの cask の `version` はタグの `v` の後ろ全体（例 `0.1.0-rc.2`）。DMG の名前はアプリの版で決まるので、
+/// URL のファイル名には `#{version}` を使わずアプリの版を書き入れる。
+pub fn cask(tag: &str, sha256: &str) -> Result<(CaskKind, String), CaskError> {
+    let (version, prerelease) =
+        parse_tag(tag).ok_or_else(|| CaskError::TagFormat(tag.to_owned()))?;
     let sha256 = sha256.to_ascii_lowercase();
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(InvalidSha256(sha256));
+        return Err(CaskError::InvalidSha256(sha256));
     }
-    Ok(format!(
-        r##"cask "{CASK_NAME}" do
-  version "{version}"
+    let kind = CaskKind::for_prerelease(prerelease);
+    let (cask_version, dmg_version) = match kind {
+        CaskKind::Stable => (version, "#{version}"),
+        CaskKind::Rc => (&tag[1..], version),
+    };
+    let name = kind.name();
+    let conflicts = kind.other().name();
+    Ok((
+        kind,
+        format!(
+            r##"cask "{name}" do
+  version "{cask_version}"
   sha256 "{sha256}"
 
-  url "https://github.com/cocoiti/with-editor/releases/download/v#{{version}}/with-editor_#{{version}}_aarch64.dmg"
+  url "https://github.com/cocoiti/with-editor/releases/download/v#{{version}}/with-editor_{dmg_version}_aarch64.dmg"
   name "with-editor"
   desc "Markdown and text editor that AI agents can edit at the same time over MCP"
   homepage "https://github.com/cocoiti/with-editor"
 
+  conflicts_with cask: "{conflicts}"
   depends_on arch: :arm64
+  depends_on macos: ">= :big_sur"
 
   app "with-editor.app"
   binary "#{{appdir}}/with-editor.app/Contents/Resources/bin/wedt"
@@ -366,6 +437,7 @@ pub fn cask(version: &str, sha256: &str) -> Result<String, InvalidSha256> {
   EOS
 end
 "##
+        ),
     ))
 }
 
@@ -452,7 +524,12 @@ mod tests {
         let release = check_release("v0.1.0-rc.1", &versions("0.1.0"), CHANGELOG).unwrap();
         assert_eq!(
             release.github_outputs(),
-            "tag=v0.1.0-rc.1\nversion=0.1.0\nprerelease=true\ndraft=true\n"
+            "tag=v0.1.0-rc.1\nversion=0.1.0\nprerelease=true\ncask_name=with-editor@rc\ncask_path=Casks/with-editor@rc.rb\n"
+        );
+        let formal = check_release("v0.1.0", &versions("0.1.0"), CHANGELOG).unwrap();
+        assert_eq!(
+            formal.github_outputs(),
+            "tag=v0.1.0\nversion=0.1.0\nprerelease=false\ncask_name=with-editor\ncask_path=Casks/with-editor.rb\n"
         );
     }
 
@@ -480,13 +557,56 @@ mod tests {
 
     #[test]
     fn cask_rejects_a_bad_sha256() {
-        assert!(cask("0.1.0", "abc").is_err());
-        assert!(cask("0.1.0", &"g".repeat(64)).is_err());
+        assert!(matches!(
+            cask("v0.1.0", "abc"),
+            Err(CaskError::InvalidSha256(_))
+        ));
+        assert!(cask("v0.1.0", &"g".repeat(64)).is_err());
         let upper = "AB".repeat(32);
-        assert!(
-            cask("0.1.0", &upper)
-                .unwrap()
-                .contains(&format!("sha256 \"{}\"", "ab".repeat(32)))
+        let (_, text) = cask("v0.1.0", &upper).unwrap();
+        assert!(text.contains(&format!("sha256 \"{}\"", "ab".repeat(32))));
+    }
+
+    #[test]
+    fn cask_rejects_a_bad_tag() {
+        let sha256 = "ab".repeat(32);
+        for bad in ["0.1.0", "v0.1", "release-0.1.0"] {
+            assert_eq!(
+                cask(bad, &sha256),
+                Err(CaskError::TagFormat(bad.to_owned())),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn stable_and_rc_casks_differ_only_in_name_version_url_and_conflicts() {
+        let sha256 = "ab".repeat(32);
+        let (stable_kind, stable) = cask("v0.1.0", &sha256).unwrap();
+        let (rc_kind, rc) = cask("v0.1.0-rc.2", &sha256).unwrap();
+        assert_eq!(stable_kind, CaskKind::Stable);
+        assert_eq!(rc_kind, CaskKind::Rc);
+        assert_eq!(stable_kind.other(), rc_kind);
+        let differing: Vec<(&str, &str)> = stable
+            .lines()
+            .zip(rc.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(
+            differing,
+            [
+                ("cask \"with-editor\" do", "cask \"with-editor@rc\" do"),
+                ("  version \"0.1.0\"", "  version \"0.1.0-rc.2\""),
+                (
+                    "  url \"https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg\"",
+                    "  url \"https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_0.1.0_aarch64.dmg\""
+                ),
+                (
+                    "  conflicts_with cask: \"with-editor@rc\"",
+                    "  conflicts_with cask: \"with-editor\""
+                ),
+            ]
         );
+        assert_eq!(stable.lines().count(), rc.lines().count());
     }
 }

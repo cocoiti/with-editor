@@ -22,6 +22,24 @@ When the install finishes, the step to remove the quarantine attribute also appe
 
 Installing with the cask also puts the `wedt` command for opening files from Terminal ([Introduction](introduction.md)) on your PATH (Homebrew’s `bin`). To check, run `wedt --version` in a new Terminal window.
 
+### Try a release candidate
+
+Release candidates (tags such as `v0.1.0-rc.1`) are published as pre-releases and installed with a separate cask, `with-editor@rc`. The default `with-editor` cask stays on the latest stable version. Both casks install the same app and `wedt`, so only one can be installed at a time.
+
+```sh
+brew uninstall --cask with-editor   # only if the stable version is installed
+brew install --cask with-editor@rc
+xattr -dr com.apple.quarantine /Applications/with-editor.app
+```
+
+To go back to the stable version:
+
+```sh
+brew uninstall --cask with-editor@rc
+brew install --cask with-editor
+xattr -dr com.apple.quarantine /Applications/with-editor.app
+```
+
 ## GitHub Releases
 
 1. On the [releases page](https://github.com/cocoiti/with-editor/releases), open the version you want and download `with-editor_{version}_aarch64.dmg`
@@ -51,7 +69,7 @@ Either way, put the app at `/Applications/with-editor.app`. The example settings
 1. Quit the app
 2. Move `/Applications/with-editor.app` to the Trash
 3. To also delete your settings and data, delete `~/Library/Application Support/local.with-editor.desktop/` (and `~/Library/Application Support/local.with-editor.app/` if you used an earlier version)
-4. If you installed from the DMG and created the `wedt` symbolic link, delete the link (with the Homebrew cask, `brew uninstall --cask with-editor` removes it)
+4. If you installed from the DMG and created the `wedt` symbolic link, delete the link (with the Homebrew cask, `brew uninstall --cask with-editor`, or `brew uninstall --cask with-editor@rc` for a release candidate, removes it)
 5. Remove the Claude Code registration and hook: run `claude mcp remove with-editor`, and delete the hook settings you wrote in `.claude/settings.json`
 
 ---

@@ -641,6 +641,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 準備
 - with-editor を終了する。`/Applications/with-editor.app` があれば別の場所に移す（終わったら戻す）
 - 手元で動かしている開発版（`npm run tauri dev`）も止める（ポートがぶつかる）
+- 試しの cask `with-editor@rc` を入れていれば `brew uninstall --cask with-editor@rc` で外す（`conflicts_with` で手順 1 が断られる。断られることの確かめは APP-163）
 
 操作
 1. `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` と `brew install --cask with-editor` を実行する
@@ -652,7 +653,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 7. `brew uninstall --cask with-editor` を実行する
 
 期待する結果
-- 手順 1: インストールが終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンの Mac で入る（Intel の Mac では `depends_on arch: :arm64` で断られる）
+- 手順 1: インストールが終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンで macOS 11 以降の Mac で入る（Intel の Mac では `depends_on arch: :arm64`、macOS 10.15 以前では `depends_on macos: ">= :big_sur"` で断られる）
 - 手順 2: `com.apple.quarantine` の属性がある
 - 手順 3: Gatekeeper のダイアログ（開発元を確かめられない・壊れている、など）が出て開かない（今の macOS の振る舞いの確かめ。ここで開いてしまうときは、cask とマニュアルの手順を見直す）
 - 手順 4: 2 回目の `xattr -l` に `com.apple.quarantine` が出ない
@@ -686,6 +687,31 @@ cask の `binary` で `wedt` が PATH に入り、本物の `open` とアプリ�
 - 手順 5: アプリが起動し、開始ウィンドウ（またはウィンドウの復元）が出る
 - 手順 6: `wedt: missing.md: No such file or directory` が出て、`1` が出る。アプリに何も開かず、`missing.md` は作られない
 - 手順 7: 何も出ない（`wedt` が PATH からなくなる）
+
+## APP-163: 試しのタグの版を with-editor@rc で入れ、正式の版に戻す
+
+試しのタグ（例 `v0.1.0-rc.2`）のリリースが公開のプレリリースになり、試しの cask `with-editor@rc`（`Casks/with-editor@rc.rb`）で入れられること、正式の版の cask とぶつかること、戻せることを確かめる。cask の中身の確かめは APP-161・APP-155 の自動のテスト。リリースのワークフローが試しのタグで `Casks/with-editor@rc.rb` を main に push したあとに行う（[docs/release.md](../release.md) の「試しのリリース」）。正式の版のリリースが 1 つ以上あること（手順 5 で入れる）。
+
+準備
+- with-editor を終了する。`/Applications/with-editor.app` があれば別の場所に移す（終わったら戻す）
+- 手元で動かしている開発版（`npm run tauri dev`）も止める（ポートがぶつかる）
+- 正式の版の cask を入れていれば `brew uninstall --cask with-editor` で外す
+
+操作
+1. GitHub のリリースのページ（`https://github.com/cocoiti/with-editor/releases`）を、サインインしていないブラウザ（プライベートウィンドウ）で開く
+2. `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`（tap 済みなら `brew update`）のあと `brew install --cask with-editor@rc` を実行する
+3. caveats の `xattr -dr com.apple.quarantine /Applications/with-editor.app` を実行し、新しいターミナルで `wedt --version` を実行してから、Finder で `/Applications/with-editor.app` をダブルクリックする
+4. アプリを終了し、`with-editor@rc` を入れたまま `brew install --cask with-editor` を実行する
+5. `brew uninstall --cask with-editor@rc` のあと `brew install --cask with-editor` を実行し、quarantine を外して `wedt --version` を実行する
+6. `git -C <リポジトリ> log --oneline -3 origin/main -- Casks/` を実行する
+
+期待する結果
+- 手順 1: 試しのタグのリリースが「Pre-release」の印付きで見え（下書きではない）、`with-editor_{版}_aarch64.dmg` を落とせる。「Latest」の印は正式の版のリリースに付いたまま
+- 手順 2: インストールが終わり、caveats に `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。`brew info --cask cocoiti/with-editor/with-editor@rc` の版が `{版}-{識別子}`（例 `0.1.0-rc.2`）
+- 手順 3: `wedt {版}`（識別子なしのアプリの版。例 `wedt 0.1.0`）が出る。Gatekeeper のダイアログが出ずに開き、開始ウィンドウが出る
+- 手順 4: `with-editor@rc` とぶつかる（conflicts）ことが出て断られ、`/Applications/with-editor.app` は試しの版のまま
+- 手順 5: 正式の版が入り、`wedt --version` が正式の版を出す
+- 手順 6: 試しのタグのリリースのコミット（「chore: with-editor@rc の cask を {版}-{識別子} にする」）は `Casks/with-editor@rc.rb` だけを変えていて、`Casks/with-editor.rb` は変えていない
 
 ## APP-136: 英語を選んで起動すると、メニュー・ダイアログ・画面の文言が英語で出る
 
