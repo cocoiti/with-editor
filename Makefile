@@ -66,11 +66,11 @@ E2E_APP_ARGS = --ignored --test-threads=1 --nocapture
 OPEN_PANEL_TESTS = app_037_cmd_o_opens_b_md_as_tab_in_same_window app_072_cmd_q_with_keep_windows_writes_session_json_and_relaunch_restores
 
 e2e-app:
-	$(E2E_APP_TEST) --test webdriver --test native_ui -- $(E2E_APP_ARGS)
+	$(E2E_APP_TEST) --test webdriver --test native_ui --test dev_build -- $(E2E_APP_ARGS)
 
 ## CI の launch のジョブの必須の段: e2e-app から開く画面を使う 2 件を外したもの
 e2e-app-required:
-	$(E2E_APP_TEST) --test webdriver --test native_ui -- $(E2E_APP_ARGS) $(addprefix --skip ,$(OPEN_PANEL_TESTS))
+	$(E2E_APP_TEST) --test webdriver --test native_ui --test dev_build -- $(E2E_APP_ARGS) $(addprefix --skip ,$(OPEN_PANEL_TESTS))
 
 ## CI の launch のジョブの任意の段: 開く画面を使う 2 件だけ（--exact で名前が同じものだけ）
 e2e-app-open-panel:

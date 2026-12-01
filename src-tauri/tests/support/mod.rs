@@ -77,6 +77,26 @@ impl Home {
         Self::for_identifier(IDENTIFIER)
     }
 
+    /// 設定ファイルのない（空の）`HOME`。アプリが自分で既定のポートと新しいトークンを決める。`port` は 0 で、
+    /// 起動したあとに [`App::port`] を既定のポートに直す（`identifier` は `data_dir` の名前だけに使う）。
+    pub fn bare(identifier: &'static str) -> anyhow::Result<Self> {
+        Ok(Self {
+            dir: tempfile::tempdir()?,
+            port: 0,
+            identifier,
+        })
+    }
+
+    /// この `HOME` の、ID が `identifier` のアプリのデータのフォルダ。
+    pub fn data_dir_of(&self, identifier: &str) -> PathBuf {
+        let base = if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else {
+            ".local/share"
+        };
+        self.path().join(base).join(identifier)
+    }
+
     /// アプリの ID が `identifier` のビルドを起動する `HOME`。
     pub fn for_identifier(identifier: &'static str) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
@@ -142,6 +162,8 @@ pub struct Launch<'a> {
     pub without_webdriver: bool,
     /// 口を開く環境変数（[`WEBDRIVER_ENV`]）を付けずに起動する（`make dev` と同じ。`without_webdriver` も付ける）。
     pub without_webdriver_env: bool,
+    /// 表示の言語を英語にして起動する（`-AppleLanguages (en-US)`。macOS だけ）。
+    pub english: bool,
 }
 
 /// 起動したアプリ。落としたらプロセスを止める。
@@ -184,7 +206,10 @@ impl App {
             .stdout(output.try_clone()?)
             .stderr(output);
         if cfg!(target_os = "macos") {
-            command.args(["-AppleLanguages", "(ja-JP)"]);
+            command.args([
+                "-AppleLanguages",
+                if launch.english { "(en-US)" } else { "(ja-JP)" },
+            ]);
         } else {
             command
                 .env_remove("XDG_DATA_HOME")
@@ -271,9 +296,14 @@ impl App {
 
     /// `clientInfo.name` を `name` にして MCP に接続する。
     pub async fn mcp(&self, name: &str) -> anyhow::Result<Client> {
+        self.mcp_with_token(name, TOKEN).await
+    }
+
+    /// トークンを `token` にして MCP に接続する。
+    pub async fn mcp_with_token(&self, name: &str, token: &str) -> anyhow::Result<Client> {
         let url = format!("http://127.0.0.1:{}/mcp", self.port);
         let transport = StreamableHttpClientTransport::from_config(
-            StreamableHttpClientTransportConfig::with_uri(url).auth_header(TOKEN),
+            StreamableHttpClientTransportConfig::with_uri(url).auth_header(token),
         );
         let info = ClientConfig::new(
             ClientCapabilities::default(),
@@ -284,7 +314,12 @@ impl App {
 
     /// 接続し、`list_documents` の `documents` を返して切る。
     pub async fn list_documents(&self) -> anyhow::Result<Vec<Value>> {
-        let client = self.mcp("e2e-test").await?;
+        self.list_documents_with_token(TOKEN).await
+    }
+
+    /// トークン `token` で接続し、`list_documents` の `documents` を返して切る。
+    pub async fn list_documents_with_token(&self, token: &str) -> anyhow::Result<Vec<Value>> {
+        let client = self.mcp_with_token("e2e-test", token).await?;
         let list = call(&client, "list_documents", json!({})).await;
         client.cancel().await?;
         Ok(list?["documents"].as_array().cloned().unwrap_or_default())
@@ -461,4 +496,57 @@ fn unique(path: PathBuf) -> PathBuf {
         .map(|n| path.with_extension(format!("{n}.log")))
         .find(|p| !p.exists())
         .expect("番号は尽きない")
+}
+
+/// ポート `port` の `/mcp` にトークン `token` で POST を送ったときの HTTP の状態コード。
+pub async fn mcp_status(port: u16, token: &str) -> anyhow::Result<u16> {
+    let response = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/mcp"))
+        .bearer_auth(token)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}))
+        .send()
+        .await?;
+    Ok(response.status().as_u16())
+}
+
+/// 設定ファイル（`settings.json`）の `port` と `token`。
+pub fn read_settings(data_dir: &Path) -> anyhow::Result<(u16, String)> {
+    let value: Value = serde_json::from_slice(&fs::read(data_dir.join("settings.json"))?)?;
+    Ok((
+        value["port"]
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("port がない: {value}"))? as u16,
+        value["token"].as_str().unwrap_or_default().to_owned(),
+    ))
+}
+
+/// 開始ウィンドウ（ラベル `main`）の接続情報の行 `heading`（`URL`・`トークン`・`Claude Code に登録するコマンド`）の値が
+/// 出るまで待って返す。`wd` の操作の対象は `main` にする。
+pub async fn start_window_value(wd: &WebDriver, heading: &str) -> anyhow::Result<String> {
+    eventually("開始ウィンドウが出ない", WAIT, || async {
+        Ok(wd
+            .handles()
+            .await?
+            .contains(&"main".to_owned())
+            .then_some(()))
+    })
+    .await?;
+    wd.switch_to("main").await?;
+    let script = "const want = arguments[0];\
+        for (const row of document.querySelectorAll('#app dl > div')) {\
+          const term = row.querySelector('dt');\
+          const code = row.querySelector('dd code');\
+          if (term && code && term.textContent.trim() === want) return code.textContent.trim();\
+        }\
+        return null;";
+    eventually(&format!("「{heading}」の値が出ない"), WAIT, || async {
+        Ok(wd
+            .execute(script, json!([heading]))
+            .await?
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned))
+    })
+    .await
 }
