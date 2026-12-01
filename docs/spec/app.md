@@ -1,7 +1,7 @@
 # アプリの起動・設定
 
 ## 概要
-with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask・利用者向けのマニュアル）と、開発用のビルドだけが持つテストの口を扱う。
+with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask・ターミナルから開くコマンド `wedt`・利用者向けのマニュアル）と、開発用のビルドだけが持つテストの口を扱う。
 
 ファイルの開き方・保存は [files.md](files.md)、フォルダを開くこととフォルダのウィンドウのサイドバーは [folders.md](folders.md)、MCP の接続の規則（認証・Origin）とツールは [mcp.md](mcp.md) で扱う。
 
@@ -34,7 +34,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 
 #### 配る物
 - 版ごとに、Apple シリコン（arm64）向けの DMG `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
-- DMG を開くと、アプリのバンドル `with-editor.app` と、`/Applications` を指す `Applications` の別名が並ぶ。`with-editor.app` の版（`Info.plist` の `CFBundleShortVersionString`）は `{版}` で、フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）を同梱している
+- DMG を開くと、アプリのバンドル `with-editor.app` と、`/Applications` を指す `Applications` の別名が並ぶ。`with-editor.app` の版（`Info.plist` の `CFBundleShortVersionString`）は `{版}` で、フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）と、ターミナルから開くコマンド `wedt`（下の「コマンド（wedt）」。`Contents/Resources/bin/wedt`）を同梱している
 - 署名の ID と公証の資格情報（Tauri の CLI が読む `APPLE_SIGNING_IDENTITY`・`APPLE_CERTIFICATE`・`APPLE_CERTIFICATE_PASSWORD`、公証の `APPLE_ID`・`APPLE_PASSWORD`・`APPLE_TEAM_ID` または `APPLE_API_KEY`・`APPLE_API_ISSUER`）は、リリースのビルドの環境変数にあるときだけ使う。ないときは Developer ID の署名も公証もしないでビルドする。今は与えていない
 
 #### 版とタグ
@@ -59,14 +59,33 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 
 #### Homebrew の cask
 - リポジトリの `Casks/with-editor.rb` に、版・DMG の sha256・ダウンロードの URL（`https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg`）・`app "with-editor.app"`・`depends_on arch: :arm64` を書く
+- `binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` を書き、cask で入れるとコマンド `wedt`（下の「コマンド（wedt）」）が Homebrew の `bin`（`brew --prefix` の `bin`。PATH に入っている）に置かれる。`brew uninstall --cask with-editor` で消える
 - `caveats` に、署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
 - 正式の版のリリースのあと、ワークフローは main の最新に新しい版と sha256 の cask を書いたコミットを作り、ワークフローの token（`GITHUB_TOKEN`）で main に直接 push する（PR にしない）。push が先に進んだ main とぶつかったら、main を取り込み直して 1 回だけやり直す。main の cask がすでに同じ中身なら何もしない。やり直しても push できなかったときは、作った cask の中身をワークフローの結果（ジョブの概要）に出して失敗で終え、手で更新する
 - 利用者は `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor` で入れる
+
+#### コマンド（wedt）
+ターミナルから `wedt [ファイル|フォルダ ...]` でファイル・フォルダを開ける（VS Code の `code` と同じ使い方）。`with-editor` の名前のコマンドは作らない。
+
+- 中身は、アプリのバンドルに同梱する小さなシェルスクリプト `with-editor.app/Contents/Resources/bin/wedt`（実行できる権限付き）。もとはリポジトリの `scripts/cli/wedt` で、バンドルにはそのまま（同じ中身で）入れる
+- PATH への入れ方: Homebrew の cask で入れたときは cask の `binary` で入る（上の「Homebrew の cask」）。DMG で入れたときは、利用者がシンボリックリンク（`ln -s /Applications/with-editor.app/Contents/Resources/bin/wedt <PATH の中のフォルダ>/wedt`）を作る。手順はマニュアルの「インストール」。アプリのメニューからコマンドを入れる手段はない
+- 開くアプリ: スクリプトはシンボリックリンクを解いた自分の実体の場所から 3 つ上のフォルダ（`….app`）を、自分を同梱しているアプリのバンドルとし、`open -a {そのバンドルの絶対パス}` で開く。実体の場所が `{名前}.app/Contents/Resources/bin/` でないとき（リポジトリの `scripts/cli/wedt` を直に動かしたときなど）は `open -a with-editor` で開く
+- 引数:
+  - 引数がないときは、`open -a {バンドル}` だけを実行してアプリを起動する（動いていれば前に出す。開始ウィンドウ・ウィンドウの復元は上の「起動と終了」）
+  - ファイル・フォルダのパスは、相対パスなら今の作業フォルダからの絶対パス（`.`・`..` を解いたもの。シンボリックリンクは解かない）にし、絶対パスはそのままにして、渡された順のまま 1 回の `open -a {バンドル} {パス ...}` に渡す。開き方は `open -a` で渡したときと同じ（[files.md](files.md) の「ほかの開く手段」「複数を開くとき」、フォルダは [folders.md](folders.md) の「フォルダを開く」）。アプリが動いていれば、いま動いているアプリで開く
+  - 渡したパスのどれかがない（ファイルもフォルダもない）ときは、`open` を実行せず（ほかのパスも開かず）、ないパスごとに標準エラーに `wedt: {渡されたパス}: No such file or directory` を出し、終了コード 1 で終える。新しいファイルは作らない
+  - `-h`・`--help`: 使い方（`Usage: wedt [file|folder ...]` で始まる数行）を標準出力に出し、`open` を実行せずに終了コード 0 で終える
+  - `-v`・`--version`: `wedt {版}`（`{版}` は同梱しているバンドルの `Info.plist` の `CFBundleShortVersionString`）を標準出力に出し、`open` を実行せずに終了コード 0 で終える。バンドルの中にないときは標準エラーに `wedt: version unknown` を出し、終了コード 1 で終える
+  - そのほかの `-` で始まる引数（`--wait` など）は受け付けない。標準エラーに `wedt: unknown option: {引数}` と使い方を出し、`open` を実行せずに終了コード 2 で終える。`--` のあとの引数は、`-` で始まっていてもパスとして扱う
+  - オプションとパスを一緒に渡したときは、オプションの扱い（使い方・版・受け付けない）を先にし、パスは開かない
+- 終了コード: `open` を実行したときは、`open` の終了コードをそのまま返す。アプリが文書を開けたかは待たない（開けないときのダイアログはアプリが出す。[files.md](files.md) の「開く」）
+- 文言は言語によって変えない（英語の文だけ。上の「表示の言語」の表には入れない）
 
 #### マニュアル
 利用者向けの使い方は、リポジトリの `docs/manual/` に日本語（`docs/manual/ja/`）と英語（`docs/manual/en/`）のマニュアルとして置く。SPEC と ADR は訳さない（日本語だけ）。
 
 - 日本語と英語のマニュアルは同じページの構成にする。どちらのフォルダにも同じ名前のページ（`README.md` と、はじめに・入れ方・MCP の接続・チャットとイベントの流れ・Claude Code のフック・設定とデータ・トラブルの対処の各ページ）を置き、各ページは同じ節の並びで同じ手順を書く。目次（各フォルダの `README.md`）は同じページを同じ順に並べ、もう一方の言語のマニュアルへのリンクを持つ
+- コマンド `wedt`（上の「コマンド（wedt）」）は、両方の言語のマニュアルの「インストール」に PATH への入れ方（cask で入ること、DMG で入れたときの `ln -s` の手順）を、「はじめに」に使い方（`wedt [ファイル|フォルダ ...]`、引数なしで起動だけ、`--help`・`--version`）を書く
 - リポジトリの `README.md` の先頭（最初の節の見出しより前）から、英語（English）と日本語の両方のマニュアルの目次を指す
 - 英語のマニュアルに書く画面の名前（メニュー・項目・ボタン・ウィンドウ・欄の名前。「File」「Edit」「View」、「Save」「Don’t Save」「Cancel」、`Untitled` など）は、上の「表示の言語」の英語の表の文言にそろえる。日本語のマニュアルに書く画面の名前は日本語の表の文言にそろえる
 - 言語によって変えないもの（上の「表示の言語」の「言語によって変えないもの」。MCP のツールの結果とエラーの文、Claude Code のフックの理由の文など）は、英語のマニュアルでも日本語の文のまま引き、英語を選んで起動しても日本語の文が返ることを書く
@@ -283,6 +302,7 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
   - MCP のツールがエージェントに返す結果とエラーの文（`message`）、エラーのコード、ツールの説明（`description`）、Claude Code のフックの応答の本文（[mcp.md](mcp.md)）。どちらの言語でも今の日本語のまま
   - イベントの流れの中身（[chat.md](chat.md)）、文書の本文、人やエージェントが書いたメッセージ・コメント
   - MCP の `list_documents` とイベントの流れの `openDocuments` での名称未設定の文書の `name`（どちらの言語でも `名称未設定`・`名称未設定 2` など）。ウィンドウのタイトル・タブ・シートなど人に見せる所では、表示の言語の名前（英語は `Untitled`・`Untitled 2` など）にする
+  - コマンド `wedt` が出す文（使い方・版・エラー。上の「コマンド（wedt）」）。どちらの言語でも英語の文のまま
   - ファイル・フォルダの名前、エージェントの名前、文字コードの名前（`UTF-8`・`Shift_JIS` など）、接続情報の値（URL・トークン・コマンド）、設定ファイル・ウィンドウの記録などのファイルの中身
 - macOS が出す部品（「サービス」の中身、「ウィンドウ」の既定の項目、ヘルプの探す欄、ファイルを開く・保存のパネル、「このアプリについて」の枠の部品）は、アプリが選んだ言語と同じ言語で出す（アプリのバンドルの対応する言語を日本語と英語にする）
 
@@ -565,3 +585,11 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-146**: メニューの「編集」の「検索」の後ろに区切り・「コメントを追加」（Cmd+Shift+K）が並び、「表示」に「エージェントの編集」（Cmd+Shift+E）・「コメント」（Cmd+Option+Shift+A）・区切り・「チャット」（Ctrl+Cmd+I）がこの順で並ぶ。「チャット」は、文書のウィンドウ（タブが 0 個のフォルダのウィンドウを含む）が前にあるときは押せ、開始ウィンドウ・設定のウィンドウが前にあるときは押せない。開始ウィンドウ・設定のウィンドウが前にあるときは、「コメントを追加」も押せない
 - **APP-147**: ウィンドウを残す設定が「残す」のときに、チャットの欄を幅 420px で出した文書のウィンドウ `A` と、欄を隠した文書のウィンドウ `B` を開いて終了したとき、`session.json` の `A` の要素の `chatPanel` が `{"open": true, "width": 420}`、`B` の要素の `chatPanel` の `open` が `false` になり、起動し直すと `A` にだけ欄が幅 420px で出る。`windows` の要素に `chatPanel` がない `session.json`（前の版の記録）で起動したときは、記録は消されずにウィンドウとタブが開き直り、チャットの欄は設定ファイルの `chatPanelOpen`・`chatPanelWidth` のとおりに出る（設定ファイルにその項目がなければ隠れている）
 - **APP-148**: タブ `a.md` が 1 つで、帯がなく、右の欄とチャットの欄を出している文書のウィンドウで、エディタにフォーカスがあるとき、F6 を押すたびに、右の欄の切り替えの選んでいる `tab` → チャットの欄の送る欄 → 下端の欄の文字コードの要素 → `a.md` のタブ → エディタ の順にフォーカスが移る。Shift+F6 では逆の順に移る
+- **APP-149**: `{T}/with-editor.app/Contents/Resources/bin/wedt` に `scripts/cli/wedt` を置き（`Info.plist` 付き）、PATH の先頭に引数を記録するだけの `open` を置いた状態で、作業フォルダ `{W}`（中に `a.md`・`notes/`・`sub/b.md` があり、親のフォルダに `c.md` がある）から `wedt a.md notes sub/../sub/b.md ../c.md /abs/x.md` を実行したとき（`/abs/x.md` はある絶対パス）、`open` が 1 回だけ、引数 `-a {T}/with-editor.app {W}/a.md {W}/notes {W}/sub/b.md {Wの親}/c.md /abs/x.md` で呼ばれ、`wedt` の終了コードは `open` の終了コードと同じになる。`wedt .` のときは引数が `-a {T}/with-editor.app {W}` になる
+- **APP-150**: APP-149 と同じ状態で引数なしで `wedt` を実行したとき、`open` が 1 回だけ、引数 `-a {T}/with-editor.app` で呼ばれる。`open` が終了コード 1 を返すようにしたときは、`wedt` の終了コードも 1 になる
+- **APP-151**: APP-149 と同じ状態で、PATH の中のフォルダに `{T}/with-editor.app/Contents/Resources/bin/wedt` を指すシンボリックリンク `wedt` を作り、そのリンクの名前で `wedt a.md` を実行したとき、`open` の引数の `-a` の次が `{T}/with-editor.app` になる。`scripts/cli/wedt` を直に実行したときは `-a` の次が `with-editor` になる
+- **APP-152**: APP-149 と同じ状態で `wedt a.md missing.md` を実行したとき（`missing.md` はない）、`open` は呼ばれず、標準エラーに `wedt: missing.md: No such file or directory` が出て、終了コードが 1 になり、`missing.md` は作られない
+- **APP-153**: APP-149 と同じ状態（`Info.plist` の `CFBundleShortVersionString` が `{版}`）で、`wedt --help`・`wedt -h` は標準出力に `Usage: wedt [file|folder ...]` で始まる使い方を出して終了コード 0、`wedt --version`・`wedt -v` は標準出力に `wedt {版}` を出して終了コード 0、`wedt --wait a.md` は標準エラーに `wedt: unknown option: --wait` を出して終了コード 2 で終え、どれも `open` は呼ばれない。`-x.md` というファイルがあるときに `wedt -- -x.md` を実行すると、`open` が引数 `-a {T}/with-editor.app {W}/-x.md` で呼ばれる
+- **APP-154**: APP-128 の DMG を開いたとき、その `with-editor.app` に `Contents/Resources/bin/wedt` があり、所有者・グループ・その他のどれにも実行の権限が付いていて、中身がリポジトリの `scripts/cli/wedt` と同じになる
+- **APP-155**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）に、`binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` がある
+- **APP-156**: Homebrew の cask でアプリを入れて quarantine の属性を外したあと、新しいターミナルで `command -v wedt` が Homebrew の `bin` の `wedt` を指し、アプリが動いていて文書のウィンドウがあるときに、ある Markdown のファイルのあるフォルダで `wedt a.md` を実行すると、最後に前面にあった文書のウィンドウに `a.md` のタブができて選ばれ、`wedt .` を実行するとそのフォルダの新しいフォルダのウィンドウが開く。`brew uninstall --cask with-editor` のあとは `command -v wedt` が何も出さない（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
