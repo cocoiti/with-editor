@@ -998,11 +998,7 @@ async fn app_147_chat_panel_is_recorded_per_window_and_given_back() -> anyhow::R
     }
     for (label, restored) in &app.restored {
         let tabs = app.tabs.lock().unwrap();
-        let window = tabs
-            .windows()
-            .into_iter()
-            .find(|w| w.label() == label)
-            .unwrap();
+        let window = tabs.windows().iter().find(|w| w.label() == label).unwrap();
         let name = app.windows.document(&window.tabs()[0]).unwrap().name();
         shown.push((name, restored.chat_panel));
     }

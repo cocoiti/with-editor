@@ -72,3 +72,19 @@ SPEC: [docs/spec/folders.md](../spec/folders.md)・[docs/spec/app.md](../spec/ap
 - 手順 2: ファイルもウィンドウも変わらず、保存先の画面も出ない。どの項目も押せない（灰色）（FOLDER-014・FILE-162）
 - 手順 3: 「別名で保存…」「複製…」が押せるようになる（FILE-162）
 - 手順 4: ウィンドウが閉じる。ほかに文書のウィンドウがなければ開始ウィンドウが出る
+
+## FOLDER-027: 2 つのフォルダのウィンドウの終了の確かめと、設定のウィンドウからの Cmd+O
+
+準備
+- `mkdir -p /tmp/we-folders/p /tmp/we-folders/q` を実行し、`printf 'a\n' > /tmp/we-folders/p/a.md`、`printf 'b\n' > /tmp/we-folders/q/b.md`、`printf 'c\n' > /tmp/we-folders/c.md` でファイルを作る
+
+操作
+1. Cmd+Shift+O で `/tmp/we-folders/p` を開き、サイドバーで `a.md` を開いて末尾に `x` と打つ。もう一度 Cmd+Shift+O で `/tmp/we-folders/q` を開き、サイドバーで `b.md` を開いて末尾に `y` と打つ
+2. Cmd+Q を押す。出たダイアログで「キャンセル」を押す
+3. `q` のフォルダのウィンドウを押して前面にしてから、Cmd+, で設定のウィンドウを前に出す
+4. 設定のウィンドウが前にある状態で Cmd+O を押し、`/tmp/we-folders/c.md` を選んで「開く」を押す
+
+期待する結果
+- 手順 2: 題名 `保存していない変更のある文書が 2 個あります` の確かめのダイアログが出る。「キャンセル」のあと、アプリは終わらず、`p` のウィンドウの `a.md ●` のタブと `q` のウィンドウの `b.md ●` のタブが打った文字のまま残る
+- 手順 4: 新しいウィンドウは開かず、`q` のフォルダのウィンドウに `c.md` のタブができて選ばれ、`q` のウィンドウが前に出る。`p` のウィンドウのタブは `a.md` だけのまま
+- 終わったら、各タブを「保存しない」で閉じ、`rm -rf /tmp/we-folders/p /tmp/we-folders/q /tmp/we-folders/c.md` で消す
