@@ -47,6 +47,8 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
 - ソースから動かすとき（`npm run tauri dev`）は、設定例の `command` をこのリポジトリの `scripts/claude-code/pre-tool-use.sh` の絶対パスに読み替える
 - ビルドしたバンドルに同梱できているかは、`npx tauri build --debug --bundles app` のあとに `WITH_EDITOR_APP_BUNDLE="$PWD/target/debug/bundle/macos/with-editor.app" cargo test -p with-editor-core --test acceptance mcp_096` で確かめる（MCP-096。環境変数がなければバンドルの確かめは飛ばし、設定とマニュアルのフックのページだけを確かめる）
 
+ターミナルから開くコマンド `wedt` は `scripts/cli/wedt`（POSIX sh）。アプリのバンドルの `Contents/Resources/bin/wedt` に同じものを同梱し（`bundle.resources`）、Homebrew の cask の `binary` で PATH に入れる。振る舞いは `docs/spec/app.md` の「コマンド（wedt）」、受け入れテストは `crates/with-editor-core/tests/acceptance/wedt.rs`（`open` を差し替えて引数を確かめる）。
+
 ## 版と CHANGELOG
 
 - 版は [SemVer](https://semver.org/lang/ja/)。次の場所をそろえる（今は `0.1.0`）
@@ -69,7 +71,7 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
 | `cargo clippy --workspace --all-targets -- -D warnings` | 本体: lint |
 | `cargo test --workspace` | 本体: 単体テストと MCP の受け入れテスト。SPEC の受け入れ条件の ID が領域の中で重ならず、テスト・手順・ADR が SPEC にある ID だけを指すことも確かめる（`crates/with-editor-core/tests/spec_ids.rs`） |
 | `make check-launch` | 起動のテスト（APP-127、`src-tauri/tests/launch.rs`）。画面のビルド（`dist/`）を埋め込んだアプリを一時の `HOME` で 2 回起動し（ファイルなしと、`WITH_EDITOR_OPEN` で Markdown を開くとき）、10 秒たってもプロセスが動いていること・ウィンドウが出ていること・MCP の `list_documents` が成功することを確かめる（`cargo test -p with-editor --features tauri/custom-protocol --test launch -- --ignored --nocapture`）。ウィンドウの一覧が取れない環境（`CGWindowListCopyWindowInfo` が null）と `WITH_EDITOR_LAUNCH_NO_WINDOW_LIST=1` のときは、ウィンドウの確かめだけを飛ばして `::warning::` を出し、プロセスと MCP の応答で判定する。ウィンドウが前に出てキーを取るので `#[ignore]` にし、手元では `make check` の最後の段で流す。CI では GitHub がホストする macOS の runner（`macos-15`）の `launch` のジョブで流す（下の「CI」。`docs/adr/2026-11-30-file-drop-replace-webview-methods.md`） |
-| `make dist` / `make check-dist` | 配る物: `make dist` はアプリのバンドルと DMG（`target/release/bundle/dmg/with-editor_{版}_aarch64.dmg`）をビルドする（`npx tauri build --bundles app,dmg`）。`make check-dist` はその DMG の中身（APP-128）・同梱したフックのスクリプト（MCP-096）・DMG の中のアプリの起動（APP-127。`WITH_EDITOR_LAUNCH_APP` で `open -a` から起動し、ファイルは `open` の引数で渡す）を確かめる（`scripts/release/check-dist.sh`）。リリースのワークフローも同じものを流す（[docs/release.md](docs/release.md)） |
+| `make dist` / `make check-dist` | 配る物: `make dist` はアプリのバンドルと DMG（`target/release/bundle/dmg/with-editor_{版}_aarch64.dmg`）をビルドする（`npx tauri build --bundles app,dmg`）。`make check-dist` はその DMG の中身（APP-128・APP-154）・同梱したフックのスクリプト（MCP-096）・DMG の中のアプリの起動（APP-127。`WITH_EDITOR_LAUNCH_APP` で `open -a` から起動し、ファイルは `open` の引数で渡す）を確かめる（`scripts/release/check-dist.sh`）。リリースのワークフローも同じものを流す（[docs/release.md](docs/release.md)） |
 | `make proptest` | 同期の乱数のテスト（SYNC-016、`crates/with-editor-core/tests/acceptance/sync_property.rs`）を 5000 回ずつ回す（`PROPTEST_CASES=5000 cargo test -p with-editor-core --test acceptance sync_016`）。`cargo test` では各 64 回。回数は `PROPTEST_CASES` で変えられる。失敗の出力に出る種で `PROPTEST_RNG_SEED={種} PROPTEST_CASES={回数} cargo test -p with-editor-core --test acceptance sync_016` と流すと同じ場合を再現できる。失敗した入力は `tests/acceptance/proptest-regressions/sync_property.txt` に書かれ、次から先に流れる（コミットする） |
 | `make e2e`（`npm run test:e2e`） | 画面の受け入れテスト（Playwright・Chromium）。ポートは `E2E_PORT`（既定 3100） |
 | `make e2e-app` | 開発用のビルドの E2E（`src-tauri/tests/webdriver.rs`・`src-tauri/tests/native_ui.rs`）。画面のビルド（`dist/`）を埋め込んだ開発用のビルドを一時の `HOME` で起動し、WebDriver の口（`127.0.0.1:4445`）で画面を、MCP のクライアントでエージェントを、アクセシビリティの API の小さなツール（`src-tauri/tests/ax/with-editor-ax.swift`。初回に `swiftc` でビルドする）でメニュー・シート・開く画面・キーを操作する。`4445` を使い、ウィンドウを前に出すので 1 つずつ流す。先に `npm run build` を流しておく。`4445` を開発用のビルドのアプリが使っていると失敗する |

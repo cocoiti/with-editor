@@ -33,3 +33,4 @@ mod sync_property;
 mod table;
 mod tabs;
 mod untitled;
+mod wedt;

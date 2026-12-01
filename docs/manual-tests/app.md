@@ -660,6 +660,33 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 - 手順 6: ファイルがある
 - 手順 7: `/Applications/with-editor.app` がなくなる
 
+## APP-156: Homebrew の cask で入れた `wedt` でファイル・フォルダを開く
+
+cask の `binary` で `wedt` が PATH に入り、本物の `open` とアプリで開けること、アンインストールで消えることを確かめる（`open` を差し替えた振る舞いの確かめは APP-149〜APP-153 の自動のテスト）。APP-133 と同じ cask と DMG を使う。
+
+準備
+- APP-133 の手順 1〜4 で cask を入れて quarantine を外す
+- Markdown のファイル `a.md` のあるフォルダ（例 `~/tmp/wedt-test/`）を作る
+- アプリを起動し、何かの文書のウィンドウを 1 つ開いて前に出しておく
+
+操作
+1. 新しいターミナルを開き、`command -v wedt` と `ls -l "$(command -v wedt)"` を実行する
+2. `wedt --version` を実行する
+3. `a.md` のあるフォルダで `wedt a.md` を実行する
+4. 同じフォルダで `wedt .` を実行する
+5. アプリを終了してから、引数なしで `wedt` を実行する
+6. `wedt missing.md` を実行し、`echo $?` を実行する
+7. `brew uninstall --cask with-editor` を実行し、新しいターミナルで `command -v wedt` を実行する
+
+期待する結果
+- 手順 1: Homebrew の `bin`（`$(brew --prefix)/bin/wedt`）が出て、そのリンクが `/Applications/with-editor.app/Contents/Resources/bin/wedt` を指す
+- 手順 2: `wedt {版}` が出て、版が「with-editor について」の版と同じ
+- 手順 3: 最後に前面にあった文書のウィンドウに `a.md` のタブができて選ばれ、アプリが前に出る
+- 手順 4: そのフォルダの新しいフォルダのウィンドウが開く
+- 手順 5: アプリが起動し、開始ウィンドウ（またはウィンドウの復元）が出る
+- 手順 6: `wedt: missing.md: No such file or directory` が出て、`1` が出る。アプリに何も開かず、`missing.md` は作られない
+- 手順 7: 何も出ない（`wedt` が PATH からなくなる）
+
 ## APP-136: 英語を選んで起動すると、メニュー・ダイアログ・画面の文言が英語で出る
 
 英語の文言は `locales/en.json`（日本語の `locales/ja.json` と同じキーの表）で決める。macOS が出す部品（「Services」の中身・「Window」の既定の項目・ファイルを開く・保存のパネル）の言語はアプリのバンドルの対応する言語（`Info.plist` の `CFBundleLocalizations`）で決まるので、`npm run tauri dev` ではなく `.app` で確かめる。
