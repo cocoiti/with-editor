@@ -1,0 +1,8 @@
+# `npx tauri icon src-tauri/icons/icon.svg` が作るもののうち、macOS だけを配るこのアプリで使わないもの。
+# 使うのは tauri.conf.json の bundle.icon に挙げたものと icon.png（docs/spec/app.md の「アプリのアイコン」）
+/64x64.png
+/Square*Logo.png
+/StoreLogo.png
+/icon.ico
+/android/
+/ios/

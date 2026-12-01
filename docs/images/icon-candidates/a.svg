@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 案 A: 白の地・W は墨（人間）・E はエージェントの色の 1 色目の青 #2563eb。角のある太い字 -->
+  <rect x="102" y="102" width="820" height="820" rx="184" fill="#ffffff" stroke="#d1d5db" stroke-width="4"/>
+  <g transform="translate(512 512) scale(0.9) translate(-512 -512)">
+    <clipPath id="box"><rect x="0" y="282" width="1024" height="460"/></clipPath>
+    <polyline clip-path="url(#box)" points="186.6,155 285.5,742 363,462 440.5,742 539.4,155" fill="none" stroke="#111827" stroke-width="88" stroke-linejoin="miter" stroke-miterlimit="10"/>
+    <g fill="#2563eb"><rect x="611" y="282" width="88" height="460"/><rect x="611" y="282" width="250" height="88"/><rect x="611" y="468" width="220" height="88"/><rect x="611" y="654" width="250" height="88"/></g>
+  </g>
+</svg>
