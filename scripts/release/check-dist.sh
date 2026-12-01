@@ -3,7 +3,7 @@
 #
 #   scripts/release/check-dist.sh <DMG>
 #
-# 1. APP-128: DMG の中身（with-editor.app・Applications の別名・版・フックのスクリプト）
+# 1. APP-128・APP-154: DMG の中身（with-editor.app・Applications の別名・版・フックのスクリプト・wedt）
 # 2. MCP-096: DMG の中のアプリに同梱したフックのスクリプト（権限・中身・動くこと）
 # 3. APP-127: DMG の中のアプリを起動して落ちないこと（ウィンドウを出す。GUI のセッションが要る）
 #
@@ -21,8 +21,8 @@ if [ ! -f "$dmg" ]; then
   exit 1
 fi
 
-echo "== APP-128: DMG の中身"
-WITH_EDITOR_DMG="$dmg" cargo test -p with-editor-core --test acceptance distribution::app_128
+echo "== APP-128・APP-154: DMG の中身"
+WITH_EDITOR_DMG="$dmg" cargo test -p with-editor-core --test acceptance -- distribution::app_128 distribution::app_154
 
 # 2 と 3 は、DMG を読み取りだけでつないで、その中のアプリで確かめる。
 mount=$(mktemp -d)

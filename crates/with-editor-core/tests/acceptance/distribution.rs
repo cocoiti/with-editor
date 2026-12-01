@@ -1,4 +1,5 @@
-//! 受け入れテスト: `docs/spec/app.md` の「配布」（配る物・版とタグ・Homebrew の cask）。
+//! 受け入れテスト: `docs/spec/app.md` の「配布」（配る物・版とタグ・Homebrew の cask）。コマンド `wedt` の
+//! 振る舞い（APP-149〜APP-153）は `wedt.rs`。
 //!
 //! 読み替え:
 //! - 「リリースの確かめ」は、リリースのワークフロー（`.github/workflows/release.yml`）が呼ぶ
@@ -7,7 +8,7 @@
 //!   `$GITHUB_OUTPUT` に出す `prerelease=`・`draft=` の値で確かめる（ワークフローはその値で `gh release create` の
 //!   `--draft`・`--prerelease` を決める）
 //! - 「cask を作る」は `with-editor-release cask` のコマンドの標準出力に読み替える
-//! - DMG（APP-128）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
+//! - DMG（APP-128・APP-154）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
 //!   パスを渡したときだけ確かめる（CI の Linux ではビルドしない。`make check-dist` とリリースのワークフローが渡す）。
 //!   「開いたとき」は `hdiutil attach` で読み取りだけでつなぐことに読み替える
 //! - ワークフローの runner（APP-144）は、`.github/workflows/` の YAML の `jobs:` の下のジョブ（2 字下げのキー）と、
@@ -228,6 +229,24 @@ fn app_132_cask_has_version_sha256_url_app_arch_and_quarantine_caveat() -> anyho
     Ok(())
 }
 
+#[test]
+fn app_155_cask_puts_wedt_on_path_with_binary() -> anyhow::Result<()> {
+    let sha256 = "0123456789abcdef".repeat(4);
+    let output = release_command(&["cask", "0.1.0", &sha256])?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cask = String::from_utf8(output.stdout)?;
+    let expected = "binary \"#{appdir}/with-editor.app/Contents/Resources/bin/wedt\"";
+    assert!(
+        cask.lines().map(str::trim).any(|line| line == expected),
+        "{expected} がない:\n{cask}"
+    );
+    Ok(())
+}
+
 /// 読み取りだけでつないだ DMG。落としたら外す。
 struct MountedDmg {
     mount: tempfile::TempDir,
@@ -317,6 +336,43 @@ fn app_128_dmg_has_app_and_applications_alias_with_version_and_hook() -> anyhow:
         fs::read(&script)?,
         fs::read(repo_root().join("scripts/claude-code/pre-tool-use.sh"))?
     );
+    Ok(())
+}
+
+#[test]
+fn app_154_dmg_app_bundles_wedt_executable() -> anyhow::Result<()> {
+    // Tauri の設定が、リポジトリの `scripts/cli/wedt` をバンドルの `Contents/Resources/bin/wedt` に写す。
+    let config: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+        repo_root().join("src-tauri/tauri.conf.json"),
+    )?)?;
+    assert_eq!(
+        config["bundle"]["resources"]["../scripts/cli/wedt"],
+        serde_json::json!("bin/wedt"),
+        "{}",
+        config["bundle"]
+    );
+    let source = repo_root().join("scripts/cli/wedt");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&source)?.permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{}: {mode:o}", source.display());
+    }
+
+    // ビルドした DMG を確かめる（`WITH_EDITOR_DMG` を渡したときだけ。APP-128 と同じ）。
+    let Some(dmg) = std::env::var_os("WITH_EDITOR_DMG").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let mounted = MountedDmg::attach(Path::new(&dmg))?;
+    let wedt = mounted
+        .mount
+        .path()
+        .join("with-editor.app/Contents/Resources/bin/wedt");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&wedt)?.permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{}: {mode:o}", wedt.display());
+    }
+    assert_eq!(fs::read(&wedt)?, fs::read(&source)?);
     Ok(())
 }
 

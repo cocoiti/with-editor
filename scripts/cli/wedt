@@ -1,0 +1,127 @@
+#!/bin/sh
+# ターミナルから with-editor でファイル・フォルダを開くコマンド（docs/spec/app.md の「コマンド（wedt）」）。
+#
+#   wedt [file|folder ...]
+#
+# アプリのバンドルの Contents/Resources/bin/wedt に同梱する（src-tauri/tauri.conf.json の bundle.resources）。
+# シンボリックリンクを解いた自分の実体が {名前}.app/Contents/Resources/bin/ にあれば、そのバンドルを
+# `open -a {バンドルの絶対パス}` で開く。そうでなければ `open -a with-editor` で開く。
+# パスは相対なら今の作業フォルダからの絶対パス（`.`・`..` を字面で解き、シンボリックリンクは解かない）にし、
+# 渡された順のまま 1 回の open に渡す。open の終了コードを返し、アプリが開けたかは待たない。
+#
+# 使うのは POSIX sh と macOS に標準で入っている dirname・readlink・sed・tr・open だけ。文言は英語だけ。
+
+usage() {
+	cat <<'USAGE'
+Usage: wedt [file|folder ...]
+
+Open files and folders in with-editor.
+With no arguments, start with-editor (or bring it to the front).
+
+Options:
+  -h, --help     Show this help and exit
+  -v, --version  Show the version and exit
+  --             Treat the following arguments as paths
+USAGE
+}
+
+# 自分の実体のフォルダ（シンボリックリンクを解いたもの）。
+self=$0
+while [ -L "$self" ]; do
+	link=$(readlink "$self") || break
+	case $link in
+	/*) self=$link ;;
+	*) self=$(dirname "$self")/$link ;;
+	esac
+done
+bin_dir=$(cd -P "$(dirname "$self")" 2>/dev/null && pwd -P) || bin_dir=
+
+# 自分を同梱しているアプリのバンドル（{名前}.app/Contents/Resources/bin の 3 つ上）。
+bundle=
+case $bin_dir in
+*?.app/Contents/Resources/bin) bundle=${bin_dir%/Contents/Resources/bin} ;;
+esac
+
+# 同梱しているバンドルの版（Info.plist の CFBundleShortVersionString）。
+version() {
+	[ -n "$bundle" ] && [ -f "$bundle/Contents/Info.plist" ] || return 1
+	v=$(tr -d '\n\r' <"$bundle/Contents/Info.plist" |
+		sed -n 's/.*<key>CFBundleShortVersionString<\/key>[[:space:]]*<string>\([^<]*\)<\/string>.*/\1/p')
+	[ -n "$v" ] || return 1
+	printf '%s\n' "$v"
+}
+
+# オプションの扱いを先にする（パスは開かない）。`--` のあとはパス。
+for arg in "$@"; do
+	case $arg in
+	--) break ;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-v | --version)
+		if v=$(version); then
+			printf 'wedt %s\n' "$v"
+			exit 0
+		fi
+		echo 'wedt: version unknown' >&2
+		exit 1
+		;;
+	-?*)
+		printf 'wedt: unknown option: %s\n' "$arg" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+# 絶対パス $1 の `.`・`..` と重なった `/` を字面で解く。
+normalize() {
+	result=
+	old_ifs=$IFS
+	IFS=/
+	set -f
+	for part in $1; do
+		case $part in
+		'' | .) ;;
+		..) result=${result%/*} ;;
+		*) result=$result/$part ;;
+		esac
+	done
+	set +f
+	IFS=$old_ifs
+	printf '%s/\n' "${result:-/}"
+}
+
+# 引数をパスの並びに置き換える（渡された順のまま）。ないパスは標準エラーに出し、あとで開かずに終える。
+here=$(pwd)
+missing=0
+dashdash=0
+n=$#
+while [ "$n" -gt 0 ]; do
+	arg=$1
+	shift
+	n=$((n - 1))
+	if [ "$arg" = -- ] && [ "$dashdash" = 0 ]; then
+		dashdash=1
+		continue
+	fi
+	if [ ! -e "$arg" ]; then
+		printf 'wedt: %s: No such file or directory\n' "$arg" >&2
+		missing=1
+		continue
+	fi
+	case $arg in
+	/*) path=$arg ;;
+	*)
+		# 末尾の改行を落とさないよう、`/` を付けて受け取ってから外す。
+		path=$(normalize "$here/$arg")
+		path=${path%/}
+		[ -n "$path" ] || path=/
+		;;
+	esac
+	set -- "$@" "$path"
+done
+[ "$missing" = 0 ] || exit 1
+
+exec open -a "${bundle:-with-editor}" "$@"

@@ -20,6 +20,8 @@ xattr -dr com.apple.quarantine /Applications/with-editor.app
 
 インストールが終わると、quarantine を外す手順が `brew` の出力にも出ます。新しい版にするときは `brew upgrade --cask with-editor` を実行し、もう一度 `xattr` の行を実行してください。
 
+cask で入れると、ターミナルから開くコマンド `wedt`（[はじめに](introduction.md)）も PATH（Homebrew の `bin`）に入ります。新しいターミナルで `wedt --version` を実行して確かめられます。
+
 ## GitHub Releases
 
 1. [リリースのページ](https://github.com/cocoiti/with-editor/releases) で使う版を開き、`with-editor_{版}_aarch64.dmg` をダウンロードする
@@ -32,6 +34,16 @@ xattr -dr com.apple.quarantine /Applications/with-editor.app
 
 新しい版にするときは、アプリを終了してから同じ手順で再インストールします（設定とデータはそのまま引き継がれます）。
 
+### `wedt` を PATH に入れる
+
+DMG で入れたときは、ターミナルから開くコマンド `wedt`（[はじめに](introduction.md)）は PATH に入りません。使うときは、アプリに同梱している `wedt` へのシンボリックリンクを PATH の中のフォルダに作ってください（`<PATH の中のフォルダ>` は `/usr/local/bin` や `~/.local/bin` など、`echo $PATH` に出るフォルダ）。
+
+```sh
+ln -s /Applications/with-editor.app/Contents/Resources/bin/wedt <PATH の中のフォルダ>/wedt
+```
+
+新しいターミナルで `wedt --version` を実行して確かめられます。リンクなので、アプリを新しい版にしても作り直す必要はありません。アプリのメニューからコマンドを入れる手段はありません。
+
 どちらの場合も、アプリは `/Applications/with-editor.app` に置いてください。[Claude Code のフック](claude-code-hook.md)の設定例はこの場所を前提にしています。
 
 ## アンインストール
@@ -39,7 +51,8 @@ xattr -dr com.apple.quarantine /Applications/with-editor.app
 1. アプリを終了する
 2. `/Applications/with-editor.app` をゴミ箱に移動する
 3. 設定とデータも消すときは、`~/Library/Application Support/local.with-editor.desktop/`（前の版を使っていたときは `~/Library/Application Support/local.with-editor.app/` も）を消す
-4. Claude Code の登録とフックを外す: `claude mcp remove with-editor` を流し、`.claude/settings.json` に書いたフックの設定を消す
+4. DMG で入れて `wedt` のシンボリックリンクを作ったときは、そのリンクを消す（Homebrew の cask で入れたときは `brew uninstall --cask with-editor` で消える）
+5. Claude Code の登録とフックを外す: `claude mcp remove with-editor` を流し、`.claude/settings.json` に書いたフックの設定を消す
 
 ---
 

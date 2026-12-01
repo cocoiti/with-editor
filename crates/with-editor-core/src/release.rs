@@ -353,6 +353,7 @@ pub fn cask(version: &str, sha256: &str) -> Result<String, InvalidSha256> {
   depends_on arch: :arm64
 
   app "with-editor.app"
+  binary "#{{appdir}}/with-editor.app/Contents/Resources/bin/wedt"
 
   zap trash: [
     "~/Library/Application Support/local.with-editor.app",

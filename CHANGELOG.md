@@ -62,5 +62,6 @@
 - Claude Code のフックのスクリプトをアプリに同梱した（`/Applications/with-editor.app/Contents/Resources/scripts/claude-code/pre-tool-use.sh`）
 - MIT ライセンスで公開し、0.1 から自分以外の人にも Homebrew の tap と GitHub Releases で配る前提にした。署名・公証はしていないため、ダウンロードしたアプリは quarantine の属性を外してから開く
 - Apple シリコンの Mac 向けの DMG を GitHub Releases で配り、Homebrew の cask（`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor`）でもインストールできるようにした。署名・公証をしていないので、初めて開く前に quarantine の属性を外す
+- ターミナルから `wedt [ファイル|フォルダ ...]` でファイル・フォルダを開けるコマンド `wedt` をアプリに同梱した。Homebrew の cask で入れると PATH に入る。DMG で入れたときはシンボリックリンクを作る（マニュアルの「インストール」）
 
 [Unreleased]: https://github.com/cocoiti/with-editor/commits/main

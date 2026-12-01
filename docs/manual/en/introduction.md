@@ -13,6 +13,20 @@ with-editor is an editor that lets AI agents (such as Claude Code) read and writ
 
 Only you can save. Agents can’t save; they are told whether a document has unsaved changes.
 
+## Open from Terminal (wedt)
+
+You can open files and folders from Terminal with the `wedt` command (to put it on your PATH, see [Install](install.md)).
+
+```sh
+wedt [file|folder ...]
+```
+
+- `wedt a.md` opens `a.md`, and `wedt .` opens the current folder in a folder window. If you pass several, they open in the order you passed them. If the app is running, they open in that app
+- `wedt` with no arguments only starts the app (or brings it to the front if it’s running)
+- If any of the paths you pass doesn’t exist, nothing opens and `wedt: {path}: No such file or directory` is shown (no new file is created)
+- `wedt --help` (`-h`) shows how to use it, and `wedt --version` (`-v`) shows the version
+- To open a file whose name starts with `-`, put it after `--`, as in `wedt -- -x.md`
+
 ## Supported files
 
 | File | How it’s handled |
