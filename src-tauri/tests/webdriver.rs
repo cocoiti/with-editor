@@ -231,8 +231,10 @@ async fn app_038_switching_tabs_keeps_cursor_and_scroll_of_a_md() -> anyhow::Res
     let a_text: String = (1..=200).map(|n| format!("元の{n}行目\n")).collect();
     let a = home.write_doc("a.md", &a_text)?;
     let b = home.write_doc("b.md", "ビー\n")?;
-    // APP-037 のあと（a.md・b.md のタブ）の状態で起動する。a.md を選んでおく。
-    write_session(&home, (100.0, 80.0, 800.0, 600.0), &[&a, &b], 0)?;
+    // APP-037 のあと（a.md・b.md のタブ）の状態で起動する。a.md を選んでおく。枠は APP-072 と同じく、ホストの runner の
+    // macOS の画面（1024×768 ほど）に収まる 800×560 にする（収まらないと 960×720 で開き、画面からはみ出して
+    // スクロールの量が変わる）。
+    write_session(&home, (100.0, 80.0, 800.0, 560.0), &[&a, &b], 0)?;
     let app = App::start(&home, Launch::default()).await?;
     let wd = app.webdriver().await?;
     document_window(&wd).await?;
@@ -265,14 +267,24 @@ async fn app_038_switching_tabs_keeps_cursor_and_scroll_of_a_md() -> anyhow::Res
         if (arguments[0] !== null) scroller.scrollTop = arguments[0];\
         return scroller.scrollTop;";
     wd.execute(scroll, json!([600])).await?;
-    let before = eventually("スクロールしない", WAIT, || async {
-        let top = wd
-            .execute(scroll, json!([null]))
-            .await?
-            .as_f64()
-            .unwrap_or(0.0);
-        Ok((top > 0.0).then_some(top))
-    })
+    // CodeMirror が行の高さを測り直すまで、スクロールの位置は動くことがある。600 に落ち着くのを待つ。
+    let before = eventually(
+        &format!("スクロールが 600 にならない: {}", scroll_state(&wd).await),
+        WAIT,
+        || async {
+            let top = wd
+                .execute(scroll, json!([null]))
+                .await?
+                .as_f64()
+                .unwrap_or(0.0);
+            if (top - 600.0).abs() > 1.0 {
+                // 測り直しで最大の量が増えたあとに、もう一度送る。
+                wd.execute(scroll, json!([600])).await?;
+                return Ok(None);
+            }
+            Ok(Some(top))
+        },
+    )
     .await?;
 
     // b.md を選び、また a.md を選ぶ。
@@ -311,7 +323,8 @@ async fn app_038_switching_tabs_keeps_cursor_and_scroll_of_a_md() -> anyhow::Res
         );
         return wd.close().await;
     }
-    eventually(
+    let seen = std::sync::Mutex::new(Vec::<f64>::new());
+    let restored = eventually(
         &format!("a.md に戻ってもスクロールの位置が {before} にならない"),
         WAIT,
         || async {
@@ -320,11 +333,42 @@ async fn app_038_switching_tabs_keeps_cursor_and_scroll_of_a_md() -> anyhow::Res
                 .await?
                 .as_f64()
                 .unwrap_or(0.0);
+            let mut seen = seen.lock().unwrap();
+            if seen.last() != Some(&top) {
+                seen.push(top);
+            }
             Ok(((top - before).abs() <= 1.0).then_some(()))
         },
     )
-    .await?;
+    .await;
+    if let Err(e) = restored {
+        // 落ちたときに原因が分かるよう、スクロールできる最大の量・ウィンドウの大きさ・測り直しの状態を添える。
+        let moves = format!("{:?}", seen.lock().unwrap());
+        let state = scroll_state(&wd).await;
+        return Err(e.context(format!("スクロールの位置の移り変わり {moves}、{state}")));
+    }
     wd.close().await
+}
+
+/// スクロールの診断（落ちたときの原因の手がかり）: 位置・スクロールできる最大の量・表示の高さ・ウィンドウの大きさ・
+/// 画面に出ているか・CodeMirror の測り直しの状態（`.cm-content` の高さ）。
+async fn scroll_state(wd: &WebDriver) -> String {
+    let script = "const s = document.querySelector('.cm-scroller');\
+        if (!s) return {scroller: null};\
+        return {\
+            scrollTop: s.scrollTop,\
+            maxScroll: s.scrollHeight - s.clientHeight,\
+            scrollHeight: s.scrollHeight,\
+            clientHeight: s.clientHeight,\
+            contentHeight: document.querySelector('.cm-content')?.getBoundingClientRect().height,\
+            window: [window.innerWidth, window.innerHeight],\
+            screen: [screen.availWidth, screen.availHeight],\
+            visibility: document.visibilityState,\
+        };";
+    match wd.execute(script, json!([])).await {
+        Ok(state) => format!("状態 {state}"),
+        Err(e) => format!("状態を読めない: {e:#}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -658,12 +702,15 @@ async fn chat_018_enter_sends_message_and_read_chat_messages_marks_it_received()
             value: field.value,\
             focused: document.activeElement === field,\
         };";
-    // 履歴に出るのと欄が空になるのは同じ時機とは限らないので、両方がそろうのを待つ。
+    // 履歴に出るのと欄が空になるのは同じ時機とは限らないので、両方がそろうのを待つ。落ちたときは、Enter が届いたか
+    // （欄の値が残っているか・フォーカス）、送りの結果と履歴の中身を添える。
+    let latest = std::sync::Mutex::new(Value::Null);
     let state = eventually(
         "履歴の一番下に 直して が出て、欄が空になる、がそろわない",
         WAIT,
         || async {
             let state = wd.execute(last, json!([])).await?;
+            *latest.lock().unwrap() = state.clone();
             Ok(
                 (state["last"].as_str().is_some_and(|t| t.contains("直して"))
                     && state["value"] == "")
@@ -671,7 +718,13 @@ async fn chat_018_enter_sends_message_and_read_chat_messages_marks_it_received()
             )
         },
     )
-    .await?;
+    .await
+    .map_err(|e| {
+        e.context(format!(
+            "最後に読んだ状態（last: 履歴の一番下、value: 欄の値、focused: 欄にフォーカスがあるか）: {}",
+            latest.lock().unwrap()
+        ))
+    })?;
     assert_eq!(state["focused"], true, "フォーカスが欄に残る");
     let text = state["last"].as_str().unwrap_or_default();
     assert!(text.contains("あなた"), "{text}");
