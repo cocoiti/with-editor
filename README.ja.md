@@ -27,11 +27,12 @@
 
 ```sh
 brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor
+brew trust --cask cocoiti/with-editor/with-editor
 brew install --cask with-editor
 xattr -dr com.apple.quarantine /Applications/with-editor.app
 ```
 
-with-editor は Apple の署名と公証を受けていないので、上の `xattr` で quarantine の属性を外すまで、macOS がダウンロードしたアプリを止めます。[リリースのページ](https://github.com/cocoiti/with-editor/releases)の DMG からもインストールできます。詳しい手順・更新・アンインストールは [インストール](docs/manual/ja/install.md)。cask は `wedt` コマンドも PATH に入れるので、ターミナルから `wedt a.md`・`wedt .` でファイル・フォルダを開けます。
+新しい Homebrew は、信頼していない tap の cask を読み込まないので、先に `brew trust` を実行します（`brew trust` がない Homebrew では、その行は飛ばしてください）。with-editor は Apple の署名と公証を受けていないので、上の `xattr` で quarantine の属性を外すまで、macOS がダウンロードしたアプリを止めます。[リリースのページ](https://github.com/cocoiti/with-editor/releases)の DMG からもインストールできます。詳しい手順・更新・アンインストールは [インストール](docs/manual/ja/install.md)。cask は `wedt` コマンドも PATH に入れるので、ターミナルから `wedt a.md`・`wedt .` でファイル・フォルダを開けます。
 
 ## 最初の使い方
 

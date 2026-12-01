@@ -77,10 +77,11 @@ cask は 2 つある。Homebrew の慣習（`{名前}@{識別}` の別の cask�
 - 試しの cask `Casks/with-editor@rc.rb` は、名前を `with-editor@rc` にし、版にタグの `v` の後ろ全体（`version "{版}-{識別子}"`。例 `0.1.0-rc.2`）を書く。DMG の名前はアプリの版 `{版}` で決まるため、ダウンロードの URL は `https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_{版}_aarch64.dmg`（`{版}` は書き入れた値。例 `with-editor_0.1.0_aarch64.dmg`）にする。そのほか（`app`・`depends_on`・下の `binary`・`caveats`・`zap`）は正式の版の cask と同じ
 - どちらの cask も同じアプリ（`with-editor.app`）と同じコマンド（`wedt`）を入れるので、互いを `conflicts_with cask:` に書く（`with-editor` に `conflicts_with cask: "with-editor@rc"`、`with-editor@rc` に `conflicts_with cask: "with-editor"`）。片方を入れたまま、もう一方を入れようとすると Homebrew が断る
 - `binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` を書き、cask で入れるとコマンド `wedt`（下の「コマンド（wedt）」）が Homebrew の `bin`（`brew --prefix` の `bin`。PATH に入っている）に置かれる。`brew uninstall --cask with-editor`（試しの cask は `brew uninstall --cask with-editor@rc`）で消える
-- `caveats` に、署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
+- `caveats` は、brew の出力に出るので英語で書く。署名・公証をしていないので開く前に quarantine の属性を外す手順として `xattr -dr com.apple.quarantine /Applications/with-editor.app` を書く
 - リリースのあと、ワークフローは main の最新に、そのタグで更新する cask（上の表。正式の版のタグなら `Casks/with-editor.rb`、試しのタグなら `Casks/with-editor@rc.rb`）だけを新しい版と sha256 で書いたコミットを作り、ワークフローの token（`GITHUB_TOKEN`）で main に直接 push する（PR にしない）。もう一方の cask のファイルは変えない。push が先に進んだ main とぶつかったら、main を取り込み直して 1 回だけやり直す。main の cask がすでに同じ中身なら何もしない。やり直しても push できなかったときは、作った cask の中身をワークフローの結果（ジョブの概要）に出して失敗で終え、手で更新する。正式の版と試しのタグで手順は同じで、違うのは cask のファイルと中身だけ
 - 正式の版を出しても試しの cask は変わらない（次の試しのタグまで、最後の試しのタグの版を指す）
 - 利用者は `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと `brew install --cask with-editor` で入れる。試しのタグの版を試すときは、`brew install --cask with-editor@rc` で入れる（正式の版を入れていれば先に `brew uninstall --cask with-editor` で外す）。正式の版に戻すときは `brew uninstall --cask with-editor@rc` のあと `brew install --cask with-editor` で入れる
+- 新しい Homebrew（確かめたのは 7.0.18）は、信頼していない tap の cask を読み込まず `Refusing to load cask ... from untrusted tap` で止まる。そのため、`brew install` の前に `brew trust --cask cocoiti/with-editor/with-editor`（試しの cask は `.../with-editor@rc`）を実行する。`brew trust cocoiti/with-editor` は tap の cask をすべて信頼する。`brew trust` がない古い Homebrew では、その手順を飛ばす。リポジトリの `README.md`・`README.ja.md` とマニュアルの「インストール」の入れ方に `brew trust` を書く
 
 #### コマンド（wedt）
 ターミナルから `wedt [ファイル|フォルダ ...]` でファイル・フォルダを開ける（VS Code の `code` と同じ使い方）。`with-editor` の名前のコマンドは作らない。

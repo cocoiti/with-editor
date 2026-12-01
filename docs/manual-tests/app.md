@@ -644,7 +644,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 - 試しの cask `with-editor@rc` を入れていれば `brew uninstall --cask with-editor@rc` で外す（`conflicts_with` で手順 1 が断られる。断られることの確かめは APP-163）
 
 操作
-1. `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` と `brew install --cask with-editor` を実行する
+1. `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor` のあと、`brew trust --cask cocoiti/with-editor/with-editor`（`brew trust` がない古い Homebrew では飛ばす）と `brew install --cask with-editor` を実行する
 2. `xattr -l /Applications/with-editor.app` を実行する
 3. quarantine を外さずに `open /Applications/with-editor.app` を実行する
 4. `brew info --cask cocoiti/with-editor/with-editor` の caveats（または手順 1 の出力）にある `xattr -dr com.apple.quarantine /Applications/with-editor.app` を実行し、もう一度 `xattr -l /Applications/with-editor.app` を実行する
@@ -653,7 +653,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 7. `brew uninstall --cask with-editor` を実行する
 
 期待する結果
-- 手順 1: インストールが終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンで macOS 11 以降の Mac で入る（Intel の Mac では `depends_on arch: :arm64`、macOS 10.15 以前では `depends_on macos: ">= :big_sur"` で断られる）
+- 手順 1: `brew trust` を実行しないと `Refusing to load cask ... from untrusted tap` で止まる（新しい Homebrew）。実行すればインストールが終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンで macOS 11 以降の Mac で入る（Intel の Mac では `depends_on arch: :arm64`、macOS 10.15 以前では `depends_on macos: ">= :big_sur"` で断られる）
 - 手順 2: `com.apple.quarantine` の属性がある
 - 手順 3: Gatekeeper のダイアログ（開発元を確かめられない・壊れている、など）が出て開かない（今の macOS の振る舞いの確かめ。ここで開いてしまうときは、cask とマニュアルの手順を見直す）
 - 手順 4: 2 回目の `xattr -l` に `com.apple.quarantine` が出ない
@@ -699,10 +699,10 @@ cask の `binary` で `wedt` が PATH に入り、本物の `open` とアプリ�
 
 操作
 1. GitHub のリリースのページ（`https://github.com/cocoiti/with-editor/releases`）を、サインインしていないブラウザ（プライベートウィンドウ）で開く
-2. `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`（tap 済みなら `brew update`）のあと `brew install --cask with-editor@rc` を実行する
+2. `brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`（tap 済みなら `brew update`）のあと `brew trust --cask cocoiti/with-editor/with-editor@rc`（古い Homebrew では飛ばす）と `brew install --cask with-editor@rc` を実行する
 3. caveats の `xattr -dr com.apple.quarantine /Applications/with-editor.app` を実行し、新しいターミナルで `wedt --version` を実行してから、Finder で `/Applications/with-editor.app` をダブルクリックする
 4. アプリを終了し、`with-editor@rc` を入れたまま `brew install --cask with-editor` を実行する
-5. `brew uninstall --cask with-editor@rc` のあと `brew install --cask with-editor` を実行し、quarantine を外して `wedt --version` を実行する
+5. `brew uninstall --cask with-editor@rc` のあと `brew trust --cask cocoiti/with-editor/with-editor`（信頼済みなら不要）と `brew install --cask with-editor` を実行し、quarantine を外して `wedt --version` を実行する
 6. `git -C <リポジトリ> log --oneline -3 origin/main -- Casks/` を実行する
 
 期待する結果
