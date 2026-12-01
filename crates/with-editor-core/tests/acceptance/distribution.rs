@@ -265,7 +265,7 @@ fn app_132_cask_has_version_sha256_url_app_arch_and_quarantine_caveat() -> anyho
             "url \"https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_#{version}_aarch64.dmg\"".to_owned(),
             "app \"with-editor.app\"".to_owned(),
             "depends_on arch: :arm64".to_owned(),
-            "depends_on macos: \">= :big_sur\"".to_owned(),
+            "depends_on macos: :big_sur".to_owned(),
             "conflicts_with cask: \"with-editor@rc\"".to_owned(),
         ],
     );
@@ -306,7 +306,7 @@ fn app_161_rc_cask_has_tag_version_app_version_dmg_and_conflicts() -> anyhow::Re
             "url \"https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_0.1.0_aarch64.dmg\"".to_owned(),
             "app \"with-editor.app\"".to_owned(),
             "depends_on arch: :arm64".to_owned(),
-            "depends_on macos: \">= :big_sur\"".to_owned(),
+            "depends_on macos: :big_sur".to_owned(),
             "conflicts_with cask: \"with-editor\"".to_owned(),
         ],
     );

@@ -421,7 +421,7 @@ pub fn cask(tag: &str, sha256: &str) -> Result<(CaskKind, String), CaskError> {
 
   conflicts_with cask: "{conflicts}"
   depends_on arch: :arm64
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "with-editor.app"
   binary "#{{appdir}}/with-editor.app/Contents/Resources/bin/wedt"

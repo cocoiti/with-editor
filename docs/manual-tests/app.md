@@ -667,7 +667,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 7. `brew uninstall --cask with-editor` を実行する
 
 期待する結果
-- 手順 1: `brew trust` を実行しないと `Refusing to load cask ... from untrusted tap` で止まる（新しい Homebrew）。実行すればインストールが終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンで macOS 11 以降の Mac で入る（Intel の Mac では `depends_on arch: :arm64`、macOS 10.15 以前では `depends_on macos: ">= :big_sur"` で断られる）
+- 手順 1: `brew trust` を実行しないと `Refusing to load cask ... from untrusted tap` で止まる（新しい Homebrew）。実行すればインストールが終わり、caveats に署名・公証をしていないことと `xattr -dr com.apple.quarantine /Applications/with-editor.app` の手順が出る。Apple シリコンで macOS 11 以降の Mac で入る（Intel の Mac では `depends_on arch: :arm64`、macOS 10.15 以前では `depends_on macos: :big_sur` で断られる）
 - 手順 2: `com.apple.quarantine` の属性がある
 - 手順 3: Gatekeeper のダイアログ（開発元を確かめられない・壊れている、など）が出て開かない（今の macOS の振る舞いの確かめ。ここで開いてしまうときは、cask とマニュアルの手順を見直す）
 - 手順 4: 2 回目の `xattr -l` に `com.apple.quarantine` が出ない
