@@ -1,8 +1,10 @@
 # with-editor のマニュアル
 
+> これは英語の版 [README.md](../en/README.md) の翻訳です。英語の版が正で、食い違うときは英語の版に合わせます。
+
 with-editor は、あなたが macOS のアプリで開いて編集している文書を、AI エージェント（Claude Code など）が MCP のツールで同時に読み書きできるエディタです。エージェントの編集は誰が書いたか分かる形で画面に出て、1 件ずつ取り消せます。
 
-このマニュアルは使う人向けです。開発の手順は [README](../../../README.md)、細かい振る舞いは [SPEC](../../spec/README.md)、変更の履歴は [CHANGELOG](../../../CHANGELOG.md) にあります。
+このマニュアルは使う人向けです。開発の手順は [開発の仕方](../../development.md)、細かい振る舞いは [SPEC](../../spec/README.md)、変更の履歴は [CHANGELOG](../../../CHANGELOG.md) にあります。
 
 English: [with-editor manual](../en/README.md)
 

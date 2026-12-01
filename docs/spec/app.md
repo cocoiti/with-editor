@@ -41,7 +41,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - アプリのアイコンは、macOS のアプリのアイコンの角丸の正方形の地に、太い字の「WE」の二文字を置いたロゴにする。「we」（私たち）は、人間とエージェントが一緒に書くことを表す
 - W と E は別の色にする。片方はエージェントの色（[agent-edits.md](agent-edits.md) の「エージェントの色」の並び）の 1 色を使い、人間とエージェントの二人が書くことを色で分ける。白の地（ダークの背景でも縁が見える薄い灰色の線で囲む）に、端と角の丸い太い線の字で、W を墨の色 `#111827`（人間）、E をエージェントの色の紫 `#9333ea` にする（比べた 3 案から人間が選んだ案）
 - 16px（Finder のリストの表示など小さく出るところ）でも「WE」と読め、ライトとダークのどちらの外観の背景の上でも地と字が見分けられる
-- アイコンの元はリポジトリの SVG `src-tauri/icons/icon.svg` で、各サイズの PNG と `icon.icns`（`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたもの）は `npx tauri icon src-tauri/icons/icon.svg` で元から作る。作り直す手順は `README.md` の開発の節に書く
+- アイコンの元はリポジトリの SVG `src-tauri/icons/icon.svg` で、各サイズの PNG と `icon.icns`（`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたもの）は `npx tauri icon src-tauri/icons/icon.svg` で元から作る。作り直す手順は `docs/development.md` に書く
 - アプリのバンドルの `Contents/Resources/icon.icns` がこのアイコンで、`Info.plist` の `CFBundleIconFile` がそれを指す。Finder・Dock・アプリの切り替え（Cmd+Tab）・メニューの「with-editor について」の枠・DMG の中の `with-editor.app` に、このアイコンが出る。Homebrew の cask で入れたアプリも同じ
 
 #### 版とタグ
@@ -89,11 +89,12 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - 文言は言語によって変えない（英語の文だけ。上の「表示の言語」の表には入れない）
 
 #### マニュアル
-利用者向けの使い方は、リポジトリの `docs/manual/` に日本語（`docs/manual/ja/`）と英語（`docs/manual/en/`）のマニュアルとして置く。SPEC と ADR は訳さない（日本語だけ）。
+利用者向けの使い方は、リポジトリの `docs/manual/` に英語（`docs/manual/en/`）を正、日本語（`docs/manual/ja/`）を翻訳としたマニュアルとして置く。リポジトリの `README.md`（英語が正）と `README.ja.md`（翻訳）も同じ形にする。SPEC・ADR・開発の仕方（`docs/development.md`）は訳さない（日本語だけ）。
 
-- 日本語と英語のマニュアルは同じページの構成にする。どちらのフォルダにも同じ名前のページ（`README.md` と、はじめに・入れ方・MCP の接続・チャットとイベントの流れ・Claude Code のフック・設定とデータ・トラブルの対処の各ページ）を置き、各ページは同じ節の並びで同じ手順を書く。目次（各フォルダの `README.md`）は同じページを同じ順に並べ、もう一方の言語のマニュアルへのリンクを持つ
+- 日本語と英語のマニュアルは同じページの構成にする。どちらのフォルダにも同じ名前のページ（`README.md` と、はじめに・入れ方・MCP の接続・チャットとイベントの流れ・Claude Code のフック・設定とデータ・トラブルの対処の各ページ）を置き、各ページは同じ節の並びで同じ手順を書く。目次（各フォルダの `README.md`）は同じページを同じ順に並べ、もう一方の言語のマニュアルへのリンクを持つ。日本語の各ページは、先頭（見出しの次）に翻訳であることと、元の英語の同じ名前のページへのリンクを書く
 - コマンド `wedt`（上の「コマンド（wedt）」）は、両方の言語のマニュアルの「インストール」に PATH への入れ方（cask で入ること、DMG で入れたときの `ln -s` の手順）を、「はじめに」に使い方（`wedt [ファイル|フォルダ ...]`、引数なしで起動だけ、`--help`・`--version`）を書く
-- リポジトリの `README.md` の先頭（最初の節の見出しより前）から、英語（English）と日本語の両方のマニュアルの目次を指す
+- リポジトリの `README.md` と `README.ja.md` の先頭（最初の節の見出しより前）から、英語（English）と日本語の両方のマニュアルの目次と、もう一方の言語の README を指す。利用者向けでない開発の手順は `docs/development.md` に置き、README からリンクする
+- MCP のサーバを使う AI エージェント向けのまとめは `docs/agents.md`（英語が正）と `docs/agents.ja.md`（翻訳。先頭に翻訳であることと、互いへのリンク）に置く。ツール名と引数は [mcp.md](mcp.md)・[chat.md](chat.md)・[table.md](table.md)・[comments.md](comments.md)・[agent-edits.md](agent-edits.md) と合わせる。`README.md` と `README.ja.md` は、先頭（最初の節の見出しより前）とエージェント向けの節からそこへリンクする
 - 英語のマニュアルに書く画面の名前（メニュー・項目・ボタン・ウィンドウ・欄の名前。「File」「Edit」「View」、「Save」「Don’t Save」「Cancel」、`Untitled` など）は、上の「表示の言語」の英語の表の文言にそろえる。日本語のマニュアルに書く画面の名前は日本語の表の文言にそろえる
 - 言語によって変えないもの（上の「表示の言語」の「言語によって変えないもの」。MCP のツールの結果とエラーの文、Claude Code のフックの理由の文など）は、英語のマニュアルでも日本語の文のまま引き、英語を選んで起動しても日本語の文が返ることを書く
 
@@ -582,8 +583,8 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-136**: 英語を選んで起動したとき、メニューの最上位が「with-editor」「File」「Edit」「View」「Window」「Help」の順に出て、アプリのメニューに「About with-editor」「Settings…」「Hide Others」「Quit with-editor」が出て、開始ウィンドウ・設定のウィンドウ・接続情報のウィンドウ・文書のウィンドウの文言と、未保存の文書を閉じるときのシートのボタン（「Save」「Don’t Save」「Cancel」）が英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-137**: 英語を選んで起動したとき、MCP の `read_document` で開いていない文書の ID を指すと、日本語を選んで起動したときと同じ `NOT_OPEN` のコードと同じ日本語の `message` のエラーが返り、開いている文書のパスで `POST /hooks/claude-code/pre-tool-use` に `Edit` を送ると、`permissionDecisionReason` が日本語を選んだときと同じ本文になる。新しく作った名称未設定の文書は、`list_documents` の `name` が `名称未設定` になり、ウィンドウのタイトルは `Untitled` になる
 - **APP-138**: 日本語を選んで起動したあとに、macOS の優先する言語の先頭を English にしたとき、起動している間のメニュー・画面の文言は日本語のままで、終了して起動し直すと英語で出る（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
-- **APP-139**: `docs/manual/ja/` と `docs/manual/en/` の Markdown のファイルの名前の集まりが同じで、両方に `README.md` があり、2 つの `README.md` の目次が同じページ（同じファイルの名前）を同じ順にリンクし、それぞれがもう一方の言語の `README.md` へのリンクを持つ。2 つのフォルダの各ページのリンクのうちリポジトリの中を指すもの（URL でないもの）は、どれもあるファイルを指す
-- **APP-140**: リポジトリの `README.md` の最初の `## ` の見出しより前に、`docs/manual/en/README.md` へのリンクと `docs/manual/ja/README.md` へのリンクがどちらもある
+- **APP-139**: `docs/manual/ja/` と `docs/manual/en/` の Markdown のファイルの名前の集まりが同じで、両方に `README.md` があり、2 つの `README.md` の目次が同じページ（同じファイルの名前）を同じ順にリンクし、それぞれがもう一方の言語の `README.md` へのリンクを持つ。日本語の各ページには、同じ名前の英語のページへのリンクがある。2 つのフォルダの各ページのリンクのうちリポジトリの中を指すもの（URL でないもの）は、どれもあるファイルを指す
+- **APP-140**: リポジトリの `README.md` と `README.ja.md` のどちらも、最初の `## ` の見出しより前に、`docs/manual/en/README.md` へのリンクと `docs/manual/ja/README.md` へのリンクがどちらもあり、`README.md` には `README.ja.md` へのリンク、`README.ja.md` には `README.md` へのリンクがある
 - **APP-141**: 配るビルド（`npx tauri build` で作った `with-editor.app`）を起動して開始ウィンドウが出たとき、`127.0.0.1:4445` への TCP の接続は拒まれ、アプリのプロセスが TCP で待ち受けているのは MCP のポート（既定 `39217`）だけになる。アプリの実行ファイルには WebDriver の口の処理が入っていない
 - **APP-142**: 開発用のビルドを `WITH_EDITOR_WEBDRIVER=1` を付けて起動して開始ウィンドウが出たとき、`127.0.0.1:4445` に WebDriver のセッションを作れ、そのセッションで開始ウィンドウの要素（「ファイルを開く」のボタン）を見つけられる。待ち受けているアドレスは `127.0.0.1` だけで、マシンの `127.0.0.1` 以外のアドレスの `4445` への接続は拒まれる。`4445` をほかのプログラムが使っている状態で起動したときも開始ウィンドウが出て、MCP の `list_documents` が成功する。`WITH_EDITOR_WEBDRIVER` を付けずに開発用のビルドを起動したときは、開始ウィンドウが出て MCP の `list_documents` が成功し、`127.0.0.1:4445` への接続は拒まれる
 - **APP-143**: Linux の Docker のイメージ（xvfb の仮想の画面の中）で開発用のビルドを `WITH_EDITOR_WEBDRIVER=1` を付けて起動したとき、プロセスは落ちずに動き続け、`127.0.0.1:4445` に WebDriver のセッションを作れ、そのセッションで開始ウィンドウの要素（「ファイルを開く」のボタン）を見つけられ、MCP の `list_documents` が成功して 0 件を返す
