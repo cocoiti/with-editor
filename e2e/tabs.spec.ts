@@ -1073,6 +1073,32 @@ test("AGENT-041: b.md を選んでいる間にセッション A・B がこの順
   await expect(tab(page, "a.md")).toHaveAccessibleName(/エージェントの編集あり/);
 });
 
+test("AGENT-058: claude-code が a.md・b.md の両方を編集すると、両タブの強調とカーソル、a.md のタブの丸、どちらのタブを選んでいるときの下端の印の色も同じになる", async ({
+  page,
+}) => {
+  const { fake, a, b } = await twoTabsWithB(page);
+  await emitEvent(page, "agent-session-started", session("s1", "claude-code", 1));
+  await fake.agentEdit(a, 0, 0, "エーの文", editRecord("e1", "s1", "claude-code"));
+  await fake.agentEdit(b, 0, 0, "ビーの文", editRecord("e2", "s1", "claude-code"));
+
+  // b.md を選んでいる間。
+  await expect.poll(() => tabMark(page, "a.md").then((m) => m?.color)).toBe(rgb(BLUE));
+  await expect(presenceMark(page, "claude-code")).toHaveCSS("color", rgb(BLUE));
+  await expect(highlight(page, "ビーの文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(editor(page).getByText("claude-code", { exact: true })).toHaveCSS(
+    "background-color",
+    rgb(BLUE),
+  );
+
+  await selectTab(page, "a.md", "エーの文");
+  await expect(presenceMark(page, "claude-code")).toHaveCSS("color", rgb(BLUE));
+  await expect(highlight(page, "エーの文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(editor(page).getByText("claude-code", { exact: true })).toHaveCSS(
+    "background-color",
+    rgb(BLUE),
+  );
+});
+
 test("AGENT-042: 丸が出ている状態で claude-code のセッションが終わっても丸は残り、a.md を選ぶと消える", async ({
   page,
 }) => {

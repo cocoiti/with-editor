@@ -2190,7 +2190,7 @@ async fn mcp_092_hook_script_reads_all_of_a_large_input_before_passing() -> anyh
 }
 
 #[tokio::test]
-async fn mcp_063_agent_014_015_hook_queries_do_not_start_sessions_nor_shift_colors()
+async fn mcp_063_agent_014_hook_queries_do_not_start_sessions_nor_shift_colors()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let a = server.open("a.md", "一\n")?;
