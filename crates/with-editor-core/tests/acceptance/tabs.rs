@@ -1,7 +1,7 @@
 //! 受け入れテスト: `docs/spec/app.md` の「タブ」と、タブで読み替える `files.md` の「開く」「閉じる」の本体の側。
 //!
 //! タブの並び・選んでいるタブ・最後に前面にあった文書のウィンドウは本体の `with_editor_core::tabs::Tabs` が持つ
-//! （docs/adr/2026-11-29-tabs-address-documents-by-id.md）。ここでは次のように読み替える。
+//! （docs/adr/2026-12-01-agent-color-by-name.md）。ここでは次のように読み替える。
 //!
 //! - 「開く」（Cmd+O・新規作成）: `DocumentWindows::open` で文書を開き、その文書の ID を `Tabs::place` に置く
 //! - 「タブを押す」: `Tabs::select`。「Ctrl+Tab・Cmd+Shift+]」「Ctrl+Shift+Tab・Cmd+Shift+[」: `Tabs::step`。

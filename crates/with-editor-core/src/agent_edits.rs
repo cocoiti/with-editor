@@ -59,6 +59,9 @@ impl EditTool {
 /// アプリの外の編集のエージェントの名前（`docs/spec/agent-edits.md` の「アプリの外の編集」）。
 pub const EXTERNAL_AGENT_NAME: &str = "アプリの外";
 
+/// アプリの外の編集の色（`docs/spec/agent-edits.md` の「エージェントの色」）。並びの割り当てには数えない。
+pub const EXTERNAL_COLOR: &str = "#4b5563";
+
 /// 編集した側（呼び出したセッション）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
@@ -66,6 +69,8 @@ pub struct Editor {
     pub session_id: Option<String>,
     /// エージェントの名前（番号を含む）。
     pub name: String,
+    /// エージェントの色（名前のもとに割り当てた色。アプリの外の編集は [`EXTERNAL_COLOR`]）。
+    pub color: &'static str,
 }
 
 impl Editor {
@@ -74,6 +79,7 @@ impl Editor {
         Self {
             session_id: None,
             name: EXTERNAL_AGENT_NAME.to_owned(),
+            color: EXTERNAL_COLOR,
         }
     }
 }
@@ -116,6 +122,7 @@ impl AgentEdit {
             edit_id: self.id.clone(),
             session_id: self.editor.session_id.clone(),
             agent_name: self.editor.name.clone(),
+            color: self.editor.color,
             at: rfc3339(self.at),
             tool: self.tool.as_str(),
             external: self.tool == EditTool::ExternalChange,
@@ -135,6 +142,8 @@ pub struct AgentEditPayload {
     /// 編集したセッション。セッションの外からの呼び出しなら `None`。
     pub session_id: Option<String>,
     pub agent_name: String,
+    /// エージェントの色（`#rrggbb`）。画面はこの色で強調し、自分では割り当てない。
+    pub color: &'static str,
     /// 編集を入れた時刻（RFC 3339・UTC）。画面がローカルの時刻に直す。
     pub at: String,
     pub tool: &'static str,
@@ -155,6 +164,8 @@ pub struct AgentSessionPayload {
     pub session_id: String,
     /// エージェントの名前（番号を含む）。
     pub name: String,
+    /// エージェントの色（`#rrggbb`。名前のもとに割り当てた色）。
+    pub color: &'static str,
     /// 始まった時刻（RFC 3339・UTC）。
     pub started_at: String,
 }
@@ -164,6 +175,7 @@ impl From<&Session> for AgentSessionPayload {
         Self {
             session_id: session.id.clone(),
             name: session.name.clone(),
+            color: session.color,
             started_at: rfc3339(session.started_at),
         }
     }
@@ -311,10 +323,11 @@ mod tests {
     }
 
     #[test]
-    fn session_payload_has_id_name_and_start_time() {
+    fn session_payload_has_id_name_color_and_start_time() {
         let session = Session {
             id: "s1".into(),
             name: "claude-code #2".into(),
+            color: "#dc2626",
             started_at: UNIX_EPOCH,
         };
 
@@ -323,6 +336,7 @@ mod tests {
             AgentSessionPayload {
                 session_id: "s1".into(),
                 name: "claude-code #2".into(),
+                color: "#dc2626",
                 started_at: "1970-01-01T00:00:00.000Z".into(),
             }
         );

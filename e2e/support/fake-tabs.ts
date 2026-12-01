@@ -4,6 +4,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { editColor } from "./fake-agent-colors";
 import type { AgentEditRecord } from "./fake-canonical";
 import { emitEvent, type IpcHandlers, mockIpc } from "./mock-ipc";
 
@@ -74,7 +75,7 @@ class FakeDocument {
 
 /**
  * タブのある文書のウィンドウ（ラベル `window-1`）の本体を Node の側で模したもの（docs/spec/app.md の「タブ」・
- * docs/adr/2026-11-29-tabs-address-documents-by-id.md）。
+ * docs/adr/2026-12-01-agent-color-by-name.md）。
  *
  * - タブの並びと選んでいるタブを持ち、変えたら `document-tabs` を送る。画面からの `tab_select`・`tab_select_number`・
  *   `tab_step`・`tab_close` は SPEC の「選ぶ・切り替える」「閉じる」のとおりに並びを変える
@@ -308,7 +309,14 @@ export class FakeTabs {
       toBase64(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(d.text, at, assoc)));
     const start = encode(index, 0);
     const end = insert === "" ? start : encode(index + insert.length, -1);
-    const edit: AgentEditRecord = { ...record, deletedText, insertedText: insert, start, end };
+    const edit: AgentEditRecord = {
+      ...record,
+      color: editColor(record),
+      deletedText,
+      insertedText: insert,
+      start,
+      end,
+    };
     await this.outgoing;
     await emitEvent(this.requirePage(), "agent-edit-added", { documentId: id, ...edit });
     return edit;

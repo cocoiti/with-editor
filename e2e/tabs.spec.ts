@@ -7,6 +7,10 @@ import {
   waitForEditorSettled,
 } from "./support/editor-scroll";
 import { emitEvent } from "./support/mock-ipc";
+import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // 文書のウィンドウのタブ（docs/spec/app.md の「タブ」）と、タブで読み替える editor.md・files.md・sync.md・
 // agent-edits.md の条件の、画面の側の受け入れテスト。
@@ -24,7 +28,6 @@ test.use({ viewport: { width: WIDTH, height: HEIGHT } });
 
 const BLUE = "#2563eb";
 const RED = "#dc2626";
-const GREEN = "#16a34a";
 
 function rgb(hex: string, alpha?: number): string {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -103,6 +106,7 @@ function session(sessionId: string, name: string, minute: number) {
   return {
     sessionId,
     name,
+    color: agentColor(name),
     startedAt: `2026-11-28T00:${String(minute).padStart(2, "0")}:00.000Z`,
   };
 }
@@ -641,7 +645,7 @@ test("AGENT-013: エージェントの編集がある文書のタブを閉じて
   ).toBeVisible();
 });
 
-test("AGENT-029・AGENT-015: タブ a.md・b.md を開いた後にセッション A・B を始めると、どちらのタブでも A に #2563eb、B に #dc2626 が付く。B が終わって同じ名前の C を始めると C には #16a34a が付く", async ({
+test("AGENT-029・AGENT-056: タブ a.md・b.md を開いた後にセッション A・B を始めると、どちらのタブでも A に #2563eb、B に #dc2626 が付く。B が終わって同じ名前の C を始めると、どちらのタブでも C には B と同じ #dc2626 が付く", async ({
   page,
 }) => {
   const fake = await openTabs(
@@ -668,13 +672,13 @@ test("AGENT-029・AGENT-015: タブ a.md・b.md を開いた後にセッショ�
   await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(RED));
   await expect(highlight(page, "ビーの文")).toHaveCSS("background-color", rgb(RED, 0.18));
 
-  // AGENT-015: 終わったセッションの色は使い直さない。
+  // AGENT-056: 同じ名前のもとで接続し直したセッションには、前と同じ色を付ける。
   await emitEvent(page, "agent-session-ended", session("sb", "agent-b", 2));
   await expect(statusBar(page).getByText("agent-b", { exact: true })).toHaveCount(0);
   await emitEvent(page, "agent-session-started", session("sc", "agent-b", 3));
-  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(GREEN));
+  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(RED));
   await selectTab(page, "a.md", "エー");
-  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(GREEN));
+  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(RED));
   await expect(presenceMark(page, "agent-a")).toHaveCSS("color", rgb(BLUE));
 });
 
@@ -1063,7 +1067,7 @@ test("AGENT-041: b.md を選んでいる間にセッション A・B がこの順
   await page.mouse.move(WIDTH / 2, HEIGHT / 2);
 
   await fake.agentEdit(a, 0, 0, "ビーの文", editRecord("eb", "sb", "agent-b"));
-  // B はこの文書で 2 番目に始まったセッションなので #dc2626。
+  // B は 2 番目に色を割り当てた名前のもとなので #dc2626。
   await expect.poll(() => tabMark(page, "a.md").then((m) => m?.color)).toBe(rgb(RED));
   expect(await hoverTabMark(page, "a.md")).toBe("agent-b が編集しました");
   await expect(tab(page, "a.md")).toHaveAccessibleName(/エージェントの編集あり/);

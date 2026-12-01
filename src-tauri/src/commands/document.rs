@@ -4,7 +4,7 @@
 //! （`docs/adr/2026-11-28-window-sync-over-ipc.md`）。画面→本体は [`document_sync`] の本文にバイト列を
 //! そのまま入れ、本体→画面は [`document_sync_connect`] で受け取った Channel でバイト列のまま送る。
 //! どの文書かは文書の ID（引数 `documentId`、[`document_sync`] はヘッダ [`DOCUMENT_ID_HEADER`]）で決め、
-//! 呼んだウィンドウのタブの文書でなければ断る（`docs/adr/2026-11-29-tabs-address-documents-by-id.md`）。
+//! 呼んだウィンドウのタブの文書でなければ断る（`docs/adr/2026-12-01-agent-color-by-name.md`）。
 
 use std::{path::Path, sync::Arc};
 use with_editor_core::i18n::{t, tf};

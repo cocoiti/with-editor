@@ -1181,10 +1181,12 @@ impl WithEditorServer {
             Some(session) => Editor {
                 session_id: Some(session.id),
                 name: session.name,
+                color: session.color,
             },
             None => Editor {
                 session_id: None,
                 name: crate::session::DEFAULT_AGENT_NAME.to_owned(),
+                color: self.sessions.color_for(crate::session::DEFAULT_AGENT_NAME),
             },
         }
     }

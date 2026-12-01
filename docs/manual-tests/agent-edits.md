@@ -29,15 +29,16 @@ SPEC: [docs/spec/agent-edits.md](../spec/agent-edits.md)。アプリの文書の
 - `追加の文` の直後に幅 2px の青い縦の線が出て、その上に青い背景に白い文字の `claude-code` の札が出る（AGENT-017）
 - 強調の上にポインタを置くと、`claude-code · {今の時刻 HH:MM} · insert_text` と「確認済みにする」「取り消す」が出る（AGENT-002・AGENT-018）。「取り消す」は押せる（押すのは下の AGENT-005 で確かめる）
 
-## AGENT-003・MCP-016: 2 つのエージェントの色と名前
+## AGENT-057・MCP-016: 同じ名前の 2 つのエージェントの色と名前
 
 操作
 1. AGENT-001 のあと、2 つ目のターミナルでも Claude Code を起動し、`list_documents` を呼ばせる
 2. 2 つ目の Claude Code から `insert_text` で `before: "二"`・`text: "別の文"` を呼ばせる
 
 期待する結果
-- 手順 1 のあと、下端の欄に `● claude-code`（青）・`● claude-code #2`（赤）がこの順に並ぶ
-- 手順 2 のあと、`別の文` が薄い赤の背景で強調され、その直後に赤いカーソルと `claude-code #2` の札が出る。1 つ目の `追加の文` の青い強調とカーソルはそのまま残る
+- 手順 1 のあと、下端の欄に `● claude-code`・`● claude-code #2` がこの順に並び、どちらの `●` も青（名前のもとが同じなので同じ色）
+- 手順 2 のあと、`別の文` が薄い青の背景で強調され、その直後に青いカーソルと `claude-code #2` の札が出る。1 つ目の `追加の文` の青い強調と `claude-code` の札のカーソルはそのまま残る
+- 名前のもとの違うエージェント（Codex CLI など。`clientInfo.name` が `claude-code` でないもの）を接続して編集させると、その印・強調・カーソルは赤になる（AGENT-003）
 
 ## AGENT-020: 編集の一覧を出す・隠す
 
@@ -76,8 +77,8 @@ SPEC: [docs/spec/agent-edits.md](../spec/agent-edits.md)。アプリの文書の
 1. 2 つ目の Claude Code を終える（`/exit`）。下端から名前が消えないときは、設定の待ち時間（MCP のセッションの終わり。docs/spec/mcp.md）まで待つ
 
 期待する結果
-- 下端の欄から `claude-code #2` が消え、赤いカーソルと札が消える
-- `別の文` の赤い強調と、一覧の行は残る
+- 下端の欄から `claude-code #2` が消え、`claude-code #2` の札のカーソルが消える
+- `別の文` の青い強調と、一覧の行は残る
 
 ## AGENT-049・AGENT-050: 編集が入ったときの VoiceOver の読み上げ
 

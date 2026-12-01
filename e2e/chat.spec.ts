@@ -1,5 +1,9 @@
 import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { emitEvent, mockIpc } from "./support/mock-ipc";
+import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // チャットのウィンドウ（docs/spec/chat.md の「チャットのウィンドウ」）の画面の受け入れテスト。
 // 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `chat`）、本体（チャットの履歴・送信・接続の数・打ちかけの
@@ -151,6 +155,7 @@ class FakeChat {
     await this.broadcast("agent-session-started", {
       sessionId,
       name,
+      color: agentColor(name),
       startedAt: "2026-11-29T01:00:00.000Z",
     });
   }

@@ -19,14 +19,14 @@ const names = (store: ReturnType<typeof createAgentEditsStore>) =>
   store.connected().map((a) => [a.name, a.color]);
 
 describe("createAgentEditsStore の接続中のエージェント", () => {
-  it("開く前に始まっていたセッションに、始まった順に先に色を割り当てる（AGENT-016）", () => {
+  it("開く前に始まっていたセッションを、始まった順に先に並べ、本体が付けた色を使う（AGENT-016）", () => {
     const { store } = docs();
     // load の前に届いた C。
-    store.sessionStarted(session("c", "C", "2026-11-28T00:03:00.000Z"));
+    store.sessionStarted(session("c", "C", "2026-11-28T00:03:00.000Z", "#16a34a"));
     store.load({
       sessions: [
-        session("b", "B", "2026-11-28T00:02:00.000Z"),
-        session("a", "A", "2026-11-28T00:01:00.000Z"),
+        session("b", "B", "2026-11-28T00:02:00.000Z", "#dc2626"),
+        session("a", "A", "2026-11-28T00:01:00.000Z", "#2563eb"),
       ],
       edits: [],
     });
@@ -38,20 +38,36 @@ describe("createAgentEditsStore の接続中のエージェント", () => {
     ]);
   });
 
-  it("終わったセッションを消し、同じ名前の新しいセッションには次の色を付ける（AGENT-015）", () => {
+  it("終わったセッションを消し、同じ名前のもとの新しいセッションは本体が付けた同じ色で出す（AGENT-056・AGENT-057）", () => {
     const { store } = docs();
     store.load({ sessions: [], edits: [] });
-    store.sessionStarted(session("a", "A"));
-    store.sessionStarted(session("b", "B"));
-    store.sessionEnded(session("b", "B"));
-    store.sessionStarted(session("c", "B"));
+    store.sessionStarted(session("a", "claude-code", undefined, "#2563eb"));
+    store.sessionStarted(session("b", "claude-code #2", undefined, "#2563eb"));
+    store.sessionEnded(session("a", "claude-code", undefined, "#2563eb"));
+    store.sessionStarted(session("c", "codex", undefined, "#dc2626"));
+    store.sessionStarted(session("d", "claude-code", undefined, "#2563eb"));
     // 終わったあとに遅れて届いた始まりは入れない。
-    store.sessionStarted(session("b", "B"));
+    store.sessionStarted(session("a", "claude-code", undefined, "#2563eb"));
 
     expect(names(store)).toEqual([
-      ["A", "#2563eb"],
-      ["B", "#16a34a"],
+      ["claude-code #2", "#2563eb"],
+      ["codex", "#dc2626"],
+      ["claude-code", "#2563eb"],
     ]);
+  });
+
+  it("編集の色とカーソルの色は本体が付けた色で、アプリの外の編集は灰色", () => {
+    const { text, store } = docs("一\n");
+    store.load({ sessions: [session("s1", "codex", undefined, "#dc2626")], edits: [] });
+
+    store.editAdded(agentEdit(text, 2, 0, "追加", { agentName: "codex", color: "#dc2626" }));
+    store.editAdded(agentEdit(text, 0, 0, "外", { sessionId: null, external: true }));
+
+    expect(store.edits().map((e) => [e.agentName, e.color])).toEqual([
+      ["アプリの外", "#4b5563"],
+      ["codex", "#dc2626"],
+    ]);
+    expect(store.cursors().map((c) => c.color)).toEqual(["#dc2626"]);
   });
 
   it("変わったら知らせる", () => {

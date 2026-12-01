@@ -1,6 +1,10 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type AgentEditRecord, FakeCanonical } from "./support/fake-canonical";
 import { emitEvent } from "./support/mock-ipc";
+import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // エージェントの編集の見え方（docs/spec/agent-edits.md の「エージェントの色」「接続中のエージェント」「カーソル」
 // 「強調」「編集の一覧」）の、文書のウィンドウの側の受け入れテスト。
@@ -43,6 +47,7 @@ test.use({ timezoneId: "Asia/Tokyo" });
 interface SessionPayload {
   sessionId: string;
   name: string;
+  color: string;
   startedAt: string;
 }
 
@@ -50,6 +55,7 @@ function session(sessionId: string, name: string, minute: number): SessionPayloa
   return {
     sessionId,
     name,
+    color: agentColor(name),
     startedAt: `2026-11-28T00:${String(minute).padStart(2, "0")}:00.000Z`,
   };
 }
@@ -260,7 +266,39 @@ test("AGENT-002: AGENT-001 の強調の上にポインタを置いたとき、cl
   await expect(page.getByRole("button", { name: "取り消す", exact: true })).toBeVisible();
 });
 
-test("AGENT-003: 2 つのエージェントが同じ文書を編集したとき、それぞれの強調とカーソルが別の色で出る", async ({
+test("AGENT-003: 名前のもと（clientInfo.name）の違う 2 つのエージェントが同じ文書を編集したとき、それぞれの強調とカーソルが別の色で出る", async ({
+  page,
+}) => {
+  const canonical = new FakeCanonical("一\n二\n三\n");
+  await openWindow(page, canonical);
+  await emitEvent(page, SESSION_STARTED, session("s1", "claude-code", 1));
+  await emitEvent(page, SESSION_STARTED, session("s2", "codex", 2));
+  await agentEdit(page, canonical, {
+    index: canonical.content().length,
+    insert: "追加の文",
+    editId: "e1",
+    sessionId: "s1",
+    agentName: "claude-code",
+  });
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("二"),
+    insert: "別の文",
+    editId: "e2",
+    sessionId: "s2",
+    agentName: "codex",
+  });
+
+  await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(highlight(page, "別の文")).toHaveCSS("background-color", rgb(RED, 0.18));
+  await expect(cursorLine(page, "claude-code")).toHaveCSS("background-color", rgb(BLUE));
+  await expect(cursorLine(page, "codex")).toHaveCSS("background-color", rgb(RED));
+  await expect(cursorLabel(page, "claude-code")).toHaveCSS("background-color", rgb(BLUE));
+  await expect(cursorLabel(page, "codex")).toHaveCSS("background-color", rgb(RED));
+  expect(await aroundCursor(page, "claude-code")).toEqual({ before: "追加の文", after: "" });
+  expect(await aroundCursor(page, "codex")).toEqual({ before: "別の文", after: "二" });
+});
+
+test("AGENT-057: claude-code のセッションが 2 つ同時にあり、それぞれが編集したとき、下端の claude-code と claude-code #2 の印、強調、カーソルが同じ色で、札が claude-code と claude-code #2 になる。その後に始めた codex には #dc2626 が付く", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n三\n");
@@ -283,13 +321,18 @@ test("AGENT-003: 2 つのエージェントが同じ文書を編集したとき�
   });
 
   await expect(highlight(page, "追加の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
-  await expect(highlight(page, "別の文")).toHaveCSS("background-color", rgb(RED, 0.18));
+  await expect(highlight(page, "別の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
   await expect(cursorLine(page, "claude-code")).toHaveCSS("background-color", rgb(BLUE));
-  await expect(cursorLine(page, "claude-code #2")).toHaveCSS("background-color", rgb(RED));
+  await expect(cursorLine(page, "claude-code #2")).toHaveCSS("background-color", rgb(BLUE));
   await expect(cursorLabel(page, "claude-code")).toHaveCSS("background-color", rgb(BLUE));
-  await expect(cursorLabel(page, "claude-code #2")).toHaveCSS("background-color", rgb(RED));
+  await expect(cursorLabel(page, "claude-code #2")).toHaveCSS("background-color", rgb(BLUE));
   expect(await aroundCursor(page, "claude-code")).toEqual({ before: "追加の文", after: "" });
   expect(await aroundCursor(page, "claude-code #2")).toEqual({ before: "別の文", after: "二" });
+  await expect(presenceMark(page, "claude-code")).toHaveCSS("color", rgb(BLUE));
+  await expect(presenceMark(page, "claude-code #2")).toHaveCSS("color", rgb(BLUE));
+
+  await emitEvent(page, SESSION_STARTED, session("s3", "codex", 3));
+  await expect(presenceMark(page, "codex")).toHaveCSS("color", rgb(RED));
 });
 
 test("AGENT-008: 「確認済みにする」を押したとき、強調が消え、一覧の状態が 確認済み になり、「取り消す」はまだ押せる", async ({
@@ -405,8 +448,8 @@ test("AGENT-012: エージェントのセッションが終わったとき、そ
 
   await expect(statusBar(page).getByText("claude-code #2", { exact: true })).toHaveCount(0);
   await expect(cursorLabel(page, "claude-code #2")).toHaveCount(0);
-  // 強調と一覧の行は残る。
-  await expect(highlight(page, "別の文")).toHaveCSS("background-color", rgb(RED, 0.18));
+  // 強調と一覧の行は残る（claude-code #2 の色は claude-code と同じ）。
+  await expect(highlight(page, "別の文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
   await expect(side(page).getByRole("button").filter({ hasText: "別の文" })).toHaveCount(1);
   // 終わっていないエージェントはそのまま。
   await expect(statusBar(page).getByText("claude-code", { exact: true })).toBeVisible();
@@ -481,7 +524,7 @@ test("AGENT-014: エージェントが接続していないとき、文書のウ
   await expect(statusBar(page).getByText(NO_AGENT, { exact: true })).toBeVisible();
 });
 
-test("AGENT-015: 文書を開いている間にセッション 1〜9 をこの順に始めたとき、下端の印と強調の色が 1 番目は #2563eb、2 番目は #dc2626、3 番目は #16a34a、9 番目は #2563eb になる", async ({
+test("AGENT-055: アプリを起動してから clientInfo.name がそれぞれ違うセッション 1〜9 をこの順に始めたとき、下端の印と強調の色が 1 番目は #2563eb、2 番目は #dc2626、3 番目は #16a34a、9 番目は #2563eb になる", async ({
   page,
 }) => {
   const lines = Array.from({ length: 9 }, (_, i) => `行${i + 1}`);
@@ -520,35 +563,40 @@ test("AGENT-015: 文書を開いている間にセッション 1〜9 をこの�
   expect(await css(highlight(page, "文9"), "background-color")).toBe(rgb(BLUE, 0.18));
 });
 
-test("AGENT-015: 別の文書のウィンドウでセッション A・B を始め、B が終わった後に B と同じ名前のセッション C を始めたとき、C には #dc2626 ではなく #16a34a が付く", async ({
+test("AGENT-056: claude-code のセッション A が編集して終わった後に codex を始め、その後に名前の前後に空白のある claude-code のセッション B が編集したとき、B の下端の印・強調・カーソルが A と同じ #2563eb になり、codex は #dc2626 になる", async ({
   page,
 }) => {
   const canonical = new FakeCanonical("一\n二\n");
   await openWindow(page, canonical);
 
-  const a = session("sa", "agent-a", 1);
-  const b = session("sb", "agent-b", 2);
-  const c = session("sc", "agent-b", 3);
+  const a = session("sa", "claude-code", 1);
   await emitEvent(page, SESSION_STARTED, a);
-  await emitEvent(page, SESSION_STARTED, b);
-  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(RED));
-  await emitEvent(page, SESSION_ENDED, b);
-  await expect(statusBar(page).getByText("agent-b", { exact: true })).toHaveCount(0);
-
-  await emitEvent(page, SESSION_STARTED, c);
-  await expect(statusBar(page).getByText("agent-b", { exact: true })).toBeVisible();
-  await expect(presenceMark(page, "agent-b")).toHaveCSS("color", rgb(GREEN));
-  await expect(presenceMark(page, "agent-a")).toHaveCSS("color", rgb(BLUE));
-
-  // C の編集の強調も C の色になる。
   await agentEdit(page, canonical, {
     index: 1,
-    insert: "シーの文",
-    editId: "ec",
-    sessionId: "sc",
-    agentName: "agent-b",
+    insert: "エーの文",
+    editId: "ea",
+    sessionId: "sa",
+    agentName: "claude-code",
   });
-  await expect(highlight(page, "シーの文")).toHaveCSS("background-color", rgb(GREEN, 0.18));
+  await expect(highlight(page, "エーの文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await emitEvent(page, SESSION_ENDED, a);
+  await expect(statusBar(page).getByText("claude-code", { exact: true })).toHaveCount(0);
+
+  await emitEvent(page, SESSION_STARTED, session("sc", "codex", 2));
+  // 本体は名前の前後の空白を除いた claude-code を名前にして送る（MCP-030）。
+  await emitEvent(page, SESSION_STARTED, session("sb", "claude-code", 3));
+  await agentEdit(page, canonical, {
+    index: canonical.content().indexOf("二"),
+    insert: "ビーの文",
+    editId: "eb",
+    sessionId: "sb",
+    agentName: "claude-code",
+  });
+
+  await expect(presenceMark(page, "claude-code")).toHaveCSS("color", rgb(BLUE));
+  await expect(presenceMark(page, "codex")).toHaveCSS("color", rgb(RED));
+  await expect(highlight(page, "ビーの文")).toHaveCSS("background-color", rgb(BLUE, 0.18));
+  await expect(cursorLine(page, "claude-code")).toHaveCSS("background-color", rgb(BLUE));
 });
 
 test("AGENT-016: 文書を開く前にセッション A・B をこの順に始めていたとき、開いたウィンドウの下端に A・B の順に名前が出て、A に #2563eb、B に #dc2626 が付く。そのあと始めた C には #16a34a が付く", async ({

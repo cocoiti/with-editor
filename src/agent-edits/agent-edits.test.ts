@@ -8,7 +8,9 @@ import { AGENT_EDIT_ADDED, AGENT_SESSION_ENDED, AGENT_SESSION_STARTED } from "./
 import { REVERT_BLOCKED_MESSAGE } from "./actions";
 import { createTooltipContent } from "./decorations";
 import type { AgentEditsSnapshot } from "./store";
-import { agentEdit, session } from "./test-support";
+import { agentEdit, BLUE, session } from "./test-support";
+
+const RED = "#dc2626";
 
 const cleanups: (() => void)[] = [];
 
@@ -103,13 +105,16 @@ describe("createAgentEditsUi", () => {
     expect(view.posAtDOM(cursors(view)[0])).toBe(8);
   });
 
-  it("2 つのエージェントの強調とカーソルは別の色で出る（AGENT-003）", async () => {
+  it("名前のもとの違う 2 つのエージェントの強調とカーソルは、本体が付けた別の色で出る（AGENT-003）", async () => {
     const { text, view, send } = await setup("一\n二\n");
-    await send(AGENT_SESSION_STARTED, session("a", "claude-code"));
-    await send(AGENT_SESSION_STARTED, session("b", "claude-code #2"));
+    await send(AGENT_SESSION_STARTED, session("a", "claude-code", undefined, BLUE));
+    await send(AGENT_SESSION_STARTED, session("b", "codex", undefined, RED));
 
-    await send(AGENT_EDIT_ADDED, agentEdit(text, 0, 0, "A", { sessionId: "a" }));
-    await send(AGENT_EDIT_ADDED, agentEdit(text, 4, 0, "B", { sessionId: "b" }));
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 0, 0, "A", { sessionId: "a", color: BLUE }));
+    await send(
+      AGENT_EDIT_ADDED,
+      agentEdit(text, 4, 0, "B", { sessionId: "b", agentName: "codex", color: RED }),
+    );
 
     expect(highlights(view).map((h) => h.style.backgroundColor)).toEqual([
       "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))",
@@ -123,11 +128,14 @@ describe("createAgentEditsUi", () => {
 
   it("重なる範囲は新しい編集の強調を上にする", async () => {
     const { text, view, send } = await setup("");
-    await send(AGENT_SESSION_STARTED, session("a"));
-    await send(AGENT_SESSION_STARTED, session("b"));
+    await send(AGENT_SESSION_STARTED, session("a", "a", undefined, BLUE));
+    await send(AGENT_SESSION_STARTED, session("b", "b", undefined, RED));
 
-    await send(AGENT_EDIT_ADDED, agentEdit(text, 0, 0, "古い古い", { sessionId: "a" }));
-    await send(AGENT_EDIT_ADDED, agentEdit(text, 2, 0, "新", { sessionId: "b" }));
+    await send(
+      AGENT_EDIT_ADDED,
+      agentEdit(text, 0, 0, "古い古い", { sessionId: "a", color: BLUE }),
+    );
+    await send(AGENT_EDIT_ADDED, agentEdit(text, 2, 0, "新", { sessionId: "b", color: RED }));
 
     expect(highlights(view).map((h) => [h.textContent, h.style.backgroundColor])).toEqual([
       ["古い", "rgba(37, 99, 235, var(--agent-highlight-alpha, 0.18))"],
@@ -163,12 +171,12 @@ describe("createAgentEditsUi", () => {
   it("開く前に始まっていたセッションは、つないだときに始まった順に出る（AGENT-016）", async () => {
     const { statusBar, send } = await setup("", {
       sessions: [
-        session("b", "B", "2026-11-28T00:02:00.000Z"),
-        session("a", "A", "2026-11-28T00:01:00.000Z"),
+        session("b", "B", "2026-11-28T00:02:00.000Z", RED),
+        session("a", "A", "2026-11-28T00:01:00.000Z", BLUE),
       ],
       edits: [],
     });
-    await send(AGENT_SESSION_STARTED, session("c", "C"));
+    await send(AGENT_SESSION_STARTED, session("c", "C", undefined, "#16a34a"));
 
     const marks = Array.from(
       statusBar.querySelectorAll<HTMLElement>(".agent-presence-item"),

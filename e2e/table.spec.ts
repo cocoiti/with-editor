@@ -2,6 +2,10 @@ import { readFileSync } from "node:fs";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
+import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // 表の文書（docs/spec/table.md）の画面の側の受け入れテスト。
 // 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `window-1`）、本体（タブの並び・文書ごとの正本と同期）は
@@ -1021,6 +1025,7 @@ async function startSession(page: Page, sessionId: string, name: string, minute:
   await emitEvent(page, "agent-session-started", {
     sessionId,
     name,
+    color: agentColor(name),
     startedAt: `2026-11-28T00:${String(minute).padStart(2, "0")}:00.000Z`,
   });
 }

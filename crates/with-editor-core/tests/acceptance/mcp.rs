@@ -2226,10 +2226,18 @@ async fn mcp_063_agent_014_015_hook_queries_do_not_start_sessions_nor_shift_colo
         Err(broadcast::error::TryRecvError::Empty)
     ));
 
-    // AGENT-015: 問い合わせのあとに始めたセッションが 1 番目（色の数え方がずれない）。
+    // AGENT-055: 問い合わせのあとに始めたセッションが 1 番目の色（問い合わせは色を使わない）。
     let first = server.start_session("claude-code").await?;
     let second = server.start_session("claude-code").await?;
     assert_eq!(server.session_names(), ["claude-code", "claude-code #2"]);
+    let colors: Vec<_> = server
+        .mcp
+        .sessions()
+        .list()
+        .iter()
+        .map(|s| s.color)
+        .collect();
+    assert_eq!(colors, ["#2563eb", "#2563eb"]);
     let started: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
             SessionEvent::Started(session) => Some(session.id),

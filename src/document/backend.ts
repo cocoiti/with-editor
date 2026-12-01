@@ -183,7 +183,7 @@ export function toBytes(message: ArrayBuffer | ArrayLike<number>): Uint8Array {
 /**
  * Tauri の IPC で本体の同期の窓口と、文書 `documentId` についてやりとりする。画面→本体はコマンドの本文にバイト列を
  * そのまま入れ、本体→画面は Tauri の Channel でバイト列のまま受け取る（docs/adr/2026-11-28-window-sync-over-ipc.md）。
- * どの文書かは文書の ID で指す（docs/adr/2026-11-29-tabs-address-documents-by-id.md）。
+ * どの文書かは文書の ID で指す（docs/adr/2026-12-01-agent-color-by-name.md）。
  */
 export function tauriSyncTransport(documentId: string): SyncTransport {
   return {

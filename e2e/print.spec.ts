@@ -2,6 +2,10 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { FakeComments } from "./support/fake-comments";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
+import { agentColor, resetAgentColors } from "./support/fake-agent-colors";
+
+// 本体の色の割り当ては起動ごと。テストごとに起動し直したことにする。
+test.beforeEach(() => resetAgentColors());
 
 // 文書の印刷（docs/spec/editor.md の「プリント」）の、画面の側の受け入れテスト（EDIT-016〜EDIT-020・EDIT-022）。
 // 画面を Vite で起動し（入口は本番と同じ `/`、ラベル `window-1`）、本体（タブの並び・文書ごとの正本と同期）は
@@ -260,6 +264,7 @@ test("EDIT-017: エージェントの編集の強調とカーソル・コメン�
   await emitEvent(page, "agent-session-started", {
     sessionId: "s1",
     name: "claude-code",
+    color: agentColor("claude-code"),
     startedAt: "2026-11-28T00:01:00.000Z",
   });
   await fake.agentEdit(a, fake.content(a).length, 0, "エージェントの文\n", {
