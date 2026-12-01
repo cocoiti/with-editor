@@ -39,7 +39,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 
 #### アプリのアイコン
 - アプリのアイコンは、macOS のアプリのアイコンの角丸の正方形の地に、太い字の「WE」の二文字を置いたロゴにする。「we」（私たち）は、人間とエージェントが一緒に書くことを表す
-- W と E は別の色にする。片方はエージェントの色（[agent-edits.md](agent-edits.md) の「エージェントの色」の並び）の 1 色を使い、人間とエージェントの二人が書くことを色で分ける。字形と色の組は、比べた候補から人間が選んだ案にする（仮定: 選ぶまでは決まっていない）
+- W と E は別の色にする。片方はエージェントの色（[agent-edits.md](agent-edits.md) の「エージェントの色」の並び）の 1 色を使い、人間とエージェントの二人が書くことを色で分ける。白の地（ダークの背景でも縁が見える薄い灰色の線で囲む）に、端と角の丸い太い線の字で、W を墨の色 `#111827`（人間）、E をエージェントの色の紫 `#9333ea` にする（比べた 3 案から人間が選んだ案）
 - 16px（Finder のリストの表示など小さく出るところ）でも「WE」と読め、ライトとダークのどちらの外観の背景の上でも地と字が見分けられる
 - アイコンの元はリポジトリの SVG `src-tauri/icons/icon.svg` で、各サイズの PNG と `icon.icns`（`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたもの）は `npx tauri icon src-tauri/icons/icon.svg` で元から作る。作り直す手順は `README.md` の開発の節に書く
 - アプリのバンドルの `Contents/Resources/icon.icns` がこのアイコンで、`Info.plist` の `CFBundleIconFile` がそれを指す。Finder・Dock・アプリの切り替え（Cmd+Tab）・メニューの「with-editor について」の枠・DMG の中の `with-editor.app` に、このアイコンが出る。Homebrew の cask で入れたアプリも同じ
@@ -602,4 +602,4 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-156**: Homebrew の cask でアプリを入れて quarantine の属性を外したあと、新しいターミナルで `command -v wedt` が Homebrew の `bin` の `wedt` を指し、アプリが動いていて文書のウィンドウがあるときに、ある Markdown のファイルのあるフォルダで `wedt a.md` を実行すると、最後に前面にあった文書のウィンドウに `a.md` のタブができて選ばれ、`wedt .` を実行するとそのフォルダの新しいフォルダのウィンドウが開く。`brew uninstall --cask with-editor` のあとは `command -v wedt` が何も出さない（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-157**: リポジトリに `src-tauri/icons/icon.svg` があり、`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたファイルがすべて `src-tauri/icons/` にあり、各 PNG の幅と高さが名前のとおり（`32x32.png` は 32×32、`128x128.png` は 128×128、`128x128@2x.png` は 256×256）で、`icon.icns` に 16×16 と 512×512 の像が入っている
 - **APP-158**: APP-128 の DMG を開いたとき、その `with-editor.app` の `Contents/Resources/icon.icns` の中身がリポジトリの `src-tauri/icons/icon.icns` と同じで、`Info.plist` の `CFBundleIconFile` がそのファイル（`icon.icns` か拡張子を除いた `icon`）を指す
-- **APP-159**: DMG か Homebrew の cask で入れたアプリを、ライトとダークの外観のそれぞれで、Finder（アイコンの表示とリストの表示）・Dock・Cmd+Tab・「with-editor について」の枠で見たとき、角丸の正方形の地に色の違う「W」と「E」の二文字のアイコンが出て、16px のリストの表示でも「WE」と読める（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-159**: DMG か Homebrew の cask で入れたアプリを、ライトとダークの外観のそれぞれで、Finder（アイコンの表示とリストの表示）・Dock・Cmd+Tab・「with-editor について」の枠で見たとき、白の角丸の正方形の地に、墨の色の「W」と紫の「E」の二文字のアイコンが出て、16px のリストの表示でも「WE」と読める（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
