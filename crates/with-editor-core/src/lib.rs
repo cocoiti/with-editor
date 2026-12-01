@@ -4,6 +4,7 @@
 //! Tauri なしでビルドとテストができるようにする（`docs/adr/2026-12-01-ci-on-github-hosted-runners.md`）。
 
 pub mod agent_edits;
+pub mod build;
 pub mod chat;
 pub mod clock;
 pub mod closing;

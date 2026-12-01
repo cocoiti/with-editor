@@ -3,7 +3,7 @@
 //! 起動のとき、設定ファイル・ウィンドウの記録・最近使った項目の記録・控えを読む前に [`resolve`] で使うフォルダを決める。
 //! 引き継ぐときは親のフォルダの一時のフォルダにすべて写してから名前を変え、以前のデータのフォルダは消さず書き換えない。
 
-use crate::i18n::tf;
+use crate::{build::BuildKind, i18n::tf};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -59,6 +59,22 @@ pub fn resolve(app_data: &Path, legacy: &Path) -> DataDir {
             path: legacy.to_owned(),
             migration_error: Some(e),
         },
+    }
+}
+
+/// `build` のビルドが使うアプリのデータのフォルダを決める。
+///
+/// 配るビルドは [`resolve`] で以前のデータのフォルダ（`app_data` の隣の `local.with-editor.app`）から引き継ぐ。
+/// 開発用のビルドは引き継がず、`app_data`（`local.with-editor.desktop.dev`）だけを使う。配るビルドのフォルダと
+/// 以前のデータのフォルダは読まず、写さず、書き換えない（`docs/spec/app.md` の「開発用のビルドと配るビルドの分け方」）。
+pub fn resolve_for(build: BuildKind, app_data: &Path) -> DataDir {
+    if build.migrates_legacy_data() {
+        resolve(app_data, &legacy_dir(app_data))
+    } else {
+        DataDir {
+            path: app_data.to_owned(),
+            migration_error: None,
+        }
     }
 }
 
@@ -209,6 +225,36 @@ mod tests {
         let config: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(config["identifier"], APP_IDENTIFIER);
         assert!(!APP_IDENTIFIER.ends_with(".app"));
+    }
+
+    #[test]
+    fn dev_build_neither_reads_nor_copies_the_release_and_legacy_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = legacy_with_data(root.path());
+        let release = root.path().join(APP_IDENTIFIER);
+        copy_dir(&legacy, &release).unwrap();
+        let before = (snapshot(&legacy), snapshot(&release));
+        let dev = root.path().join(BuildKind::Dev.identifier());
+
+        let resolved = resolve_for(BuildKind::Dev, &dev);
+
+        assert_eq!(resolved.path, dev);
+        assert!(resolved.migration_error.is_none());
+        // 開発用のビルドのフォルダは、ファイルを書くときに作る（ここでは作らない）。
+        assert!(!dev.exists());
+        assert_eq!((snapshot(&legacy), snapshot(&release)), before);
+    }
+
+    #[test]
+    fn release_build_copies_the_legacy_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = legacy_with_data(root.path());
+        let app_data = root.path().join(APP_IDENTIFIER);
+
+        let resolved = resolve_for(BuildKind::Release, &app_data);
+
+        assert_eq!(resolved.path, app_data);
+        assert_eq!(snapshot(&app_data), snapshot(&legacy));
     }
 
     #[test]

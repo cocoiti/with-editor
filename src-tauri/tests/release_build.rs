@@ -21,7 +21,9 @@ use std::{
     time::Duration,
 };
 
-use support::{App, Home, Launch, WEBDRIVER_PORT, accepts, eventually, listening};
+use support::{
+    App, Home, Launch, RELEASE_IDENTIFIER, WEBDRIVER_PORT, accepts, eventually, listening,
+};
 
 /// `tauri-plugin-webdriver` が実行ファイルに入っていれば残る文字列（クレートの名前・待ち受けの文言）。
 const WEBDRIVER_MARKERS: [&str; 3] = [
@@ -73,7 +75,8 @@ async fn app_141_release_build_has_no_webdriver_port_and_listens_only_on_mcp_por
         !accepts(WEBDRIVER_PORT),
         "127.0.0.1:{WEBDRIVER_PORT} をほかのプログラムが使っている（開発用のビルドのアプリが動いていないか確かめる）"
     );
-    let home = Home::new()?;
+    // 配るビルドのアプリのデータのフォルダ（local.with-editor.desktop）に設定ファイルを置く。
+    let home = Home::for_identifier(RELEASE_IDENTIFIER)?;
     // 開発用のビルドが口を開く環境変数（WITH_EDITOR_WEBDRIVER=1）は付けて起動する（付けても口がないことを確かめる）。
     let mut app = App::start_binary(
         &home,

@@ -19,6 +19,8 @@ webdriver = ["dep:tauri-plugin-webdriver"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# build.rs が、デバッグのビルドで tauri.dev.conf.json を TAURI_CONFIG に重ねる（docs/adr/2026-12-01-dev-build-separate-identifier.md）
+serde_json = { workspace = true }
 
 [dependencies]
 serde = { workspace = true }

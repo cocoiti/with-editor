@@ -388,7 +388,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 控えの中身・書く時点・消す時点・復元した本文は `crates/with-editor-core/tests/acceptance/recovery.rs` で確かめる。ここでは、実際にプロセスを強制終了して起動し直したときに OS のダイアログが出ることと、その文言・ボタン・キーを確かめる。
 
 準備
-- `R="$HOME/Library/Application Support/local.with-editor.desktop/recovery"` を実行し、`rm -rf "$R"` で前の控えを消す
+- `R="$HOME/Library/Application Support/local.with-editor.desktop.dev/recovery"` を実行し、`rm -rf "$R"` で前の控えを消す
 - `printf '一\n二\n' > /tmp/we-files/r.md`、`printf '一\n二\n三\n四\n五\n' > /tmp/we-files/m.md`、`printf '一\n二\n三\n四\n五\n' > /tmp/we-files/o.md`、`printf '\xef\xbb\xbf一\r\n' > /tmp/we-files/crlf.md` でファイルを作る
 - 「強制終了する」は、`pkill -9 -x with-editor` を実行して、アプリのプロセスを終了の手順を通さずに止めること（`npm run tauri dev` も終わるので、起動し直すときはもう一度実行する）
 
@@ -475,7 +475,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 一覧の並び・件数・文言・記録（`recent.json`）の中身・足す時点・開けないときの扱いは `crates/with-editor-core/tests/acceptance/recent.rs` で確かめる。ここでは、Tauri を起動しないと出ないアプリのメニューのサブメニュー（並び・キー・区切り・押せるか）と、項目を選んだときに実際に開く・選ぶ・ダイアログが出ることを確かめる。
 
 準備
-- `D="$HOME/Library/Application Support/local.with-editor.desktop"` を実行し、アプリを終えた状態で `rm -f "$D/recent.json"` で前の記録を消す
+- `D="$HOME/Library/Application Support/local.with-editor.desktop.dev"` を実行し、アプリを終えた状態で `rm -f "$D/recent.json"` で前の記録を消す
 - `mkdir -p /tmp/we-recent/x /tmp/we-recent/y /tmp/we-recent/real` を実行し、`printf 'a\n' > /tmp/we-recent/a.md`、`printf 'b\n' > /tmp/we-recent/b.md`、`printf 'd\n' > /tmp/we-recent/del.md`、`printf 'x\n' > /tmp/we-recent/x/n.md`、`printf 'y\n' > /tmp/we-recent/y/n.md`、`printf 't\n' > /tmp/we-recent/real/t.md`、`ln -sf /tmp/we-recent/real/t.md /tmp/we-recent/l.md` でファイルを作る
 
 操作
@@ -509,7 +509,7 @@ SPEC: [docs/spec/files.md](../spec/files.md)・[docs/spec/app.md](../spec/app.md
 - `open "$A"` で一度起動してから Cmd+Q で終える（macOS にアプリを知らせる）。以後の `open -a with-editor` は `open -a "$A"` でもよい
 - `mkdir -p /tmp/we-open/notes` を実行し、`printf 'a\n' > /tmp/we-open/a.md`、`printf 'b\n' > /tmp/we-open/b.md`、`printf 'c\n' > /tmp/we-open/c.md`、`printf 'x\n' > /tmp/we-open/x.md`、`printf 't\n' > /tmp/we-open/a.txt`、`printf 'x,y\n' > /tmp/we-open/a.csv`、`printf '{}' > /tmp/we-open/a.json`、`printf 'n\n' > /tmp/we-open/notes/n.md` と、`for i in $(seq -w 1 12); do printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > /tmp/we-open/$i.png; done`・`cp /tmp/we-open/01.png /tmp/we-open/d.png` でファイルを作る
 - 手を付ける前に、Finder で `a.md` を選んで「情報を見る」の「このアプリケーションで開く」に出ているアプリ（`.md` の既定のアプリ）を控える
-- `D="$HOME/Library/Application Support/local.with-editor.desktop"` とする
+- `D="$HOME/Library/Application Support/local.with-editor.desktop.dev"` とする
 
 ### 書類の種類の宣言（tauri.conf.json の bundle.fileAssociations と src-tauri/Info.plist）
 

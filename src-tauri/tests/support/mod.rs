@@ -46,8 +46,13 @@ pub use webdriver::WebDriver;
 
 /// テストのトークン（設定ファイルのトークンの形: 16 進の 64 文字）。
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-/// `tauri.conf.json` の `identifier`。アプリのデータのフォルダの名前になる。
-pub const IDENTIFIER: &str = "local.with-editor.desktop";
+/// 開発用のビルドのアプリの ID（`tauri.dev.conf.json` の `identifier`）。アプリのデータのフォルダの名前になる。
+/// E2E が起動するのはデバッグのビルド（開発用のビルド）なので、こちらを使う（`docs/spec/app.md` の
+/// 「開発用のビルドと配るビルドの分け方」）。
+pub const IDENTIFIER: &str = "local.with-editor.desktop.dev";
+/// 配るビルドのアプリの ID（`tauri.conf.json` の `identifier`）。配るビルドを起動するテスト（`release_build.rs`）が使う。
+#[allow(dead_code)]
+pub const RELEASE_IDENTIFIER: &str = "local.with-editor.desktop";
 /// 開発用のビルドの WebDriver の口（`docs/spec/app.md` の「開発用のビルドのテストの口」）。
 pub const WEBDRIVER_PORT: u16 = 4445;
 /// `1` のときだけ開発用のビルドが WebDriver の口を開く環境変数（`src-tauri/src/webdriver.rs`）。
@@ -62,13 +67,25 @@ pub struct Home {
     dir: TempDir,
     /// MCP の待ち受けのポート（設定ファイルに書いたもの）。
     pub port: u16,
+    /// 起動するアプリの ID（アプリのデータのフォルダの名前）。
+    identifier: &'static str,
 }
 
 impl Home {
+    /// 開発用のビルドを起動する `HOME`。
     pub fn new() -> anyhow::Result<Self> {
+        Self::for_identifier(IDENTIFIER)
+    }
+
+    /// アプリの ID が `identifier` のビルドを起動する `HOME`。
+    pub fn for_identifier(identifier: &'static str) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let port = free_port()?;
-        let home = Self { dir, port };
+        let home = Self {
+            dir,
+            port,
+            identifier,
+        };
         fs::create_dir_all(home.data_dir())?;
         let mut settings = fs::OpenOptions::new()
             .write(true)
@@ -90,7 +107,7 @@ impl Home {
         } else {
             ".local/share"
         };
-        self.path().join(base).join(IDENTIFIER)
+        self.path().join(base).join(self.identifier)
     }
 
     /// ウィンドウの記録（`session.json`）のパス。

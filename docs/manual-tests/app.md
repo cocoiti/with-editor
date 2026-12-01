@@ -5,16 +5,16 @@ SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニ�
 ## APP-001・APP-002: 設定ファイルができ、起動し直してもトークンが変わらない
 
 準備
-- アプリを終了し、`~/Library/Application Support/local.with-editor.desktop/settings.json` があれば別の場所に移す（終わったら戻す）
+- アプリを終了し、`~/Library/Application Support/local.with-editor.desktop.dev/settings.json` があれば別の場所に移す（終わったら戻す）
 
 操作
 1. `npm run tauri dev` でアプリを起動する
-2. `cat ~/Library/Application\ Support/local.with-editor.desktop/settings.json` と `stat -f %Lp ~/Library/Application\ Support/local.with-editor.desktop/settings.json` を実行する
+2. `cat ~/Library/Application\ Support/local.with-editor.desktop.dev/settings.json` と `stat -f %Lp ~/Library/Application\ Support/local.with-editor.desktop.dev/settings.json` を実行する
 3. メニューの「with-editor を終了」（Cmd+Q）で終わり、もう一度 `npm run tauri dev` で起動する
 
 期待する結果
-- 手順 1: 開始ウィンドウの URL が `http://127.0.0.1:39217/mcp`、トークンが 64 文字の 16 進数で出る
-- 手順 2: ファイルがあり、`port` が `39217`、`token` が開始ウィンドウに出ているトークンと同じ。権限は `600`
+- 手順 1: 開始ウィンドウの URL が `http://127.0.0.1:39218/mcp`、トークンが 64 文字の 16 進数で出る
+- 手順 2: ファイルがあり、`port` が `39218`、`token` が開始ウィンドウに出ているトークンと同じ。権限は `600`
 - 手順 3: 出るトークンが手順 1 と同じ
 - 開始ウィンドウに出ているコマンドをターミナルで実行して Claude Code に登録し、Claude Code から with-editor のツールの一覧（`tools/list`）が取れる
 
@@ -22,19 +22,19 @@ SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニ�
 
 操作
 1. 設定のウィンドウでポートを `40001` にして「保存」を押す
-2. 開始ウィンドウに出ている新しいコマンドで Claude Code に登録し直し（`claude mcp remove with-editor` のあとに実行する）、ツールの一覧を取る
-3. `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:39217/mcp` を実行する
+2. 開始ウィンドウに出ている新しいコマンドで Claude Code に登録し直し（`claude mcp remove with-editor-dev` のあとに実行する）、ツールの一覧を取る
+3. `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:39218/mcp` を実行する
 
 期待する結果
 - 手順 1: URL が `http://127.0.0.1:40001/mcp` になる
 - 手順 2: 一覧が取れる
 - 手順 3: 接続できない（`000`）
-- 終わったらポートを `39217` に戻す
+- 終わったらポートを `39218` に戻す
 
 ## APP-006: ポートがほかのプログラムに使われているとき
 
 準備
-- アプリを終了し、別のターミナルで `nc -l 39217` を実行したままにする
+- アプリを終了し、別のターミナルで `nc -l 39218` を実行したままにする
 - `printf '# 見出し\n本文\n' > /tmp/we-app-006.md` を実行する
 
 操作
@@ -43,7 +43,7 @@ SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニ�
 3. 文書のウィンドウのエディタの末尾を押し、`追記` と打つ
 
 期待する結果
-- 手順 1: アプリは起動し、開始ウィンドウの状態に「MCP サーバを起動できません: ポート 39217 はほかのプログラムが使っています」が出る。URL は `http://127.0.0.1:39217/mcp` のまま
+- 手順 1: アプリは起動し、開始ウィンドウの状態に「MCP サーバを起動できません: ポート 39218 はほかのプログラムが使っています」が出る。URL は `http://127.0.0.1:39218/mcp` のまま
 - 手順 2: 題名が `we-app-006.md` の文書のウィンドウが開き、`# 見出し` と `本文` が出る
 - 手順 3: 打った `追記` がエディタに出る。2 秒待って `cat /tmp/we-app-006.md` を実行すると、末尾に `追記` が入っている
 - 終わったら `nc` を止める
@@ -52,7 +52,7 @@ SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニ�
 
 操作
 1. 開始ウィンドウのトークンを控えてから、設定のウィンドウの「トークンを作り直す」を押し、確かめのシートで「作り直す」を押す
-2. 控えた古いトークンで `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:39217/mcp -H "Authorization: Bearer {古いトークン}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}'` を実行する
+2. 控えた古いトークンで `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:39218/mcp -H "Authorization: Bearer {古いトークン}" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}'` を実行する
 3. 新しいトークンで同じことをする
 
 期待する結果
@@ -68,7 +68,7 @@ SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニ�
 期待する結果
 - 題名が `with-editor` のウィンドウが 1 つ出る
 - `URL`・`トークン`・`Claude Code に登録するコマンド` の 3 行が、値を `…` で切らずに出て、それぞれの右に「コピー」のボタンがある。コマンドはウィンドウの幅で折り返す
-- 3 行の下に `待ち受け中（127.0.0.1:39217）`（設定のポート）が出る
+- 3 行の下に `待ち受け中（127.0.0.1:39218）`（設定のポート）が出る
 
 ## APP-021・APP-003: 「コピー」でクリップボードに入る
 
@@ -77,7 +77,7 @@ SPEC: [docs/spec/app.md](../spec/app.md)。アプリのウィンドウ・メニ�
 2. トークン、コマンドの「コピー」でも同じことをする
 
 期待する結果
-- 貼られるのは、それぞれ `http://127.0.0.1:39217/mcp`・出ているトークン・出ているコマンドそのもの
+- 貼られるのは、それぞれ `http://127.0.0.1:39218/mcp`・出ているトークン・出ているコマンドそのもの
 - 押したボタンの文言が「コピーしました」になり、2 秒ほどで「コピー」に戻る
 - 手順 2 のコマンドをターミナルで実行して登録した Claude Code から、with-editor のツールの一覧が取れる
 
@@ -91,14 +91,14 @@ WKWebView でクリップボードに書けない状態は作りにくい。`e2e
 - 開始ウィンドウが出ている状態で、メニューの「with-editor」の「MCP の接続情報」を選び、MCP の接続情報のウィンドウも出す
 
 操作
-1. Cmd+, を押して設定のウィンドウを出す。ポートの欄が `39217` になっている
+1. Cmd+, を押して設定のウィンドウを出す。ポートの欄が `39218` になっている
 2. 欄を `80` にして「保存」を押す
 3. 欄を `40001` にして Enter を押す
 
 期待する結果
-- 手順 2: 欄の下に赤で「1024〜65535 の整数を入力してください」が出て、欄は `80` のまま。開始ウィンドウの URL は `http://127.0.0.1:39217/mcp` のまま
+- 手順 2: 欄の下に赤で「1024〜65535 の整数を入力してください」が出て、欄は `80` のまま。開始ウィンドウの URL は `http://127.0.0.1:39218/mcp` のまま
 - 手順 3: 赤の文が消え、欄が `40001` になる。開始ウィンドウと MCP の接続情報のウィンドウの両方で、URL が `http://127.0.0.1:40001/mcp`、コマンドの URL が同じものに、状態が `待ち受け中（127.0.0.1:40001）` になる（ウィンドウは開き直さない）
-- 終わったらポートを `39217` に戻す
+- 終わったらポートを `39218` に戻す
 
 ## APP-117: メニューの並び
 
@@ -161,7 +161,7 @@ WKWebView でクリップボードに書けない状態は作りにくい。`e2e
 
 期待する結果
 - 手順 1: 設定のウィンドウの上端からシートが出る（別のウィンドウにはならない）。注意のアイコンと、題名 `トークンを作り直しますか？`、本文 `接続中のエージェントはすべて切断され、イベントの流れ（SSE）の接続も切れます。エージェントには新しいトークンで登録し直す必要があります。この操作は取り消せません。` が出る。ボタンは右に「キャンセル」（強調の色の既定のボタン）、その左に「作り直す」
-- 手順 2: シートが閉じ、3 つのウィンドウのトークンは押す前のまま。`cat ~/Library/Application\ Support/local.with-editor.desktop/settings.json` の `token` も変わらない。ターミナルの `curl` は終わらない
+- 手順 2: シートが閉じ、3 つのウィンドウのトークンは押す前のまま。`cat ~/Library/Application\ Support/local.with-editor.desktop.dev/settings.json` の `token` も変わらない。ターミナルの `curl` は終わらない
 - 手順 3: 成功する
 - 手順 4: 3 つのウィンドウのトークンが、どれも同じ、押す前と違う 64 文字になる。開始ウィンドウと MCP の接続情報のウィンドウのコマンドの `Bearer` の後ろも同じトークンになる。ターミナルの `curl` が終わる
 - 手順 5: 失敗する（それまでのセッションは終わり、古いトークンでは HTTP 401）。新しいコマンドで登録し直すと成功する
@@ -270,7 +270,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 準備
 - `printf '一\n' > /tmp/we-a.md && printf '二\n' > /tmp/we-b.md` を実行する
-- 記録のファイルは `~/Library/Application Support/local.with-editor.desktop/session.json`（以下 `session.json`）
+- 記録のファイルは `~/Library/Application Support/local.with-editor.desktop.dev/session.json`（以下 `session.json`）
 
 操作
 1. システム設定の「デスクトップと Dock」の「アプリケーションを終了するときにウィンドウを閉じる」を切る（`defaults read -g NSQuitAlwaysKeepsWindows` が `1` になる）
@@ -295,7 +295,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 操作
 1. ウィンドウを残す設定を「残す」にし（APP-072 の手順 1）、アプリで `we-a.md` を開いて 2 秒待ち、`pkill -9 -f with-editor` でアプリのプロセスを強制終了する。起動し直す
-2. 開いたウィンドウを Cmd+Q で閉じずに、ウィンドウを残す設定を「閉じる」に戻してから、もう一度 2 秒待って強制終了する。起動し直し、`ls ~/Library/Application\ Support/local.with-editor.desktop/session.json` を実行する
+2. 開いたウィンドウを Cmd+Q で閉じずに、ウィンドウを残す設定を「閉じる」に戻してから、もう一度 2 秒待って強制終了する。起動し直し、`ls ~/Library/Application\ Support/local.with-editor.desktop.dev/session.json` を実行する
 
 期待する結果
 - 手順 1: 復元のダイアログは出ず（未保存の変更はない）、`we-a.md` のタブの文書のウィンドウが開く
@@ -578,9 +578,24 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
    - 1 ずつ変わる。VoiceOver が `フォント`・`大きさ`・`大きさを大きくする`・`大きさを小さくする` と読み上げる
 
 操作と期待する結果（APP-115: 設定ファイルを書けないとき）
-1. `chmod 500 ~/Library/Application\ Support/local.with-editor.desktop` にして、文書のウィンドウと「with-editor」の「MCP の接続情報…」のウィンドウを開き、Cmd++ を押す
+1. `chmod 500 ~/Library/Application\ Support/local.with-editor.desktop.dev` にして、文書のウィンドウと「with-editor」の「MCP の接続情報…」のウィンドウを開き、Cmd++ を押す
    - 本文の文字が 1px 大きくなり、MCP の接続情報のウィンドウの接続情報の下に「設定を保存できません: {理由}」が出る
 2. `chmod 700` で戻す
+
+## APP-170: make dev の Dock とメニューバーの名前が with-editor Dev になる
+
+準備
+- `make dist` で配るビルドを作っておく（手順 3 で使う）
+
+操作
+1. `make dev` で開発用のビルドを起動する
+2. Dock のアイコンにポインタを置き、メニューバーの太字のアプリの名前と、最初のメニューの項目を見る
+3. `open -n target/release/bundle/macos/with-editor.app` で配るビルドも起動し、Dock のそれぞれのアイコンにポインタを置く。どちらも開始ウィンドウの URL を見る
+
+期待する結果
+- 手順 2: Dock の名前とメニューバーの太字の名前が `with-editor Dev`。最初のメニューに「with-editor Dev について」「with-editor Dev を隠す」「with-editor Dev を終了」がある。開始ウィンドウの題名が `with-editor Dev`、URL が `http://127.0.0.1:39218/mcp`、登録するコマンドが `claude mcp add --transport http with-editor-dev ` で始まる
+- 手順 3: Dock に 2 つのアイコンが並び、名前（`with-editor Dev`・`with-editor`）で見分けられる。配るビルドの URL は `http://127.0.0.1:39217/mcp` で、どちらのアプリも動き続ける
+- 終わったら両方を終了する
 
 ## APP-123・APP-126: 前の版のデータを実際の Application Support から引き継ぐ
 
@@ -591,10 +606,10 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 - `$N` があれば別の場所に移す（終わったら戻す）
 - 前の版（`git switch --detach 338d80d` などアプリの ID が `local.with-editor.app` の版）を `npm run tauri dev` で起動し、`/tmp/we-a.md` を開いて保存しないまま文字を打ち、2 秒待ってから `pkill -9 with-editor` で強制終了する（`$O/recovery/` に控えが残る）。開始ウィンドウのトークン（以下 `T`）を控えておく
 - `(cd "$O" && find . -exec stat -f '%Lp %N' {} \; && shasum -a 256 settings.json session.json recent.json) > /tmp/we-old.txt` で、以前のデータのフォルダの権限と中身を控える
-- 新しい版（このブランチ）に戻す
+- 新しい版（このブランチ）に戻し、`make dist` で配るビルドを作る（開発用のビルドは以前のデータのフォルダから引き継がないので、`npm run tauri dev` では確かめられない。[app.md](../spec/app.md) の「開発用のビルドと配るビルドの分け方」）
 
 操作
-1. `npm run tauri dev` で新しい版を起動する
+1. `open -n target/release/bundle/macos/with-editor.app` で新しい版（配るビルド）を起動する。手順 4・6 の「起動する」も同じ
 2. `(cd "$N" && find . -exec stat -f '%Lp %N' {} \; && shasum -a 256 settings.json session.json recent.json) | diff /tmp/we-old.txt -` と、同じコマンドを `$O` で実行して `/tmp/we-old.txt` と比べる。`ls -a "$S" | grep with-editor` を実行する
 3. 開始ウィンドウ（または開き直したウィンドウ）に出ているコマンドで Claude Code に登録し直し、ツールの一覧を取る。「ファイル」の「最近使った項目を開く」を開く
 4. アプリを終了し、`rm -rf "$N"` と `chmod 500 "$S"` を実行してから起動する
@@ -603,7 +618,7 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 期待する結果
 - 手順 1: 復元のダイアログに `we-a.md` が出る。接続情報のトークンが `T` で、接続情報の下に「以前のデータを引き継げません」は出ない
-- 手順 2: どちらの `diff` も何も出さない（`settings.json`・`session.json`・`recent.json` は `600`、`recovery` は `700`、中の控えは `600`）。`local.with-editor.app` と `local.with-editor.desktop` だけがあり、`.local.with-editor.desktop.migrating` はない
+- 手順 2: どちらの `diff` も何も出さない（`settings.json`・`session.json`・`recent.json` は `600`、`recovery` は `700`、中の控えは `600`）。`local.with-editor.app` と `local.with-editor.desktop` だけがあり（開発用のビルドを使っていれば `local.with-editor.desktop.dev` もあるが、中身は変わらない）、`.local.with-editor.desktop.migrating` はない
 - 手順 3: `T` のまま一覧が取れる。最近使った項目に `we-a.md` が出る
 - 手順 4: アプリは起動し、トークンが手順 1 と同じ `T` で、接続情報の下に「以前のデータを引き継げません: {理由}」が出る。`ls -a "$S" | grep with-editor` は `local.with-editor.app` だけ。ターミナル（標準エラー出力）にも同じ文が出る
 - 手順 5: `$O/settings.json` の `token` が新しいトークンになる
@@ -640,7 +655,6 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 
 準備
 - with-editor を終了する。`/Applications/with-editor.app` があれば別の場所に移す（終わったら戻す）
-- 手元で動かしている開発版（`npm run tauri dev`）も止める（ポートがぶつかる）
 - 試しの cask `with-editor@rc` を入れていれば `brew uninstall --cask with-editor@rc` で外す（`conflicts_with` で手順 1 が断られる。断られることの確かめは APP-163）
 
 操作
@@ -694,7 +708,6 @@ cask の `binary` で `wedt` が PATH に入り、本物の `open` とアプリ�
 
 準備
 - with-editor を終了する。`/Applications/with-editor.app` があれば別の場所に移す（終わったら戻す）
-- 手元で動かしている開発版（`npm run tauri dev`）も止める（ポートがぶつかる）
 - 正式の版の cask を入れていれば `brew uninstall --cask with-editor` で外す
 
 操作

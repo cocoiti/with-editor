@@ -31,3 +31,5 @@
 npm ci
 npm run tauri dev
 ```
+
+`npm run tauri dev`・`make dev` で起動するのは開発用のビルドで、配るビルドとはアプリのデータのフォルダ（`~/Library/Application Support/local.with-editor.desktop.dev/`）・ポートの既定値（`39218`）・アプリの名前（`with-editor Dev`）・Claude Code に登録する名前（`with-editor-dev`）が違う（[app.md](../spec/app.md) の「開発用のビルドと配るビルドの分け方」）。手順のメニューの項目の「with-editor」は、開発用のビルドでは「with-editor Dev」と読み替える。配るビルドで確かめる手順（Homebrew の cask・`.app`・以前のデータの引き継ぎ）は、配るビルドのフォルダ（`local.with-editor.desktop`）とポート `39217` のまま。

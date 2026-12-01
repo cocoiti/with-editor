@@ -24,6 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    build::BuildKind,
     data_dir,
     document::Registry,
     mcp::{McpOptions, McpServer},
@@ -44,10 +45,16 @@ pub fn mcp_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/mcp")
 }
 
-/// Claude Code に登録するコマンド。
+/// 配るビルドの、Claude Code に登録するコマンド。
 pub fn registration_command(port: u16, token: &str) -> String {
+    registration_command_for(BuildKind::Release, port, token)
+}
+
+/// `build` のビルドの、Claude Code に登録するコマンド。登録する名前はビルドで違う（[`BuildKind::server_name`]）。
+pub fn registration_command_for(build: BuildKind, port: u16, token: &str) -> String {
     format!(
-        "claude mcp add --transport http with-editor {} --header \"Authorization: Bearer {token}\"",
+        "claude mcp add --transport http {} {} --header \"Authorization: Bearer {token}\"",
+        build.server_name(),
         mcp_url(port)
     )
 }
@@ -112,6 +119,12 @@ impl ConnectionInfo {
             save_error,
             migration_error: None,
         }
+    }
+
+    /// 登録するコマンドを `build` のビルドのもの（[`registration_command_for`]）にしたもの。
+    pub fn with_build(mut self, build: BuildKind) -> Self {
+        self.command = registration_command_for(build, self.port, &self.token);
+        self
     }
 
     /// 「以前のデータを引き継げません: {理由}」を付けたもの。
@@ -260,6 +273,7 @@ struct State {
     status: ServerStatus,
     save_error: Option<String>,
     migration_error: Option<String>,
+    build: BuildKind,
 }
 
 impl State {
@@ -270,6 +284,7 @@ impl State {
             self.status.clone(),
             self.save_error.clone(),
         )
+        .with_build(self.build)
         .with_migration_error(self.migration_error.clone())
     }
 }
@@ -317,8 +332,19 @@ impl McpServerController {
         settings_path: impl Into<PathBuf>,
         options: McpOptions,
     ) -> io::Result<Self> {
+        Self::start_for_build(registry, settings_path, options, BuildKind::Release).await
+    }
+
+    /// `build` のビルドとして始める。設定ファイルの `port` がない・正しくないときはそのビルドのポートの既定値にし、
+    /// 接続情報の登録するコマンドはそのビルドの名前で出す（`docs/spec/app.md` の「開発用のビルドと配るビルドの分け方」）。
+    pub async fn start_for_build(
+        registry: Registry,
+        settings_path: impl Into<PathBuf>,
+        options: McpOptions,
+        build: BuildKind,
+    ) -> io::Result<Self> {
         let settings_path = settings_path.into();
-        let loaded = Settings::load(&settings_path)?;
+        let loaded = Settings::load_with_default_port(&settings_path, build.default_port())?;
         let settings = loaded.settings;
         let mcp = McpServer::with_options(registry, settings.token(), options);
         let port = settings.port();
@@ -341,6 +367,7 @@ impl McpServerController {
             status,
             save_error: loaded.save_error.as_ref().map(save_error_message),
             migration_error: None,
+            build,
         };
         let info = watch::Sender::new(state.info());
         let editor = watch::Sender::new(state.settings.editor());
@@ -613,6 +640,23 @@ mod tests {
             "curl -N -H \"Authorization: Bearer abc\" http://127.0.0.1:39217/events | grep --line-buffered \"^data: \""
         );
         assert_eq!(info.status_message, "MCP サーバを起動できません: x");
+    }
+
+    #[test]
+    fn dev_build_registers_with_the_dev_name() {
+        let info = ConnectionInfo::new(39218, "abc", ServerStatus::Listening { port: 39218 }, None);
+        assert_eq!(
+            info.clone().with_build(BuildKind::Dev).command,
+            "claude mcp add --transport http with-editor-dev http://127.0.0.1:39218/mcp --header \"Authorization: Bearer abc\""
+        );
+        assert_eq!(
+            info.clone().with_build(BuildKind::Release).command,
+            info.command
+        );
+        assert_eq!(
+            registration_command_for(BuildKind::Release, 39217, "abc"),
+            registration_command(39217, "abc")
+        );
     }
 
     #[test]

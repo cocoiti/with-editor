@@ -199,8 +199,13 @@ pub struct Loaded {
 impl Settings {
     /// 既定のポートと新しいトークン。
     pub fn new() -> io::Result<Self> {
+        Self::with_default_port(DEFAULT_PORT)
+    }
+
+    /// ポート `default_port`（ビルドのポートの既定値。[`crate::build::BuildKind::default_port`]）と新しいトークン。
+    pub fn with_default_port(default_port: u16) -> io::Result<Self> {
         Ok(Self {
-            port: DEFAULT_PORT,
+            port: default_port,
             token: new_token()?,
             editor: EditorSettings::default(),
             chat_panel: ChatPanelSettings::default(),
@@ -248,10 +253,15 @@ impl Settings {
     /// 書けなくても失敗にせず、[`Loaded::save_error`] に理由を入れて直した値を返す。
     /// 失敗にするのは、トークンを作る OS の乱数が使えないときだけ。
     pub fn load(path: &Path) -> io::Result<Loaded> {
+        Self::load_with_default_port(path, DEFAULT_PORT)
+    }
+
+    /// [`Settings::load`] と同じに読み、`port` がない・正しくないときは `default_port`（ビルドのポートの既定値）にする。
+    pub fn load_with_default_port(path: &Path, default_port: u16) -> io::Result<Loaded> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let settings = Self::new()?;
+                let settings = Self::with_default_port(default_port)?;
                 let save_error = settings.save(path).err();
                 return Ok(Loaded {
                     settings,
@@ -261,13 +271,13 @@ impl Settings {
             // 読めない（権限など）ときは、ファイルを残したままメモリの値で動く。
             Err(e) => {
                 return Ok(Loaded {
-                    settings: Self::new()?,
+                    settings: Self::with_default_port(default_port)?,
                     save_error: Some(e),
                 });
             }
         };
         let Some(object) = parse_object(&bytes) else {
-            let settings = Self::new()?;
+            let settings = Self::with_default_port(default_port)?;
             let save_error = fs::rename(path, broken_path(path))
                 .and_then(|()| settings.save(path))
                 .err();
@@ -276,7 +286,7 @@ impl Settings {
                 save_error,
             });
         };
-        let (settings, changed) = Self::from_object(object)?;
+        let (settings, changed) = Self::from_object(object, default_port)?;
         let save_error = if changed {
             settings.save(path).err()
         } else {
@@ -289,7 +299,7 @@ impl Settings {
     }
 
     /// JSON のオブジェクトから作る。正しくない項目は既定値・新しいトークンにし、変えたかを返す。
-    fn from_object(mut extra: Map<String, Value>) -> io::Result<(Self, bool)> {
+    fn from_object(mut extra: Map<String, Value>, default_port: u16) -> io::Result<(Self, bool)> {
         let port = extra.remove(PORT_KEY);
         let token = extra.remove(TOKEN_KEY);
         let valid_port = port
@@ -330,7 +340,7 @@ impl Settings {
             || chat_open.is_none()
             || chat_width.is_none();
         let settings = Self {
-            port: valid_port.unwrap_or(DEFAULT_PORT),
+            port: valid_port.unwrap_or(default_port),
             token: match valid_token {
                 Some(token) => token,
                 None => new_token()?,
@@ -776,6 +786,27 @@ mod tests {
             expected["extra"] = json!({"a": [1]});
             assert_eq!(read_json(&path), expected, "{content}");
         }
+    }
+
+    #[test]
+    fn missing_or_invalid_port_uses_the_given_default_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+
+        let created = Settings::load_with_default_port(&path, 39218).unwrap();
+        assert_eq!(created.settings.port(), 39218);
+        assert_eq!(read_json(&path)["port"], 39218);
+
+        let token = created.settings.token().to_owned();
+        fs::write(&path, json!({"port": 80, "token": token}).to_string()).unwrap();
+        let fixed = Settings::load_with_default_port(&path, 39218).unwrap();
+        assert_eq!(fixed.settings.port(), 39218);
+        assert_eq!(fixed.settings.token(), token);
+
+        // 正しいポートはそのまま使う。
+        fs::write(&path, json!({"port": 40001, "token": token}).to_string()).unwrap();
+        let kept = Settings::load_with_default_port(&path, 39218).unwrap();
+        assert_eq!(kept.settings.port(), 40001);
     }
 
     #[test]

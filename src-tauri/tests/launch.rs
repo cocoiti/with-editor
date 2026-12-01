@@ -55,8 +55,11 @@ use tempfile::TempDir;
 const ALIVE_FOR: Duration = Duration::from_secs(10);
 /// テストのトークン（設定ファイルのトークンの形: 16 進の 64 文字）。
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-/// `tauri.conf.json` の `identifier`。アプリのデータのフォルダの名前になる。
-const IDENTIFIER: &str = "local.with-editor.desktop";
+/// 開発用のビルド（このクレートのデバッグのバイナリ）のアプリの ID（`tauri.dev.conf.json` の `identifier`）。
+/// アプリのデータのフォルダの名前になる（`docs/spec/app.md` の「開発用のビルドと配るビルドの分け方」）。
+const IDENTIFIER: &str = "local.with-editor.desktop.dev";
+/// 配るビルド（`WITH_EDITOR_LAUNCH_APP` で渡すバンドル。`npx tauri build`）のアプリの ID（`tauri.conf.json` の `identifier`）。
+const RELEASE_IDENTIFIER: &str = "local.with-editor.desktop";
 /// `1` にすると、ウィンドウの一覧を取らない（一覧が取れない環境の経路を手元で通す）。
 const NO_WINDOW_LIST_ENV: &str = "WITH_EDITOR_LAUNCH_NO_WINDOW_LIST";
 
@@ -122,10 +125,17 @@ impl LaunchedApp {
     fn start(open: Option<&Path>) -> anyhow::Result<Self> {
         let home = tempfile::tempdir()?;
         let port = free_port()?;
+        let bundle = std::env::var_os("WITH_EDITOR_LAUNCH_APP").filter(|v| !v.is_empty());
+        // バンドルは配るビルド、このクレートのバイナリは開発用のビルド。データのフォルダの名前が違う。
+        let identifier = if bundle.is_some() {
+            RELEASE_IDENTIFIER
+        } else {
+            IDENTIFIER
+        };
         let data_dir = home
             .path()
             .join("Library/Application Support")
-            .join(IDENTIFIER);
+            .join(identifier);
         fs::create_dir_all(&data_dir)?;
         let mut settings = fs::OpenOptions::new()
             .write(true)
@@ -134,7 +144,7 @@ impl LaunchedApp {
             .open(data_dir.join("settings.json"))?;
         settings.write_all(json!({"port": port, "token": TOKEN}).to_string().as_bytes())?;
         let log = home.path().join("with-editor.log");
-        if let Some(bundle) = std::env::var_os("WITH_EDITOR_LAUNCH_APP").filter(|v| !v.is_empty()) {
+        if let Some(bundle) = bundle {
             return Self::open_bundle(Path::new(&bundle), open, home, port, log);
         }
         // stdout と stderr に同じ記述子を複製して渡す（オフセットを共有し、互いの出力を上書きしない）。
