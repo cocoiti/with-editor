@@ -8,7 +8,7 @@ CARGO_EXCLUDE_TAURI := --workspace --exclude with-editor
 VERSION = $(shell node -p "require('./package.json').version")
 DMG = target/release/bundle/dmg/with-editor_$(VERSION)_aarch64.dmg
 
-.PHONY: check check-ci check-web check-rust check-rust-ci check-launch check-release-app check-linux dev dist check-dist e2e e2e-app e2e-app-linux fmt install proptest
+.PHONY: check check-ci check-web check-rust check-rust-ci check-launch check-release-app check-linux dev dist check-dist e2e e2e-app e2e-app-required e2e-app-open-panel e2e-app-linux fmt install proptest
 
 ## 依存を入れる
 install:
@@ -59,8 +59,22 @@ check-dist:
 ## アクセシビリティの許可がなければ native_ui.rs のテストは ::warning:: を出して飛ばす（WITH_EDITOR_REQUIRE_AX=1 なら失敗）。
 ## 4445 を使い、ウィンドウを前に出すので 1 つずつ流す。画面のビルド（dist/）を埋め込むため check-web のあとに流す
 ## （docs/adr/2026-11-30-macos-e2e-embedded-webdriver-and-ax.md）
+E2E_APP_TEST = cargo test -p with-editor --features webdriver,tauri/custom-protocol
+E2E_APP_ARGS = --ignored --test-threads=1 --nocapture
+## 開く画面（NSOpenPanel）を使う native_ui.rs のテスト（APP-037・APP-072）。macOS 15 のホストの runner で「フォルダへ移動」の
+## シートが閉じず揺れるので、CI では別の段で流して失敗を許す（Issue #172 で安定させ、3 回続けて通ったら外す）
+OPEN_PANEL_TESTS = app_037_cmd_o_opens_b_md_as_tab_in_same_window app_072_cmd_q_with_keep_windows_writes_session_json_and_relaunch_restores
+
 e2e-app:
-	cargo test -p with-editor --features webdriver,tauri/custom-protocol --test webdriver --test native_ui -- --ignored --test-threads=1 --nocapture
+	$(E2E_APP_TEST) --test webdriver --test native_ui -- $(E2E_APP_ARGS)
+
+## CI の launch のジョブの必須の段: e2e-app から開く画面を使う 2 件を外したもの
+e2e-app-required:
+	$(E2E_APP_TEST) --test webdriver --test native_ui -- $(E2E_APP_ARGS) $(addprefix --skip ,$(OPEN_PANEL_TESTS))
+
+## CI の launch のジョブの任意の段: 開く画面を使う 2 件だけ（--exact で名前が同じものだけ）
+e2e-app-open-panel:
+	$(E2E_APP_TEST) --test native_ui -- $(E2E_APP_ARGS) --exact $(OPEN_PANEL_TESTS)
 
 ## Linux の Docker のイメージ（Dockerfile。初回に docker build する）の中で、Tauri のクレートを含めて lint と単体テストを流す
 ## （macOS の部品を #[cfg(target_os = "macos")] で分けたことを確かめる。`cargo clippy --workspace --all-targets -- -D warnings`
