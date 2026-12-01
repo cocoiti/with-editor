@@ -1,8 +1,8 @@
-Region	Testers	Crashes	Rating	Owner
-North America	180	12	4.4	Priya
-Europe	140	9	4.5	Marco
-Asia Pacific	110	15	4.1	Mei
-Latin America	45	4	4.3	Lucas
-Africa	25	2	4.0	Amara
-Middle East	30	3	4.2	Omar
-Oceania	20	1	4.6	Chloe
+Region	Testers	Crashes	Rating	Owner	Notes
+North America	180	12	4.4	Priya	Beta since week 1
+Europe	140	9	4.5	Marco	
+Asia Pacific	110	15	4.1	Mei	
+Latin America	45	4	4.3	Lucas	
+Africa	25	2	4.0	Amara	
+Middle East	30	3	4.2	Omar	Waiting on app review
+Oceania	20	1	4.6	Chloe	

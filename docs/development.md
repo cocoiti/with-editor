@@ -73,7 +73,7 @@ PreToolUse のフックのスクリプトは `scripts/claude-code/pre-tool-use.s
   - `src-tauri/tauri.conf.json` の `version`（アプリのバンドルの版。「with-editor について」に出る）
 - 上げ方: 0.x の間は、機能を足すたびに minor を上げる（`0.1.0` → `0.2.0`）。直しだけなら patch（`0.1.1`）
 - リリースは、`CHANGELOG.md` の `[Unreleased]` を `[0.1.0] - YYYY-MM-DD` の節にし、上の場所の版をそろえてコミットしてから、タグ `v0.1.0` を付ける。タグを push するとリリースのワークフロー（`.github/workflows/release.yml`）が GitHub Releases に上げ、Homebrew の cask を更新する。手順は [release.md](release.md)
-- `CHANGELOG.md` は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) の形。利用者の言葉で書き、PR の番号は書かない。利用者に関わる変更の PR では `[Unreleased]` に行を足す
+- `CHANGELOG.md` は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) の形。英語だけで書き（翻訳は置かない）、利用者の言葉で書き、PR の番号は書かない。見出しの形（`## [Unreleased]`・`### Added` など）は変えない（リリースの本文に切り出す。APP-129〜131）。利用者に関わる変更の PR では `[Unreleased]` に行を足す
 
 ## テスト
 
