@@ -771,3 +771,46 @@ test("APP-145: エディタで あいう、送る欄で かきく と打ち、�
   await expect(input(page)).toHaveValue("かきく");
   expect(chat.sent).toEqual([]);
 });
+
+test("APP-148: 右の欄とチャットの欄を出したウィンドウで、エディタから F6 を押すたびに 右の欄の tab → チャットの送る欄 → 文字コード → a.md のタブ → エディタ と移り、Shift+F6 で逆に移る", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  const page = await chat.openWindow(context);
+  await emitEvent(page, "menu-agent-edits", null);
+  const side = page
+    .getByRole("tablist", { name: "右の欄" })
+    .getByRole("tab", { name: "エージェントの編集", exact: true });
+  await expect(side).toHaveAttribute("aria-selected", "true");
+  const encoding = page.getByRole("button", { name: /^文字コード: / });
+  const docTab = page.getByRole("tab", { name: "a.md", exact: true });
+  const editorFocused = () =>
+    editor(page).evaluate(
+      (el) => el === document.activeElement || el.contains(document.activeElement),
+    );
+
+  await editor(page).click();
+  await expect.poll(editorFocused).toBe(true);
+
+  await page.keyboard.press("F6");
+  await expect(side).toBeFocused();
+  await page.keyboard.press("F6");
+  await expect(input(page)).toBeFocused();
+  await page.keyboard.press("F6");
+  await expect(encoding).toBeFocused();
+  await page.keyboard.press("F6");
+  await expect(docTab).toBeFocused();
+  await page.keyboard.press("F6");
+  await expect.poll(editorFocused).toBe(true);
+
+  await page.keyboard.press("Shift+F6");
+  await expect(docTab).toBeFocused();
+  await page.keyboard.press("Shift+F6");
+  await expect(encoding).toBeFocused();
+  await page.keyboard.press("Shift+F6");
+  await expect(input(page)).toBeFocused();
+  await page.keyboard.press("Shift+F6");
+  await expect(side).toBeFocused();
+  await page.keyboard.press("Shift+F6");
+  await expect.poll(editorFocused).toBe(true);
+});
