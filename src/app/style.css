@@ -810,6 +810,9 @@ html:has(#app[data-kind="document"]) body,
   --table-selected-header: var(--accent-highlight);
   position: absolute;
   inset: 0;
+  /* テキストのエディタは隠しているが、万一出ても表の後ろに透けないよう、不透明な背景で上に重ねる。 */
+  z-index: 1;
+  background: var(--bg);
   font-family: -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 13px;
 }
@@ -909,7 +912,8 @@ html:has(#app[data-kind="document"]) body,
   top: 0;
   box-sizing: border-box;
   height: 28px;
-  padding: 0 8px;
+  /* 右の余白は罫線（1px）と合わせて 8px にし、中身に合わせた列の幅（値の幅＋16px）で値が … で切れないようにする。 */
+  padding: 0 7px 0 8px;
   line-height: 27px;
   border-right: 1px solid var(--table-border);
   border-bottom: 1px solid var(--table-border);

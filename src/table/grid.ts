@@ -36,6 +36,14 @@ export const ROW_HEIGHT = 28;
 export const DEFAULT_COLUMN_WIDTH = 120;
 export const MIN_COLUMN_WIDTH = 40;
 export const MAX_COLUMN_WIDTH = 800;
+/** 列の最初の幅の下限・上限と、測る先頭の行の数（docs/spec/table.md の「列の幅」）。 */
+export const MIN_INITIAL_COLUMN_WIDTH = 60;
+export const MAX_INITIAL_COLUMN_WIDTH = 320;
+export const INITIAL_WIDTH_ROWS = 100;
+/** セルの左右の余白の合計。 */
+const CELL_PADDING = 16;
+/** セルの文字（docs/spec/table.md の「表の表示」）。 */
+export const CELL_FONT = "13px -apple-system, BlinkMacSystemFont, sans-serif";
 
 /** 見える範囲の外にも描いておく行と列の数（スクロールしたときに空白が見えないように）。 */
 const OVERSCAN = 4;
@@ -73,6 +81,11 @@ export interface TableViewOptions {
     /** 確認済みにする（読み上げも出す）。省略したら記録だけを変える。 */
     confirm?(editId: string): void;
   };
+  /**
+   * 文字列をセルの文字（{@link CELL_FONT}）で 1 行で描いたときの幅（px）。列の幅を中身に合わせるときに使う。
+   * 省略したら、セルと同じ文字の見えない要素を置いて DOM で測る（測れなければ canvas）。
+   */
+  measureText?(text: string): number;
 }
 
 export interface TableView {
@@ -105,6 +118,13 @@ export interface TableView {
   columnWidth(column: number): number;
   /** 列の幅を変える（40〜800px に収める）。 */
   setColumnWidth(column: number, width: number): void;
+  /** 列の幅を、表のすべての行のその列の値に合わせる（境目のダブルクリック）。 */
+  fitColumn(column: number): void;
+  /**
+   * 列の最初の幅を今の中身で決め直す（開いた直後に正本の内容が届いたとき）。まだ表を出していないとき・列の幅を
+   * ドラッグやダブルクリックで変えたあとは何もしない。
+   */
+  refitInitialWidths(): void;
   /** 人間の取り消し。編集している間は入力欄の文字の取り消しにする。 */
   undo(): void;
   redo(): void;
@@ -117,6 +137,71 @@ const clamp = (value: number, min: number, max: number) => Math.min(Math.max(val
 
 /** セルに出す値（改行は空白 1 つ）。 */
 const displayValue = (value: string) => value.replace(/\r\n|\n|\r/g, " ");
+
+/** canvas で文字の幅を測る。測れない環境（canvas のない単体テスト）では 0 にする。 */
+function canvasMeasurer(): (text: string) => number {
+  let context: CanvasRenderingContext2D | null | undefined;
+  return (text) => {
+    if (context === undefined) {
+      try {
+        context = document.createElement("canvas").getContext("2d");
+      } catch {
+        context = null;
+      }
+      if (context) context.font = CELL_FONT;
+    }
+    return context ? context.measureText(text).width : 0;
+  };
+}
+
+/**
+ * セルと同じ文字の見えない要素を置き、DOM の描画で文字の幅を測る。canvas の measureText は、DOM の描画
+ * （`lang` による CJK の字体の選び方など）とずれて値が … で切れることがあるので、セルと同じ道で測る（#173）。
+ * 文書に置けない・測れない環境（レイアウトのない単体テスト）では canvas で測る。
+ */
+function domMeasurer(): (text: string) => number {
+  const fallback = canvasMeasurer();
+  let probe: HTMLSpanElement | null = null;
+  return (text) => {
+    if (!text) return 0;
+    const body = typeof document === "undefined" ? null : document.body;
+    if (!body) return fallback(text);
+    if (!probe) {
+      probe = document.createElement("span");
+      probe.setAttribute("aria-hidden", "true");
+      probe.style.cssText =
+        "position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;" +
+        "padding:0;border:0;margin:0;width:auto;letter-spacing:normal;";
+      probe.style.font = CELL_FONT;
+    }
+    probe.textContent = text;
+    body.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width > 0 ? width : fallback(text);
+  };
+}
+
+/**
+ * 列 `column` の値の幅（docs/spec/table.md の「列の幅」）のうち最も大きいもの。`rows` 行の中に空でない値が
+ * なければ `null`。
+ */
+export function widestValue(
+  table: Table,
+  column: number,
+  rows: number,
+  measure: (text: string) => number,
+): number | null {
+  let widest: number | null = null;
+  const end = Math.min(rows, table.rows.length);
+  for (let r = 0; r < end; r += 1) {
+    const value = table.rows[r].cells[column]?.value;
+    if (!value) continue;
+    const width = Math.ceil(measure(displayValue(value)) + CELL_PADDING);
+    if (widest === null || width > widest) widest = width;
+  }
+  return widest;
+}
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string) => {
   const element = document.createElement(tag);
@@ -152,6 +237,7 @@ export function createTableView({
   onSelectedChange,
   showContextMenu,
   agentEdits,
+  measureText = domMeasurer(),
 }: TableViewOptions): TableView {
   let delimiter = initialDelimiter;
   let table = parseTable(ytext.toString(), delimiter);
@@ -162,6 +248,11 @@ export function createTableView({
   let editing: { row: number; column: number } | null = null;
   let scroll = { top: 0, left: 0 };
   const widths = new Map<number, number>();
+  /**
+   * 列の幅の決まり方: まだ決めていない・最初の幅のまま・人間がドラッグかダブルクリックで変えた
+   * （docs/spec/table.md の「列の幅」）。
+   */
+  let widthsState: "unset" | "initial" | "changed" = "unset";
   let lastUnclosed: number | null = null;
   /** 最後に描いたときに選んでいたセル（{@link TableViewOptions.onSelectedChange}）。 */
   let reported: CellPosition | null = null;
@@ -431,6 +522,19 @@ export function createTableView({
     table = parseTable(ytext.toString(), delimiter);
     stale = false;
     reportUnclosed();
+    // 列が減ったら、足すための列より右の幅を忘れる（あとで列が増えたら、新しく出た列は既定の幅にする）。
+    for (const column of widths.keys()) if (column > table.columnCount) widths.delete(column);
+  };
+
+  /** 列の最初の幅を決める（docs/spec/table.md の「列の幅」）。足すための列は既定の幅のまま。 */
+  const fitInitialWidths = () => {
+    widths.clear();
+    for (let c = 0; c < table.columnCount; c += 1) {
+      const widest = widestValue(table, c, INITIAL_WIDTH_ROWS, measureText);
+      if (widest !== null)
+        widths.set(c, clamp(widest, MIN_INITIAL_COLUMN_WIDTH, MAX_INITIAL_COLUMN_WIDTH));
+    }
+    widthsState = "initial";
   };
 
   /** 変更を 1 回の変更（1 回の取り消し）として正本に入れる。 */
@@ -813,6 +917,17 @@ export function createTableView({
     focusInput();
   };
   const onDoubleClick = (event: MouseEvent) => {
+    // 列の見出しの境目のダブルクリックは、その列の幅を中身に合わせる。選んでいるセルは変えない。
+    const handle =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>(".table-column-resize")
+        : null;
+    if (handle) {
+      event.preventDefault();
+      fitColumn(Number(handle.dataset.column));
+      focusInput();
+      return;
+    }
     if (editing) return;
     const position = cellOf(event.target);
     if (!position) return;
@@ -825,7 +940,14 @@ export function createTableView({
   let resizing: { column: number; startX: number; startWidth: number } | null = null;
   const setColumnWidth = (column: number, width: number) => {
     widths.set(column, clamp(Math.round(width), MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH));
+    widthsState = "changed";
     if (visible) render();
+  };
+  /** 列の幅を、表のすべての行のその列の値に合わせる。空でない値がなければ既定の幅にする。 */
+  const fitColumn = (column: number) => {
+    if (stale) readTable();
+    const widest = widestValue(table, column, table.rows.length, measureText);
+    setColumnWidth(column, widest ?? DEFAULT_COLUMN_WIDTH);
   };
   // ドラッグの間は列の見出しを描き直すので、動きはウィンドウで受け取る。
   const onPointerMove = (event: PointerEvent) => {
@@ -998,6 +1120,8 @@ export function createTableView({
       if (stale || !visible) readTable();
       visible = true;
       element.hidden = false;
+      // 列の最初の幅は、表で表示する 1 回目だけ決める。
+      if (widthsState === "unset") fitInitialWidths();
       if (offset !== undefined) selected = clampPosition(cellAt(table, offset));
       else selected = clampPosition(selected);
       render();
@@ -1037,6 +1161,13 @@ export function createTableView({
     },
     columnWidth,
     setColumnWidth,
+    fitColumn,
+    refitInitialWidths() {
+      if (widthsState !== "initial") return;
+      if (stale) readTable();
+      fitInitialWidths();
+      if (visible) render();
+    },
     undo,
     redo,
     chooseContextMenuItem,

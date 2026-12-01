@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type FakeFile, FakeTabs } from "./support/fake-tabs";
 import { emitEvent } from "./support/mock-ipc";
@@ -653,6 +654,173 @@ test("TABLE-029: 列の見出しの A と B の境目を左へ 200px ドラッ�
 
   await drag(1000);
   await expect.poll(width).toBe(800);
+});
+
+// ---- 生のテキストの層・列の幅（#173） ----
+
+/** テスト用の日本語の TSV（6 行 4 列）。 */
+const P_TSV = readFileSync(new URL("./fixtures/p.tsv", import.meta.url), "utf8");
+const W_LONG = "とても長い日本語の商品の名前です";
+const wTsv = (a2: string) => `商品\t数\tメモ\n${a2}\t1\t\n`;
+
+/**
+ * 値をセルの文字（13px）で 1 行で描いた幅に左右の余白 16px を足して切り上げた幅（docs/spec/table.md の「列の幅」）。
+ * canvas の測りは DOM の描画（lang による CJK の字体の選び方）とずれることがあるので、セルと同じ見た目の要素で測る。
+ */
+async function valueWidth(page: Page, value: string): Promise<number> {
+  return page.evaluate((v) => {
+    const probe = document.createElement("span");
+    probe.className = "table-cell";
+    probe.style.cssText =
+      "position:absolute;visibility:hidden;width:auto;padding:0;border:0;overflow:visible;text-overflow:clip";
+    probe.textContent = v;
+    (document.querySelector(".table-view") ?? document.body).append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return Math.ceil(width + 16);
+  }, value);
+}
+
+/** 列の見出しの幅。 */
+async function columnWidth(page: Page, name: string): Promise<number> {
+  return (await grid(page).getByRole("columnheader", { name, exact: true }).boundingBox())!.width;
+}
+
+/** セルの値が `…` で切れている（中身がセルの幅に入らない）か。 */
+async function truncated(page: Page, addr: string): Promise<boolean> {
+  return cell(page, addr).evaluate((el) => el.scrollWidth > el.clientWidth);
+}
+
+/** 列の見出し `name` の右の境目の真ん中の位置。 */
+async function borderPoint(page: Page, name: string): Promise<{ x: number; y: number }> {
+  const box = (await grid(page).getByRole("columnheader", { name, exact: true }).boundingBox())!;
+  return { x: box.x + box.width - 1, y: box.y + box.height / 2 };
+}
+
+/** 列の見出し `name` の右の境目を `dx` だけ横へドラッグする。 */
+async function dragBorder(page: Page, name: string, dx: number): Promise<void> {
+  const { x, y } = await borderPoint(page, name);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx / 2, y, { steps: 5 });
+  await page.mouse.move(x + dx, y, { steps: 5 });
+  await page.mouse.up();
+}
+
+/**
+ * テキストのエディタの行が見えないか。エディタが表示されていない（display・visibility）か、表の各セルの真ん中で
+ * いちばん上の要素が表の要素で、表の背景が不透明かを調べる。
+ */
+async function rawLayerHidden(page: Page): Promise<{ hidden: boolean; covered: boolean }> {
+  return page.evaluate(() => {
+    const editor = document.querySelector<HTMLElement>(".cm-editor");
+    const hidden =
+      editor === null ||
+      !editor.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    const table = document.querySelector<HTMLElement>(".table-view");
+    if (!table) return { hidden, covered: false };
+    const background = getComputedStyle(table).backgroundColor;
+    const alpha = background.match(/rgba\([^)]*,\s*([\d.]+)\)/);
+    const opaque = background !== "transparent" && (alpha === null || Number(alpha[1]) === 1);
+    const cells = [...table.querySelectorAll<HTMLElement>('[role="gridcell"]')];
+    const onTop = cells.every((c) => {
+      const r = c.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return top !== null && table.contains(top);
+    });
+    return { hidden, covered: opaque && onTop && cells.length > 0 };
+  });
+}
+
+test("TABLE-039: 日本語の p.tsv を表で開くとテキストの行は見えず、B2 に x と打って Enter で B2 が x になり、「テキストで表示」でテキストの行が見える", async ({
+  page,
+}) => {
+  const fake = await openTable(page, [{ name: "p.tsv", content: P_TSV }]);
+  const id = fake.ids()[0];
+  await expectCell(page, "B2", "3");
+  await expectCell(page, "D6", "");
+
+  const layer = await rawLayerHidden(page);
+  expect(layer.hidden || layer.covered, JSON.stringify(layer)).toBe(true);
+  await expect(textEditor(page)).toBeHidden();
+
+  await cell(page, "B2").click();
+  await expectSelected(page, "B2");
+  await page.keyboard.type("x");
+  await page.keyboard.press("Enter");
+  await expectCell(page, "B2", "x");
+  await expect.poll(() => fake.content(id)).toBe(P_TSV.replace("りんご\t3\t", "りんご\tx\t"));
+
+  await emitEvent(page, "menu-view-text", null);
+  await expect(textEditor(page)).toBeVisible();
+  await expect(textEditor(page)).toContainText("みかん");
+  await expect(page.locator(".cm-line").filter({ hasText: "りんご" })).toBeVisible();
+});
+
+test("TABLE-040: w.tsv を開くと A 列は A2 の値の幅以上 320px 以下で切れず、B 列は 60px、D 列（足すための列）は 120px", async ({
+  page,
+}) => {
+  await openTable(page, [{ name: "w.tsv", content: wTsv(W_LONG) }]);
+  await expectCell(page, "A2", W_LONG);
+  const min = await valueWidth(page, W_LONG);
+
+  await expect.poll(() => columnWidth(page, "A")).toBeGreaterThanOrEqual(min);
+  expect(await columnWidth(page, "A")).toBeLessThanOrEqual(320);
+  await expect.poll(() => columnWidth(page, "B")).toBe(60);
+  await expect.poll(() => columnWidth(page, "D")).toBe(120);
+  expect(await truncated(page, "A2")).toBe(false);
+});
+
+test("TABLE-040: A2 の値が 400px を超える w.tsv を開くと、A 列は 320px で A2 の値の末尾が … で切れる", async ({
+  page,
+}) => {
+  const long = W_LONG.repeat(3);
+  await openTable(page, [{ name: "w.tsv", content: wTsv(long) }]);
+  await expectCell(page, "A2", long);
+  expect(await valueWidth(page, long)).toBeGreaterThan(400);
+
+  await expect.poll(() => columnWidth(page, "A")).toBe(320);
+  await expect(cell(page, "A2")).toHaveCSS("text-overflow", "ellipsis");
+  expect(await truncated(page, "A2")).toBe(true);
+});
+
+test("TABLE-041: w.tsv で A 列を 40px にしてから A と B の境目をダブルクリックすると、開いたときの幅に戻り、選んでいるセルは変わらない", async ({
+  page,
+}) => {
+  await openTable(page, [{ name: "w.tsv", content: wTsv(W_LONG) }]);
+  await expectCell(page, "A2", W_LONG);
+  const min = await valueWidth(page, W_LONG);
+  await expect.poll(() => columnWidth(page, "A")).toBeGreaterThanOrEqual(min);
+  const opened = await columnWidth(page, "A");
+  await cell(page, "B2").click();
+  await expectSelected(page, "B2");
+
+  await dragBorder(page, "A", -(opened + 100));
+  await expect.poll(() => columnWidth(page, "A")).toBe(40);
+
+  const { x, y } = await borderPoint(page, "A");
+  await page.mouse.dblclick(x, y);
+  await expect.poll(() => columnWidth(page, "A")).toBe(opened);
+  await expectSelected(page, "B2");
+  expect(await truncated(page, "A2")).toBe(false);
+});
+
+test("TABLE-041: 150 行目の A 列にだけ長い値がある TSV では、最初の幅はその値に合わせず、境目のダブルクリックでその値の幅になる", async ({
+  page,
+}) => {
+  const long = "あ".repeat(40);
+  const rows = Array.from({ length: 200 }, (_, i) => (i === 149 ? `${long}\t1` : `x\t1`));
+  await openTable(page, [{ name: "long.tsv", content: `${rows.join("\n")}\n` }]);
+  await expectCell(page, "A1", "x");
+  const width = await valueWidth(page, long);
+  expect(width).toBeGreaterThan(400);
+  expect(width).toBeLessThanOrEqual(800);
+
+  await expect.poll(() => columnWidth(page, "A")).toBe(60);
+  const { x, y } = await borderPoint(page, "A");
+  await page.mouse.dblclick(x, y);
+  await expect.poll(() => columnWidth(page, "A")).toBe(width);
+  await expectSelected(page, "A1");
 });
 
 // ---- 行・列の挿入と削除 ----

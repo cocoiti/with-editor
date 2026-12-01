@@ -1065,8 +1065,14 @@ describe("表の文書", () => {
     win.layout.editor.querySelector<HTMLElement>(`.table-cell[data-cell="${address}"]`);
   const selectedCell = (win: DocumentWindow) =>
     win.layout.editor.querySelector<HTMLElement>('.table-cell[aria-selected="true"]')?.dataset.cell;
+  /**
+   * 表を出し、テキストのエディタを隠している（TABLE-039）。CodeMirror の基本のテーマの `display: flex !important` に
+   * 負けないよう、important で隠す。
+   */
   const tableShown = (win: DocumentWindow) =>
-    win.selected.table?.element.hidden === false && win.editor.view.dom.style.display === "none";
+    win.selected.table?.element.hidden === false &&
+    win.editor.view.dom.style.display === "none" &&
+    win.editor.view.dom.style.getPropertyPriority("display") === "important";
 
   it("表の文書は表で表示で開き、本体に出し方を知らせる。テキストの文書は null（TABLE-020）", async () => {
     const { win, viewMenu, select } = await setupTabs({ "doc-1": FRUITS, "doc-2": "# x\n" }, [
@@ -1079,6 +1085,20 @@ describe("表の文書", () => {
     await select("doc-2");
     expect(win.selected.viewMode).toBeNull();
     expect(viewMenu).toHaveBeenLastCalledWith(null);
+  });
+
+  it("正本の内容が届いたら列の最初の幅を中身で決め、テキストで表示と行き来しても幅を保つ（TABLE-040）", async () => {
+    const { win, menu } = await setupTabs({ "doc-1": FRUITS, "doc-2": "" }, ["a.csv", "b.md"]);
+    const table = win.selected.table!;
+    await win.selected.synced;
+    // canvas のない単体テストでは文字の幅が 0 になり、値のある列は最初の幅の下限の 60px になる。
+    expect(table.columnWidth(0)).toBe(60);
+    expect(table.columnWidth(1)).toBe(60);
+    expect(table.columnWidth(2)).toBe(120);
+    table.setColumnWidth(0, 200);
+    menu.send(MENU_VIEW_TEXT);
+    menu.send(MENU_VIEW_TABLE);
+    expect(table.columnWidth(0)).toBe(200);
   });
 
   it("メニューの「テキストで表示」「表で表示」で切り替え、カーソルとセルを引き継ぐ（TABLE-020）", async () => {
