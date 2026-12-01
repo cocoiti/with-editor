@@ -1,7 +1,7 @@
 # アプリの起動・設定
 
 ## 概要
-with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・版とタグ・リリース・Homebrew の cask・ターミナルから開くコマンド `wedt`・利用者向けのマニュアル）と、開発用のビルドだけが持つテストの口を扱う。
+with-editor は 1 台のマシンで動くデスクトップアプリで、起動している間、内蔵の MCP サーバでエージェントからの接続を待ち受ける。この領域は、アプリの起動・終了・ウィンドウの構成、MCP の接続情報の表示、設定（ポート・トークン・エディタの文字の種類と大きさ・行の折り返し）、表示の言語（日本語と英語）と、アプリの配布（配る物・アプリのアイコン・版とタグ・リリース・Homebrew の cask・ターミナルから開くコマンド `wedt`・利用者向けのマニュアル）と、開発用のビルドだけが持つテストの口を扱う。
 
 ファイルの開き方・保存は [files.md](files.md)、フォルダを開くこととフォルダのウィンドウのサイドバーは [folders.md](folders.md)、MCP の接続の規則（認証・Origin）とツールは [mcp.md](mcp.md) で扱う。
 
@@ -36,6 +36,13 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 - 版ごとに、Apple シリコン（arm64）向けの DMG `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
 - DMG を開くと、アプリのバンドル `with-editor.app` と、`/Applications` を指す `Applications` の別名が並ぶ。`with-editor.app` の版（`Info.plist` の `CFBundleShortVersionString`）は `{版}` で、フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）と、ターミナルから開くコマンド `wedt`（下の「コマンド（wedt）」。`Contents/Resources/bin/wedt`）を同梱している
 - 署名の ID と公証の資格情報（Tauri の CLI が読む `APPLE_SIGNING_IDENTITY`・`APPLE_CERTIFICATE`・`APPLE_CERTIFICATE_PASSWORD`、公証の `APPLE_ID`・`APPLE_PASSWORD`・`APPLE_TEAM_ID` または `APPLE_API_KEY`・`APPLE_API_ISSUER`）は、リリースのビルドの環境変数にあるときだけ使う。ないときは Developer ID の署名も公証もしないでビルドする。今は与えていない
+
+#### アプリのアイコン
+- アプリのアイコンは、macOS のアプリのアイコンの角丸の正方形の地に、太い字の「WE」の二文字を置いたロゴにする。「we」（私たち）は、人間とエージェントが一緒に書くことを表す
+- W と E は別の色にする。片方はエージェントの色（[agent-edits.md](agent-edits.md) の「エージェントの色」の並び）の 1 色を使い、人間とエージェントの二人が書くことを色で分ける。字形と色の組は、比べた候補から人間が選んだ案にする（仮定: 選ぶまでは決まっていない）
+- 16px（Finder のリストの表示など小さく出るところ）でも「WE」と読め、ライトとダークのどちらの外観の背景の上でも地と字が見分けられる
+- アイコンの元はリポジトリの SVG `src-tauri/icons/icon.svg` で、各サイズの PNG と `icon.icns`（`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたもの）は `npx tauri icon src-tauri/icons/icon.svg` で元から作る。作り直す手順は `README.md` の開発の節に書く
+- アプリのバンドルの `Contents/Resources/icon.icns` がこのアイコンで、`Info.plist` の `CFBundleIconFile` がそれを指す。Finder・Dock・アプリの切り替え（Cmd+Tab）・メニューの「with-editor について」の枠・DMG の中の `with-editor.app` に、このアイコンが出る。Homebrew の cask で入れたアプリも同じ
 
 #### 版とタグ
 - 版は `package.json`・`Cargo.toml` の `[workspace.package]`・`src-tauri/tauri.conf.json` の `version` の 3 か所でそろえる（今は `0.1.0`）。リリースは、`CHANGELOG.md` の `[Unreleased]` を `## [{版}] - YYYY-MM-DD` の節にしてコミットしたあとに付けるタグ `v{版}` で始まる
@@ -593,3 +600,6 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-154**: APP-128 の DMG を開いたとき、その `with-editor.app` に `Contents/Resources/bin/wedt` があり、所有者・グループ・その他のどれにも実行の権限が付いていて、中身がリポジトリの `scripts/cli/wedt` と同じになる
 - **APP-155**: 版 `0.1.0` と sha256 `{64 文字の 16 進数}` から作った cask（`Casks/with-editor.rb`）に、`binary "#{appdir}/with-editor.app/Contents/Resources/bin/wedt"` がある
 - **APP-156**: Homebrew の cask でアプリを入れて quarantine の属性を外したあと、新しいターミナルで `command -v wedt` が Homebrew の `bin` の `wedt` を指し、アプリが動いていて文書のウィンドウがあるときに、ある Markdown のファイルのあるフォルダで `wedt a.md` を実行すると、最後に前面にあった文書のウィンドウに `a.md` のタブができて選ばれ、`wedt .` を実行するとそのフォルダの新しいフォルダのウィンドウが開く。`brew uninstall --cask with-editor` のあとは `command -v wedt` が何も出さない（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-157**: リポジトリに `src-tauri/icons/icon.svg` があり、`src-tauri/tauri.conf.json` の `bundle.icon` に挙げたファイルがすべて `src-tauri/icons/` にあり、各 PNG の幅と高さが名前のとおり（`32x32.png` は 32×32、`128x128.png` は 128×128、`128x128@2x.png` は 256×256）で、`icon.icns` に 16×16 と 512×512 の像が入っている
+- **APP-158**: APP-128 の DMG を開いたとき、その `with-editor.app` の `Contents/Resources/icon.icns` の中身がリポジトリの `src-tauri/icons/icon.icns` と同じで、`Info.plist` の `CFBundleIconFile` がそのファイル（`icon.icns` か拡張子を除いた `icon`）を指す
+- **APP-159**: DMG か Homebrew の cask で入れたアプリを、ライトとダークの外観のそれぞれで、Finder（アイコンの表示とリストの表示）・Dock・Cmd+Tab・「with-editor について」の枠で見たとき、角丸の正方形の地に色の違う「W」と「E」の二文字のアイコンが出て、16px のリストの表示でも「WE」と読める（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
