@@ -840,3 +840,116 @@ test("APP-148: 右の欄とチャットの欄を出したウィンドウで、�
   await page.keyboard.press("Shift+F6");
   await expect.poll(editorFocused).toBe(true);
 });
+
+// ---- 「エージェントに知らせる」（CHAT-039〜CHAT-041。Cmd+Shift+Enter はネイティブのメニューの項目なので、本体が前にある
+// 文書のウィンドウに送る `menu-notify-agent` で模す）----
+
+const NOTE = "一\n古い文\n三\n";
+
+/** エディタで 2 行目の `古い文` を前向きに選ぶ。 */
+async function selectFurui(page: Page): Promise<void> {
+  await expect(editor(page)).toContainText("古い文");
+  await editor(page).click();
+  for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowRight");
+}
+
+/** 履歴の一番下が、人の 知らせました: a.md（2 行目を選択）・未受け取り のメッセージ（下の手がかりの行は付いてよい）。 */
+async function expectNotifiedLast(page: Page): Promise<void> {
+  await expect(log(page)).toHaveText(
+    /あなた[\s\S]*知らせました: a\.md（2 行目を選択）[\s\S]*未受け取り(?:(?!あなた|claude)[\s\S])*$/,
+  );
+}
+
+const domSelection = (page: Page) => page.evaluate(() => window.getSelection()?.toString() ?? "");
+
+test("CHAT-040: 欄を出して打ちかけを入れ、古い文を選んで知らせると、履歴の一番下に あなた・知らせました・未受け取り が出て、フォーカス・選択・打ちかけは変わらない", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await input(page).fill("打ちかけ");
+  await selectFurui(page);
+  await expect.poll(() => domSelection(page)).toBe("古い文");
+
+  await emitEvent(page, "menu-notify-agent", null);
+
+  await expectNotifiedLast(page);
+  expect(chat.notified.map((n) => n.selection)).toEqual([
+    { startLine: 2, startColumn: 1, endLine: 2, endColumn: 4, text: "古い文" },
+  ]);
+  await expect
+    .poll(() => editor(page).evaluate((el) => el.contains(document.activeElement)))
+    .toBe(true);
+  expect(await domSelection(page)).toBe("古い文");
+  await expect(input(page)).toHaveValue("打ちかけ");
+});
+
+test("CHAT-039: 後ろ向きの選択は前の端を start にし、カーソルだけなら selection は null", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await expect(editor(page)).toContainText("古い文");
+  await editor(page).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("End");
+  for (let i = 0; i < 5; i++) await page.keyboard.press("Shift+ArrowLeft");
+  await expect.poll(() => domSelection(page)).toBe("古い文\n三");
+
+  await emitEvent(page, "menu-notify-agent", null);
+  await expect.poll(() => chat.notified.length).toBe(1);
+  expect(chat.notified[0].selection).toEqual({
+    startLine: 2,
+    startColumn: 1,
+    endLine: 3,
+    endColumn: 2,
+    text: "古い文\n三",
+  });
+
+  await page.keyboard.press("ArrowRight");
+  await emitEvent(page, "menu-notify-agent", null);
+  await expect.poll(() => chat.notified.length).toBe(2);
+  expect(chat.notified[1].selection).toBeNull();
+});
+
+test("CHAT-040: 欄を隠しているときは欄を出さず通知 エージェントに知らせました を出し、あとで欄を出すと履歴の一番下にある", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await emitEvent(page, "menu-chat", null);
+  await expect(panel(page)).toHaveCount(0);
+  await selectFurui(page);
+
+  await emitEvent(page, "menu-notify-agent", null);
+
+  await expect(page.getByText("エージェントに知らせました", { exact: true })).toBeVisible();
+  await expect(panel(page)).toHaveCount(0);
+  await emitEvent(page, "menu-chat", null);
+  await expectNotifiedLast(page);
+});
+
+test("CHAT-041: 本体がエラーを返すと 知らせられませんでした: {理由} が出て、履歴に足されない", async ({
+  context,
+}) => {
+  const chat = new FakeChat();
+  chat.open = documents("a.md");
+  chat.sendError = "文書が開いていません。";
+  const page = await chat.openWindow(context, undefined, [{ name: "a.md", content: NOTE }]);
+  await selectFurui(page);
+
+  await emitEvent(page, "menu-notify-agent", null);
+
+  await expect(
+    page.getByText("知らせられませんでした: 文書が開いていません。", { exact: true }),
+  ).toBeVisible();
+  await expect(log(page).getByText(/知らせました/)).toHaveCount(0);
+  expect(chat.messages().filter((m) => m.author.kind === "human")).toEqual([]);
+});
