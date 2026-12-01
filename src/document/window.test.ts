@@ -39,6 +39,8 @@ import { DROP_TARGET } from "../app/backend";
 import { MENU_PRINT } from "./print";
 import { NOTICE_FADE_MS } from "./toast";
 import { fakeCommentsBackend, threadPayload } from "../comments/test-support";
+import { MENU_CHAT } from "../chat/backend";
+import { fakeChatBackend } from "../chat/test-support";
 import {
   DOCUMENT_FLUSH,
   DOCUMENT_FOLLOWED,
@@ -95,6 +97,7 @@ function fakeListen() {
 async function setup(
   content: string,
   info: DocumentWindowInfo = { name: "a.md", path: "/tmp/a.md" },
+  chat = fakeChatBackend(),
 ) {
   const backend = fakeSyncBackend(content, info);
   const timers = fakeTimers();
@@ -129,12 +132,14 @@ async function setup(
     tabs: tabs.backend,
     viewMenu: async () => {},
     previewMenu: async () => {},
+    chat: chat.backend,
     setTimer: timers.setTimer,
   });
   windows.push(win);
   tabs.onChange((state) => void win.applyTabs(state));
   await win.synced;
   return {
+    chat,
     backend,
     timers,
     menu,
@@ -658,6 +663,7 @@ async function setupTabs(
     previewMenu,
     contextMenu,
     session,
+    chat: fakeChatBackend().backend,
     setTimer: timers.setTimer,
     ...extra,
   });
@@ -1675,6 +1681,31 @@ describe("右の欄の切り替えとコメント", () => {
     expect(win.layout.sideMode).toBe("comments");
   });
 
+  it("記録に chatPanel がないウィンドウ・新しいウィンドウのチャットの欄は、設定ファイルの値にする（APP-147・CHAT-034）", async () => {
+    const restored: WindowRestoreState = {
+      tabs: [],
+      rightPane: null,
+      sidebarWidth: null,
+      expanded: [],
+      chatPanel: null,
+    };
+    const chat = fakeChatBackend({ panel: { open: true, width: 420 } });
+    const { win } = await setupTabs(
+      undefined,
+      undefined,
+      { report: async () => {}, restore: async () => restored },
+      { chat: chat.backend },
+    );
+    expect(win.chatPanel.open).toBe(true);
+    expect(win.chatPanel.width).toBe(420);
+
+    const closed = await setupTabs(undefined, undefined, undefined, {
+      chat: fakeChatBackend().backend,
+    });
+    expect(closed.win.chatPanel.open).toBe(false);
+    expect(closed.win.chatPanel.element.isConnected).toBe(false);
+  });
+
   it("「コメント」を出しているときの「エージェントの編集」は隠さずに切り替え、もう一度で隠す（AGENT-038）", async () => {
     const { menu, win } = await setupTabs();
 
@@ -1965,6 +1996,7 @@ describe("ウィンドウの復元", () => {
       rightPane: "comments",
       sidebarWidth: null,
       expanded: [],
+      chatPanel: { open: true, width: 420 },
     };
     const { win, tab } = await setupTabs(
       { "doc-1": lines(100), "doc-2": "a,b\nc,d\n" },
@@ -1984,6 +2016,10 @@ describe("ウィンドウの復元", () => {
     ).toBe(2);
     expect(win.layout.side.hidden).toBe(false);
     expect(win.layout.sideMode).toBe("comments");
+    // チャットの欄も記録のとおりに出す（APP-147）。
+    expect(win.chatPanel.open).toBe(true);
+    expect(win.chatPanel.width).toBe(420);
+    expect(win.chatPanel.element.parentElement).toBe(win.layout.element);
   });
 
   it("表示の状態が変わったら、まとめて本体に知らせる（APP-082）", async () => {
@@ -2011,6 +2047,7 @@ describe("ウィンドウの復元", () => {
         ],
         rightPane: "agentEdits",
         sidebarWidth: null,
+        chatPanel: { open: false, width: 360 },
       },
     ]);
   });
@@ -2179,6 +2216,41 @@ describe("エージェントの編集のキーボードと読み上げ", () => {
     expect(name()).toMatch(/^tab:a\.md/);
   });
 
+  it("チャットの欄を出していると、F6 は右の欄の次に送る欄に移る（APP-148）", async () => {
+    const { win, menu, view } = await setup("ab\n");
+    menu.send(MENU_AGENT_EDITS);
+    menu.send(MENU_CHAT);
+    view.focus();
+    const sequence: string[] = [];
+    const name = () => {
+      const at = document.activeElement as HTMLElement;
+      if (view.dom.contains(at)) return "editor";
+      if (at === win.chatPanel.composer.field) return "chat";
+      return at.getAttribute("role") === "tab" ? `tab:${at.textContent}` : at.className;
+    };
+    for (let i = 0; i < 5; i += 1) {
+      press({ key: "F6" });
+      sequence.push(name());
+    }
+    expect(sequence).toEqual([
+      "tab:エージェントの編集",
+      "chat",
+      "encoding-status",
+      expect.stringMatching(/^tab:a\.md/),
+      "editor",
+    ]);
+    for (const want of [
+      "tab:a.md",
+      "encoding-status",
+      "chat",
+      "tab:エージェントの編集",
+      "editor",
+    ]) {
+      press({ key: "F6", shiftKey: true });
+      expect(name()).toMatch(new RegExp(`^${want.replace(".", "\\.")}`));
+    }
+  });
+
   it("名称未設定の文書でも、F6 でタブ → エディタ → 押せない文字コードの要素の順に移る（APP-098）", async () => {
     const { win, view } = await setup("", { name: "名称未設定", path: null });
     const element = win.layout.statusBar.querySelector<HTMLElement>(".encoding-status");
@@ -2279,5 +2351,89 @@ describe("通知の一覧", () => {
     press({ key: "F6", shiftKey: true });
     expect(win.noticeLog.panel).toBeNull();
     expect(document.activeElement?.classList.contains("cm-content")).toBe(true);
+  });
+});
+
+describe("チャットの欄", () => {
+  /** 送る欄に `text` を打ったことにする（取り消しの履歴に入る形で）。 */
+  const type = (field: HTMLTextAreaElement, text: string) => {
+    field.focus();
+    field.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText" }));
+    field.value += text;
+    field.dispatchEvent(new InputEvent("input", { inputType: "insertText" }));
+  };
+
+  it("メニューの「チャット」で出して送る欄にフォーカスを置き、もう一度で隠してエディタに戻す（CHAT-032）", async () => {
+    const { win, menu, view } = await setup("ab\n");
+    view.focus();
+    expect(win.chatPanel.element.isConnected).toBe(false);
+
+    menu.send(MENU_CHAT);
+    expect(win.chatPanel.element.parentElement).toBe(win.layout.element);
+    expect(win.chatPanel.element.querySelector(".chat-panel-title")?.textContent).toBe("チャット");
+    expect(document.activeElement).toBe(win.chatPanel.composer.field);
+    // 通知はチャットの欄の左に出す。
+    expect(win.layout.element.style.getPropertyValue("--chat-panel-width")).toBe("360px");
+
+    menu.send(MENU_CHAT);
+    expect(win.chatPanel.element.isConnected).toBe(false);
+    expect(view.hasFocus).toBe(true);
+    expect(win.layout.element.style.getPropertyValue("--chat-panel-width")).toBe("0px");
+  });
+
+  it("出す・隠すと幅は設定ファイルに書き、ウィンドウの記録にも知らせる（CHAT-034）", async () => {
+    const chat = fakeChatBackend();
+    const { win, menu, timers } = await setup("ab\n", undefined, chat);
+    menu.send(MENU_CHAT);
+    win.chatPanel.separator.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(chat.state.savedPanels).toEqual([
+      { open: true, width: 360 },
+      { open: true, width: 370 },
+    ]);
+    await timers.advance(SESSION_REPORT_MS);
+  });
+
+  it("送る欄にフォーカスがあるときの取り消す・やり直すは送る欄に効き、エディタに戻すと文書に効く（APP-145）", async () => {
+    const { win, menu, view, backend } = await setup("");
+    view.dispatch({ changes: { from: 0, insert: "あいう" }, userEvent: "input.type" });
+    await flush();
+    menu.send(MENU_CHAT);
+    const field = win.chatPanel.composer.field;
+    type(field, "かきく");
+
+    menu.send(MENU_UNDO);
+    await flush();
+    expect(field.value).toBe("");
+    expect(backend.text()).toBe("あいう");
+    menu.send(MENU_REDO);
+    expect(field.value).toBe("かきく");
+
+    view.focus();
+    menu.send(MENU_UNDO);
+    await flush();
+    expect(backend.text()).toBe("");
+    expect(field.value).toBe("かきく");
+  });
+
+  it("右の欄とチャットの欄は同時に出せ、並びはエディタ・右の欄・チャットの欄・下端の欄（CHAT-037）", async () => {
+    const { win, menu } = await setup("ab\n");
+    menu.send(MENU_CHAT);
+    menu.send(MENU_AGENT_EDITS);
+    const order = [...win.layout.element.children].map((c) => c.className);
+    const at = (name: string) => order.indexOf(name);
+    expect(at("document-side")).toBeGreaterThan(at("document-editor"));
+    expect(at("chat-panel")).toBe(at("document-side") + 1);
+    expect(at("document-status")).toBe(at("chat-panel") + 1);
+    expect(win.layout.side.hidden).toBe(false);
+    expect(win.chatPanel.open).toBe(true);
+  });
+
+  it("タブを切り替えても欄の出す・隠すと送る欄の文字は変えない", async () => {
+    const { win, menu, select } = await setupTabs();
+    menu.send(MENU_CHAT);
+    win.chatPanel.composer.field.value = "打ちかけ";
+    await select("doc-2");
+    expect(win.chatPanel.open).toBe(true);
+    expect(win.chatPanel.composer.field.value).toBe("打ちかけ");
   });
 });

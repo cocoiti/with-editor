@@ -72,6 +72,16 @@ impl App {
         Ok(id)
     }
 
+    /// `path` を開き、新しい文書のウィンドウのタブに置く。文書の ID を返す。
+    fn open_in_new_window(&mut self, server: &TestServer, path: &Path) -> anyhow::Result<String> {
+        let window = FakeWindow::open(&self.windows, server, path)?;
+        watch_selection(server, &self.tabs, &self.windows);
+        self.tabs().place_in_new_window(&window.label);
+        let id = window.label.clone();
+        self.opened.push(window);
+        Ok(id)
+    }
+
     /// 変更のない文書 `document` のタブを閉じる（Cmd+W）。
     fn close_tab(&mut self, registry: &Registry, document: &str) {
         let step = Closer::new(&self.windows, registry, &[document]).next();
@@ -717,7 +727,7 @@ async fn chat_016_event_written_to_a_dead_connection_is_not_received() -> anyhow
     server.stop().await
 }
 
-// ---- チャットのウィンドウ（CHAT-018・CHAT-021〜CHAT-024・CHAT-029）の本体の側 ----
+// ---- チャットの欄（CHAT-018・CHAT-021・CHAT-023・CHAT-024・CHAT-029・CHAT-035）の本体の側 ----
 //
 // 画面に知らせること（`Chat::subscribe` の `ChatNotice`、`Sessions::subscribe` の `SessionEvent`）と、そのときの
 // 本体の状態で確かめる。知らせを受けて画面がどう出すかは `e2e/chat.spec.ts` で確かめる。
@@ -823,7 +833,7 @@ async fn chat_021_agent_reply_at_nine_oh_five_is_notified_without_receipt_or_con
 }
 
 #[tokio::test]
-async fn chat_022_focus_stays_on_the_document_window_while_the_chat_window_is_in_front()
+async fn chat_035_message_from_a_window_panel_points_at_that_windows_selected_tab()
 -> anyhow::Result<()> {
     let clock = ManualClock::at(START);
     let server = TestServer::start_with_clock(&clock).await?;
@@ -831,21 +841,18 @@ async fn chat_022_focus_stays_on_the_document_window_while_the_chat_window_is_in
     let a = server.write("a.md", "# A\n")?;
     let b = server.write("b.md", "# B\n")?;
     let c = server.write("c.md", "# C\n")?;
+    // 文書のウィンドウ A（a.md・b.md）と B（c.md）。
     let a_id = app.open(&server, &a)?;
     let b_id = app.open(&server, &b)?;
-    let window = app
-        .tabs()
-        .window_of(&b_id)
-        .expect("b.md のタブがある")
-        .to_owned();
-    assert_eq!(app.tabs().window_of(&a_id), Some(window.as_str()));
-    app.tabs().focused(&window);
-    // a.md を選んでから b.md を選ぶ。
-    app.tabs().select(&a_id);
+    let c_id = app.open_in_new_window(&server, &c)?;
+    let window_a = app.tabs().window_of(&b_id).expect("b.md のタブ").to_owned();
+    let window_b = app.tabs().window_of(&c_id).expect("c.md のタブ").to_owned();
+    assert_ne!(window_a, window_b);
+    assert_eq!(app.tabs().window_of(&a_id), Some(window_a.as_str()));
     app.tabs().select(&b_id);
 
-    // チャットのウィンドウが前面になる。
-    app.tabs().focused("chat");
+    // A のチャットの欄から送る（送るとき、その欄のウィンドウが前面）。
+    app.tabs().focused(&window_a);
     let sent = app.send(&server, "見て").unwrap();
 
     assert_eq!(sent.focused_document_id.as_deref(), Some(b_id.as_str()));
@@ -856,12 +863,7 @@ async fn chat_022_focus_stays_on_the_document_window_while_the_chat_window_is_in
         .iter()
         .map(|d| d.name.as_str())
         .collect();
-    assert_eq!(names, ["a.md", "b.md"]);
-
-    // チャットのウィンドウが前面のまま Cmd+O で c.md を開く。
-    let c_id = app.open(&server, &c)?;
-    assert_eq!(app.tabs().window_of(&c_id), Some(window.as_str()));
-    assert_eq!(app.tabs().windows().len(), 1);
+    assert_eq!(names, ["a.md", "b.md", "c.md"]);
     server.stop().await
 }
 

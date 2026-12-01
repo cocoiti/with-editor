@@ -183,6 +183,8 @@ fn settings_json(port: u16, token: &str) -> String {
         "editorFontFamily": "ui-monospace",
         "editorFontSize": 14,
         "lineWrapping": true,
+        "chatPanelOpen": false,
+        "chatPanelWidth": 360,
     })
     .to_string()
 }

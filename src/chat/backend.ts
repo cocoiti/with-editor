@@ -1,15 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AGENT_SESSION_ENDED, AGENT_SESSION_STARTED } from "../agent-edits/backend";
-import { listenOnCurrentWindow, MENU_REDO, MENU_UNDO } from "../editor/edit-menu";
 
 /** 本体のコマンドの名前（src-tauri/src/commands/chat.rs）。 */
 export const CHAT_SEND = "chat_send";
 export const CHAT_MESSAGES = "chat_messages";
 export const CHAT_PRESENCE = "chat_presence";
-export const CHAT_DRAFT = "chat_draft";
-export const CHAT_SET_DRAFT = "chat_set_draft";
+export const CHAT_PANEL_SETTINGS = "chat_panel_settings";
+export const CHAT_SET_PANEL_SETTINGS = "chat_set_panel_settings";
+
+/** メニューの「チャット」で、本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
+export const MENU_CHAT = "menu-chat";
 
 /** 本体がすべてのウィンドウに送るイベント（src-tauri/src/commands/chat.rs）。 */
 export const CHAT_MESSAGE_ADDED = "chat-message-added";
@@ -54,10 +55,20 @@ export interface ChatPresence {
   connections: number;
 }
 
+/**
+ * チャットの欄の出す・隠すと幅（本体の `ChatPanelSettings`）。設定ファイルの `chatPanelOpen`・`chatPanelWidth` と、
+ * ウィンドウの記録の `chatPanel` の形（docs/spec/chat.md の「覚えておく状態」）。
+ */
+export interface ChatPanelState {
+  open: boolean;
+  /** 覚えている幅（px の整数。280〜640）。 */
+  width: number;
+}
+
 type Unlisten = () => void;
 
 /**
- * チャットのウィンドウと本体とのやりとり。どのエージェントに送るかには依らない（送ったメッセージは、読みに来た
+ * チャットの欄と本体とのやりとり。どのエージェントに送るかには依らない（送ったメッセージは、読みに来た
  * エージェントが受け取る）。単体テストでは模したものを渡す。
  */
 export interface ChatBackend {
@@ -66,18 +77,14 @@ export interface ChatBackend {
   /** 本体の履歴（古い順）。 */
   messages(): Promise<ChatMessage[]>;
   presence(): Promise<ChatPresence>;
-  /** 送る欄に打ちかけの文字（閉じる前に覚えさせたもの）。 */
-  draft(): Promise<string>;
-  setDraft(text: string): Promise<void>;
   onMessageAdded(handler: (message: ChatMessage) => void): Promise<Unlisten>;
   onMessageReceived(handler: (received: ChatReceived) => void): Promise<Unlisten>;
   /** セッションが始まった・終わった・イベントの流れの接続の数が変わったときに呼ばれる（数は取り直す）。 */
   onPresenceChanged(handler: () => void): Promise<Unlisten>;
-  /** メニューの「取り消す」「やり直す」（本体がこのウィンドウが前にあるときに送る）。 */
-  onMenuUndo(handler: () => void): Promise<Unlisten>;
-  onMenuRedo(handler: () => void): Promise<Unlisten>;
-  /** このウィンドウが前面になったときに呼ばれる。 */
-  onFocused(handler: () => void): Promise<Unlisten>;
+  /** 新しい文書のウィンドウの欄の出す・隠すと幅（設定ファイルの値）。 */
+  panelSettings(): Promise<ChatPanelState>;
+  /** 欄を出した・隠した・幅を変え終えたときに、このウィンドウの今の状態で設定ファイルを書き換える。 */
+  setPanelSettings(state: ChatPanelState): Promise<void>;
 }
 
 /** Tauri の IPC で本体とやりとりする。 */
@@ -85,8 +92,10 @@ export const tauriChatBackend: ChatBackend = {
   send: (text) => invoke<ChatMessage>(CHAT_SEND, { text }),
   messages: () => invoke<ChatMessage[]>(CHAT_MESSAGES),
   presence: () => invoke<ChatPresence>(CHAT_PRESENCE),
-  draft: () => invoke<string>(CHAT_DRAFT),
-  setDraft: (text) => invoke<void>(CHAT_SET_DRAFT, { text }),
+  panelSettings: () => invoke<ChatPanelState>(CHAT_PANEL_SETTINGS),
+  setPanelSettings: async (state) => {
+    await invoke(CHAT_SET_PANEL_SETTINGS, { ...state });
+  },
   onMessageAdded: (handler) =>
     listen<ChatMessage>(CHAT_MESSAGE_ADDED, (event) => handler(event.payload)),
   onMessageReceived: (handler) =>
@@ -99,10 +108,4 @@ export const tauriChatBackend: ChatBackend = {
     );
     return () => stops.forEach((stop) => stop());
   },
-  onMenuUndo: (handler) => listenOnCurrentWindow(MENU_UNDO, () => handler()),
-  onMenuRedo: (handler) => listenOnCurrentWindow(MENU_REDO, () => handler()),
-  onFocused: (handler) =>
-    getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (focused) handler();
-    }),
 };

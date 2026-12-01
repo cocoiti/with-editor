@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-12-01-menu-undo-to-document-window-focus
 domain: app
 summary: メニューの「取り消す」「やり直す」は自前の項目のまま、前にある文書のウィンドウか前にあるチャットのウィンドウに menu-undo・menu-redo を送り、チャットのウィンドウは送る欄の入力を画面で持つ取り消しの履歴で戻す（どちらもなければ何もしない。「with-editor を終了」・カットなどの扱いは変えない）
 related: [docs/spec/app.md, docs/spec/chat.md, docs/spec/editor.md, src-tauri/src/menu.rs, src/editor/edit-menu.ts, src/chat/input-history.ts]

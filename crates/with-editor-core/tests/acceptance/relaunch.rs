@@ -42,6 +42,7 @@ use with_editor_core::{
         self, Frame, QuitChoice, RightPane, SessionFile, SessionRecord, SessionWriter, TabRestore,
         TabScreen, TabView, WindowScreen,
     },
+    settings::{ChatPanelSettings, FILE_NAME, Settings},
     sync::DocumentWindows,
     tabs::Tabs,
     text::Charset,
@@ -130,6 +131,7 @@ struct Restored {
     right_pane: Option<RightPane>,
     sidebar_width: Option<f64>,
     expanded: Vec<String>,
+    chat_panel: Option<ChatPanelSettings>,
 }
 
 /// 起動した 1 回のアプリ。
@@ -286,6 +288,7 @@ impl App {
                     right_pane: restore.right_pane,
                     sidebar_width: restore.sidebar_width,
                     expanded: restore.expanded,
+                    chat_panel: restore.chat_panel,
                 },
             );
         }
@@ -950,6 +953,150 @@ async fn app_081_tab_views_and_the_right_pane_are_recorded_and_given_back() -> a
     assert_eq!(app.tab_screen(&tabs[1]).view, TabView::Text);
     assert_eq!(app.restored[&front].right_pane, Some(RightPane::Comments));
     app.quit(QuitChoice::Default, true).await
+}
+
+#[tokio::test]
+async fn app_147_chat_panel_is_recorded_per_window_and_given_back() -> anyhow::Result<()> {
+    let data = Data::new()?;
+    let a = data.write("a.md", "一\n")?;
+    let b = data.write("b.md", "二\n")?;
+    let mut app = App::launch(&data, true).await?;
+    let doc_a = app.open(&a)?;
+    let doc_b = app.open_in_new_window(&b)?;
+    let (label_a, label_b) = (app.window_of(&doc_a), app.window_of(&doc_b));
+    assert_ne!(label_a, label_b);
+    app.update_screen(&label_a, |s| {
+        s.chat_panel = Some(ChatPanelSettings {
+            open: true,
+            width: 420,
+        })
+    });
+    app.update_screen(&label_b, |s| {
+        s.chat_panel = Some(ChatPanelSettings {
+            open: false,
+            width: 360,
+        })
+    });
+    app.quit(QuitChoice::Default, true).await?;
+
+    let session = data.session().expect("記録が書かれる");
+    let windows = session["windows"].as_array().unwrap();
+    let of = |name: &str| {
+        windows
+            .iter()
+            .find(|w| w["tabs"][0]["path"].as_str().unwrap().ends_with(name))
+            .unwrap_or_else(|| panic!("{name} のウィンドウ"))
+            .clone()
+    };
+    assert_eq!(of("a.md")["chatPanel"], json!({"open": true, "width": 420}));
+    assert_eq!(of("b.md")["chatPanel"]["open"], json!(false));
+
+    let app = App::launch(&data, true).await?;
+    let mut shown = Vec::new();
+    for (names, _) in app.layout() {
+        assert_eq!(names.len(), 1);
+    }
+    for (label, restored) in &app.restored {
+        let tabs = app.tabs.lock().unwrap();
+        let window = tabs.windows().iter().find(|w| w.label() == label).unwrap();
+        let name = app.windows.document(&window.tabs()[0]).unwrap().name();
+        shown.push((name, restored.chat_panel));
+    }
+    shown.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[0].0, "a.md");
+    assert_eq!(
+        shown[0].1,
+        Some(ChatPanelSettings {
+            open: true,
+            width: 420
+        })
+    );
+    assert_eq!(shown[1].0, "b.md");
+    assert!(!shown[1].1.expect("b の記録がある").open);
+    app.quit(QuitChoice::Default, true).await
+}
+
+#[tokio::test]
+async fn app_147_a_record_without_chat_panel_reopens_and_follows_the_settings_file()
+-> anyhow::Result<()> {
+    let data = Data::new()?;
+    let a = data.write("a.md", "一\n")?;
+    let mut app = App::launch(&data, true).await?;
+    app.open(&a)?;
+    app.quit(QuitChoice::Default, true).await?;
+    // 前の版の記録: `chatPanel` がない。
+    let mut session = data.session().expect("記録が書かれる");
+    for window in session["windows"].as_array_mut().unwrap() {
+        window.as_object_mut().unwrap().remove("chatPanel");
+    }
+    fs::write(data.session_path(), serde_json::to_vec(&session)?)?;
+
+    let app = App::launch(&data, true).await?;
+    assert_eq!(app.layout(), vec![(names(&["a.md"]), Some(0))]);
+    assert_eq!(app.restored[&app.front()].chat_panel, None);
+    assert!(data.session_path().exists(), "記録は消されない");
+
+    // 欄は設定ファイルのとおり: 項目がなければ隠れていて、あれば `chatPanelOpen`・`chatPanelWidth`。
+    let settings_path = data.app_data().join(FILE_NAME);
+    fs::write(&settings_path, r#"{"port": 39217, "token": "x"}"#)?;
+    let loaded = Settings::load(&settings_path)?.settings;
+    assert_eq!(
+        loaded.chat_panel(),
+        ChatPanelSettings {
+            open: false,
+            width: 360
+        }
+    );
+    fs::write(
+        &settings_path,
+        r#"{"port": 39217, "token": "x", "chatPanelOpen": true, "chatPanelWidth": 420}"#,
+    )?;
+    let loaded = Settings::load(&settings_path)?.settings;
+    assert_eq!(
+        loaded.chat_panel(),
+        ChatPanelSettings {
+            open: true,
+            width: 420
+        }
+    );
+    app.quit(QuitChoice::Default, true).await
+}
+
+#[tokio::test]
+async fn chat_034_closed_windows_setting_gives_the_panel_to_a_new_window_from_the_settings_file()
+-> anyhow::Result<()> {
+    // 「閉じる」の起動では記録を開き直さず、新しい文書のウィンドウは設定ファイルのとおりに欄を出す。
+    let data = Data::new()?;
+    let a = data.write("a.md", "一\n")?;
+    let settings_path = data.app_data().join(FILE_NAME);
+    let mut settings = Settings::load(&settings_path)?.settings;
+    settings.set_chat_panel(ChatPanelSettings {
+        open: true,
+        width: 420,
+    });
+    settings.save(&settings_path)?;
+
+    let mut app = App::launch(&data, false).await?;
+    assert!(app.only_start_window());
+    app.open(&a)?;
+    let reloaded = Settings::load(&settings_path)?.settings;
+    assert_eq!(
+        reloaded.chat_panel(),
+        ChatPanelSettings {
+            open: true,
+            width: 420
+        }
+    );
+    // 隠して終了したあとは隠れている。
+    let mut hidden = reloaded;
+    hidden.set_chat_panel(ChatPanelSettings {
+        open: false,
+        width: 420,
+    });
+    hidden.save(&settings_path)?;
+    assert!(!Settings::load(&settings_path)?.settings.chat_panel().open);
+    app.quit(QuitChoice::Default, false).await
 }
 
 #[tokio::test]

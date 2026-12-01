@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { ChatPanelState } from "../chat/backend";
 import type { DocumentWindowInfo, SyncTransport } from "./sync";
 
 /** 本体のコマンドの名前（src-tauri/src/commands/document.rs・src-tauri/src/commands/tabs.rs）。 */
@@ -227,6 +228,8 @@ export interface WindowSessionState {
   rightPane: RightPane;
   /** フォルダのウィンドウのサイドバーの幅（px）。フォルダのウィンドウでなければ `null`。 */
   sidebarWidth: number | null;
+  /** チャットの欄の出す・隠すと覚えている幅（docs/spec/chat.md の「覚えておく状態」）。 */
+  chatPanel: ChatPanelState;
 }
 
 /** 起動のときに開き直したウィンドウで、画面に戻す表示の状態（本体の `WindowRestore`）。 */
@@ -236,6 +239,8 @@ export interface WindowRestoreState {
   sidebarWidth: number | null;
   /** 開く行のフォルダの絶対パス。 */
   expanded: string[];
+  /** チャットの欄。記録にない・形が違うときは `null`（設定ファイルの値にする）。 */
+  chatPanel: ChatPanelState | null;
 }
 
 /** ウィンドウの記録のために本体とやりとりする。単体テストでは模したものを渡す。 */

@@ -7,8 +7,7 @@
 //! 起動のときにウィンドウを作って、画面に戻す表示の状態を渡す（`commands::relaunch`）。記録の組み立て
 //! （`relaunch::snapshot`）と、開き直すタブの文書を開いて控えと突き合わせること（`relaunch::plan_reopen`）は core に置く。
 //!
-//! 位置と大きさは、チャットのウィンドウ（`windows::ChatPlacement`）と同じく、ウィンドウの左上の位置（外側）と中身の
-//! 大きさ（論理ピクセル）にする。開くときに `inner_size` で渡す大きさ（文書のウィンドウの 960×720 など）と同じ量。
+//! 位置と大きさは、ウィンドウの左上の位置（外側）と中身の大きさ（論理ピクセル）にする。開くときに `inner_size` で渡す大きさ（文書のウィンドウの 960×720 など）と同じ量。
 
 use std::{
     collections::HashMap,
@@ -27,6 +26,7 @@ use with_editor_core::{
         self, Frame, PlannedWindow, QuitChoice, RightPane, SessionFile, SessionRecord,
         SessionWriter, WindowScreen,
     },
+    settings::ChatPanelSettings,
     sync::DocumentWindows,
     tabs::TabWindow,
 };
@@ -91,13 +91,14 @@ impl SessionState {
         }
     }
 
-    /// 画面が知らせたウィンドウ `label` の表示の状態（タブごとの表示の状態・右の欄・サイドバーの幅）。
+    /// 画面が知らせたウィンドウ `label` の表示の状態（タブごとの表示の状態・右の欄・サイドバーの幅・チャットの欄）。
     pub fn set_screen(
         &self,
         label: &str,
         tabs: HashMap<String, TabScreen>,
         right_pane: Option<RightPane>,
         sidebar_width: Option<f64>,
+        chat_panel: Option<ChatPanelSettings>,
     ) {
         {
             let mut inner = self.state();
@@ -105,6 +106,7 @@ impl SessionState {
             screen.tabs = tabs;
             screen.right_pane = right_pane;
             screen.sidebar_width = sidebar_width;
+            screen.chat_panel = chat_panel;
         }
         self.touch();
     }

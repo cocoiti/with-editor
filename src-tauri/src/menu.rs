@@ -7,13 +7,12 @@
 //! 「with-editor を隠す」「ほかを隠す」「すべてを表示」は OS の既定の項目で、動きは OS のまま。「ヘルプ」は項目を置かず、
 //! OS に渡したあと（[`set_help_menu`]）に macOS のヘルプのメニューにして、OS が出すメニューの項目を探す欄だけを出す。
 //!
-//! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウかチャットのウィンドウに
-//! [`MENU_UNDO`]・[`MENU_REDO`] を送る（`docs/adr/2026-11-29-menu-undo-to-document-or-chat.md`）。OS の取り消しは
-//! 画面の `Y.UndoManager`（人間の編集だけを戻す）を通らないため。文書のウィンドウは受け取ったイベントを選んでいる
-//! タブの文書に、チャットのウィンドウは送る欄に効かせる。「ファイル」の「タブを閉じる」「保存」も選んでいるタブの
-//! 文書に、「ウィンドウを閉じる」はウィンドウのすべてのタブに、「すべて保存」はすべての文書のウィンドウのすべての
-//! タブに効く。チャットのウィンドウが前にあるときの「タブを閉じる」「ウィンドウを閉じる」は、チャットのウィンドウを
-//! 閉じる。
+//! 「取り消す」「やり直す」は OS の既定の項目にせず、前にある文書のウィンドウに [`MENU_UNDO`]・[`MENU_REDO`] を送る
+//! （`docs/adr/2026-12-01-menu-undo-to-document-window-focus.md`）。OS の取り消しは画面の `Y.UndoManager`（人間の
+//! 編集だけを戻す）を通らないため。文書のウィンドウは受け取ったイベントを、フォーカスがチャットの欄の送る欄にあれば
+//! 送る欄に、なければ選んでいるタブの文書に効かせる。「ファイル」の「タブを閉じる」「保存」も選んでいるタブの
+//! 文書に（フォーカスがチャットの欄にあっても）、「ウィンドウを閉じる」はウィンドウのすべてのタブに、「すべて保存」は
+//! すべての文書のウィンドウのすべてのタブに効く。
 //! 「カット」「コピー」「ペースト」「すべてを選択」は OS の既定の項目（ないと WebView で Cmd+C などが効かない）。
 //! 「ファイル」の「フォルダを開く…」の次のサブメニュー「最近使った項目を開く」の中身と選ばれたときの処理は
 //! `crate::recent` に置く（`docs/spec/files.md` の「最近使った項目」）。
@@ -118,10 +117,13 @@ pub mod id {
     pub const AGENT_EDIT_REVERT: &str = "agent-edit-revert";
 }
 
-/// 前にある文書のウィンドウかチャットのウィンドウに送る、「取り消す」が選ばれたことのイベント。
+/// 前にある文書のウィンドウに送る、「取り消す」が選ばれたことのイベント。
 pub const MENU_UNDO: &str = "menu-undo";
-/// 前にある文書のウィンドウかチャットのウィンドウに送る、「やり直す」が選ばれたことのイベント。
+/// 前にある文書のウィンドウに送る、「やり直す」が選ばれたことのイベント。
 pub const MENU_REDO: &str = "menu-redo";
+
+/// 前にある文書のウィンドウに送る、「チャット」が選ばれたことのイベント（チャットの欄を出す・隠す）。
+pub const MENU_CHAT: &str = "menu-chat";
 
 /// 前にある文書のウィンドウに送る、「エージェントの編集」が選ばれたことのイベント（右の欄の一覧を出す・隠す）。
 pub const MENU_AGENT_EDITS: &str = "menu-agent-edits";
@@ -386,8 +388,10 @@ pub fn editor_display_change(item_id: &str) -> Option<EditorSettingsChange> {
     }
 }
 
-/// 「表示」の最後の、チャットのウィンドウを開く項目（名前, ID, ショートカット）。前にどのウィンドウがあっても押せる
-/// （docs/spec/chat.md の「チャットのウィンドウ」）。
+/// 「表示」の最後の、前にある文書のウィンドウのチャットの欄を出す・隠す項目（名前, ID, ショートカット）。前にある
+/// ウィンドウが文書のウィンドウのときだけ押せる（[`set_chat_item_enabled`]。docs/spec/chat.md の「出す・隠す」）。
+/// Ctrl+Cmd+I は、このアプリのほかの項目にも macOS の標準のショートカットにもない
+/// （`docs/adr/2026-12-01-chat-side-panel-in-document-window.md`）。
 pub fn chat_item() -> (&'static str, &'static str, &'static str) {
     (t("menu.view.chat"), id::CHAT, "Ctrl+Cmd+I")
 }
@@ -924,6 +928,7 @@ fn view_menu<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Submen
         .item(
             &MenuItemBuilder::with_id(item_id, text)
                 .accelerator(accelerator)
+                .enabled(false)
                 .build(app)?,
         )
         .build()
@@ -963,7 +968,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match event.id().as_ref() {
         id::SETTINGS => show(app, AppWindow::Settings),
         id::CONNECTION => show(app, AppWindow::Connection),
-        id::CHAT => show(app, AppWindow::Chat),
+        id::CHAT => send_to_front_document(app, MENU_CHAT),
         // macOS はチェックの項目を押すとチェックを変えるが、設定が変わったら set_editor_display_items で合わせ直す。
         other if editor_display_change(other).is_some() => {
             if let Some(change) = editor_display_change(other) {
@@ -983,8 +988,9 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         }
         crate::recent::CLEAR_ID => crate::recent::clear(app),
         id::SIDEBAR => crate::folders::toggle_sidebar(app),
-        id::UNDO => send_to_front_editable(app, MENU_UNDO),
-        id::REDO => send_to_front_editable(app, MENU_REDO),
+        // フォーカスがチャットの欄の送る欄にあれば、画面が送る欄の入力に効かせる。
+        id::UNDO => send_to_front_document(app, MENU_UNDO),
+        id::REDO => send_to_front_document(app, MENU_REDO),
         id::AGENT_EDITS => send_to_front_document(app, MENU_AGENT_EDITS),
         id::COMMENTS => send_to_front_document(app, MENU_COMMENTS),
         // エディタのコンテキストメニューは右クリックしたウィンドウ（前にある文書のウィンドウ）に出している。
@@ -1025,8 +1031,6 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             };
             send_to_front_document(app, event);
         }
-        // チャットのウィンドウが前にあるときは、タブではなくチャットのウィンドウを閉じる（docs/spec/app.md の「閉じる」）。
-        id::CLOSE_TAB | id::CLOSE_WINDOW if close_front_chat(app) => {}
         id::CLOSE_TAB => {
             if let Some(document) = front_document(app) {
                 crate::closing::request_close_tab(app, document);
@@ -1250,6 +1254,24 @@ pub fn set_revert_item_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     }
 }
 
+/// 「チャット」を押せるようにする・押せなくする（前にあるウィンドウが文書のウィンドウのときだけ押せる）。
+pub fn set_chat_item_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if let Some(item) = submenu.get(id::CHAT)
+            && let Some(item) = item.as_menuitem()
+            && let Err(e) = item.set_enabled(enabled)
+        {
+            eprintln!("{} を切り替えられない: {e}", id::CHAT);
+        }
+    }
+}
+
 /// 「プリント…」を押せるようにする・押せなくする。
 pub fn set_print_item_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     let Some(menu) = app.menu() else {
@@ -1445,33 +1467,6 @@ pub fn set_reopen_items<R: Runtime>(app: &AppHandle<R>, current: Option<Charset>
     }
 }
 
-/// チャットのウィンドウが前にある（フォーカスがある）か。
-fn front_chat<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
-    app.get_webview_window(AppWindow::Chat.label())
-        .filter(|window| window.is_focused().unwrap_or(false))
-}
-
-/// チャットのウィンドウが前にあれば閉じて `true` を返す。
-fn close_front_chat<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let Some(window) = front_chat(app) else {
-        return false;
-    };
-    if let Err(e) = window.close() {
-        eprintln!("チャットのウィンドウを閉じられない: {e}");
-    }
-    true
-}
-
-/// 前にある文書のウィンドウか、前にあるチャットのウィンドウ（送る欄の入力の取り消し・やり直し）にだけ `event` を
-/// 送る。どちらもなければ何もしない。
-fn send_to_front_editable<R: Runtime>(app: &AppHandle<R>, event: &str) {
-    if front_chat(app).is_some() {
-        let _ = app.emit_to(AppWindow::Chat.label(), event, ());
-        return;
-    }
-    send_to_front_document(app, event);
-}
-
 /// 前にある（フォーカスのある）文書のウィンドウにだけ `event` を送る。なければ何もしない。
 fn send_to_front_document<R: Runtime>(app: &AppHandle<R>, event: &str) {
     if let Some(label) = front_document_label(app) {
@@ -1588,7 +1583,7 @@ mod tests {
 
     #[test]
     fn プリントは前に選んでいるタブのある文書のウィンドウがあるときだけ押せる() {
-        // APP-084: 文書のウィンドウが前にあるときは押せ、開始ウィンドウ・チャットのウィンドウが前にあるとき
+        // APP-084: 文書のウィンドウが前にあるときは押せ、開始ウィンドウが前にあるとき
         // （前にある文書のウィンドウがない）は押せない。タブが 0 個のフォルダのウィンドウでも押せない。
         assert!(print_item_enabled(Some("window-1"), false));
         assert!(!print_item_enabled(None, false));
@@ -1726,7 +1721,7 @@ mod tests {
 
     #[test]
     fn エージェントの編集の項目は前の文書のウィンドウが知らせたとおりに押せる() {
-        // 前に文書のウィンドウがない（開始ウィンドウだけ・チャットのウィンドウが前）ときは押せない（APP-097）。
+        // 前に文書のウィンドウがない（開始ウィンドウだけ）ときは押せない（APP-097）。
         assert_eq!(agent_edit_item_states(None), [false; 4]);
         let target = AgentEditTarget {
             next: true,
@@ -1786,11 +1781,29 @@ mod tests {
         let (text, item_id, accelerator) = chat_item();
         assert_eq!((text, accelerator), ("チャット", "Ctrl+Cmd+I"));
         assert_eq!(item_id, id::CHAT);
-        assert_eq!(
-            AppWindow::Chat.label(),
-            "chat",
-            "画面はこのラベルでチャットのウィンドウを出す"
-        );
+        assert_eq!(MENU_CHAT, "menu-chat", "画面はこのイベントで欄を出す・隠す");
+    }
+
+    #[test]
+    fn チャットの_ctrl_cmd_i_はほかの項目のショートカットと重ならない() {
+        let mut accelerators: Vec<&str> = Vec::new();
+        accelerators.extend(APP_ITEMS.iter().filter_map(|i| i.label()?.1));
+        accelerators.push(QUIT_ALTERNATE_ACCELERATOR);
+        accelerators.extend(file_items().iter().map(|i| i.2));
+        accelerators.extend(document_items().iter().map(|i| i.2));
+        accelerators.extend(save_as_items().iter().filter_map(|i| i.2));
+        accelerators.extend(relocate_items().iter().filter_map(|i| i.2));
+        accelerators.push(print_item().2);
+        accelerators.extend(find_items().iter().map(|i| i.2));
+        accelerators.extend(agent_edit_items().iter().map(|i| i.2));
+        accelerators.push(ADD_COMMENT_ACCELERATOR);
+        accelerators.push(SIDEBAR_ACCELERATOR);
+        accelerators.extend(preview_items().iter().filter_map(|i| i.2));
+        accelerators.extend(view_items().iter().map(|i| i.2));
+        accelerators.extend(zoom_items().iter().map(|i| i.2));
+        accelerators.push(line_wrapping_item().2);
+        accelerators.extend(tab_items().iter().map(|i| i.2));
+        assert!(!accelerators.contains(&chat_item().2), "{accelerators:?}");
     }
 
     #[test]

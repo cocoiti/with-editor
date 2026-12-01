@@ -16,8 +16,9 @@
 //! - FILE-061 のうち Cmd+S の保存（メニューのショートカット）は、macOS では `tests/native_ui.rs` で確かめる。
 //!   ここでは打ってから 3 秒たっても書かれず、未保存の印が出ることを確かめ、Linux ではそのあとに Ctrl+S
 //!   （`CmdOrCtrl+S`）を `xdotool` で送って保存を確かめる
-//! - CHAT-018 のチャットのウィンドウは、macOS ではメニューの「表示」の「チャット」をアクセシビリティの API のツールで
-//!   押して開き（許可がなければ飛ばす）、Linux ではそのショートカット（`Ctrl+Cmd+I`）を `xdotool` で送って開く
+//! - CHAT-018 のチャットの欄は、`a.md` を開いた文書のウィンドウで、macOS ではメニューの「表示」の「チャット」を
+//!   アクセシビリティの API のツールで押して出し（許可がなければ飛ばす）、Linux ではそのショートカット
+//!   （`Ctrl+Cmd+I`）を `xdotool` で送って出す
 //! - Linux の APP-142 の「マシンの 127.0.0.1 以外のアドレス」は、コンテナのアドレス（`ip -4 addr show`）
 //! - APP-072 は、終了のときに書いた形の `session.json` を置いて起動し直す後半を確かめる（前半の Cmd+Q は
 //!   `tests/native_ui.rs`）
@@ -634,13 +635,13 @@ async fn app_143_linux_development_build_keeps_running_with_webdriver_and_mcp() 
     wd.close().await
 }
 
-/// チャットのウィンドウを開く（メニューの「表示」の「チャット」、`Ctrl+Cmd+I`）。macOS ではアクセシビリティの API の
-/// ツールでメニューを押す（許可がなければ理由を `::warning::` で出して `false` を返す）。Linux ではそのショートカットを
-/// 開始ウィンドウに `xdotool` で送る。
-async fn open_chat(app: &App, wd: &WebDriver) -> anyhow::Result<bool> {
+/// 前にある文書のウィンドウ（題名 `title`）のチャットの欄を出す（メニューの「表示」の「チャット」、`Ctrl+Cmd+I`）。
+/// macOS ではアクセシビリティの API のツールでメニューを押す（許可がなければ理由を `::warning::` で出して `false` を
+/// 返す）。Linux ではそのショートカットをその文書のウィンドウに `xdotool` で送る。
+async fn show_chat_panel(app: &App, title: &str) -> anyhow::Result<bool> {
     #[cfg(target_os = "macos")]
     {
-        let _ = wd;
+        let _ = title;
         let Some(ax) = support::ax::Ax::get("CHAT-018")? else {
             return Ok(false);
         };
@@ -648,18 +649,7 @@ async fn open_chat(app: &App, wd: &WebDriver) -> anyhow::Result<bool> {
         ax.press_menu(app.pid(), "表示", "チャット")?;
     }
     #[cfg(target_os = "linux")]
-    {
-        // 開始ウィンドウ（題名 with-editor）が出てから送る。
-        eventually("開始ウィンドウが出ない", WAIT, || async {
-            Ok(wd
-                .handles()
-                .await?
-                .contains(&"main".to_owned())
-                .then_some(()))
-        })
-        .await?;
-        support::xdo::key(app.pid(), "with-editor", CHAT_SHORTCUT)?;
-    }
+    support::xdo::key(app.pid(), title, CHAT_SHORTCUT)?;
     Ok(true)
 }
 
@@ -673,22 +663,27 @@ const CHAT_SHORTCUT: &str = "ctrl+Meta_L+i";
 async fn chat_018_enter_sends_message_and_read_chat_messages_marks_it_received()
 -> anyhow::Result<()> {
     let home = Home::new()?;
-    let app = App::start(&home, Launch::default()).await?;
+    let a = home.write_doc("a.md", "本文\n")?;
+    let app = App::start(
+        &home,
+        Launch {
+            open: Some(&a),
+            ..Launch::default()
+        },
+    )
+    .await?;
     let wd = app.webdriver().await?;
-    if !open_chat(&app, &wd).await? {
+    // 文書のウィンドウ（題名 a.md）のチャットの欄を出す。
+    document_window(&wd).await?;
+    if !show_chat_panel(&app, "a.md").await? {
         return wd.close().await;
     }
-    eventually("チャットのウィンドウが出ない", WAIT, || async {
+    // 欄を出したら送る欄にフォーカスが移る（docs/spec/chat.md の「出す・隠す」）。
+    let field = eventually("チャットの欄の送る欄が出ない", WAIT, || async {
         Ok(wd
-            .handles()
-            .await?
-            .contains(&"chat".to_owned())
-            .then_some(()))
-    })
-    .await?;
-    wd.switch_to("chat").await?;
-    let field = eventually("送る欄が出ない", WAIT, || async {
-        Ok(wd.find("textarea[aria-label='メッセージ']").await.ok())
+            .find("[role=complementary][aria-label='チャット'] textarea[aria-label='メッセージ']")
+            .await
+            .ok())
     })
     .await?;
 

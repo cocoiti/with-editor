@@ -3,7 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import type { EditorHandle } from "./editor";
 import { findNextMatch, findPreviousMatch, openFind, useSelectionForFind } from "./search";
 
-/** メニューの「取り消す」「やり直す」で、本体が前にある文書のウィンドウかチャットのウィンドウに送るイベント（src-tauri/src/menu.rs）。 */
+/** メニューの「取り消す」「やり直す」で、本体が前にある文書のウィンドウに送るイベント（src-tauri/src/menu.rs）。フォーカスがチャットの欄の送る欄にあれば送る欄に効かせる。 */
 export const MENU_UNDO = "menu-undo";
 export const MENU_REDO = "menu-redo";
 

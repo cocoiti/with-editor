@@ -18,8 +18,8 @@ export function sendErrorText(reason: string): string {
 export interface ComposerOptions {
   /** 本体に送る。送れなければ本体の説明の文で失敗する。 */
   send(text: string): Promise<ChatMessage>;
-  /** 欄の今の値を本体に覚えさせる（ウィンドウを開き直したときに戻す）。 */
-  saveDraft(text: string): void;
+  /** 欄の値が変わったときに呼ばれる。 */
+  saveDraft?(text: string): void;
   /** 送れたときに呼ばれる（欄は送りを待つ前に空にしている）。 */
   onSent(message: ChatMessage): void;
 }
@@ -40,7 +40,7 @@ export interface Composer {
  * チャットの送る欄（docs/spec/chat.md の「送る欄」）: 複数行の入力欄と右の「送信」、右下の文字の数、下の送れなかった
  * ときの文。Enter・Cmd+Enter・「送信」で送り、Shift+Enter は改行、IME の変換中の Enter は変換の確定にする。
  */
-export function createComposer({ send, saveDraft, onSent }: ComposerOptions): Composer {
+export function createComposer({ send, saveDraft = () => {}, onSent }: ComposerOptions): Composer {
   const element = document.createElement("form");
   element.className = "chat-composer";
 

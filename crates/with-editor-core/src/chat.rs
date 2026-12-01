@@ -3,7 +3,7 @@
 //! 人がアプリから送ったメッセージ（[`Chat::send_human`]）には、送った時点の開いている文書の一覧と人が選んでいる
 //! 文書の ID（[`ChatContext`]）を付ける。エージェントは MCP のツール（`read_chat_messages`・`post_chat_message`。
 //! [`crate::mcp`]）か、`GET /events` の SSE（[`crate::mcp`] の `events`）で受け取る。
-//! 履歴とイベントの記憶はメモリだけに持つ（`docs/adr/2026-11-29-in-app-chat-to-agents.md`）。
+//! 履歴とイベントの記憶はメモリだけに持つ（`docs/adr/2026-12-01-chat-side-panel-in-document-window.md`）。
 //!
 //! 履歴・イベントの記憶・イベントの流れの接続は 1 つのロックで持つ。人のメッセージを足すのと、接続に送り直す
 //! イベントを決めて接続を足すのが同じロックの中で起きるので、送り直しと新しいイベントの間で抜けも重なりもない。

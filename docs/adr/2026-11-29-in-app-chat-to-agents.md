@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 2026-12-01-chat-side-panel-in-document-window
 domain: cross
 summary: アプリの中にエージェントへのチャットを持ち（concept.md の W-10 を変える。人間の決定）、送るのはメッセージだけで、送った時点の開いている文書の一覧と人が選んでいる文書の ID を手がかりに付け、履歴はアプリのメモリだけに持つ（エージェントが触れるのは開いている文書だけという決定は変えない）
 related: [docs/spec/chat.md, docs/spec/mcp.md, docs/design/concept.md, crates/with-editor-core/src/chat.rs, crates/with-editor-core/src/mcp.rs, src-tauri/src/commands/chat.rs]

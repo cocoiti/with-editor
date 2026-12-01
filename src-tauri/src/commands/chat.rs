@@ -2,11 +2,12 @@
 //!
 //! 送ったメッセージには、送った時点の開いている文書の一覧と、最後に前面にあった文書のウィンドウの選んでいるタブの
 //! 文書の ID を付ける。履歴・受け取り・イベントの流れの接続の数が変わったら、すべてのウィンドウに知らせる
-//! （[`forward_chat`]）。チャットのウィンドウ（`src/chat/`）は、読み込んだときに履歴・接続しているエージェントの数・
-//! 送る欄の打ちかけの文字を取り、そのあとはイベントで受け取る。打ちかけの文字はウィンドウを閉じても残すため、
-//! 本体（[`ChatDraft`]）に持つ（アプリを終了したら忘れる）。
-
-use std::sync::Mutex;
+//! （[`forward_chat`]）。文書のウィンドウのチャットの欄（`src/chat/`）は、最初に出したときに履歴・接続している
+//! エージェントの数を取り、そのあとはイベントで受け取る。送る欄の打ちかけの文字は画面がウィンドウごとに持つ
+//! （ウィンドウを閉じたら捨てる。`docs/spec/chat.md` の「覚えておく状態」）。
+//!
+//! 新しい文書のウィンドウのチャットの欄の出す・隠すと幅は、設定ファイルの `chatPanelOpen`・`chatPanelWidth` に
+//! 覚える（[`chat_panel_settings`]・[`chat_set_panel_settings`]）。
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime, State};
@@ -15,6 +16,7 @@ use with_editor_core::{
     chat::{ChatContext, ChatMessage, ChatNotice, focused_document},
     document::Registry,
     server::McpServerController,
+    settings::ChatPanelSettings,
     sync::DocumentWindows,
 };
 
@@ -50,20 +52,6 @@ pub struct ChatPresence {
     pub sessions: usize,
     /// イベントの流れの接続の数。
     pub connections: usize,
-}
-
-/// チャットの送る欄に打ちかけの文字。アプリを起動している間だけ持つ。
-#[derive(Debug, Default)]
-pub struct ChatDraft(Mutex<String>);
-
-impl ChatDraft {
-    fn get(&self) -> String {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn set(&self, text: String) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = text;
-    }
 }
 
 /// 人が `text` を送る。整えた文で履歴に入れたメッセージを返す。空・10000 文字を超えるときは履歴に入れず、
@@ -112,16 +100,26 @@ pub fn chat_presence(controller: State<'_, McpServerController>) -> ChatPresence
     }
 }
 
-/// 送る欄に打ちかけの文字（チャットのウィンドウを開き直したときに出す）。
+/// 新しい文書のウィンドウのチャットの欄の出す・隠すと幅（設定ファイルの `chatPanelOpen`・`chatPanelWidth`）。
+/// 開き直したのではない文書のウィンドウの画面が、開いたときに読む。
 #[tauri::command]
-pub fn chat_draft(draft: State<'_, ChatDraft>) -> String {
-    draft.get()
+pub async fn chat_panel_settings(
+    controller: State<'_, McpServerController>,
+) -> Result<ChatPanelSettings, String> {
+    Ok(controller.chat_panel_settings().await)
 }
 
-/// 送る欄に打ちかけの文字を覚える。画面は欄が変わるたびに呼ぶ。
+/// どこかの文書のウィンドウでチャットの欄を出した・隠した・幅を変え終えたときに、そのウィンドウの今の状態で設定ファイル
+/// を書き換える。幅は 280〜640 に収め、収めた値を返す。
 #[tauri::command]
-pub fn chat_set_draft(draft: State<'_, ChatDraft>, text: String) {
-    draft.set(text);
+pub async fn chat_set_panel_settings(
+    controller: State<'_, McpServerController>,
+    open: bool,
+    width: u16,
+) -> Result<ChatPanelSettings, String> {
+    Ok(controller
+        .set_chat_panel_settings(ChatPanelSettings { open, width })
+        .await)
 }
 
 /// チャットの変化を、すべてのウィンドウに送り続ける。

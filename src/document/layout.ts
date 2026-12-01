@@ -80,6 +80,11 @@ export interface DocumentLayout {
   setNoticeButton(element: HTMLElement): void;
   /** フォルダのウィンドウ: ウィンドウの左端（上端から下端の欄の上まで）にサイドバー `element` を置く。 */
   setSidebar(element: HTMLElement): void;
+  /**
+   * ウィンドウの右端（上端から下端の欄の上まで）にチャットの欄 `element` を置く（`visible` が真）・外す
+   * （docs/spec/chat.md の「置き場所」）。並びは「…・右の欄・チャットの欄・下端の欄」。
+   */
+  setChatPanel(element: HTMLElement, visible: boolean): void;
   /** 右の欄を出す・隠す。出すときは、隠す前に出していた方を出す。 */
   setSideVisible(visible: boolean): void;
   /** 右の欄の中身を `mode` に切り替える（出す・隠すは変えない）。 */
@@ -169,10 +174,13 @@ export function createDocumentLayout(): DocumentLayout {
    * 右の欄を出す・隠す。隠している間は文書から外す（切り替えの `tablist` がタブの列と並んで文書に残らないように。
    * 中身の部品は持ったままなので、出し直すと元の状態で戻る）。並びは「…・エディタ・右の欄・下端の欄」。
    */
+  /** 出しているチャットの欄（隠していれば `null`）。 */
+  let chatPanel: HTMLElement | null = null;
   const setSideHidden = (hidden: boolean) => {
     side.hidden = hidden;
     if (hidden) side.remove();
-    else if (side.parentElement !== element) statusBar.before(side);
+    else if (side.parentElement !== element)
+      (chatPanel?.parentElement === element ? chatPanel : statusBar).before(side);
   };
   setSideHidden(true);
   let current: TabParts | null = null;
@@ -284,6 +292,15 @@ export function createDocumentLayout(): DocumentLayout {
     setSidebar(sidebar) {
       element.dataset.folder = "true";
       element.prepend(sidebar);
+    },
+    setChatPanel(panel, visible) {
+      if (!visible) {
+        panel.remove();
+        if (chatPanel === panel) chatPanel = null;
+        return;
+      }
+      chatPanel = panel;
+      if (panel.parentElement !== element) statusBar.before(panel);
     },
     setSideVisible(visible) {
       setSideHidden(!visible);
