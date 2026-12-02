@@ -41,6 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Table documents are read as tables, and agents can rewrite cells and insert and delete rows and columns
 - Read results include a version, so a write that overlaps a range changed by the human or others after the agent read it can be rejected
 - Agents are told whether a document has unsaved changes (agents cannot save)
+- Agents can create an untitled document (`create_untitled_document`) to draft text with you without creating a file. It opens without bringing the app to the front, and only you can save it
 - A Claude Code PreToolUse hook blocks `Edit`, `Write`, and similar tools on open documents and points agents to the MCP tools
 
 #### Agent edits
@@ -63,6 +64,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Released under the MIT license, and from 0.1 distributed to people other than the author through a Homebrew tap and GitHub Releases. The app is not signed or notarized, so remove the quarantine attribute from the downloaded app before opening it
 - A DMG for Apple silicon Macs is distributed on GitHub Releases, and the app can also be installed with a Homebrew cask (`brew tap cocoiti/with-editor https://github.com/cocoiti/with-editor`, then `brew install --cask with-editor`). Because the app is not signed or notarized, remove the quarantine attribute before the first launch
 - The app bundles the `wedt` command, which opens files and folders from Terminal with `wedt [file|folder ...]`. A Homebrew cask install puts it on your PATH. For a DMG install, you create a symbolic link (see “Install” in the manual)
+- `wedt skill install` places a Claude Code skill that tells agents how to work with you in with-editor (chat for quick exchanges, an untitled document for drafts, opening the file for edits). It goes to `~/.claude/skills/with-editor/`, or to the repository with `--project`, and asks before overwriting. `wedt skill uninstall` removes it
 - Requires macOS 11 (Big Sur) or later on a Mac with Apple silicon. Tested on macOS 15 and 26
 
 [Unreleased]: https://github.com/cocoiti/with-editor/commits/main
