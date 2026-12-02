@@ -1,6 +1,6 @@
 cask "with-editor@rc" do
-  version "0.1.0-rc.2"
-  sha256 "d5da9f6d2998460343c017465ddc203fe33460012bd6d81042f03edf2ef7c2af"
+  version "0.1.0-rc.3"
+  sha256 "306c88cc4fa66cb8e9d30f5b73e49d9afdd3d4874e4d1ff193e4d436fcadf04e"
 
   url "https://github.com/cocoiti/with-editor/releases/download/v#{version}/with-editor_0.1.0_aarch64.dmg"
   name "with-editor"
