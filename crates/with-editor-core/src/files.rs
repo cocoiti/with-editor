@@ -3,7 +3,7 @@
 //! 開けない・作れない・保存できないときに知らせるダイアログの題名と本文。
 //!
 //! 「新規作成」はファイルを作らず、名称未設定の文書を開く（[`crate::document::Registry::open_untitled`]）。ファイルを
-//! 作るのは人間の最初の保存だけ（`docs/adr/2026-11-30-untitled-document-before-first-save.md`）。
+//! 作るのは人間の最初の保存だけ（`docs/adr/2026-12-02-agent-creates-untitled-document.md`）。
 //!
 //! ファイルは拡張子で絞らない（どの拡張子も開ける・作れる。テキストかどうかは中身で決める [`crate::text`]）。
 //! OS のファイルを選ぶ画面・保存先を決める画面とダイアログを出すのは `src-tauri/src/files.rs`。

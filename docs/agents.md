@@ -81,7 +81,9 @@ Threads live only in memory and disappear when the document is closed.
 
 ## Talk without a file
 
-The human can choose File > New (Cmd+N) to open an Untitled document. It appears in `list_documents` with `path: null` and a name like `名称未設定` (in Japanese, whatever the app’s language). Use its `documentId` to read, edit, and comment on it like any other document. It becomes a file only when the human saves it, so it is a good place to brainstorm or draft together. You can’t create one yourself; ask the human.
+The human can choose File > New (Cmd+N) to open an Untitled document. It appears in `list_documents` with `path: null` and a name like `名称未設定` (in Japanese, whatever the app’s language). Use its `documentId` to read, edit, and comment on it like any other document. It becomes a file only when the human saves it, so it is a good place to brainstorm or draft together.
+
+You can also create one yourself with `create_untitled_document`. Pass an optional `text` as the first content (Markdown); the tool creates no file and returns `documentId`, `name`, and `version`. Read and edit it with that `documentId` (it has no `path`), and pass `version` as `baseVersion` if you edit right away. The new tab opens in the window the human used last without bringing the app to the front, so tell the human in the chat that you made it. Your first `text` shows up as one of your edits that the human can revert. You can’t save it; only the human decides where to save it.
 
 ## Don’t
 

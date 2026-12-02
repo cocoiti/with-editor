@@ -6,7 +6,11 @@
 //! どの文書かは文書の ID（引数 `documentId`、[`document_sync`] はヘッダ [`DOCUMENT_ID_HEADER`]）で決め、
 //! 呼んだウィンドウのタブの文書でなければ断る（`docs/adr/2026-12-01-agent-color-by-name.md`）。
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 use with_editor_core::i18n::{t, tf};
 
 use serde::Serialize;
@@ -15,14 +19,15 @@ use tauri::{
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
 use with_editor_core::{
-    document::{LineEnding, Registry},
+    document::{Document, LineEnding, Registry},
     files::{Notice, cannot_open_notice},
-    sync::{DocumentWindows, OpenedWindow, Relocation, SyncError},
+    mcp::{UntitledOpener, UntitledPrepare},
+    sync::{DocumentWindows, OpenedWindow, Relocation, SyncError, UntitledUnavailable},
     text::{Charset, MixedLineEndings},
 };
 
 use crate::{
-    closing::Flushes,
+    closing::{Closing, Flushes},
     tabs::{self, TabState},
     windows,
 };
@@ -102,6 +107,91 @@ pub fn open_untitled_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWin
     })
 }
 
+/// main thread が [`untitled_opener`] の頼みに応えるのを待つ長さ。アプリのモーダルのダイアログなどで応えないときも、
+/// MCP のツールの呼び出しを止め続けない。
+const UNTITLED_MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// MCP の `create_untitled_document` の文書を開く関数（`with_editor_core::mcp::McpServer::set_untitled_opener`）。
+/// main thread で [`open_untitled_in_background`] を呼び、その結果を返す。終了の手順の途中なら main thread を待たずに
+/// 断る。main thread が [`UNTITLED_MAIN_THREAD_TIMEOUT`] たっても始めなければ、頼みを取り下げて
+/// [`UntitledUnavailable::NoWindow`] を返す（あとで main thread が空いても文書を作らない）。
+pub fn untitled_opener<R: Runtime>(app: AppHandle<R>) -> UntitledOpener {
+    Arc::new(move |prepare: UntitledPrepare| {
+        // 起動の途中（終了の状態を置く前）に呼ばれることもある。
+        if app.try_state::<Closing>().is_some_and(|c| c.quitting()) {
+            return Err(UntitledUnavailable::Quitting);
+        }
+        // `None` は main thread がまだ始めていないこと、`Some(true)` は始めたこと、`Some(false)` は取り下げたこと。
+        let started = Arc::new(Mutex::new(None::<bool>));
+        let (tx, rx) = mpsc::channel();
+        let handle = app.clone();
+        let on_main = started.clone();
+        app.run_on_main_thread(move || {
+            {
+                let mut started = on_main.lock().unwrap_or_else(|e| e.into_inner());
+                if *started == Some(false) {
+                    return;
+                }
+                *started = Some(true);
+            }
+            let _ = tx.send(open_untitled_in_background(&handle, prepare));
+        })
+        .map_err(|_| UntitledUnavailable::NoWindow)?;
+        match rx.recv_timeout(UNTITLED_MAIN_THREAD_TIMEOUT) {
+            Ok(result) => result,
+            Err(_) => {
+                let mut state = started.lock().unwrap_or_else(|e| e.into_inner());
+                if state.is_none() {
+                    *state = Some(false);
+                    return Err(UntitledUnavailable::NoWindow);
+                }
+                drop(state);
+                // 始めていたら、作り終えるのを待つ。
+                rx.recv().unwrap_or(Err(UntitledUnavailable::NoWindow))
+            }
+        }
+    })
+}
+
+/// エージェントが作る名称未設定の文書を開き（`DocumentWindows::open_untitled_for_agent`。`prepare` で最初の本文を
+/// 入れる）、最後に前面にあった文書のウィンドウの新しいタブに置いて選ぶ。人間の操作ではないので、ウィンドウを前に
+/// 出さず、最小化から戻さず、アプリも前面に出さない。文書のウィンドウがなければ前面に出さずに作り、開始ウィンドウを
+/// 閉じる（`docs/spec/app.md` の「開く先」）。main thread で呼ぶ。
+fn open_untitled_in_background<R: Runtime>(
+    app: &AppHandle<R>,
+    prepare: UntitledPrepare,
+) -> Result<Arc<Document>, UntitledUnavailable> {
+    let quitting = app.state::<Closing>().quitting();
+    let opened = app.state::<DocumentWindows>().open_untitled_for_agent(
+        &app.state::<Registry>(),
+        quitting,
+        prepare,
+    )?;
+    let placement = app.state::<TabState>().lock().place_in(None, &opened.label);
+    let label = placement.window().to_owned();
+    if app.get_webview_window(&label).is_some() {
+        tabs::refresh(app, &label);
+    } else if let Err(e) = windows::build_document_window_in_background(
+        app,
+        &label,
+        &opened.document.name(),
+        windows::DOCUMENT_WINDOW_SIZE,
+    ) {
+        eprintln!("名称未設定の文書のウィンドウを開けない: {e}");
+        forget_unshown(app, &opened);
+        return Err(UntitledUnavailable::NoWindow);
+    }
+    windows::close_start_window(app);
+    Ok(opened.document)
+}
+
+/// ウィンドウを出せなかった文書 `opened` を、タブからも登録簿からも除く（開いたままにしない）。
+fn forget_unshown<R: Runtime>(app: &AppHandle<R>, opened: &OpenedWindow) {
+    app.state::<TabState>().lock().close(&opened.label);
+    app.state::<DocumentWindows>()
+        .close(&app.state::<Registry>(), &opened.label);
+}
+
 /// 開いた文書をタブに置いて選び（`docs/spec/app.md` の「開く先」）、そのウィンドウを最小化から戻して前に出す。
 /// 文書のウィンドウがなければ作る。出したら開始ウィンドウを閉じる。
 pub(crate) fn present<R: Runtime>(
@@ -163,9 +253,7 @@ fn show_placed<R: Runtime>(
             Ok(window) => window,
             Err(e) => {
                 // ウィンドウを出せなかった文書は開いたままにしない。
-                app.state::<TabState>().lock().close(&opened.label);
-                app.state::<DocumentWindows>()
-                    .close(&app.state::<Registry>(), &opened.label);
+                forget_unshown(app, opened);
                 return Err(e);
             }
         },

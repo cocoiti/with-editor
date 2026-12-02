@@ -35,6 +35,9 @@ pub enum EditTool {
     DeleteRows,
     InsertColumns,
     DeleteColumns,
+    /// `create_untitled_document` に空でない `text` を渡して作った名称未設定の文書の最初の本文
+    /// （`docs/spec/mcp.md` の「create_untitled_document」）。
+    CreateUntitledDocument,
     /// アプリの外でのファイルの変更の取り込み（`docs/spec/agent-edits.md` の「アプリの外の編集」）。ツールではないが、
     /// 記録の形をほかのエージェントの編集とそろえるためにここに置く。
     ExternalChange,
@@ -51,6 +54,7 @@ impl EditTool {
             Self::DeleteRows => "delete_rows",
             Self::InsertColumns => "insert_columns",
             Self::DeleteColumns => "delete_columns",
+            Self::CreateUntitledDocument => "create_untitled_document",
             Self::ExternalChange => "ファイルの変更",
         }
     }
@@ -352,6 +356,10 @@ mod tests {
         assert_eq!(EditTool::DeleteRows.as_str(), "delete_rows");
         assert_eq!(EditTool::InsertColumns.as_str(), "insert_columns");
         assert_eq!(EditTool::DeleteColumns.as_str(), "delete_columns");
+        assert_eq!(
+            EditTool::CreateUntitledDocument.as_str(),
+            "create_untitled_document"
+        );
         assert_eq!(EditTool::ExternalChange.as_str(), "ファイルの変更");
     }
 }

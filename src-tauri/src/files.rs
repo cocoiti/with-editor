@@ -10,7 +10,7 @@
 //! どの画面にも絞り込みを置かない（どの拡張子も選べる。`docs/adr/2026-11-29-open-any-text-file.md`）。
 //! 名前の決め方・保存先の画面の既定・ダイアログの文は `with_editor_core::files` に置く。
 //! 「新規作成」は画面を出さずに名称未設定の文書を開き、ファイルは最初の保存（[`first_save`]）で初めて作る
-//! （`docs/adr/2026-11-30-untitled-document-before-first-save.md`）。
+//! （`docs/adr/2026-12-02-agent-creates-untitled-document.md`）。
 //! 書けた・作れた・動かせたパスは最近使った項目の先頭に足す（`crate::recent::record`）。
 
 use std::path::{Path, PathBuf};

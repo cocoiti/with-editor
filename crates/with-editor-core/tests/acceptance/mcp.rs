@@ -3,19 +3,31 @@
 //! SPEC の `/Users/u` は、テストごとの一時フォルダ（`TestServer::dir`）に読み替える。
 //! SPEC の「10 分」は、テストでは短いリクエストのない時間（`TestServer::start_with_idle_timeout`）に読み替える。
 
-use std::time::Duration;
-
-use serde_json::json;
-use tokio::sync::broadcast;
-use with_editor_core::{
-    closing::Step, document::Registry, server::McpServerController, session::SessionEvent,
-    settings::FILE_NAME, sync::DocumentWindows,
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+use with_editor_core::{
+    closing::{Answer, Step},
+    document::Registry,
+    save::window_title,
+    server::McpServerController,
+    session::SessionEvent,
+    settings::FILE_NAME,
+    sync::DocumentWindows,
+};
+
+use crate::agent_edits::revert_in_window;
 use crate::support::{
-    Client, Closer, FakeWindow, SharedTabs, TOKEN, TestServer, borrow, call, client_info,
-    connect_url, error_text, eventually, free_port, path_str, structured, watch_selection,
-    without_versions_and_selection,
+    Client, Closer, CreatedUntitled, FakeWindow, SharedTabs, TOKEN, TestServer, borrow, call,
+    client_info, connect_url, error_text, eventually, free_port, path_str, structured,
+    watch_selection, watch_untitled, without_versions_and_selection,
 };
 
 /// 正しい `Host`・トークンに `extra` を足したヘッダ。
@@ -608,7 +620,7 @@ fn edit_ids(server: &TestServer, path: &std::path::Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn mcp_080_tools_list_has_eighteen_tools_and_chat_and_comments_point_to_events()
+async fn mcp_080_tools_list_has_nineteen_tools_and_chat_and_comments_point_to_events()
 -> anyhow::Result<()> {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
@@ -621,6 +633,7 @@ async fn mcp_080_tools_list_has_eighteen_tools_and_chat_and_comments_point_to_ev
         names,
         [
             "add_comment",
+            "create_untitled_document",
             "delete_columns",
             "delete_rows",
             "get_outline",
@@ -3395,4 +3408,365 @@ async fn mcp_094_path_is_string_or_null_and_errors_name_the_document_id() -> any
     assert_eq!(by_path["documentId"], id);
     client.cancel().await?;
     server.stop().await
+}
+
+/// 文書のウィンドウ 1 つ（タブ `a.md`）と、`create_untitled_document` をアプリと同じ手順で開くようにしたサーバ。
+struct UntitledSetup {
+    server: TestServer,
+    windows: DocumentWindows,
+    tabs: SharedTabs,
+    quitting: Arc<AtomicBool>,
+    created: CreatedUntitled,
+}
+
+impl UntitledSetup {
+    async fn start() -> anyhow::Result<Self> {
+        let server = TestServer::start().await?;
+        let windows = DocumentWindows::new();
+        let tabs = SharedTabs::default();
+        let quitting = Arc::new(AtomicBool::new(false));
+        watch_selection(&server, &tabs, &windows);
+        let created = watch_untitled(&server, &tabs, &windows, &quitting);
+        Ok(Self {
+            server,
+            windows,
+            tabs,
+            quitting,
+            created,
+        })
+    }
+
+    /// 人間が `name` を開いて、タブに置く。
+    fn open(&self, name: &str, content: &str) -> anyhow::Result<FakeWindow> {
+        let path = self.server.write(name, content)?;
+        let window = FakeWindow::open(&self.windows, &self.server, &path)?;
+        self.tabs.lock().unwrap().place(&window.label);
+        Ok(window)
+    }
+
+    /// 人間が「新規作成」で名称未設定の文書を開いて、タブに置く。
+    fn open_untitled(&self) -> anyhow::Result<FakeWindow> {
+        let window = FakeWindow::open_untitled(&self.windows, &self.server.registry)?;
+        self.tabs.lock().unwrap().place(&window.label);
+        Ok(window)
+    }
+
+    /// `create_untitled_document` で最後に作った文書の画面のウィンドウを正本につなぐ。
+    fn connect_last(&self) -> anyhow::Result<FakeWindow> {
+        let opened = self
+            .created
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("作った");
+        FakeWindow::connect(&self.windows, opened)
+    }
+}
+
+/// フォルダの中のファイル・フォルダの数（下の階層も数える）。
+fn count_entries(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .map(|e| e.expect("読める").path())
+            .map(|path| {
+                1 + if path.is_dir() {
+                    count_entries(&path)
+                } else {
+                    0
+                }
+            })
+            .sum()
+    })
+}
+
+#[tokio::test]
+async fn mcp_099_create_untitled_document_lists_it_and_makes_no_file() -> anyhow::Result<()> {
+    let setup = UntitledSetup::start().await?;
+    setup.open("a.md", "a\n")?;
+    let client = setup.server.connect().await?;
+    let before = count_entries(&setup.server.dir());
+
+    let created = structured(&call(&client, "create_untitled_document", json!({})).await?);
+    assert_eq!(created["name"], "名称未設定");
+    assert!(created["version"].as_u64().is_some(), "{created}");
+    let id = created["documentId"]
+        .as_str()
+        .expect("documentId")
+        .to_owned();
+
+    let documents = listed_documents(&client).await?;
+    let listed = documents
+        .iter()
+        .find(|d| d["documentId"] == id.as_str())
+        .expect("一覧に出る");
+    assert_eq!(listed["path"], Value::Null);
+    assert_eq!(listed["name"], "名称未設定");
+    assert_eq!(listed["kind"], "text");
+    assert_eq!(listed["lineCount"], 1);
+    assert_eq!(listed["unsaved"], false);
+    assert_eq!(listed["focused"], true);
+
+    let inserted = call(
+        &client,
+        "insert_text",
+        json!({"documentId": id, "at": "end", "text": "下書き\n"}),
+    )
+    .await?;
+    structured(&inserted);
+    let read = structured(&call(&client, "read_document", json!({"documentId": id})).await?);
+    assert_eq!(read["content"], "1\t下書き");
+    assert_eq!(read["unsaved"], true);
+    assert_eq!(
+        count_entries(&setup.server.dir()),
+        before,
+        "ファイルは増えない"
+    );
+    client.cancel().await?;
+    setup.server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_100_first_text_is_one_agent_edit_that_can_be_reverted() -> anyhow::Result<()> {
+    let setup = UntitledSetup::start().await?;
+    let client = setup.server.connect_as("claude-code").await?;
+
+    let created = structured(
+        &call(
+            &client,
+            "create_untitled_document",
+            json!({"text": "# 案\r\n本文\r\n"}),
+        )
+        .await?,
+    );
+    let id = created["documentId"]
+        .as_str()
+        .expect("documentId")
+        .to_owned();
+    let read = structured(&call(&client, "read_document", json!({"documentId": id})).await?);
+    assert_eq!(read["content"], "1\t# 案\n2\t本文");
+    assert_eq!(read["unsaved"], true);
+    assert_eq!(read["version"], created["version"]);
+    // エージェントの編集の一覧とタブの `●`（保存の状態の dirty）。
+    let document = setup.windows.document(&id).expect("開いている");
+    let edits = document.lock().agent_edits().to_vec();
+    assert_eq!(edits.len(), 1);
+    let payload = edits[0].payload();
+    assert_eq!(payload.agent_name, "claude-code");
+    assert_eq!(payload.tool, "create_untitled_document");
+    assert_eq!(payload.deleted_text, "");
+    assert!(payload.inserted_text.contains("# 案"), "{payload:?}");
+    assert_eq!(setup.windows.save_status(&id).map(|s| s.dirty), Some(true));
+
+    // 人間が画面で「取り消す」。
+    let window = setup.connect_last()?;
+    revert_in_window(&window, &setup.windows, &payload)?;
+    window.process(&setup.windows)?;
+    let read = structured(&call(&client, "read_document", json!({"documentId": id})).await?);
+    assert_eq!(read["content"], "1\t");
+    assert_eq!(read["unsaved"], false);
+    assert_eq!(setup.windows.save_status(&id).map(|s| s.dirty), Some(false));
+
+    // 結果の version を baseVersion に使える。
+    let other = structured(
+        &call(
+            &client,
+            "create_untitled_document",
+            json!({"text": "# 案\n"}),
+        )
+        .await?,
+    );
+    let inserted = call(
+        &client,
+        "insert_text",
+        json!({
+            "documentId": other["documentId"],
+            "at": "end",
+            "text": "続き\n",
+            "baseVersion": other["version"],
+        }),
+    )
+    .await?;
+    structured(&inserted);
+    client.cancel().await?;
+    setup.server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_101_names_take_the_smallest_unused_number_and_bad_text_adds_nothing()
+-> anyhow::Result<()> {
+    let setup = UntitledSetup::start().await?;
+    let first = setup.open_untitled()?;
+    let second = setup.open_untitled()?;
+    let third = setup.open_untitled()?;
+    // `名称未設定 2` を閉じ、`名称未設定` と `名称未設定 3` を残す。
+    setup.tabs.lock().unwrap().close(&second.label);
+    setup.windows.close(&setup.server.registry, &second.label);
+    let client = setup.server.connect().await?;
+
+    let a = structured(&call(&client, "create_untitled_document", json!({})).await?);
+    let b = structured(&call(&client, "create_untitled_document", json!({})).await?);
+
+    assert_eq!(a["name"], "名称未設定 2");
+    assert_eq!(b["name"], "名称未設定 4");
+    let given = [&first.label, &second.label, &third.label];
+    for created in [&a, &b] {
+        let id = created["documentId"].as_str().expect("documentId");
+        assert!(given.iter().all(|label| label.as_str() != id), "{id}");
+    }
+    assert_ne!(a["documentId"], b["documentId"]);
+
+    let count = listed_documents(&client).await?.len();
+    let bad = call(&client, "create_untitled_document", json!({"text": 1})).await?;
+    assert_eq!(
+        error_text(&bad),
+        "INVALID_ARGUMENT: text は文字列で指定してください。"
+    );
+    assert_eq!(listed_documents(&client).await?.len(), count);
+    client.cancel().await?;
+    setup.server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_102_create_untitled_document_describes_itself_and_its_schemas() -> anyhow::Result<()> {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+
+    let tools = client.list_all_tools().await?;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "create_untitled_document")
+        .expect("ツールがある");
+    let description = tool.description.as_deref().unwrap_or_default();
+    assert!(description.contains("ファイルを作らず"), "{description}");
+    assert!(description.contains("保存は人間"), "{description}");
+    assert!(description.contains("documentId"), "{description}");
+    let output = Value::Object(tool.output_schema.as_deref().expect("outputSchema").clone());
+    for (name, kind) in [
+        ("documentId", "string"),
+        ("name", "string"),
+        ("version", "integer"),
+    ] {
+        assert_eq!(output["properties"][name]["type"], kind, "{name}");
+        assert!(
+            output["required"]
+                .as_array()
+                .is_some_and(|required| required.contains(&json!(name))),
+            "{name} は必須"
+        );
+    }
+    let input = Value::Object(tool.input_schema.as_ref().clone());
+    let text_type = &input["properties"]["text"]["type"];
+    assert!(
+        text_type == "string"
+            || text_type
+                .as_array()
+                .is_some_and(|t| t.contains(&json!("string"))),
+        "{text_type}"
+    );
+    assert!(
+        !input["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!("text"))),
+        "text は必須でない"
+    );
+    client.cancel().await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn mcp_103_unavailable_while_quit_is_being_confirmed_and_works_after_cancel()
+-> anyhow::Result<()> {
+    let setup = UntitledSetup::start().await?;
+    let a = setup.open("a.md", "a\n")?;
+    a.type_at_end(&setup.windows, "打った")?;
+    let client = setup.server.connect().await?;
+    let count = listed_documents(&client).await?.len();
+
+    // Cmd+Q: 終了の手順を始め、未保存の a.md の確かめのダイアログを出す。
+    setup.quitting.store(true, Ordering::SeqCst);
+    let mut closer = Closer::new(&setup.windows, &setup.server.registry, &[&a.label]);
+    assert!(matches!(closer.next(), Step::Confirm { .. }));
+
+    let refused = call(&client, "create_untitled_document", json!({})).await?;
+    let message = error_text(&refused);
+    assert!(
+        message.starts_with("UNAVAILABLE: 名称未設定の文書を作れません"),
+        "{message}"
+    );
+    assert_eq!(listed_documents(&client).await?.len(), count);
+
+    // 「キャンセル」で終了をやめる。
+    closer.confirm(Answer::Cancel);
+    assert_eq!(closer.next(), Step::Cancelled);
+    setup.quitting.store(false, Ordering::SeqCst);
+
+    let created = call(&client, "create_untitled_document", json!({})).await?;
+    assert_eq!(structured(&created)["name"], "名称未設定");
+    assert_eq!(listed_documents(&client).await?.len(), count + 1);
+    client.cancel().await?;
+    setup.server.stop().await
+}
+
+/// 文書のウィンドウ `label` のタブの文書の名前（左から順）と、選んでいるタブの文書の名前。
+fn tab_names(setup: &UntitledSetup, label: &str) -> (Vec<String>, Option<String>) {
+    let tabs = setup.tabs.lock().unwrap();
+    let window = tabs.window(label).expect("文書のウィンドウ");
+    let name = |id: &str| setup.windows.document(id).expect("開いている").name();
+    (
+        window.tabs().iter().map(|id| name(id)).collect(),
+        window.selected().map(name),
+    )
+}
+
+#[tokio::test]
+async fn app_171_created_untitled_is_added_right_of_the_selected_tab_and_selected()
+-> anyhow::Result<()> {
+    let setup = UntitledSetup::start().await?;
+    let a = setup.open("a.md", "a\n")?;
+    setup.open("b.md", "b\n")?;
+    let window = setup.tabs.lock().unwrap().select(&a.label).expect("選べる");
+    let client = setup.server.connect().await?;
+
+    let created = structured(&call(&client, "create_untitled_document", json!({})).await?);
+
+    assert_eq!(setup.tabs.lock().unwrap().windows().len(), 1);
+    assert_eq!(
+        tab_names(&setup, &window),
+        (
+            vec![
+                "a.md".to_owned(),
+                "名称未設定".to_owned(),
+                "b.md".to_owned()
+            ],
+            Some("名称未設定".to_owned())
+        )
+    );
+    // 題名は選んでいるタブの文書の名前。
+    let id = created["documentId"].as_str().expect("documentId");
+    let name = setup.windows.document(id).expect("開いている").name();
+    assert_eq!(window_title(&name, false), "名称未設定");
+    client.cancel().await?;
+    setup.server.stop().await
+}
+
+#[tokio::test]
+async fn app_172_created_untitled_opens_a_new_document_window_when_there_is_none()
+-> anyhow::Result<()> {
+    let setup = UntitledSetup::start().await?;
+    let client = setup.server.connect().await?;
+
+    call(&client, "create_untitled_document", json!({})).await?;
+
+    let label = {
+        let tabs = setup.tabs.lock().unwrap();
+        assert_eq!(tabs.windows().len(), 1);
+        tabs.windows()[0].label().to_owned()
+    };
+    assert_eq!(
+        tab_names(&setup, &label),
+        (vec!["名称未設定".to_owned()], Some("名称未設定".to_owned()))
+    );
+    client.cancel().await?;
+    setup.server.stop().await
 }
