@@ -53,6 +53,10 @@ claude mcp add --transport http with-editor http://127.0.0.1:{port}/mcp --header
 
 Other clients that support Streamable HTTP use the same URL and an `Authorization: Bearer {token}` header. More in [Connecting with MCP](docs/manual/en/mcp.md).
 
+### Give Claude Code the with-editor skill
+
+The app comes with a Claude Code skill that tells the agent when to use the chat, when to draft in a new Untitled document, and how to change a file together (open it with `wedt {file}`, then edit through the MCP tools instead of writing the file). Install it with `wedt skill install` (every project, `~/.claude/skills/with-editor/`) or `wedt skill install --project` (the current git repository’s `.claude/skills/with-editor/`), and remove it with `wedt skill uninstall`. See [Connecting with MCP](docs/manual/en/mcp.md#the-with-editor-skill-for-claude-code).
+
 ### Talk without saving
 
 Choose File > New (Cmd+N) to open an Untitled document. Agents can read and edit it like any other open document (`list_documents` shows it with the name `名称未設定`, and the file isn’t created until you save), so you can brainstorm or draft with an agent and decide later whether to keep it.
@@ -96,6 +100,8 @@ Each agent name gets one fixed color (from a set of eight) for as long as the ap
 ## For agents
 
 If you are an AI agent using the with-editor MCP server, read [docs/agents.md](docs/agents.md) first. In short: a human has these documents open and may be typing right now. Reuse one MCP session and end it with `DELETE /mcp`; start with `list_documents`; read with `read_document` and pass its `version` as `baseVersion` when you edit; on `CONFLICT`, read again. You can’t save, and don’t rewrite open documents’ files directly.
+
+Claude Code users can install the same guidance as a skill with `wedt skill install` (or `--project` for one repository; `wedt skill uninstall` removes it). It picks the place for the work: the chat for a short exchange, `create_untitled_document` for a draft, and a file opened with `wedt {file}` and edited through the MCP tools.
 
 ## Feedback
 
