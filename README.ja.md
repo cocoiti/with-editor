@@ -53,6 +53,10 @@ claude mcp add --transport http with-editor http://127.0.0.1:{ポート}/mcp --h
 
 Streamable HTTP に対応したほかのクライアントも、同じ URL と `Authorization: Bearer {トークン}` のヘッダでつなげます。詳しくは [MCP の接続](docs/manual/ja/mcp.md)。
 
+### Claude Code に with-editor のスキルを入れる
+
+アプリには、チャットを使うとき・新しい名称未設定の文書で下書きするとき・ファイルを一緒に直すとき（`wedt {ファイル}` で開き、ファイルを書き換えずに MCP のツールで編集する）の使い分けをエージェントに伝える Claude Code のスキルを同梱しています。`wedt skill install`（すべてのプロジェクト。`~/.claude/skills/with-editor/`）か `wedt skill install --project`（今の git のリポジトリの `.claude/skills/with-editor/`）で入れ、`wedt skill uninstall` で消します。詳しくは [MCP の接続](docs/manual/ja/mcp.md#claude-code-の-with-editor-のスキル)。
+
 ### 保存しないで会話する
 
 「ファイル」の「新規作成」（Cmd+N）で名称未設定の文書を開きます。エージェントは、ほかの開いている文書と同じように読み書きできます（`list_documents` では名前が `名称未設定`。保存するまでファイルはできません）。エージェントと考えをまとめたり下書きをしたりして、残すかはあとで決められます。
@@ -96,6 +100,8 @@ Streamable HTTP に対応したほかのクライアントも、同じ URL と `
 ## エージェント向け
 
 with-editor の MCP サーバを使う AI エージェントは、まず [docs/agents.ja.md](docs/agents.ja.md)（英語が正: [docs/agents.md](docs/agents.md)）を読んでください。要点: これらの文書は人間が開いていて、今も入力している最中かもしれません。1 つの MCP のセッションを使い回し、終わったら `DELETE /mcp` で終える。まず `list_documents` を呼ぶ。`read_document` で読み、編集のときはその `version` を `baseVersion` に渡す。`CONFLICT` なら読み直す。保存はできず、開いている文書のファイルを直接書き換えない。
+
+Claude Code では、同じ内容をスキルとして `wedt skill install` で入れられます（1 つのリポジトリだけなら `--project`。消すときは `wedt skill uninstall`）。短いやり取りはチャット、下書きは `create_untitled_document`、ファイルは `wedt {ファイル}` で開いて MCP のツールで直す、と作業の場所を選びます。
 
 ## フィードバック
 

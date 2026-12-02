@@ -619,6 +619,25 @@ Cmd+Q・Dock のメニューの「終了」・macOS のログアウトと再起�
 - 手順 3: Dock に 2 つのアイコンが並び、名前（`with-editor Dev`・`with-editor`）で見分けられる。配るビルドの URL は `http://127.0.0.1:39217/mcp` で、どちらのアプリも動き続ける
 - 終わったら両方を終了する
 
+## APP-176: wedt skill install の上書きを端末で確かめる
+
+端末での問い（`Overwrite? [y/N]`）は、標準入力と標準エラーが端末のときだけ出るので手で確かめる。端末でないときの振る舞い（APP-175）は `crates/with-editor-core/tests/acceptance/wedt.rs` で確かめる。本物の `~/.claude` に触れないよう、一時のフォルダを `HOME` にする。
+
+準備
+1. ターミナル（Terminal.app）でリポジトリのルートに移り、`H=$(mktemp -d)` で一時のフォルダを作る
+2. `mkdir -p "$H/.claude/skills/with-editor" && printf old > "$H/.claude/skills/with-editor/SKILL.md"` で違う中身を置く
+
+操作と期待する結果
+1. `HOME="$H" scripts/cli/wedt skill install` を実行する
+   - `{H}/.claude/skills/with-editor/SKILL.md already exists and differs from the bundled skill. Overwrite? [y/N] ` が出て入力を待つ
+2. 何も打たずに Return を押し、`echo $?` を実行する
+   - `wedt: canceled` が出て、`1` が出る。`cat "$H/.claude/skills/with-editor/SKILL.md"` は `old` のまま
+3. もう一度 `HOME="$H" scripts/cli/wedt skill install` を実行し、`y` を打って Return を押し、`echo $?` を実行する
+   - `Installed the with-editor skill to {H}/.claude/skills/with-editor/SKILL.md` が出て、`0` が出る。`cmp "$H/.claude/skills/with-editor/SKILL.md" scripts/skills/with-editor/SKILL.md` が何も出さない
+4. `printf old > "$H/.claude/skills/with-editor/SKILL.md"` で戻し、`HOME="$H" scripts/cli/wedt skill install` で `YES` を打つ
+   - 大文字でも上書きされ、終了コードが 0 になる
+5. 終わったら `rm -rf "$H"` で消す
+
 ## APP-123・APP-126: 前の版のデータを実際の Application Support から引き継ぐ
 
 アプリの ID を `local.with-editor.app` から `local.with-editor.desktop` に変えたこと（[app.md](../spec/app.md) の「アプリのデータのフォルダ」）を、実際の `~/Library/Application Support` で確かめる。引き継ぎの細部（権限・中身・一時のフォルダ・写せないとき）は `crates/with-editor-core/src/data_dir.rs` の単体テストと `crates/with-editor-core/tests/acceptance/` でも確かめる。

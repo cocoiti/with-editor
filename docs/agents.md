@@ -31,7 +31,7 @@ A 401 means the token is wrong or was regenerated; register again with the new t
 2. Read with `read_document` (`documentId` or `path`, optional `startLine`/`endLine`). `content` is `{line}\t{text}` per line. For headings, call `get_outline`; for CSV/TSV, call `read_table`
 3. Note the `version` in the result. You pass it as `baseVersion` when you edit
 
-Address a document by `documentId` (`doc-1`, …) or by its absolute `path`, exactly one of the two. The `documentId` stays the same when the file is renamed or moved, but means nothing after the app restarts. Only open documents can be touched (`NOT_OPEN` otherwise); you can’t open or create files.
+Address a document by `documentId` (`doc-1`, …) or by its absolute `path`, exactly one of the two. The `documentId` stays the same when the file is renamed or moved, but means nothing after the app restarts. Only open documents can be touched (`NOT_OPEN` otherwise); the MCP tools can’t open or create files (the human, or you through the `wedt` command, can open one in the app).
 
 ## Edit text
 
@@ -92,6 +92,26 @@ You can also create one yourself with `create_untitled_document`. Pass an option
 - Don’t rewrite the file of an open document with `Edit`, `Write`, or other file tools. The Claude Code hook refuses it if the human set it up; use the MCP tools instead
 - Don’t pass a `version` from an old chat message or another document as `baseVersion`
 - Don’t open a new session for every call, and don’t leave sessions open when you are done
+
+## Pick the place for the work
+
+- A short exchange: use the chat (`read_chat_messages`, `post_chat_message`, and the event stream). Don’t create a file or a document for it
+- Drafting together: create an Untitled document with `create_untitled_document` and work in it by its `documentId`. No file is created; the human saves it
+- Changing a file together: ask the app to open it with `wedt {file}` in the shell, find it with `list_documents`, and edit it through the MCP tools. Don’t write the file with `Edit` or `Write`
+
+If the with-editor tools are missing, ask the human to open the app (`wedt` with no arguments) and to register the MCP server with the command under Connect.
+
+## The Claude Code skill
+
+The app bundles this guidance as a Claude Code skill named `with-editor` (`Contents/Resources/skills/with-editor/SKILL.md`; in the repository, `scripts/skills/with-editor/SKILL.md`). The human installs it with the `wedt` command:
+
+```sh
+wedt skill install            # ~/.claude/skills/with-editor/SKILL.md
+wedt skill install --project  # .claude/skills/with-editor/SKILL.md at the top of the current git repository (or the current folder)
+wedt skill uninstall          # removes it (add --project for the repository one)
+```
+
+If a different `SKILL.md` is already there, `wedt skill install` asks before overwriting it in a terminal, and otherwise stops with exit code 1 unless `--force` is given. The skill doesn’t register the MCP server.
 
 ## A minimal flow in Claude Code
 

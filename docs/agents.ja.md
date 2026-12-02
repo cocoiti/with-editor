@@ -33,7 +33,7 @@ claude mcp add --transport http with-editor http://127.0.0.1:{ポート}/mcp --h
 2. `read_document`（`documentId` か `path`、任意で `startLine`・`endLine`）で読む。`content` は 1 行ずつ `{行番号}\t{行の内容}`。見出しは `get_outline`、CSV/TSV は `read_table`
 3. 結果の `version` を控える。編集のときに `baseVersion` として渡す
 
-文書は `documentId`（`doc-1` など）か絶対パスの `path` の、どちらか 1 つで指します。`documentId` はファイルの名前の変更・移動では変わりませんが、アプリを起動し直すと意味を失います。触れるのは開いている文書だけで（ほかは `NOT_OPEN`）、ファイルを開く・作ることはできません。
+文書は `documentId`（`doc-1` など）か絶対パスの `path` の、どちらか 1 つで指します。`documentId` はファイルの名前の変更・移動では変わりませんが、アプリを起動し直すと意味を失います。触れるのは開いている文書だけで（ほかは `NOT_OPEN`）、MCP のツールではファイルを開く・作ることはできません（人間か、あなたが `wedt` のコマンドでアプリに開けます）。
 
 ## テキストの編集
 
@@ -94,6 +94,26 @@ Claude Code では Monitor で流します。`data:` の行が 1 つのイベン
 - 開いている文書のファイルを `Edit`・`Write` などのファイルのツールで書き換えない。人間がフックを設定していれば Claude Code のフックが止める。MCP のツールを使う
 - 古いチャットのメッセージやほかの文書の `version` を `baseVersion` に渡さない
 - 呼ぶたびに新しいセッションを開かない。終わったセッションを開いたままにしない
+
+## 作業の場所を選ぶ
+
+- 短いやり取り: チャット（`read_chat_messages`・`post_chat_message` とイベントの流れ）を使う。そのためにファイルも文書も作らない
+- 一緒に下書きする: `create_untitled_document` で名称未設定の文書を作り、その `documentId` で作業する。ファイルは作らず、保存は人間が行う
+- ファイルを一緒に直す: シェルで `wedt {ファイル}` を実行してアプリに開かせ、`list_documents` で見つけて MCP のツールで編集する。`Edit`・`Write` でファイルを書かない
+
+with-editor のツールが見えないときは、アプリを開く（`wedt` を引数なしで実行する）ことと、上の「接続」のコマンドで MCP のサーバを登録することを人間に頼む。
+
+## Claude Code のスキル
+
+アプリは、この内容を Claude Code のスキル `with-editor`（`Contents/Resources/skills/with-editor/SKILL.md`。リポジトリでは `scripts/skills/with-editor/SKILL.md`。英語）として同梱しています。人間がコマンド `wedt` で入れます:
+
+```sh
+wedt skill install            # ~/.claude/skills/with-editor/SKILL.md
+wedt skill install --project  # 今の git のリポジトリのいちばん上（なければ今のフォルダ）の .claude/skills/with-editor/SKILL.md
+wedt skill uninstall          # 消す（リポジトリのものは --project を付ける）
+```
+
+違う中身の `SKILL.md` がすでにあるとき、`wedt skill install` は端末なら上書きの前に聞き、端末でなければ `--force` がない限り終了コード 1 で止まります。スキルは MCP のサーバを登録しません。
 
 ## Claude Code での最小の流れ
 

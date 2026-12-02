@@ -1,5 +1,5 @@
 //! 受け入れテスト: `docs/spec/app.md` の「配布」（配る物・アプリのアイコン・版とタグ・Homebrew の cask）。コマンド `wedt` の
-//! 振る舞い（APP-149〜APP-153）は `wedt.rs`。
+//! 振る舞い（APP-149〜APP-153）とエージェント向けのスキル（APP-173〜APP-182。同梱の APP-181 を除く）は `wedt.rs`。
 //!
 //! 読み替え:
 //! - 「リリースの確かめ」は、リリースのワークフロー（`.github/workflows/release.yml`）が呼ぶ
@@ -12,7 +12,7 @@
 //!   `with-editor-release cask <タグ> <sha256>` のコマンドの標準出力に読み替える（版 `0.1.0` は正式の版のタグ `v0.1.0`）
 //! - アイコンのファイル（APP-157）は、PNG の IHDR（幅と高さ）と icns の各像の種類（4 文字の型）を読んで確かめる
 //!   （画像の読み手を依存に足さない）。icns の 16×16 は `is32`・`icp4`・`ic04`、512×512 は `ic09`・`ic14`（256 の 2 倍）の型
-//! - DMG（APP-128・APP-154・APP-158）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
+//! - DMG（APP-128・APP-154・APP-158・APP-181）は、`npx tauri build --bundles app,dmg` のあとに `WITH_EDITOR_DMG` にその
 //!   パスを渡したときだけ確かめる（CI の Linux ではビルドしない。`make check-dist` とリリースのワークフローが渡す）。
 //!   「開いたとき」は `hdiutil attach` で読み取りだけでつなぐことに読み替える
 //! - ワークフローの runner（APP-144）は、`.github/workflows/` の YAML の `jobs:` の下のジョブ（2 字下げのキー）と、
@@ -439,6 +439,35 @@ fn app_154_dmg_app_bundles_wedt_executable() -> anyhow::Result<()> {
         assert_eq!(mode & 0o111, 0o111, "{}: {mode:o}", wedt.display());
     }
     assert_eq!(fs::read(&wedt)?, fs::read(&source)?);
+    Ok(())
+}
+
+#[test]
+fn app_181_dmg_app_bundles_the_agent_skill() -> anyhow::Result<()> {
+    // Tauri の設定が、リポジトリの `scripts/skills/with-editor/SKILL.md` をバンドルの
+    // `Contents/Resources/skills/with-editor/SKILL.md` に写す。
+    let config: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+        repo_root().join("src-tauri/tauri.conf.json"),
+    )?)?;
+    assert_eq!(
+        config["bundle"]["resources"]["../scripts/skills/with-editor/SKILL.md"],
+        serde_json::json!("skills/with-editor/SKILL.md"),
+        "{}",
+        config["bundle"]
+    );
+    let source = repo_root().join("scripts/skills/with-editor/SKILL.md");
+    assert!(source.is_file(), "{}", source.display());
+
+    // ビルドした DMG を確かめる（`WITH_EDITOR_DMG` を渡したときだけ。APP-128 と同じ）。
+    let Some(dmg) = std::env::var_os("WITH_EDITOR_DMG").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let mounted = MountedDmg::attach(Path::new(&dmg))?;
+    let skill = mounted
+        .mount
+        .path()
+        .join("with-editor.app/Contents/Resources/skills/with-editor/SKILL.md");
+    assert_eq!(fs::read(&skill)?, fs::read(&source)?, "{}", skill.display());
     Ok(())
 }
 

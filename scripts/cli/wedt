@@ -2,6 +2,8 @@
 # ターミナルから with-editor でファイル・フォルダを開くコマンド（docs/spec/app.md の「コマンド（wedt）」）。
 #
 #   wedt [file|folder ...]
+#   wedt skill install [--project] [--force]
+#   wedt skill uninstall [--project]
 #
 # アプリのバンドルの Contents/Resources/bin/wedt に同梱する（src-tauri/tauri.conf.json の bundle.resources）。
 # シンボリックリンクを解いた自分の実体が {名前}.app/Contents/Resources/bin/ にあれば、そのバンドルを
@@ -9,7 +11,12 @@
 # パスは相対なら今の作業フォルダからの絶対パス（`.`・`..` を字面で解き、シンボリックリンクは解かない）にし、
 # 渡された順のまま 1 回の open に渡す。open の終了コードを返し、アプリが開けたかは待たない。
 #
-# 使うのは POSIX sh と macOS に標準で入っている dirname・readlink・sed・tr・open だけ。文言は英語だけ。
+# 最初の引数がちょうど `skill` のときはサブコマンド（docs/spec/app.md の「エージェント向けのスキル」）で、同梱のスキル
+# （自分の実体のフォルダから見た ../skills/with-editor/SKILL.md）を Claude Code のスキルのフォルダに置く・消す。
+# 2 つ目以降と `--` のあとの `skill` はパス。
+#
+# 使うのは POSIX sh と macOS に標準で入っている dirname・readlink・sed・tr・cmp・cp・mkdir・rm・open（と、
+# `skill --project` の git）だけ。文言は英語だけ。
 
 usage() {
 	cat <<'USAGE'
@@ -22,6 +29,30 @@ Options:
   -h, --help     Show this help and exit
   -v, --version  Show the version and exit
   --             Treat the following arguments as paths
+
+Commands:
+  wedt skill install [--project] [--force]
+                 Install the with-editor skill for Claude Code
+  wedt skill uninstall [--project]
+                 Remove the with-editor skill
+
+To open a file or folder named skill, use: wedt -- skill
+USAGE
+}
+
+skill_usage() {
+	cat <<'USAGE'
+Usage: wedt skill install [--project] [--force]
+       wedt skill uninstall [--project]
+
+Install or remove the with-editor skill for Claude Code.
+By default the skill goes to ~/.claude/skills/with-editor/.
+
+Options:
+  --project      Use .claude/skills/with-editor/ at the top of the current
+                 git repository (or the current folder outside git)
+  --force        Overwrite a different SKILL.md without asking (install only)
+  -h, --help     Show this help and exit
 USAGE
 }
 
@@ -50,6 +81,118 @@ version() {
 	[ -n "$v" ] || return 1
 	printf '%s\n' "$v"
 }
+
+# 引数の誤り（`wedt: ` で始まる理由 $1 とサブコマンドの使い方）で終える。
+skill_misuse() {
+	printf 'wedt: %s\n' "$1" >&2
+	skill_usage >&2
+	exit 2
+}
+
+# スキルの置き先（with-editor のフォルダ）。$1 が 1 なら --project。
+skill_dest() {
+	if [ "$1" = 1 ]; then
+		top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] || top=$(pwd)
+		printf '%s/.claude/skills/with-editor\n' "${top%/}"
+	else
+		if [ -z "${HOME:-}" ]; then
+			echo 'wedt: HOME is not set' >&2
+			exit 1
+		fi
+		printf '%s/.claude/skills/with-editor\n' "${HOME%/}"
+	fi
+}
+
+# 同梱のスキルを $1（置き先のフォルダ）の SKILL.md に写す。
+skill_write() {
+	if mkdir -p "$1" 2>/dev/null && cp "$skill_src" "$1/SKILL.md" 2>/dev/null; then
+		printf 'Installed the with-editor skill to %s\n' "$1/SKILL.md"
+		exit 0
+	fi
+	printf 'wedt: cannot write %s\n' "$1/SKILL.md" >&2
+	exit 1
+}
+
+# サブコマンド skill。引数は `skill` のあと。
+skill_main() {
+	# 使い方を先にする（install・uninstall のあとを含む）。
+	for arg in "$@"; do
+		case $arg in
+		-h | --help)
+			skill_usage
+			exit 0
+			;;
+		esac
+	done
+	[ $# -gt 0 ] || skill_misuse 'missing command: install or uninstall'
+	action=$1
+	shift
+	case $action in
+	install | uninstall) ;;
+	*) skill_misuse "unknown command: skill $action" ;;
+	esac
+	project=0
+	force=0
+	for arg in "$@"; do
+		case $arg in
+		--project) project=1 ;;
+		--force)
+			[ "$action" = install ] || skill_misuse "unknown option: $arg"
+			force=1
+			;;
+		-*) skill_misuse "unknown option: $arg" ;;
+		*) skill_misuse "unexpected argument: $arg" ;;
+		esac
+	done
+
+	dest=$(skill_dest "$project") || exit 1
+
+	if [ "$action" = uninstall ]; then
+		if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+			printf 'The with-editor skill is not installed at %s\n' "$dest"
+			exit 0
+		fi
+		if rm -rf "$dest" 2>/dev/null && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+			printf 'Removed the with-editor skill from %s\n' "$dest"
+			exit 0
+		fi
+		printf 'wedt: cannot remove %s\n' "$dest" >&2
+		exit 1
+	fi
+
+	# 同梱のスキル（実体のフォルダ ../skills/with-editor/SKILL.md）。
+	skill_src=${bin_dir%/*}/skills/with-editor/SKILL.md
+	if [ -z "$bin_dir" ] || [ ! -f "$skill_src" ]; then
+		printf 'wedt: skill not found: %s\n' "$skill_src" >&2
+		exit 1
+	fi
+	target=$dest/SKILL.md
+	if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+		skill_write "$dest"
+	fi
+	if [ -f "$target" ] && cmp -s "$skill_src" "$target"; then
+		printf 'The with-editor skill is already installed at %s\n' "$target"
+		exit 0
+	fi
+	[ "$force" = 1 ] && skill_write "$dest"
+	if [ -t 0 ] && [ -t 2 ]; then
+		printf '%s already exists and differs from the bundled skill. Overwrite? [y/N] ' "$target" >&2
+		answer=
+		read -r answer || answer=
+		case $(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]') in
+		y | yes) skill_write "$dest" ;;
+		esac
+		echo 'wedt: canceled' >&2
+		exit 1
+	fi
+	printf 'wedt: %s already exists and differs from the bundled skill; use --force to overwrite\n' "$target" >&2
+	exit 1
+}
+
+if [ "${1-}" = skill ]; then
+	shift
+	skill_main "$@"
+fi
 
 # オプションの扱いを先にする（パスは開かない）。`--` のあとはパス。
 for arg in "$@"; do
