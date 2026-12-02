@@ -37,7 +37,7 @@ with-editor は 1 台のマシンで動くデスクトップアプリで、起�
 
 #### 配る物
 - 版ごとに、Apple シリコン（arm64）向けの DMG `with-editor_{版}_aarch64.dmg` を 1 つ配る。Intel の Mac 向けは作らない（仮定）
-- DMG を開くと、アプリのバンドル `with-editor.app` と、`/Applications` を指す `Applications` の別名が並ぶ。`with-editor.app` の版（`Info.plist` の `CFBundleShortVersionString`）は `{版}` で、フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）と、ターミナルから開くコマンド `wedt`（下の「コマンド（wedt）」。`Contents/Resources/bin/wedt`）を同梱している
+- DMG を開くと、アプリのバンドル `with-editor.app` と、`/Applications` を指す `Applications` の別名が並ぶ。`with-editor.app` の版（`Info.plist` の `CFBundleShortVersionString`）は `{版}` で、フックのスクリプト（[mcp.md](mcp.md) の「Claude Code のフック」）と、ターミナルから開くコマンド `wedt`（下の「コマンド（wedt）」。`Contents/Resources/bin/wedt`）と、エージェント向けのスキル（下の「エージェント向けのスキル」。`Contents/Resources/skills/with-editor/SKILL.md`）を同梱している
 - 署名の ID と公証の資格情報（Tauri の CLI が読む `APPLE_SIGNING_IDENTITY`・`APPLE_CERTIFICATE`・`APPLE_CERTIFICATE_PASSWORD`、公証の `APPLE_ID`・`APPLE_PASSWORD`・`APPLE_TEAM_ID` または `APPLE_API_KEY`・`APPLE_API_ISSUER`）は、リリースのビルドの環境変数にあるときだけ使う。ないときは Developer ID の署名も公証もしないでビルドする。今は与えていない
 
 #### アプリのアイコン
@@ -86,21 +86,49 @@ cask は 2 つある。Homebrew の慣習（`{名前}@{識別}` の別の cask�
 - 新しい Homebrew（確かめたのは 7.0.18）は、信頼していない tap の cask を読み込まず `Refusing to load cask ... from untrusted tap` で止まる。そのため、`brew install` の前に `brew trust --cask cocoiti/with-editor/with-editor`（試しの cask は `.../with-editor@rc`）を実行する。`brew trust cocoiti/with-editor` は tap の cask をすべて信頼する。`brew trust` がない古い Homebrew では、その手順を飛ばす。リポジトリの `README.md`・`README.ja.md` とマニュアルの「インストール」の入れ方に `brew trust` を書く
 
 #### コマンド（wedt）
-ターミナルから `wedt [ファイル|フォルダ ...]` でファイル・フォルダを開ける（VS Code の `code` と同じ使い方）。`with-editor` の名前のコマンドは作らない。
+ターミナルから `wedt [ファイル|フォルダ ...]` でファイル・フォルダを開ける（VS Code の `code` と同じ使い方）。`with-editor` の名前のコマンドは作らない。サブコマンド `wedt skill install`・`wedt skill uninstall` で、エージェント向けのスキルを置く・消す（下の「エージェント向けのスキル」）。
 
 - 中身は、アプリのバンドルに同梱する小さなシェルスクリプト `with-editor.app/Contents/Resources/bin/wedt`（実行できる権限付き）。もとはリポジトリの `scripts/cli/wedt` で、バンドルにはそのまま（同じ中身で）入れる
 - PATH への入れ方: Homebrew の cask で入れたときは cask の `binary` で入る（上の「Homebrew の cask」）。DMG で入れたときは、利用者がシンボリックリンク（`ln -s /Applications/with-editor.app/Contents/Resources/bin/wedt <PATH の中のフォルダ>/wedt`）を作る。手順はマニュアルの「インストール」。アプリのメニューからコマンドを入れる手段はない
 - 開くアプリ: スクリプトはシンボリックリンクを解いた自分の実体の場所から 3 つ上のフォルダ（`….app`）を、自分を同梱しているアプリのバンドルとし、`open -a {そのバンドルの絶対パス}` で開く。実体の場所が `{名前}.app/Contents/Resources/bin/` でないとき（リポジトリの `scripts/cli/wedt` を直に動かしたときなど）は `open -a with-editor` で開く
 - 引数:
+  - 最初の引数がちょうど `skill` のときは、サブコマンド `skill`（下の「エージェント向けのスキル」）として扱い、ファイルは開かない。2 つ目以降の `skill` と、`--` のあとの `skill` はパスとして扱う。`skill` という名前のファイル・フォルダを開くときは `wedt ./skill` か `wedt -- skill` と書く。最初の引数がほかのオプション（`-h` など）のときは、下のオプションの扱いのとおり
   - 引数がないときは、`open -a {バンドル}` だけを実行してアプリを起動する（動いていれば前に出す。開始ウィンドウ・ウィンドウの復元は上の「起動と終了」）
   - ファイル・フォルダのパスは、相対パスなら今の作業フォルダからの絶対パス（`.`・`..` を解いたもの。シンボリックリンクは解かない）にし、絶対パスはそのままにして、渡された順のまま 1 回の `open -a {バンドル} {パス ...}` に渡す。開き方は `open -a` で渡したときと同じ（[files.md](files.md) の「ほかの開く手段」「複数を開くとき」、フォルダは [folders.md](folders.md) の「フォルダを開く」）。アプリが動いていれば、いま動いているアプリで開く
   - 渡したパスのどれかがない（ファイルもフォルダもない）ときは、`open` を実行せず（ほかのパスも開かず）、ないパスごとに標準エラーに `wedt: {渡されたパス}: No such file or directory` を出し、終了コード 1 で終える。新しいファイルは作らない
-  - `-h`・`--help`: 使い方（`Usage: wedt [file|folder ...]` で始まる数行）を標準出力に出し、`open` を実行せずに終了コード 0 で終える
+  - `-h`・`--help`: 使い方（`Usage: wedt [file|folder ...]` で始まる数行。`wedt skill install [--project] [--force]` と `wedt skill uninstall [--project]` の行と、`skill` という名前のファイルを開くときは `wedt -- skill` と書くことを含む）を標準出力に出し、`open` を実行せずに終了コード 0 で終える
   - `-v`・`--version`: `wedt {版}`（`{版}` は同梱しているバンドルの `Info.plist` の `CFBundleShortVersionString`）を標準出力に出し、`open` を実行せずに終了コード 0 で終える。バンドルの中にないときは標準エラーに `wedt: version unknown` を出し、終了コード 1 で終える
   - そのほかの `-` で始まる引数（`--wait` など）は受け付けない。標準エラーに `wedt: unknown option: {引数}` と使い方を出し、`open` を実行せずに終了コード 2 で終える。`--` のあとの引数は、`-` で始まっていてもパスとして扱う
   - オプションとパスを一緒に渡したときは、オプションの扱い（使い方・版・受け付けない）を先にし、パスは開かない
 - 終了コード: `open` を実行したときは、`open` の終了コードをそのまま返す。アプリが文書を開けたかは待たない（開けないときのダイアログはアプリが出す。[files.md](files.md) の「開く」）
 - 文言は言語によって変えない（英語の文だけ。上の「表示の言語」の表には入れない）
+
+#### エージェント向けのスキル
+アプリに、with-editor と一緒に作業するときに Claude Code のエージェントが読むスキル `with-editor`（1 つのファイル `SKILL.md`）を同梱し、`wedt skill install` で Claude Code のスキルのフォルダに置く。
+
+- 中身: リポジトリの `scripts/skills/with-editor/SKILL.md`（英語。エージェント向けの文書は英語が正で、[docs/agents.md](../agents.md) と同じ）。先頭の frontmatter に `name: with-editor` と、with-editor のアプリで開いている文書・ファイルを人間と一緒に読み書きするとき、with-editor のチャットで話すときに読むことが分かる英語の `description` を書く。本文は `docs/agents.md` と食い違わないように、場面ごとの使い分けを書く
+  - 短いやり取り: チャット（`read_chat_messages`・`post_chat_message` と、イベントの流れ `GET /events` の待ち受け。[chat.md](chat.md)）を使い、ファイルも文書も作らない
+  - 一緒に下書きする: `create_untitled_document` で名称未設定の文書を作り（[mcp.md](mcp.md)）、その `documentId` で読み書きする。ファイルは作らず、保存は人間が行う
+  - ファイルを一緒に直す: `wedt {ファイル}` でアプリに開いてから、MCP のツール（`list_documents` で `documentId` か `path` を得て `read_document`・`replace_text` など）で編集する。開いている文書のファイルを `Edit`・`Write` などのファイルのツールで直接書き換えない
+  - 接続の確かめ: with-editor の MCP のツールが見えないときは、アプリを開く（`wedt` を引数なしで実行する）ことと、MCP のサーバの登録（`claude mcp add --transport http with-editor http://127.0.0.1:{ポート}/mcp --header "Authorization: Bearer {トークン}"`。値はアプリの「MCP の接続情報」のウィンドウのもの。下の「接続情報」）を人間に頼む
+  - セッションの使い回し: 呼ぶたびに新しいセッションを開かず、終わったら閉じる（[mcp.md](mcp.md) の「セッション」）
+- 本文に書くツール名は、[mcp.md](mcp.md) の「ツール」の表にあるものだけにする
+- 同梱の場所: アプリのバンドルの `with-editor.app/Contents/Resources/skills/with-editor/SKILL.md`（中身はリポジトリの `scripts/skills/with-editor/SKILL.md` と同じ）
+- `wedt` は、シンボリックリンクを解いた自分の実体のフォルダから見た `../skills/with-editor/SKILL.md` を同梱のスキルとして使う。バンドルの中の `Contents/Resources/bin/wedt` なら `Contents/Resources/skills/with-editor/SKILL.md`、リポジトリの `scripts/cli/wedt` を直に動かしたときは `scripts/skills/with-editor/SKILL.md` になる。そこにファイルがないとき（`wedt` だけをほかの場所に写したときなど）は、`skill install` は何も置かず、標準エラーに `wedt: skill not found: {探したパス}` を出して終了コード 1 で終える
+- 置き先（`{置き先}`）:
+  - 既定: `$HOME/.claude/skills/with-editor/`
+  - `--project` を付けたとき: 今の作業フォルダが git の作業ツリーの中なら、そのいちばん上のフォルダ（`git rev-parse --show-toplevel`）の `.claude/skills/with-editor/`。git の作業ツリーの外（`git` がないときを含む）なら、今の作業フォルダの `.claude/skills/with-editor/`
+- `wedt skill install [--project] [--force]`: `{置き先}/SKILL.md` に同梱のスキルを写す。途中のフォルダがなければ作る。アプリは起動せず、`open` も実行しない
+  - `{置き先}/SKILL.md` がないとき: 写し、標準出力に `Installed the with-editor skill to {置き先}/SKILL.md` を出して終了コード 0 で終える
+  - すでにあり、中身が同梱のスキルと同じとき: 書かずに、標準出力に `The with-editor skill is already installed at {置き先}/SKILL.md` を出して終了コード 0 で終える
+  - すでにあり、中身が違うとき:
+    - `--force` を付けたときは、聞かずに上書きし、ないときと同じ文を出して終了コード 0 で終える
+    - 標準入力と標準エラーが端末のときは、標準エラーに `{置き先}/SKILL.md already exists and differs from the bundled skill. Overwrite? [y/N] ` を出して 1 行を読む。`y`・`yes`（大文字・小文字を区別しない）なら上書きし、ないときと同じ文を出して終了コード 0 で終える。それ以外（空の行・入力の終わりを含む）なら書かずに、標準エラーに `wedt: canceled` を出して終了コード 1 で終える
+    - 端末でないときは、書かずに、標準エラーに `wedt: {置き先}/SKILL.md already exists and differs from the bundled skill; use --force to overwrite` を出して終了コード 1 で終える
+  - 書けないとき（置き先にファイルを置けない・権限がないなど）は、標準エラーに `wedt: cannot write {置き先}/SKILL.md` を出して終了コード 1 で終える
+- `wedt skill uninstall [--project]`: `{置き先}`（`with-editor` のフォルダ。中のほかのファイルを含む）を消し、標準出力に `Removed the with-editor skill from {置き先}` を出して終了コード 0 で終える。`{置き先}` がないときは何もせず、標準出力に `The with-editor skill is not installed at {置き先}` を出して終了コード 0 で終える。`.claude/skills/` のほかのフォルダと、`.claude/skills/` 自体は消さない。消せないときは標準エラーに `wedt: cannot remove {置き先}` を出して終了コード 1 で終える
+- 引数の誤り: `wedt skill` だけ、`wedt skill {install・uninstall 以外}`、受け付けないオプション（`uninstall` の `--force` を含む）、余分な引数のときは、何も置かず消さず、標準エラーに `wedt: ` で始まる理由とサブコマンドの使い方（`Usage: wedt skill install [--project] [--force]` で始まる数行）を出して終了コード 2 で終える。`wedt skill -h`・`--help`（`install`・`uninstall` のあとを含む）は、サブコマンドの使い方を標準出力に出して終了コード 0 で終える
+- 文言は言語によって変えない（英語の文だけ。上の「表示の言語」の「言語によって変えないもの」の `wedt` が出す文）
 
 #### マニュアル
 利用者向けの使い方は、リポジトリの `docs/manual/` に英語（`docs/manual/en/`）を正、日本語（`docs/manual/ja/`）を翻訳としたマニュアルとして置く。リポジトリの `README.md`（英語が正）と `README.ja.md`（翻訳）も同じ形にする。SPEC・ADR・開発の仕方（`docs/development.md`）は訳さない（日本語だけ）。
@@ -109,6 +137,7 @@ cask は 2 つある。Homebrew の慣習（`{名前}@{識別}` の別の cask�
 - 試しのタグの版の試し方（`brew install --cask with-editor@rc` と、正式の版に戻すときの `brew uninstall --cask with-editor@rc` と `brew install --cask with-editor`）は、両方の言語のマニュアルの「インストール」に短く書く。リポジトリの `README.md`・`README.ja.md` の入れ方は正式の版の cask だけを書く
 - コマンド `wedt`（上の「コマンド（wedt）」）は、両方の言語のマニュアルの「インストール」に PATH への入れ方（cask で入ること、DMG で入れたときの `ln -s` の手順）を、「はじめに」に使い方（`wedt [ファイル|フォルダ ...]`、引数なしで起動だけ、`--help`・`--version`）を書く
 - リポジトリの `README.md` と `README.ja.md` の先頭（最初の節の見出しより前）から、英語（English）と日本語の両方のマニュアルの目次と、もう一方の言語の README を指す。利用者向けでない開発の手順は `docs/development.md` に置き、README からリンクする
+- エージェント向けのスキル（上の「エージェント向けのスキル」）は、`docs/agents.md`・`docs/agents.ja.md`、`README.md`・`README.ja.md` のエージェント向けの節、両方の言語のマニュアルの「MCP の接続」に、入れ方（`wedt skill install`、`--project`、消すときの `wedt skill uninstall`）と、スキルに書いた場面ごとの使い分け（チャット・名称未設定の文書・`wedt` で開いたファイル）を書く
 - MCP のサーバを使う AI エージェント向けのまとめは `docs/agents.md`（英語が正）と `docs/agents.ja.md`（翻訳。先頭に翻訳であることと、互いへのリンク）に置く。ツール名と引数は [mcp.md](mcp.md)・[chat.md](chat.md)・[table.md](table.md)・[comments.md](comments.md)・[agent-edits.md](agent-edits.md) と合わせる。`README.md` と `README.ja.md` は、先頭（最初の節の見出しより前）とエージェント向けの節からそこへリンクする
 - 英語のマニュアルに書く画面の名前（メニュー・項目・ボタン・ウィンドウ・欄の名前。「File」「Edit」「View」、「Save」「Don’t Save」「Cancel」、`Untitled` など）は、上の「表示の言語」の英語の表の文言にそろえる。日本語のマニュアルに書く画面の名前は日本語の表の文言にそろえる
 - 言語によって変えないもの（上の「表示の言語」の「言語によって変えないもの」。MCP のツールの結果とエラーの文、Claude Code のフックの理由の文など）は、英語のマニュアルでも日本語の文のまま引き、英語を選んで起動しても日本語の文が返ることを書く
@@ -659,3 +688,13 @@ macOS のシステム設定の「アクセシビリティ」の「ディスプ�
 - **APP-170**: `make dev` で開発用のビルドを起動したとき、Dock のアイコンにポインタを置いて出る名前と、メニューバーの太字のアプリの名前が `with-editor Dev` になる。同じマシンで配るビルドを起動すると、Dock に 2 つのアイコンが並び、名前で見分けられる（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
 - **APP-171**: 文書のウィンドウ 1 のタブ `a.md`・`b.md`（`a.md` を選んでいる）があり、別のアプリ（ターミナル）が前面にあるとき、エージェントが `create_untitled_document` を呼ぶと、ウィンドウ 1 の `a.md` のすぐ右に `名称未設定` のタブができて選ばれ、ウィンドウの題名が `名称未設定` になる。前面のアプリはターミナルのままで、with-editor は前面にならない。ウィンドウ 1 を最小化していたときは、最小化したままタブが足される
 - **APP-172**: 開始ウィンドウだけが出ているとき、エージェントが `create_untitled_document` を呼ぶと、開始ウィンドウが閉じ、`名称未設定` のタブ 1 つの文書のウィンドウ（960×720）が開く。アプリが前面になかったときは前面にならない
+- **APP-173**: APP-149 と同じ状態で、`{T}/with-editor.app/Contents/Resources/skills/with-editor/SKILL.md` にリポジトリの `scripts/skills/with-editor/SKILL.md` を置き、空のフォルダ `{H}` を `HOME` にして `wedt skill install` を実行したとき、`{H}/.claude/skills/with-editor/SKILL.md` ができて中身が `scripts/skills/with-editor/SKILL.md` と同じになり、標準出力に `Installed the with-editor skill to {H}/.claude/skills/with-editor/SKILL.md` が出て、終了コードが 0 になり、`open` は呼ばれない。続けてもう一度実行すると、標準出力に `The with-editor skill is already installed at {H}/.claude/skills/with-editor/SKILL.md` が出て終了コード 0 になり、ファイルの中身は変わらない
+- **APP-174**: APP-173 と同じ状態で、作業フォルダ `{W}` を git の作業ツリー（`{W}` で `git init` したもの）にし、その中のフォルダ `{W}/sub` から `wedt skill install --project` を実行したとき、`{W}/.claude/skills/with-editor/SKILL.md` ができ、`{H}/.claude/skills/with-editor/` と `{W}/sub/.claude/` はできない。git の作業ツリーでないフォルダ `{P}` から実行したときは `{P}/.claude/skills/with-editor/SKILL.md` ができる
+- **APP-175**: APP-173 と同じ状態で、`{H}/.claude/skills/with-editor/SKILL.md` に違う中身 `old` があり、標準入力が端末でないときに `wedt skill install` を実行すると、標準エラーに `wedt: {H}/.claude/skills/with-editor/SKILL.md already exists and differs from the bundled skill; use --force to overwrite` が出て終了コードが 1 になり、ファイルの中身は `old` のまま。`wedt skill install --force` を実行すると、中身が `scripts/skills/with-editor/SKILL.md` と同じになり、終了コードが 0 になる
+- **APP-176**: APP-175 と同じ状態（違う中身 `old` がある）で、端末から `wedt skill install` を実行すると `Overwrite? [y/N]` で終わる問いが出て、`y` を入れると中身が同梱のスキルと同じになって終了コード 0、Enter だけを押すと `wedt: canceled` が出て終了コード 1 になり中身は `old` のまま（手で確かめる。[docs/manual-tests/app.md](../manual-tests/app.md)）
+- **APP-177**: APP-173 と同じ状態で、`{H}/.claude/skills/with-editor/`（`SKILL.md` とほかのファイル `notes.txt` を含む）と `{H}/.claude/skills/other/SKILL.md` があるときに `wedt skill uninstall` を実行すると、`{H}/.claude/skills/with-editor/` がなくなり、`{H}/.claude/skills/other/SKILL.md` は残り、標準出力に `Removed the with-editor skill from {H}/.claude/skills/with-editor` が出て終了コードが 0 になる。もう一度実行すると、標準出力に `The with-editor skill is not installed at {H}/.claude/skills/with-editor` が出て終了コード 0 になる。APP-174 の `{W}/sub` から `wedt skill uninstall --project` を実行すると `{W}/.claude/skills/with-editor/` がなくなる
+- **APP-178**: APP-173 と同じ状態で、`wedt --help` の標準出力に `wedt skill install [--project] [--force]`・`wedt skill uninstall [--project]`・`wedt -- skill` が含まれ、終了コードが 0 になる。`wedt skill`・`wedt skill list`・`wedt skill uninstall --force` はどれも標準エラーに `Usage: wedt skill install [--project] [--force]` を含む文を出して終了コード 2 になり、何も置かず消さない。`wedt skill --help` は標準出力に `Usage: wedt skill install [--project] [--force]` を出して終了コード 0 になる。どれも `open` は呼ばれない
+- **APP-179**: APP-149 と同じ状態で、作業フォルダに `skill` という名前のファイルがあるとき、`wedt -- skill` と `wedt a.md skill` を実行すると、`open` がそれぞれ引数 `-a {T}/with-editor.app {W}/skill`・`-a {T}/with-editor.app {W}/a.md {W}/skill` で呼ばれ、`$HOME/.claude/` は作られない
+- **APP-180**: APP-149 と同じ状態で `{T}/with-editor.app/Contents/Resources/skills/` がないとき、`wedt skill install` を実行すると、標準エラーに `wedt: skill not found: {T}/with-editor.app/Contents/Resources/skills/with-editor/SKILL.md` が出て終了コードが 1 になり、`$HOME/.claude/` は作られない。リポジトリの `scripts/cli/wedt` を直に実行したときは、`scripts/skills/with-editor/SKILL.md` が置かれる
+- **APP-181**: APP-128 の DMG を開いたとき、その `with-editor.app` に `Contents/Resources/skills/with-editor/SKILL.md` があり、中身がリポジトリの `scripts/skills/with-editor/SKILL.md` と同じになる
+- **APP-182**: リポジトリの `scripts/skills/with-editor/SKILL.md` は、先頭の frontmatter に `name: with-editor` と空でない `description` を持ち、本文に `read_chat_messages`・`post_chat_message`・`create_untitled_document`・`list_documents`・`wedt` が出てくる。本文に `` ` `` で囲んで書いた英小文字と `_` だけの名前のうち、`_` を含むものは、すべて [mcp.md](mcp.md) の「ツール」の表のツール名にある
