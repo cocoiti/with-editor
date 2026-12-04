@@ -739,15 +739,14 @@ test("PREVIEW-022: replace_text で A-->B を A-->C にすると、1 秒以内�
   }, "agent");
   await fake.sent();
   await expect(editorContent(page)).toContainText("A-->C");
-  await page.clock.runFor(1000);
-  // mermaid 12 は描く途中で setTimeout(0) を 1 つ足す（ラベルの画像の整え）。時計を止めているので、
-  // 描き終わるまで少しずつ送る（描くたびの待ちは時計で決まり、実時間には頼らない）。
-  await expect
-    .poll(async () => {
-      await page.clock.runFor(10);
-      return diagramLabels(diagrams(page));
-    })
-    .toEqual(expect.arrayContaining(["A", "C"]));
+  // mermaid 12 は描くときに requestAnimationFrame（fastdom）を挟む。止めた時計で 1 秒を一度に送ると、
+  // 描き直しの途中で足された次のフレームが進まない。1 フレーム（16ms）ずつ送り、送る合計は受け入れ条件の
+  // 1 秒までにする（1 秒で描き終わらなければ下の確かめで落ちる）。
+  for (let advancedMs = 0; advancedMs < 1000; advancedMs += 16) {
+    await page.clock.runFor(16);
+    if ((await diagramLabels(diagrams(page))).includes("C")) break;
+  }
+  expect(await diagramLabels(diagrams(page))).toEqual(expect.arrayContaining(["A", "C"]));
   expect(await diagramLabels(diagrams(page))).not.toContain("B");
   await expect(diagrams(page)).toHaveCount(1);
   const seen = await page.evaluate(() => {
