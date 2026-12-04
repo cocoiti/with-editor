@@ -86,13 +86,13 @@ export function createSlugger(): (text: string) => string {
   };
 }
 
-/** 行内のトークンの見える文字。 */
 /** トークンの属性を文字で取る（markdown-it 15 の型は数も返す。ここで使う属性は文字）。無ければ null。 */
 function attrText(token: Token, name: string): string | null {
   const value = token.attrGet(name);
   return value === null ? null : String(value);
 }
 
+/** 行内のトークンの見える文字。 */
 function inlineText(token: Token): string {
   return (token.children ?? [])
     .map((child) => {
