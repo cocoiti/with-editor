@@ -1,5 +1,8 @@
-import MarkdownIt from "markdown-it";
-import type Token from "markdown-it/lib/token.mjs";
+import MarkdownIt, {
+  type Env,
+  type MarkdownIt as MarkdownItInstance,
+  type Token,
+} from "markdown-it";
 import {
   fenceLanguage,
   MAX_DIAGRAMS,
@@ -37,7 +40,7 @@ export interface DiagramBlock {
 }
 
 /** 描くときに markdown-it の `env` で受け渡すもの。 */
-interface RenderEnv {
+interface RenderEnv extends Env {
   diagrams?: DiagramBlock[];
 }
 
@@ -84,6 +87,12 @@ export function createSlugger(): (text: string) => string {
 }
 
 /** 行内のトークンの見える文字。 */
+/** トークンの属性を文字で取る（markdown-it 15 の型は数も返す。ここで使う属性は文字）。無ければ null。 */
+function attrText(token: Token, name: string): string | null {
+  const value = token.attrGet(name);
+  return value === null ? null : String(value);
+}
+
 function inlineText(token: Token): string {
   return (token.children ?? [])
     .map((child) => {
@@ -101,13 +110,14 @@ const TASK_MARKER = /^\[([ xX])\][ \t]/;
  * {@link MAX_DIAGRAMS} 個までを `env.diagrams` に集める。それを超えたもの・PlantUML のものは、
  * コードブロックの下に描かない理由を添える（docs/spec/preview.md の「図」）。
  */
-function diagramFences(md: MarkdownIt, diagramLanguages: readonly string[]): void {
+function diagramFences(md: MarkdownItInstance, diagramLanguages: readonly string[]): void {
   const fence =
     md.renderer.rules.fence ??
     ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
   const escape = md.utils.escapeHtml;
   const note = (text: string) => `<div class="${DIAGRAM_NOTE_CLASS}">${escape(text)}</div>\n`;
-  md.renderer.rules.fence = (tokens, idx, options, env: RenderEnv, self) => {
+  md.renderer.rules.fence = (tokens, idx, options, renderEnv, self) => {
+    const env: RenderEnv = renderEnv ?? {};
     const token = tokens[idx];
     const html = fence(tokens, idx, options, env, self);
     const language = fenceLanguage(md.utils.unescapeAll(token.info));
@@ -117,7 +127,7 @@ function diagramFences(md: MarkdownIt, diagramLanguages: readonly string[]): voi
       diagrams.push({ language, source: token.content });
       const lineAttrs = [LINE_START_ATTRIBUTE, LINE_END_ATTRIBUTE]
         .map((name) => {
-          const value = token.attrGet(name);
+          const value = attrText(token, name);
           return value === null ? "" : ` ${name}="${escape(value)}"`;
         })
         .join("");
@@ -131,7 +141,7 @@ function diagramFences(md: MarkdownIt, diagramLanguages: readonly string[]): voi
 }
 
 /** 見出しの id・タスクリスト・ブロックの元の行を付ける。 */
-function decorate(md: MarkdownIt): void {
+function decorate(md: MarkdownItInstance): void {
   md.core.ruler.push("with_editor_preview", (state) => {
     const slug = createSlugger();
     const tokens = state.tokens;
@@ -172,8 +182,8 @@ function decorate(md: MarkdownIt): void {
   md.renderer.rules.image = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
     const alt = self.renderInlineAsText(token.children ?? [], options, env);
-    const src = token.attrGet("src") ?? "";
-    const title = token.attrGet("title");
+    const src = attrText(token, "src") ?? "";
+    const title = attrText(token, "title");
     const target = classifyImage(src);
     if (target.kind === "data") {
       const titleAttr = title ? ` title="${escape(title)}"` : "";
@@ -206,7 +216,9 @@ function imageFrameHtml(alt: string, reason: string, escape: (text: string) => s
  * CommonMark に GitHub の表・取り消し線・URL の自動リンク・タスクリストを足し、HTML のタグは解釈せず文字のまま出す。
  * `diagramLanguages`（小文字）の言語のコードブロックは、図を描く要素で包む。
  */
-export function createMarkdownRenderer(diagramLanguages: readonly string[] = []): MarkdownIt {
+export function createMarkdownRenderer(
+  diagramLanguages: readonly string[] = [],
+): MarkdownItInstance {
   const md = new MarkdownIt("default", {
     html: false,
     linkify: true,
@@ -227,7 +239,7 @@ export type PreviewContent =
   | { kind: "message"; message: string; error?: boolean };
 
 /** 文書の中身 `source` を描く。空・空白と改行だけ・大きすぎる・失敗したときは欄に出す文言にする。 */
-export function renderPreview(md: MarkdownIt, source: string): PreviewContent {
+export function renderPreview(md: MarkdownItInstance, source: string): PreviewContent {
   if (source.length > MAX_PREVIEW_LENGTH) return { kind: "message", message: TOO_LARGE_MESSAGE };
   if (/^[ \t\r\n]*$/.test(source)) return { kind: "message", message: EMPTY_MESSAGE };
   try {
