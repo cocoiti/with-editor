@@ -740,8 +740,13 @@ test("PREVIEW-022: replace_text で A-->B を A-->C にすると、1 秒以内�
   await fake.sent();
   await expect(editorContent(page)).toContainText("A-->C");
   await page.clock.runFor(1000);
+  // mermaid 12 は描く途中で setTimeout(0) を 1 つ足す（ラベルの画像の整え）。時計を止めているので、
+  // 描き終わるまで少しずつ送る（描くたびの待ちは時計で決まり、実時間には頼らない）。
   await expect
-    .poll(() => diagramLabels(diagrams(page)))
+    .poll(async () => {
+      await page.clock.runFor(10);
+      return diagramLabels(diagrams(page));
+    })
     .toEqual(expect.arrayContaining(["A", "C"]));
   expect(await diagramLabels(diagrams(page))).not.toContain("B");
   await expect(diagrams(page)).toHaveCount(1);
