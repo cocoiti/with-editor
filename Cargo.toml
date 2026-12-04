@@ -5,7 +5,7 @@ members = ["crates/with-editor-core", "src-tauri"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.91"
 license = "MIT"
 publish = false
 
@@ -18,7 +18,7 @@ encoding_rs = "0.8"
 futures = "0.3"
 libc = "0.2"
 getrandom = "0.4"
-notify = "8"
+notify = "9"
 proptest = { version = "1", default-features = false, features = ["std"] }
 rmcp = { version = "3.12", default-features = false }
 schemars = "1"
