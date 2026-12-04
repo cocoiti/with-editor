@@ -147,7 +147,11 @@ impl Backup {
 /// パスが UTF-8 でなければ `None`。
 pub fn file_name_for(document: &Path) -> Option<String> {
     let path = document.to_str()?;
-    Some(format!("{:x}.json", Sha256::digest(path.as_bytes())))
+    let hex: String = Sha256::digest(path.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(format!("{hex}.json"))
 }
 
 /// 復元のダイアログ。ボタンは右に `restore`（既定。Return）、その左に `discard`（キーなし）。
@@ -786,7 +790,13 @@ mod tests {
     fn 控えのファイル名はパスの_sha_256_の小文字の_16_進数() {
         assert_eq!(
             file_name_for(Path::new("/Users/u/a.md")).unwrap(),
-            format!("{:x}.json", Sha256::digest(b"/Users/u/a.md"))
+            format!(
+                "{}.json",
+                Sha256::digest(b"/Users/u/a.md")
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
         );
         assert_eq!(
             file_name_for(Path::new("")).unwrap(),
